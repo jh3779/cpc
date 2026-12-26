@@ -22,6 +22,7 @@ import json
 import os
 import re
 import tomllib
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -73,14 +74,14 @@ _OUT_DIR = re.compile(r'^(?:(?!//|/\*).)*?"outDir"\s*:\s*"(?:\./)?([A-Za-z0-9_.-
 _JS_NAME = r"[A-Za-z_$][\w$]*"
 _JS_BINDING = re.compile(rf"""\b(?:const|let|var)\s+({_JS_NAME}|\{{[^{{}}]*\}})\s*=\s*require\s*\(\s*["']([^"'\n]+)["']|"""
                          rf"""\bimport\s+([^"';]+?)\s+from\s*["']([^"'\n]+)["']""")
-_JS_ASSIGNMENT = re.compile(rf"(?:\b(?:const|let|var)\s+)?({_JS_NAME})\s*=\s*(?:await\s+)?(?:new\s+)?({_JS_NAME})\b(?=\s*(?:[.(;,)}}\n]|$))")
+_JS_ASSIGNMENT = re.compile(rf"(?:\b(?:const|let|var)\s+)?(?<![\w$.])({_JS_NAME})\s*=\s*(?:await\s+)?(?:new\s+)?({_JS_NAME})\b")
 _JS_FUNCTION = re.compile(rf"\bfunction\s+({_JS_NAME})\s*\([^()]*\)[^{{}};]*\{{|\b({_JS_NAME})\s*=\s*(?:async\s*)?\([^()]*\)[^{{}};=]*=>\s*\{{")
 _JS_EXPORT_DEFAULT = re.compile(rf"(?:\bmodule\.exports\s*=|\bexport\s+default\b)\s*(?:new\s+)?({_JS_NAME})")
 _JS_EXPORT_NAME = re.compile(rf"\bexports\.({_JS_NAME})\s*=\s*(?:new\s+)?({_JS_NAME})")
 _JS_EXPORT_LIST = re.compile(r"\bexport\s*\{([^{}]*)\}(?!\s*from\b)|\bmodule\.exports\s*=\s*\{([^{}]*)\}")
 _JS_EXPORT_DECLARATION = re.compile(rf"\bexport\s+(?:async\s+)?(?:const|let|var|function)\s+({_JS_NAME})")
 _PRELOAD = re.compile(r"(?:^|[\s\"'=])(?:-r|--require|--import|--loader|--experimental-loader|--env-file|--env-file-if-exists)(?=$|[\s=])")
-_NODE_OPTIONS = re.compile(r"""(?:^|\s)NODE_OPTIONS(?:=("[^"]*"|'[^']*'|\S*)|\s+(.+))""")
+_ENV_PAIR = re.compile(r"""([^\s"'=]+)=((?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])*)""", re.S)
 _IMAGES = {"python": "python", "node": "node", "eclipse-temurin": "java", "amazoncorretto": "java", "openjdk": "java"}
 _IMAGE_VERSION = re.compile(r"\d+(?:\.\d+)*(?=$|[-_+])")
 _PLAIN_VERSION = re.compile(r"\d+(?:\.\d+)*")
@@ -99,8 +100,8 @@ class _Files:
     def __init__(self, root: Path, errors: list[dict[str, Any]]) -> None:
         self.root, self.errors = root, errors
         self._texts: dict[str, str | None] = {}
-        self.depth = 0
-        self.web_names: dict[str, set[str]] = {}                 # 파일 → 밖에서 가져다 쓸 수 있는 웹 객체의 이름
+        self.depth, self.cut = 0, False                          # cut: 끝까지 따라가지 못한 파일이 있었는지
+        self.web_names: dict[str, tuple[set[str], int]] = {}                 # 파일 → 밖에서 가져다 쓸 수 있는 웹 객체의 이름
 
     def failed(self, code: str, path: str) -> None:
         if {"code": code, "path": path} not in self.errors:
@@ -115,15 +116,20 @@ class _Files:
 
     def follow(self, path: str, find: Any) -> set[str]:
         """가져온 파일이 내보내는 웹 객체의 이름. 서로 가져오거나 너무 길게 이어지면 거기서 멈추고 없는 것으로 본다."""
-        if path in self.web_names or self.depth >= MAX_FOLLOWED_FILES:
-            return self.web_names.get(path, set())
-        self.web_names[path] = set()
+        names, known = self.web_names.get(path, (set(), MAX_FOLLOWED_FILES))
+        if known <= self.depth:                                  # 끝까지 본 결과(-1)이거나, 더 얕은 자리에서 봐도 마찬가지다
+            self.cut = self.cut or known >= 0
+            return names
+        outer, self.cut = self.cut, False
+        self.web_names[path] = (set(), 0)
         self.depth += 1
         try:
-            self.web_names[path] = find(self, path)
+            names = find(self, path)
         finally:
             self.depth -= 1
-        return self.web_names[path]
+            self.web_names[path] = (names, self.depth if self.cut else -1)
+            self.cut = self.cut or outer
+        return names
 
     def first(self, *names: str) -> str | None:
         """실제로 있는 첫 파일. 이름이 너무 길거나 읽을 수 없는 자리는 없는 것으로 본다."""
@@ -572,9 +578,9 @@ def _js_bound(names: str) -> list[tuple[str, str]]:
     inside = re.search(r"\{([^{}]*)\}", names)
     out = []
     for part in inside.group(1).split(",") if inside else []:
-        words = re.split(r"\s*:\s*|\s+as\s+", part.split("=", 1)[0].strip())
-        if words[0]:
-            out.append((words[0], words[-1]))
+        match = re.fullmatch(rf"\s*({_JS_NAME})\s*(?:(?::|\bas\b)\s*({_JS_NAME})\s*)?(?:=.*)?", part, re.S)
+        if match:                                                # `app: x ? a : b` 같은 식은 무엇인지 모른다
+            out.append((match.group(1), match.group(2) or match.group(1)))
     for part in re.sub(r"\{[^{}]*\}", "", names).split(","):
         words = part.split()
         if words:
@@ -600,6 +606,40 @@ def _js_required(files: _Files, base: str, rest: str) -> bool:
     return names is None or "default" in names or match is not None and match.group(2) in names
 
 
+@lru_cache(maxsize=16)
+def _js_pairs(code: str) -> dict[int, int]:
+    """여는 괄호의 자리 → 닫는 괄호의 자리."""
+    pairs: dict[int, int] = {}
+    waiting: list[int] = []
+    for index, char in enumerate(code):
+        if char in "([{":
+            waiting.append(index)
+        elif char in ")]}" and waiting:
+            pairs[waiting.pop()] = index
+    return pairs
+
+
+def _js_chain(code: str, start: int) -> tuple[list[int], int]:
+    """이름 바로 뒤 `start`부터 이어지는 `.set(…).listen(…)`의 (점의 자리, 끝난 자리). 인자 안은 보지 않는다."""
+    pairs, dots = _js_pairs(code), []
+    while len(dots) < 200:
+        after = re.compile(rf"\s*(?:(\.)\s*{_JS_NAME}|([(\[]))").match(code, start)
+        if after is None or after.group(2) and after.start(2) not in pairs:
+            break
+        if after.group(1):
+            dots.append(after.start(1))
+        start = after.end() if after.group(1) else pairs[after.start(2)] + 1
+    return dots, start
+
+
+def _js_whole(code: str, start: int, declared: bool = False) -> bool:
+    """이름 바로 뒤 `start`에서 식이 끝나는지. `app ? worker : app`처럼 이어지면(다음 줄이어도) 값이 무엇인지 모른다."""
+    end = _js_chain(code, start)[1]
+    rest = re.compile(r"\s*").match(code, end)
+    following = code[rest.end():rest.end() + 1] if rest else ""
+    return following in ("", ";", "}") or declared and following == "," or "\n" in code[end:rest.end()] and re.match(r"[\w$@]", following) is not None
+
+
 def _js_returns_web(code: str, start: int, web: set[str]) -> bool:
     """`{` 다음 자리 `start`부터의 함수 본문이 웹 객체만 돌려주는지. `if` 같은 블록의 `return`도 보고, 안쪽 함수의 것은 뺀다."""
     opened, parens, last, own = [True], [], 0, []                # opened: 이 함수의 코드인지. last: 방금 닫힌 `(`의 자리
@@ -617,10 +657,9 @@ def _js_returns_web(code: str, start: int, web: set[str]) -> bool:
             opened.pop()
             if not opened:
                 break
-        if opened[-1]:
-            own.append(char)
-    returned = re.findall(rf"\breturn\b\s*(?:await\s+)?(?:new\s+)?({_JS_NAME})?([^;\n}}]*)", "".join(own))
-    return bool(returned) and all(name in web and not re.search(r"[?|&]", rest) for name, rest in returned)
+        own.append(char if opened[-1] else " ")
+    returned = list(re.finditer(rf"\breturn\b\s*(?:await\s+)?(?:new\s+)?({_JS_NAME})?", "".join(own)))
+    return bool(returned) and all(match.group(1) in web and _js_whole(code, start + match.end()) for match in returned)
 
 
 def _js_web(files: _Files, path: str) -> tuple[str, str, set[str]]:
@@ -636,6 +675,7 @@ def _js_web(files: _Files, path: str) -> tuple[str, str, set[str]]:
         web = {name for name in web if not name.startswith("!")}
         for match in _JS_ASSIGNMENT.finditer(code):
             source = _js_required(files, base, text[match.end():match.end() + 300]) if match.group(2) == "require" else match.group(2) in web
+            source = source and _js_whole(code, match.end(), re.match(r"(?:const|let|var)\b", match.group()) is not None)
             web = _held(web, {match.group(1)}, source, match.group(2) in ("null", "undefined"))
         for match in _JS_FUNCTION.finditer(code):
             if _js_returns_web(code, match.end(), web):
@@ -649,7 +689,8 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
     base, out = Path(path).parent.as_posix(), set()
 
     def is_web(match: re.Match[str], name: str) -> bool:
-        return _js_required(files, base, text[match.end():match.end() + 300]) if name == "require" else name in web
+        found = _js_required(files, base, text[match.end():match.end() + 300]) if name == "require" else name in web
+        return found and _js_whole(code, match.end())
 
     for match in _JS_EXPORT_DEFAULT.finditer(code):
         if is_web(match, match.group(1)):
@@ -676,7 +717,10 @@ def _node_serve_line(files: _Files, path: str) -> int | None:
         while start > 0 and code[start - 1] not in ";{}=" and not (code[start - 1] == "\n" and not re.match(r"\s*\.", code[start:match.end()])):
             start -= 1
         head = re.match(rf"\s*(?:(?:await|return|void|new)\s+)*({_JS_NAME})", code[start:match.end()])
-        if head and (_js_required(files, base, text[start + head.end():match.end()]) if head.group(1) == "require" else head.group(1) in web):
+        dots = _js_chain(code, start + head.end())[0] if head else []
+        if head is None or head.group(1) != "createServer" and match.start() not in dots and match.start() - 1 not in dots:
+            continue                                             # 다른 객체의 호출이다: `app && worker.listen()`
+        if (_js_required(files, base, text[start + head.end():match.end()]) if head.group(1) == "require" else head.group(1) in web):
             return text.count("\n", 0, match.start()) + 1
     return None
 
@@ -691,8 +735,9 @@ def _node_options(files: _Files) -> str:
             value = stages.get(tokens[0], "") if tokens else ""
             name = tokens[2] if len(tokens) >= 3 and tokens[1] == "as" else ""
         elif instruction == "ENV":
-            for match in _NODE_OPTIONS.finditer(args.replace("\\ ", "=")):
-                value = match.group(1) or match.group(2) or ""
+            first, _, rest = args.partition(" ")
+            pairs = _ENV_PAIR.findall(args) if "=" in first else [(first, rest)]      # `ENV 이름 값`은 줄 끝까지가 값이다
+            value = next((re.sub(r"[\"'\\]", "", given) for key, given in reversed(pairs) if key == "NODE_OPTIONS"), value)
         stages[name] = value
     return value
 

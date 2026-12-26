@@ -447,6 +447,8 @@ def test_a_python_name_that_may_hold_something_else(tmp_path, source, status):
     ("let app = new Worker();\nif (x) { app = express(); }\napp.listen(1);\n", "candidate"),
     ("let app = express();\nconst w = new Worker();\nif (x) app = w;\napp.listen(1);\n", "candidate"),
     ("let app = null;\napp = express();\napp.listen(1);\n", "confirmed"),
+    ("const app = express(), port = 3000;\napp.listen(port);\n", "confirmed"),
+    ("const app = express();\nconst w = {};\nw.app = new Worker();\napp.listen(1);\n", "confirmed"),      # 속성에 담은 것이다
 ])
 def test_a_js_name_that_may_hold_something_else(tmp_path, source, status):
     assert _stack(tmp_path, {"package.json": _package(), "server.js": JS_HELPER + source})["fields"]["is_server"]["status"] == status
@@ -485,6 +487,52 @@ def test_only_the_settings_of_the_final_stage_count(tmp_path, stages, status):
     files = {"package.json": json.dumps({"dependencies": {"express": "^4"}}), "server.js": SERVER_JS, "worker.js": "process.exit(0);\n",
              "Dockerfile": stages + 'WORKDIR /srv\nCOPY . .\nCMD ["node", "server.js"]\n'}
     assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+@pytest.mark.parametrize("value, status", [
+    ("app\n    ? new Worker()\n    : app", "candidate"), ("app\n    && new Worker()", "candidate"), ("app\n    || new Worker()", "candidate"),
+    ("app /* x */\n\n    ? new Worker() : app", "candidate"), ("app, new Worker()", "candidate"), ("app ?? new Worker()", "candidate"),
+    ("app.set(1)\n    ? new Worker() : app", "candidate"), ("app", "confirmed"), ("app\n    .set('a', 1)\n    .set('b', x ? 1 : 2)", "confirmed"),
+])
+def test_a_js_value_is_read_to_its_end(tmp_path, value, status):
+    shapes = [
+        ({"h.js": JS_HELPER + f"function make() {{\n  const app = express();\n  return {value};\n}}\nmodule.exports = {{ make }};\n"},
+         'const { make } = require("./h");\nmake().listen(1);\n'),
+        ({"h.js": JS_HELPER + f"const app = express();\nmodule.exports = {value};\n"}, 'const app = require("./h");\napp.listen(1);\n'),
+        ({"h.js": JS_HELPER + f"const app = express();\nexports.web = {value};\n"}, 'const { web } = require("./h");\nweb.listen(1);\n'),
+        ({}, JS_HELPER + f"const app = express();\nlet web;\nweb = {value};\nweb.listen(1);\n"),
+    ]
+    for number, (files, start) in enumerate(shapes):
+        result = _stack(tmp_path / str(number), {"package.json": _package(), "server.js": start, **files})
+        assert result["fields"]["is_server"]["status"] == status, number
+
+
+@pytest.mark.parametrize("line", ["app && worker.listen();", "app.use(worker.listen());", "app ? worker.listen() : 0;", "app\n  || worker.listen();",
+                                  "(0, app, worker).listen();"])
+def test_the_listen_call_must_belong_to_the_web_object(tmp_path, line):
+    source = JS_HELPER + f"const app = express();\nconst worker = new Worker();\n{line}\n"
+    assert _stack(tmp_path, {"package.json": _package(), "server.js": source})["fields"]["is_server"]["status"] == "candidate"
+
+
+@pytest.mark.parametrize("env, status", [
+    ('NOTICE="example NODE_OPTIONS=--no-warnings"', "candidate"), ("NOTICE='x NODE_OPTIONS=--no-warnings' B=1", "candidate"),
+    ("NOTICE example NODE_OPTIONS=--no-warnings", "candidate"), ("NOTICE=a\\ NODE_OPTIONS=--no-warnings", "candidate"),
+    ("MY_NODE_OPTIONS=--no-warnings", "candidate"), ('NOTICE="a \\" NODE_OPTIONS=--no-warnings"', "candidate"),
+    ("NODE_OPTIONS=--no-warnings", "confirmed"), ('A="b c" NODE_OPTIONS="--no-warnings --max-old-space-size=9"', "confirmed"),
+    ("NODE_OPTIONS --no-warnings", "confirmed"), ("NODE_OPTIONS=", "confirmed"), ('NODE_OPTIONS=--no-warnings" --require ./worker.js"', "candidate"),
+])
+def test_only_the_variable_itself_replaces_the_inherited_setting(tmp_path, env, status):
+    files = {"package.json": json.dumps({"dependencies": {"express": "^4"}}), "server.js": SERVER_JS, "worker.js": "process.exit(0);\n",
+             "Dockerfile": f'FROM node:20 AS base\nENV NODE_OPTIONS=--require=./worker.js\nFROM base\nENV {env}\nWORKDIR /srv\nCOPY . .\nCMD ["node", "server.js"]\n'}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+@pytest.mark.parametrize("order", [("m0", "m9"), ("m9", "m0")])
+def test_a_short_path_is_not_lost_to_a_long_one(tmp_path, order):
+    chain = {f"m{i}.py": f"from m{i + 1} import app\n" for i in range(11)}
+    python = {"requirements.txt": "flask\n", "job.py": "".join(f"from {name} import app\n" for name in order) + "app.run()\n", "m11.py": FLASK, **chain,
+              **_docker("python", "job.py")}
+    _check(_stack(tmp_path, python)["fields"]["is_server"], "confirmed", True)
 
 
 def test_django_runserver_is_a_server(tmp_path):
