@@ -17,7 +17,7 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
 - `test`·`build`·`dist`·`target` 같은 폴더는 서비스 실행에 쓰는 코드가 아니라고 보고 건너뛴다(②와 같은 목록).
   다만 탐색 상한에는 이 폴더들도 들어가, 파일이 많으면 서비스 코드를 다 못 읽을 수 있다(`incomplete_scan`).
 - 확정하지 않는 것: DB 엔진(선언만으로는 후보), `pydantic` 설정 클래스의 환경변수, JS 템플릿 문자열 안의 `process.env`.
-- 놓치는 모양: `import os as o`의 `o.getenv`, `"X" in os.environ`, `process?.env?.X`, `import.meta.env.X`.
+- 놓치는 모양: `import os as o`의 `o.getenv`, `"X" in os.environ`, `process?.env?.X`, `import.meta.env.X`, `globalThis.process.env.X`(앞에 점이 붙은 `process`는 자체 설정 객체일 수 있어 읽지 않는다).
 - 환경 전체를 읽는 `os.environ.items()`·`dict(os.environ)`·`Object.keys(process.env)`는 이름을 알 수 없는데도 확정을 막지 않는다.
 """
 from __future__ import annotations
@@ -212,9 +212,13 @@ def _js_env(text: str) -> list[tuple[str | None, int]]:
     code = mask_js_noncode(text)
     out: list[tuple[str | None, int]] = []
     for m in _JS_ENV_INDEX.finditer(code):
+        if _is_member(code, m.start()):
+            continue
         if not _JS_ENV.match(text, m.start()) and not _assigned_after_bracket(code, m.end()):
             out.append((None, _line_of(text, m.start())))
     for m in _JS_ENV.finditer(text):
+        if _is_member(code, m.start()):
+            continue
         if _JS_ENV_HEAD.match(code, m.start()) and not re.match(r"\s*=(?!=)", text[m.end():]):
             out.append((m.group(1) or m.group(3), _line_of(text, m.start())))
     for m in _JS_ENV_DESTRUCTURE.finditer(code):
@@ -225,6 +229,12 @@ def _js_env(text: str) -> list[tuple[str | None, int]]:
                 out.append((name.group(1), _line_of(text, offset + name.start(1))))
             offset += len(part) + 1
     return out
+
+
+def _is_member(code: str, start: int) -> bool:
+    """`settings.process.env`처럼 앞의 점(사이에 공백·줄바꿈이 있어도)에 붙은 `process`는 Node의 `process`가 아니다."""
+    before = code[:start].rstrip()
+    return before.endswith(".")
 
 
 def _assigned_after_bracket(code: str, start: int) -> bool:

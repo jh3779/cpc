@@ -239,6 +239,16 @@ def test_a_same_name_in_a_later_section_is_not_the_evidence(tmp_path):
     assert _dbs(analyze_env_db(root)) == {"postgres": [{"path": "package.json", "line_start": 3, "line_end": 3}]}
 
 
+def test_a_process_after_a_dot_is_not_node_process(tmp_path):
+    root = _project(tmp_path, {"server.js": "const a = process.env.KNOWN;\n"
+                                            'const b = settings.process.env ["THEME"];\n'
+                                            "const c = settings.process.env.THEME2;\n"
+                                            "const d = settings\n  .process.env.THEME3;\n"
+                                            "const e = settings.process.env [key];\n"})
+    field = _env(analyze_env_db(root))
+    assert (field["status"], field["value"]) == ("confirmed", ["KNOWN"])
+
+
 def test_names_that_only_end_like_process_env_or_system_are_not_read(tmp_path):
     root = _project(tmp_path, {
         "server.js": "const a = process.env.KNOWN;\nconst b = myprocess.env[key];\nconst c = myprocess.env.FAKE;\n",
