@@ -34,7 +34,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from .web_limits import WebLimits
+from .web_limits import WebLimits, session_subject
 from .web_privacy import AccessLogFilter, protect_response
 from .analyzer_rules import analyze_rules
 from .app_run import build_app, resolve_commit, resolve_install
@@ -43,12 +43,13 @@ from .natural_language import Choice, Hint, Interpretation
 from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
 from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
 from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
+from . import ops_watch_api
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_attention as describe_ops_attention
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
 from .web_backend import CONSOLE_IAM_USERS, START_STACK_NAME, stack_console_link
-from .aws_session import APPROVED_REGIONS
+from .regions import APPROVED_REGIONS
 from .webapp_render import START_TEMPLATE_FILENAME
 from .web_auth import ENV_PUBLIC_URL, SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name
@@ -228,7 +229,7 @@ async def _private_responses(request: Request, call_next):
     if not AUTH.enabled:
         return await call_next(request)
     async def limited(req):
-        return await WEB_LIMITS.run(req, call_next) if WEB_LIMITS else await call_next(req)
+        return await WEB_LIMITS.run(req, call_next, lambda: session_subject(AUTH, req.cookies.get(SESSION_COOKIE))) if WEB_LIMITS else await call_next(req)
     return await protect_response(request, limited)
 
 
@@ -482,6 +483,30 @@ class StartTemplateOut(BaseModel):
     tester_console_url: str  # IAM 사용자 콘솔 — 템플릿은 sg-tester 사용자·MFA 장치를 만들지 않는다(먼저 있어야 스택이 성공한다)
 
 
+class CostItemOut(BaseModel):
+    kind: str
+    label: str
+    amount_usd: str      # 반올림하지 않은 값(문자열) — 표시 자릿수는 화면이 정한다
+
+
+class UncostedOut(BaseModel):
+    kind: str
+    reason: str          # 단가 없음·지원하지 않는 종류 등 — 추정하지 않고 이름으로 남긴다
+
+
+class EstimateOut(BaseModel):
+    """설계 단계의 예상 비용(D-121 ②). 실제 청구 금액이 아니다(K-77): 세금·무료 사용량·데이터 전송비가 빠지고 24시간 계속 운영을 가정한다."""
+    region: str
+    days: int                    # 설계서의 `ttl_days`(없으면 기본값)
+    subtotal_usd: str            # 계산한 항목의 합(문자열). `uncosted`가 있으면 총액이 아니다
+    complete: bool               # 계산 못 한 항목과 확인 전 단가가 모두 없을 때만 참
+    items: list[CostItemOut]
+    uncosted: list[UncostedOut]
+    unverified: list[str]        # 확인 전 단가를 쓴 항목
+    assumptions: list[str]
+    price_dates: list[str]       # 쓴 단가 중 수집일을 확인한 것의 날짜
+
+
 class PrepareResponse(BaseModel):
     ok: bool
     code: str
@@ -494,10 +519,22 @@ class PrepareResponse(BaseModel):
     gate_reasons: list[str] | None = None
     start_template: StartTemplateOut | None = None   # 설계를 준비하며 만든 시작용 IAM 템플릿(내려받기·콘솔 주소) — 못 만들면 None
     start_template_error: str | None = None          # 못 만든 사유의 종류(예외 이름)만 — 경로·내용은 싣지 않는다
+    estimate: EstimateOut | None = None              # 예상 비용 — 계산하지 못하면 None(승인 요청문은 「확인 전」으로 남는다)
 
 
 START_TEMPLATE_DOWNLOAD = "/api/design/start-template.json"
 START_TEMPLATE_REGION = sorted(APPROVED_REGIONS)[0]    # 시작용 정책·승인이 허용하는 리전(시드니) — 콘솔 주소에 쓴다
+
+
+def _estimate_out(est: Any) -> EstimateOut | None:
+    if est is None:
+        return None
+    return EstimateOut(
+        region=est.region, days=est.days, subtotal_usd=str(est.subtotal), complete=est.complete,
+        items=[CostItemOut(kind=i.kind, label=i.label, amount_usd=str(i.amount)) for i in est.items],
+        uncosted=[UncostedOut(kind=u.kind, reason=u.reason) for u in est.uncosted],
+        unverified=list(est.unverified), assumptions=list(est.assumptions), price_dates=list(est.price_dates),
+    )
 
 
 def _start_template() -> tuple[StartTemplateOut | None, str | None]:
@@ -559,6 +596,7 @@ def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
     prepared, err = prepare_preview(
         req.profile, design_text, owner=req.owner, purpose=req.purpose, now=datetime.now(timezone.utc),
         plan_prefix=START_PLAN_PREFIX if BACKEND.mode == "aws-start" else "",   # 실제 배포 모드: 계획 ID(=세션 태그)가 시작용 역할 신뢰 정책의 `plan-start-check-*`를 맞춘다
+        region=START_TEMPLATE_REGION,                            # 승인한 리전은 시드니 하나뿐이다 — 예상 비용도 그 리전의 단가로 낸다
     )
     if prepared is None:
         raise HTTPException(400, err)
@@ -583,6 +621,7 @@ def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
         ok=True, code="ok", plan_id=dep.plan.plan_id, digest=dep.digest, request_text=dep.request_text,
         specs=specs, gate_verdict=prepared.gate_verdict, gate_code=prepared.gate_code,
         gate_reasons=list(prepared.gate_reasons), start_template=template, start_template_error=template_error,
+        estimate=_estimate_out(dep.estimate),
     )
 
 
@@ -655,6 +694,7 @@ class OpsItemOut(BaseModel):
     age_days: int
     days_left: int | None
     flags: list[str]
+    allocated_storage_gb: int | None = None  # DB 설정 용량. 실제 저장 공간 사용량은 아님
 
 
 class OpsAttentionReasonOut(BaseModel):
@@ -722,7 +762,7 @@ def ops_status(request: Request, plan_id: str = "ops-view") -> OpsStatusOut:
         server_state=server_state, out_of_scope=report.out_of_scope,
         attention=_ops_attention_out(report), attention_counts=report.attention_counts(),
         items=[OpsItemOut(id=i.id, kind=i.kind, kind_label=OPS_KIND_KO.get(i.kind, i.kind), state=i.state, age_days=i.age_days, days_left=i.days_left,
-                          flags=[OPS_FLAG_KO[f] for f in i.flags]) for i in report.items],
+                          flags=[OPS_FLAG_KO[f] for f in i.flags], allocated_storage_gb=i.allocated_storage_gb) for i in report.items],
         unchecked=[f"{OPS_KIND_KO.get(kind, '방치 판정' if kind == 'idle_detector' else kind)} 확인 못 함({why.split('(')[0]})" for kind, why in report.unchecked])
 
 
@@ -1661,3 +1701,7 @@ if os.environ.get("SERVER_GUARD_ORG_DB", "").strip():                      # bot
     from .org_access import install as _install_org_access
 
     _install_org_access(app, auth=AUTH, mode=BACKEND.mode, rows_for=_org_plan_rows)
+
+
+OPS_WATCH = ops_watch_api.store_from_env()                                 # 운영 변경 알림(`ops_watch_api`)
+app.include_router(ops_watch_api.router(lambda: OPS_WATCH, lambda r, p: _own(r, p), lambda r: _approver(r)[0]))

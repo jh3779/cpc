@@ -42,7 +42,7 @@ def test_response_guard(tmp_path, case, status):
                              "headers": [(b"cookie", secret.encode())]}, None, send))
 
     if case == "limit":
-        with other.slot("github", policy):
+        with other.slot("github", policy, subject="3"):      # 같은 회원의 다른 프로세스 요청
             run()
     else:
         run()
