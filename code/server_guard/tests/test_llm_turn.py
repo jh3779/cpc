@@ -157,3 +157,44 @@ def test_json_call_keeps_its_old_behaviour_when_an_error_line_cannot_be_written(
     fail_on(monkeypatch, "error")
     server.replies = [http_error(503), reply({"content": '{"ok": true}'})]
     assert chat(tmp_path).json_call("p") == {"ok": True}
+
+
+class BrokenBudget(FakeBudget):
+    def record(self, usage):
+        super().record(usage)
+        raise OSError("budget")
+
+
+@pytest.mark.parametrize("first", [reply({"content": "{}"}), reply("글"), http_error(503), http_error(400)])
+def test_audit_failure_is_reported_even_if_the_budget_also_fails(server, monkeypatch, tmp_path, first):
+    fail_on(monkeypatch, "ok", "error")
+    server.replies = [first, reply({"content": "{}"})]
+    budget = BrokenBudget()
+    with pytest.raises(llm_arm.AuditFailed) as error:
+        chat(tmp_path, budget=budget).turn(MESSAGES, TOOLS)
+    assert "budget" in str(error.value.__cause__)                # 함께 난 예산 오류도 보인다
+    assert len(budget.recorded) == len(server.sent) == 1
+
+
+def test_budget_failure_alone_is_not_an_audit_failure(server, tmp_path):
+    server.replies = [http_error(400)]
+    with pytest.raises(OSError, match="budget"):
+        chat(tmp_path, budget=BrokenBudget()).turn(MESSAGES, TOOLS)
+
+
+@pytest.mark.parametrize("message", [{"content": None, "refusal": "거절"}, {}, {"content": None, "tool_calls": []}])
+def test_response_without_an_answer_or_a_tool_request_is_an_error(server, tmp_path, message):
+    server.replies = [reply(message)]
+    with pytest.raises(ValueError):
+        chat(tmp_path).turn(MESSAGES, TOOLS)
+    last = lines(tmp_path / "a.jsonl")[-1]
+    assert (last["status"], last["billed"], last["usage"]) == ("error", True, USAGE)
+
+
+def test_user_stop_while_reserving_is_passed_on_and_nothing_is_sent(server, monkeypatch, tmp_path):
+    def stop(f, entry):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(llm_arm, "_append_line", stop)
+    with pytest.raises(KeyboardInterrupt):
+        chat(tmp_path).turn(MESSAGES, TOOLS)
+    assert server.sent == []

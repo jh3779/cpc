@@ -231,3 +231,28 @@ def test_usage_is_kept_when_the_user_stops_after_the_response(server, monkeypatc
             chat.json_call("p")
     assert budget.recorded == [USAGE]
     assert (lines(log)[1]["billed"], lines(log)[1]["usage"]) == (True, USAGE)
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, OSError])
+def test_usage_is_kept_when_closing_the_response_fails(server, tmp_path, stop):
+    class Closing(_Resp):
+        def __exit__(self, *a):
+            raise stop
+    log, budget = tmp_path / "a.jsonl", FakeBudget()
+    server.replies = [lambda: Closing(answer()().read())]
+    with pytest.raises(stop):
+        llm_arm.Chat("k", "m", audit_path=str(log), budget=budget).json_call("p")
+    assert budget.recorded == [USAGE]
+    assert (lines(log)[1]["billed"], lines(log)[1]["usage"]) == (True, USAGE)
+
+
+def test_user_stop_is_not_hidden_by_a_budget_failure(server):
+    class Broken(FakeBudget):
+        def record(self, usage):
+            raise OSError("budget")
+
+    def killed():
+        raise KeyboardInterrupt
+    server.replies = [killed]
+    with pytest.raises(KeyboardInterrupt):
+        llm_arm.Chat("k", "m", budget=Broken()).json_call("p")
