@@ -1,0 +1,237 @@
+{
+  "schema_version": "draft-1",
+  "case_id": "root",
+  "arm": 0,
+  "commit": "16ae00669ba096fddf64de833d6f6cdf857a00e6",
+  "service_root": ".",
+  "rule_version": "16ae00669ba096fddf64de833d6f6cdf857a00e6",
+  "model_config": null,
+  "run_status": "success",
+  "stop_reason": null,
+  "errors": [],
+  "fields": {
+    "is_server": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "mixed_runtimes"
+    },
+    "language": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "java",
+          "evidence": [
+            {
+              "path": "backend/build.gradle",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        },
+        {
+          "value": "javascript",
+          "evidence": [
+            {
+              "path": "frontend/package.json",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        },
+        {
+          "value": "typescript",
+          "evidence": [
+            {
+              "path": "frontend/tailwind.config.ts",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "mixed_runtimes"
+    },
+    "version": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "mixed_runtimes"
+    },
+    "framework": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "mixed_runtimes"
+    },
+    "entry": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_start_command"
+    },
+    "port": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_start_command"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "CORS_ALLOWED_ORIGINS",
+        "DB_PASSWORD",
+        "DB_URL",
+        "DB_USERNAME",
+        "JPA_DDL_AUTO",
+        "JPA_SHOW_SQL",
+        "JWT_SECRET",
+        "KAKAO_REST_API_KEY",
+        "SERVER_PORT"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "backend/src/main/resources/application.properties",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "backend/src/main/resources/application.properties",
+          "line_start": 5,
+          "line_end": 5
+        },
+        {
+          "path": "backend/src/main/resources/application.properties",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "backend/src/main/resources/application.properties",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "backend/src/main/resources/application.properties",
+          "line_start": 13,
+          "line_end": 13
+        },
+        {
+          "path": "backend/src/main/resources/application.properties",
+          "line_start": 14,
+          "line_end": 14
+        },
+        {
+          "path": "backend/src/main/resources/application.properties",
+          "line_start": 18,
+          "line_end": 18
+        },
+        {
+          "path": "backend/src/main/resources/application.properties",
+          "line_start": 22,
+          "line_end": 22
+        },
+        {
+          "path": "scripts/build_seed.py",
+          "line_start": 179,
+          "line_end": 179
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "mysql",
+          "evidence": [
+            {
+              "path": "backend/build.gradle",
+              "line_start": 31,
+              "line_end": 31
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "declared_dependency_only"
+    },
+    "build_tool": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_package_manager_evidence"
+    },
+    "build_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_build_command"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_run_command"
+    }
+  },
+  "measurements": {
+    "elapsed_ms": 114,
+    "cpu_ms": 114,
+    "max_memory_mb": 36.8,
+    "modules": [
+      {
+        "module": "analyze_start_command",
+        "calls": 1,
+        "elapsed_ms": 0.0,
+        "cpu_ms": 0.0
+      },
+      {
+        "module": "analyze_entry_port",
+        "calls": 1,
+        "elapsed_ms": 0.0,
+        "cpu_ms": 0.0
+      },
+      {
+        "module": "analyze_stack",
+        "calls": 1,
+        "elapsed_ms": 7.6,
+        "cpu_ms": 7.6
+      },
+      {
+        "module": "analyze_build_run",
+        "calls": 1,
+        "elapsed_ms": 0.1,
+        "cpu_ms": 0.1
+      },
+      {
+        "module": "analyze_env_db",
+        "calls": 1,
+        "elapsed_ms": 106.2,
+        "cpu_ms": 106.1
+      }
+    ],
+    "github_api_calls": 0
+  },
+  "usage": {
+    "calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cost_usd": 0,
+    "unmeasured_calls": 0,
+    "tool_calls": 0,
+    "tool_calls_rejected": 0
+  },
+  "llm_calls": []
+}

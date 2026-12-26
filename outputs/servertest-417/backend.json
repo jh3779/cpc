@@ -1,0 +1,297 @@
+{
+  "schema_version": "draft-1",
+  "case_id": "backend",
+  "arm": 0,
+  "commit": "16ae00669ba096fddf64de833d6f6cdf857a00e6",
+  "service_root": "backend",
+  "rule_version": "16ae00669ba096fddf64de833d6f6cdf857a00e6",
+  "model_config": null,
+  "run_status": "success",
+  "stop_reason": null,
+  "errors": [],
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "src/main/java/com/example/cliproute_project/CliprouteProjectApplication.java",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "build.gradle",
+          "line_start": 29,
+          "line_end": 29
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "build.gradle",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "17",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 13,
+          "line_end": 13
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "spring",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 28,
+          "line_end": 28
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/main/java/com/example/cliproute_project/CliprouteProjectApplication.java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "src/main/java/com/example/cliproute_project/CliprouteProjectApplication.java",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 8080,
+          "evidence": [
+            {
+              "path": "src/main/resources/application.properties",
+              "line_start": 2,
+              "line_end": 2
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "CORS_ALLOWED_ORIGINS",
+        "DB_PASSWORD",
+        "DB_URL",
+        "DB_USERNAME",
+        "JPA_DDL_AUTO",
+        "JPA_SHOW_SQL",
+        "JWT_SECRET",
+        "SERVER_PORT"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 5,
+          "line_end": 5
+        },
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 13,
+          "line_end": 13
+        },
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 14,
+          "line_end": 14
+        },
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 18,
+          "line_end": 18
+        },
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 22,
+          "line_end": 22
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "mysql",
+          "evidence": [
+            {
+              "path": "build.gradle",
+              "line_start": 31,
+              "line_end": 31
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "declared_dependency_only"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "gradle",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 11,
+          "line_end": 12
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "./gradlew bootJar -x test --no-daemon",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 11,
+              "line_end": 12
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "dynamic_or_multi_step"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "java",
+          "-XX:MaxRAMPercentage=75",
+          "-jar",
+          "app.jar"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 20,
+          "line_end": 20
+        }
+      ],
+      "reason": null
+    }
+  },
+  "measurements": {
+    "elapsed_ms": 219,
+    "cpu_ms": 219,
+    "max_memory_mb": 35.1,
+    "modules": [
+      {
+        "module": "analyze_start_command",
+        "calls": 1,
+        "elapsed_ms": 0.5,
+        "cpu_ms": 0.5
+      },
+      {
+        "module": "analyze_entry_port",
+        "calls": 1,
+        "elapsed_ms": 60.2,
+        "cpu_ms": 60.1
+      },
+      {
+        "module": "analyze_stack",
+        "calls": 1,
+        "elapsed_ms": 88.7,
+        "cpu_ms": 88.6
+      },
+      {
+        "module": "analyze_build_run",
+        "calls": 1,
+        "elapsed_ms": 0.5,
+        "cpu_ms": 0.5
+      },
+      {
+        "module": "analyze_env_db",
+        "calls": 1,
+        "elapsed_ms": 68.9,
+        "cpu_ms": 68.8
+      }
+    ],
+    "github_api_calls": 0
+  },
+  "usage": {
+    "calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cost_usd": 0,
+    "unmeasured_calls": 0,
+    "tool_calls": 0,
+    "tool_calls_rejected": 0
+  },
+  "llm_calls": []
+}
