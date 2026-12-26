@@ -53,6 +53,7 @@ class WebLimits:
         self._clock = clock
         self._lock = Lock()
         # (분류, 주체)마다 센다. 주체는 서버가 확인한 사용자만 따로 갖고 나머지는 빈 문자열 한 칸을 함께 쓴다.
+        # 그래서 칸 수는 로그인이 허용된 사용자 수로 묶인다(요청이 보낸 값으로는 늘지 않는다).
         self._recent: dict[tuple[str, str], deque] = {}
         self._active: dict[tuple[str, str], int] = {}
 

@@ -22,11 +22,15 @@ class WorkerGuard:
         with closing(sqlite3.connect(path)) as db:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS web_slots(
-                token TEXT PRIMARY KEY, category TEXT NOT NULL, issued REAL NOT NULL, active INTEGER NOT NULL);
+                token TEXT PRIMARY KEY, category TEXT NOT NULL, issued REAL NOT NULL, active INTEGER NOT NULL,
+                subject TEXT NOT NULL DEFAULT '');
             CREATE INDEX IF NOT EXISTS web_slot_time ON web_slots(category, issued);
             CREATE TABLE IF NOT EXISTS web_epochs(
                 member INTEGER PRIMARY KEY, epoch INTEGER NOT NULL);
             """)
+        with self.transaction() as db:                          # `subject`가 없던 때 만든 파일. 여러 프로세스가 함께 시작해도 한 번만 더한다
+            if "subject" not in {row[1] for row in db.execute("PRAGMA table_info(web_slots)")}:
+                db.execute("ALTER TABLE web_slots ADD COLUMN subject TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def transaction(self):
@@ -35,8 +39,9 @@ class WorkerGuard:
             yield db
 
     @contextmanager
-    def slot(self, category, budget):
-        """유실된 활성 슬롯은 임의의 시간 경과만으로 풀지 않는다."""
+    def slot(self, category, budget, subject=""):
+        """(분류, 주체)마다 센다. 주체는 서버가 확인한 회원이고, 로그인 전 요청은 빈 문자열 한 칸을 함께 쓴다.
+        유실된 활성 슬롯은 임의의 시간 경과만으로 풀지 않는다."""
         if category not in {"login", "callback", "upload", "github", "approval"}:
             raise ValueError("unknown category")
         token = secrets.token_hex(16)
@@ -44,14 +49,15 @@ class WorkerGuard:
             now = self.clock()
             cutoff = now - budget.seconds
             db.execute("DELETE FROM web_slots WHERE category=? AND active=0 AND issued<=?", (category, cutoff))
-            recent, oldest = db.execute("SELECT count(*),min(issued) FROM web_slots WHERE category=? AND issued>?",
-                                        (category, cutoff)).fetchone()
+            recent, oldest = db.execute("SELECT count(*),min(issued) FROM web_slots WHERE category=? AND subject=? AND issued>?",
+                                        (category, subject, cutoff)).fetchone()
             if recent >= budget.requests:
                 raise RequestLimited(max(1, math.ceil(oldest - cutoff)))
-            active, = db.execute("SELECT count(*) FROM web_slots WHERE category=? AND active=1", (category,)).fetchone()
+            active, = db.execute("SELECT count(*) FROM web_slots WHERE category=? AND subject=? AND active=1",
+                                 (category, subject)).fetchone()
             if active >= budget.concurrent:
                 raise RequestLimited(1)
-            db.execute("INSERT INTO web_slots VALUES (?,?,?,1)", (token, category, now))
+            db.execute("INSERT INTO web_slots(token,category,issued,active,subject) VALUES (?,?,?,1,?)", (token, category, now, subject))
         try:
             yield
         finally:
@@ -173,11 +179,12 @@ class GuardedRequests:
 
         try:
             limit = self.policy[group]                              # None: 한도 없이 세션 확인만 하는 묶음
-            with (nullcontext() if limit is None else self.guard.slot(group, limit)):
-                if group not in ("login", "callback"):
-                    session = self.resolve(scope)
-                    if session is None:
-                        raise PermissionError()
+            session = None if group in ("login", "callback") else self.resolve(scope)
+            if session is None and group not in ("login", "callback"):
+                raise PermissionError()
+            subject = "" if session is None else str(session[0])    # 한 회원이 다른 회원의 한도를 다 쓰지 못한다
+            with (nullcontext() if limit is None else self.guard.slot(group, limit, subject)):
+                if session is not None:
                     member, epoch, issued = session
 
                     def check():

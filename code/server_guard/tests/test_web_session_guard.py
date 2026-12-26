@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from server_guard import api, web_session_guard as wsg  # noqa: E402
 from server_guard.web_auth import SESSION_COOKIE  # noqa: E402
-from server_guard.web_worker_guard import WorkerGuard  # noqa: E402
+from server_guard.web_worker_guard import RequestLimited, WorkerGuard  # noqa: E402
 from test_web_auth import A, B, PUBLIC_URL, _env, design, login, site  # noqa: E402,F401
 
 WIDE = {name: {"requests": 100, "seconds": 60, "concurrent": 10, "body_bytes": 10_000_000} for name in ("login", "upload", "github", "approval")}
@@ -508,3 +508,65 @@ def test_the_deadline_covers_the_publication_wait_too(guarded, site, monkeypatch
     assert codes == [3] and waited < 2, (codes, waited)
     assert guard.epoch(A[0]) == 1 and "실행 중" in capsys.readouterr().err
     assert wsg.main(["revoke", "--member", str(A[0])], env) == 0       # 끝난 뒤 다시 실행하면 완료된다
+
+
+# ---- 요청 한도는 사용자마다 따로 센다 ----
+ONE = {name: {"requests": 1, "seconds": 60, "concurrent": 1, "body_bytes": 10_000_000} for name in ("login", "upload", "github", "approval")}
+
+
+def _hold(client):
+    return client.post("/api/cleanup/unknown/approval", json={"action": "hold"}).status_code
+
+
+def test_one_member_cannot_use_up_another_members_shared_budget(guarded):
+    gh, build = guarded
+    sign_in, _, _ = build()
+    a, a_again, b = sign_in(), sign_in(), sign_in()
+    login(a, gh, A)
+    login(a_again, gh, A)
+    login(b, gh, B)
+    client, _, _ = build(ONE)
+    first, second, other = client(), client(), client()
+    for limited, signed in ((first, a), (second, a_again), (other, b)):
+        limited.cookies.set(SESSION_COOKIE, signed.cookies.get(SESSION_COOKIE), path="/api")
+    assert _hold(first) == 404
+    assert _hold(second) == 429                                     # 같은 사람의 다른 브라우저는 한 칸을 함께 쓴다
+    assert _hold(other) == 404
+
+
+def test_the_shared_budget_of_a_member_is_the_same_in_every_process(tmp_path):
+    first, second = (WorkerGuard(str(tmp_path / "guard.db"), clock=lambda: 10) for _ in range(2))
+    budget = wsg.Budget(**ONE["approval"])
+    with first.slot("approval", budget, subject="1"):
+        with second.slot("approval", budget, subject="2"):
+            pass
+        with pytest.raises(RequestLimited):
+            with second.slot("approval", budget, subject="1"):
+                pytest.fail()
+
+
+def test_a_finished_slot_of_an_absent_member_is_cleaned_up_by_others(tmp_path):
+    now = [10]
+    guard = WorkerGuard(str(tmp_path / "guard.db"), clock=lambda: now[0])
+    budget = wsg.Budget(**ONE["approval"])
+    with guard.slot("approval", budget, subject="1"):
+        pass
+    now[0] += 60
+    with guard.slot("approval", budget, subject="2"):
+        pass
+    with guard.transaction() as db:
+        assert db.execute("SELECT count(*) FROM web_slots").fetchone() == (1,)
+
+
+def test_a_guard_file_made_before_the_subject_column_still_opens(tmp_path):
+    path = str(tmp_path / "guard.db")
+    with wsg.closing(wsg.sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE web_slots(token TEXT PRIMARY KEY, category TEXT NOT NULL, issued REAL NOT NULL, active INTEGER NOT NULL)")
+        db.execute("INSERT INTO web_slots VALUES ('old', 'login', 10, 1)")
+    first, second = (WorkerGuard(path, clock=lambda: 10) for _ in range(2))
+    budget = wsg.Budget(**ONE["login"])
+    with pytest.raises(RequestLimited):                          # 옮긴 뒤에도 처리 중이던 칸은 그대로 센다
+        with first.slot("login", budget):
+            pytest.fail()
+    with second.slot("approval", budget, subject="1"):
+        pass
