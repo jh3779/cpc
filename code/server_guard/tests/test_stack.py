@@ -1298,6 +1298,20 @@ def test_spaces_and_comments_do_not_hide_what_comes_before(tmp_path, line):
         ("const s = { load/**/() {} };", "confirmed"), (f"const s = {{ load/*{'x' * 300}*/() {{}} }};", "confirmed"), ("const s = { load   () {} };", "confirmed"),
         (f"const s = {{ go/*{'x' * 300}*/() {{}} }};", "candidate"), ("const s = { async 'go'() {} };", "candidate"), ("const s = { async /**/ 'x' /**/() {} };", "candidate"))],
     ("class A { constructor() { app.listen(1); } }\nclass B extends A { get/**/() {} }\nnew B();", "confirmed"),
+    *[(f"class A {{ go() {{ app.listen(1); }} }}\n{use}", status) for use, status in (
+        ("let a = new A();\na.go();", "confirmed"), ("let a;\na = new A();\na.go();", "candidate"), ("let a = new A();\n[a] = [db];\na.go();", "candidate"),
+        ("let a = new A();\n({ x: a } = db);\na.go();", "candidate"), ("let a = new A();\na &&= null;\na.go();", "candidate"), ("let a = new A();\nfor (a of db) {}\na.go();", "candidate"),
+        ("class B { x = new A().go(); }", "candidate"), ("class B { x = new A().go(); }\nnew B();", "confirmed"), ("class B { static x = new A().go(); }", "confirmed"),
+        ("class B { y = 1\n static x = new A().go() }", "confirmed"), ("class B { static y = 1\n x = new A().go() }", "candidate"), ("class B { static { new A().go(); } }", "confirmed"),
+        ("delete A.prototype.go;\nnew A().go();", "candidate"))],
+    *[(f"function go() {{ app.listen(1); }}\n{use}", status) for use, status in (
+        ("for (const go of [f]) go();", "candidate"), ("{ const go = f; go(); }", "candidate"), ("{ const go = f; }\ngo();", "confirmed"), ("var go = 5;\ngo();", "candidate"),
+        ("function other() { const go = 1; return go; }\ngo();", "confirmed"))],
+    ("let go;\ngo = () => app.listen(1);\ngo();", "confirmed"), ("function* go() { app.listen(1); }\ngo();", "candidate"), ("const go = function* () { app.listen(1); };\ngo();", "candidate"),
+    ("class A { *go() { app.listen(1); } }\nnew A().go();", "candidate"), ("class A { async *go() { app.listen(1); } }\nnew A().go();", "candidate"),
+    ("class A { set go(v) { app.listen(1); } }\nnew A().go();", "candidate"), ("class A { set() { app.listen(1); } }\nnew A().set();", "confirmed"),
+    ("const o = { go() { app.listen(1); } }.x;\no.go();", "candidate"), ("const o = { go() { app.listen(1); } }, p = 1;\no.go();", "confirmed"),
+    ("class A { x = app.listen(1); }", "candidate"), ("class A { x = app.listen(1); }\nnew A();", "confirmed"), ("app.listen = () => {};\napp.listen(1);", "candidate"),
     ("app.listen < limit > (1);", "unknown"), ("const a = !{ b: { if() { app.listen(1); } } };", "candidate"),
     ("class A extends f(Object) { constructor() { super(); app.listen(1); } }\nnew A();", "confirmed"),
     ("for (const q of [1]) { f({ for() { app.listen(1); } }); }", "candidate"), ("if (x) { class A { static if() { app.listen(1); } } }", "candidate"),
@@ -1343,8 +1357,10 @@ def test_an_example_inside_a_template_is_not_an_import(tmp_path):
     assert fields["framework"]["status"] != "confirmed" and fields["is_server"]["status"] == "confirmed"
 
 
-def test_many_methods_do_not_slow_the_call_check(tmp_path):
-    source = "class A { go() { app.listen(1); } " + "".join(f"m{n}() {{ this.m{n + 1}(); }} " for n in range(400)) + "}\nnew A().go();"
+@pytest.mark.parametrize("source", [
+    "class A { go() { app.listen(1); } " + "".join(f"m{n}() {{ this.m{n + 1}(); }} " for n in range(400)) + "}\nnew A().go();",
+    "function run() { a.run(); }\n" * 600 + "app.listen(1);"], ids=["methods", "same_name"])
+def test_many_methods_do_not_slow_the_call_check(tmp_path, source):
     started = time.perf_counter()
     found, _ = _plain_node(tmp_path, f'import {{ app }} from "./h.js";\n{source}\n', 'import { Server } from "http";\nexport const app = new Server();\n')
     assert found == "confirmed" and time.perf_counter() - started < 5
