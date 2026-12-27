@@ -50,7 +50,7 @@ def run(tmp_path, server, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "k")
     (tmp_path / "case" / "svc").mkdir(parents=True)
 
-    def go(*replies, role="build_run", fields=NAMES, tooled=TOOLED, errors=(), files=None, budget=None, **kwargs):
+    def go(*replies, role="build_run", fields=NAMES, tooled=TOOLED, errors=(), files=None, **kwargs):
         server.replies = [item if callable(item) else reply(item) for item in replies]
         answered = {"run_status": "partial_failure" if errors else "success", "fields": tooled, "errors": list(errors)}
         shown = {"read_file": {"path": "a.js", "line_start": 1, "line_end": 9}, "search_files": {"matches": [{"path": "b.js", "line": 7, "text": "x"}]},
@@ -62,7 +62,7 @@ def run(tmp_path, server, monkeypatch):
         tools = [Tool({**LIST, "name": "analyze_build_run"}, lambda root: answered, analysis=True),
                  *(Tool(spec, file_tool(spec["name"])) for spec in (READ, LIST, SEARCH))]
         given = {"instructions": "지시문", "fields": fields, "tools": tools, "service_root": "svc", "case_dir": tmp_path / "case",
-                 "budget": budget or Budget(), "model": "m", "synthetic_confirmed": True, "max_calls": 50, "audit_path": str(tmp_path / "a.jsonl")}
+                 "budget": Budget(), "model": "m", "synthetic_confirmed": True, "max_calls": 50, "audit_path": str(tmp_path / "a.jsonl")}
         return run_agent(role, **{**given, **kwargs})
     go.path, go.server = tmp_path, server
     return go
@@ -364,12 +364,13 @@ def test_a_lost_request_is_not_hidden_by_someone_elses_broken_line(run):
 @pytest.mark.parametrize("change, code", [
     ({"synthetic_confirmed": False}, "synthetic_case_unconfirmed"), ({"synthetic_confirmed": 1}, "synthetic_case_unconfirmed"),
     ({"service_root": "../case/svc"}, "invalid_root"), ({"service_root": "nowhere"}, "invalid_root"),
-    ({"max_calls": None}, "llm_config_missing"), ({"audit_path": None}, "llm_config_missing")])
+    ({"max_calls": None}, "llm_config_missing"), ({"audit_path": None}, "llm_config_missing"),
+    ({"budget": None}, "llm_config_missing"), ({"budget": None, "role": None}, "llm_config_missing")])
 def test_a_run_that_cannot_start_calls_nothing(run, change, code):
     result = run(**change)
     assert (result["run_status"], result["stop_reason"], codes(result)) == ("failure", "error", [code])
     assert run.server.sent == [] and result["usage"]["calls"] == 0 and result["tool_log"] == []
-    assert {item["reason"] for item in result["fields"].values()} == {"role_failed"}
+    assert {item["reason"] for item in result["fields"].values()} == {"agent_failed" if change.get("role", 1) is None else "role_failed"}
 
 
 def test_a_missing_key_or_a_deployed_service_stops_before_the_first_call(run, monkeypatch):

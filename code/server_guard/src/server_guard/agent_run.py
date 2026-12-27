@@ -82,7 +82,9 @@ def run_agent(role: str | None, *, instructions: str, fields: Sequence[str], too
 
 def _chat(role: str | None, budget: Any, model: str, max_calls: int | None, audit_path: str | None,
           max_output_tokens: int | None) -> tuple[Chat | None, str | None]:
-    """(호출 객체, 시작하지 않는 이유). 승인받은 전체 호출 상한과 감사 파일이 둘 다 있어야 시작한다."""
+    """(호출 객체, 시작하지 않는 이유). 사례 예산, 승인받은 전체 호출 상한, 감사 파일이 모두 있어야 시작한다."""
+    if budget is None:
+        return None, "llm_config_missing"
     try:
         chat = Chat(load_key(), model, max_calls, audit_path, budget=budget if role is None else budget.for_role(role), role=role,
                     max_output_tokens=max_output_tokens)
