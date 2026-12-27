@@ -83,6 +83,8 @@ class Database:
             if self.mysql:
                 # 서버 설정이 느슨해도 긴 값을 잘라 저장하지 않는다
                 cur.execute("SET SESSION sql_mode = CONCAT(@@sql_mode, ',STRICT_ALL_TABLES')")
+                # 서버 기본값이 달라도 같게 한다. 허가 발급과 복원 정리의 순서가 이 수준의 범위 잠금에 기댄다(permit_db)
+                cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 cur.execute("START TRANSACTION")
             else:
                 cur.execute("PRAGMA foreign_keys = ON")    # 연결마다 꺼진 채로 시작한다

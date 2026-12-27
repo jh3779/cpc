@@ -23,15 +23,16 @@ def sites(module, source):
         visit_AsyncFunctionDef = visit_FunctionDef
 
         def visit_ImportFrom(self, node):
-            if (node.module or "").split(".")[-1] == "permit":
+            if (node.module or "").split(".")[-1] in {"permit", "permit_db"}:
                 for name in node.names:
-                    if name.name in {"*", "DurablePermitStore", "MemoryPermitStore"} or name.name.startswith("issue_"):
+                    if name.name in {"*", "DurablePermitStore", "MemoryPermitStore", "_MapStore", "SharedPermitStore"} or name.name.startswith("issue_"):
                         found[module, self.owner, name.name] += 1
 
         def visit_Attribute(self, node):
             if node.attr == "confirm" and isinstance(node.value, ast.Name) and node.value.id == "args":
                 return  # 자연어 실험 CLI의 입력 필드
-            if node.attr in {"delete", "issue_or_get", "confirm", "DurablePermitStore", "MemoryPermitStore"}:
+            if node.attr in {"delete", "issue_or_get", "confirm", "DurablePermitStore", "MemoryPermitStore",
+                             "_MapStore", "SharedPermitStore"}:
                 found[module, self.owner, node.attr] += 1
             self.generic_visit(node)
 
@@ -57,6 +58,7 @@ def test_direct_calls_are_frozen():
     allowed = Counter({
         ("executor", "", "DurablePermitStore"): 1,
         ("executor", "", "MemoryPermitStore"): 1,
+        ("permit_db", "", "_MapStore"): 1,
         ("gate", "decide_delete", "issue_or_get"): 1,
         ("executor", "_execute_delete", "confirm"): 1,
         ("web_backend", "confirm_extra", "confirm"): 1,
@@ -80,7 +82,9 @@ def test_direct_calls_are_frozen():
 
 
 @pytest.mark.parametrize("source", ["from .permit import DurablePermitStore as db", "x = store.issue_or_get",
-                                    "cloud.delete(rid)", "getattr(store, 'confirm')(pid)", "import server_guard.permit as p; p.MemoryPermitStore()"])
+                                    "cloud.delete(rid)", "getattr(store, 'confirm')(pid)", "import server_guard.permit as p; p.MemoryPermitStore()",
+                                    "from .permit import _MapStore", "from .permit_db import SharedPermitStore",
+                                    "import server_guard.permit_db as p; p.SharedPermitStore(db)"])
 def test_new_sites_are_detected(source):
     assert sites("outside", source)
 
