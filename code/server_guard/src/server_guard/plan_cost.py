@@ -1,4 +1,4 @@
-"""계획 하나의 누적 예상 비용(D-121 ②). 공용 DB의 사건을 `usage_cost`로 계산한다. 클라우드를 부르지 않는다.
+"""계획 하나, 또는 고른 자원들의 누적 예상 비용(D-121 ②). 공용 DB의 사건을 `usage_cost`로 계산한다. 클라우드를 부르지 않는다.
 
 계획의 자원은 `resources` 표에 그 계획으로 등록된 자원과, 등록된 서버와 함께 생긴 디스크다. 등록되지 않은 자원(예: 백업 스냅샷)은 있는지도
 알 수 없어 금액과 「미확정」 어디에도 나오지 않는다. 등록은 이 모듈이 하지 않는다.
@@ -9,10 +9,11 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from .db import Database
 from .usage_collect import ALLOWED_LAG
@@ -20,6 +21,7 @@ from .usage_cost import (CREATE_MISSING, CREATED, DELETE_MISSING, INSTANCE, NO_E
                          START_MISSING, STOP_MISSING, VOLUME, WEAK_SOURCE, Resource, ResourceCost, ResourceKey, usage_cost)
 from .usage_event_store import StoredUsage, UsageEventStore
 
+RESOURCE_COLUMNS = "r.cloud_account_id, r.location, r.resource_type, r.resource_id, r.expires_at, c.provider"   # `measure`·`ahead`가 받는 행
 _FREE = frozenset({"role", "security_group", "instance_profile"})
 NO_RESOURCES, NOT_MEASURED = "no_resources", "not_measured"
 DISKS_UNKNOWN, BIN_UNKNOWN, UNVERIFIED_PRICE = "disks_unknown", "recycle_bin_unknown", "unverified_price"
@@ -70,39 +72,62 @@ class PlanCosts:
 
     def of(self, plan_id: str) -> PlanCost:
         with self._database.transaction() as tx:
-            rows = tx.all("SELECT r.cloud_account_id, r.location, r.resource_type, r.resource_id, c.provider FROM resources r "
-                          "JOIN cloud_accounts c ON c.cloud_account_id = r.cloud_account_id WHERE r.plan_id = ?", (plan_id,))
-        now, why = self._now(), Counter()
+            rows = tx.all(f"SELECT {RESOURCE_COLUMNS} FROM resources r JOIN cloud_accounts c ON c.cloud_account_id = r.cloud_account_id "
+                          "WHERE r.plan_id = ?", (plan_id,))
+        found = self.measure(rows, as_of=self._now())
+        return found if rows else replace(found, unconfirmed={NO_RESOURCES: 1})
+
+    def measure(self, rows: list[dict[str, Any]], *, as_of: datetime, since: datetime | None = None) -> PlanCost:
+        """`rows`의 자원과, 그 서버와 함께 생긴 디스크가 `since`(없으면 처음)부터 `as_of`까지 쓴 비용."""
+        why: Counter[str] = Counter()
         why[NOT_MEASURED] = sum(r["resource_type"] not in _FREE | {INSTANCE, VOLUME, SNAPSHOT} for r in rows)
-        wanted = {ResourceKey(r["cloud_account_id"], r["location"], r["resource_type"], r["resource_id"]): r["provider"]
-                  for r in rows if r["resource_type"] in (INSTANCE, VOLUME, SNAPSHOT)}
         costs: list[ResourceCost] = []
         scopes: dict[tuple[str, str], datetime | None] = {}
-        for account in sorted({key.account for key in wanted}):
-            kept = self._store.load(account)
-            mine = {k: p for k, p in wanted.items() if k.account == account}
-            mine |= {disk: mine[server] for disk, server in kept.created_with.items() if server in mine}
+        for kept, mine in self._by_account(rows):
             until = {(k.account, k.location): self._collected_until(k.account, k.location) for k in mine}
-            costs += self._costs(kept, mine, until, now)
+            costs += self._costs(kept, {k: r["provider"] for k, r in mine.items()}, until, as_of, since)
             scopes |= until
             for reason, keys in ((DISKS_UNKNOWN, kept.disks_unknown), (CREATE_MISSING, _never_created(kept))):
                 why[reason] += len(keys & mine.keys())
-        if not rows:
-            why[NO_RESOURCES] = 1
         for cost in costs:
             why.update({*cost.reasons, *cost.uncosted, *((UNVERIFIED_PRICE,) if cost.unverified else ()),
                         *((BIN_UNKNOWN,) if cost.bin_unknown else ())})
-        return PlanCost(now, None if None in scopes.values() else min(scopes.values(), default=None),
+        return PlanCost(as_of, None if None in scopes.values() else min(scopes.values(), default=None),
                         *(sum((getattr(c, part) for c in costs), Decimal(0)) for part in ("server", "public_ipv4", "storage", "recycle_bin")),
                         {reason: n for reason, n in sorted(why.items()) if n}, len(costs) + why[NOT_MEASURED])
 
+    def ahead(self, rows: list[dict[str, Any]], *, since: datetime, end: datetime) -> Decimal:
+        """지금 상태가 이어질 때 `since`부터 자원마다의 기한까지 더 들 비용. 기한이 없거나 이미 지난 자원은 `end`까지로 본다.
+
+        기한이 되면 지운다고 본다. 꺼진 서버는 계속 꺼져 있다고 본다.
+        """
+        total = Decimal(0)
+        for kept, mine in self._by_account(rows):
+            ends: dict[datetime, dict[ResourceKey, str]] = {}
+            for key, row in mine.items():
+                due = None if row["expires_at"] is None else datetime.fromisoformat(row["expires_at"])
+                ends.setdefault(due if due is not None and since < due < end else end, {})[key] = row["provider"]
+            for due, keys in ends.items():
+                total += sum((c.total for c in self._costs(kept, keys, {}, due, since)), Decimal(0))
+        return total
+
+    def _by_account(self, rows: list[dict[str, Any]]) -> Iterator[tuple[StoredUsage, dict[ResourceKey, dict[str, Any]]]]:
+        """계정마다 저장된 기록과, 비용을 셀 자원 → 등록된 행(함께 생긴 디스크는 서버의 행)."""
+        wanted = {ResourceKey(r["cloud_account_id"], r["location"], r["resource_type"], r["resource_id"]): r
+                  for r in rows if r["resource_type"] in (INSTANCE, VOLUME, SNAPSHOT)}
+        for account in sorted({key.account for key in wanted}):
+            kept = self._store.load(account)
+            mine = {k: r for k, r in wanted.items() if k.account == account}
+            yield kept, {disk: mine[server] for disk, server in kept.created_with.items() if server in mine} | mine
+
     @staticmethod
-    def _costs(kept: StoredUsage, mine: dict[ResourceKey, str], until: dict[tuple[str, str], datetime | None], now: datetime) -> list[ResourceCost]:
+    def _costs(kept: StoredUsage, mine: dict[ResourceKey, str], until: dict[tuple[str, str], datetime | None], as_of: datetime,
+               since: datetime | None) -> list[ResourceCost]:
         parents = {kept.deleted_with[k] for k in mine if k in kept.deleted_with}      # 디스크만 등록됐어도 서버와 함께 지워진 것을 알아야 한다
         facts = {k: Resource(k.location if p == "aws" else k.location.rpartition("-")[0], deleted_with=kept.deleted_with.get(k))
                  for k, p in mine.items()}
         events = [e for e in kept.events if e.key in mine or e.key in parents]
-        result = usage_cost(events, facts, as_of=now, collected_until=until, allowed_lag=ALLOWED_LAG)
+        result = usage_cost(events, facts, as_of=as_of, collected_until=until, allowed_lag=ALLOWED_LAG, since=since)
         return [c for c in result.resources if c.key in mine]
 
 

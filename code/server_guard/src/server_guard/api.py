@@ -43,7 +43,7 @@ from .natural_language import Choice, Hint, Interpretation
 from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
 from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
 from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
-from . import ops_watch_api, plan_cost_api
+from . import course_budget_api, ops_watch_api, plan_cost_api
 from .ops_connect import OpsConnect
 from .ops_watch import OpsWatchStore
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
@@ -582,6 +582,14 @@ def _with_app(profile: dict[str, Any], design_text: str, source: str, commit: st
     return json.dumps(design, ensure_ascii=False, indent=2)
 
 
+def _course_budget(request: Request) -> Any:
+    """승인 요청문에 붙일 과정 예산 판정. 로그인하지 않았거나 공용 DB를 연결하지 않은 서버는 붙이지 않는다."""
+    uid, source = _uid(request), COURSE_BUDGETS
+    if source is None or uid is None:
+        return None
+    return lambda specs, region, days: source.request_line(uid, specs, region=region, days=days)
+
+
 @app.post("/api/design/prepare", response_model=PrepareResponse)
 def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
     if BACKEND.mode == "aws-start":                              # 게이트도 막지만, 승인 화면까지 가기 전에 이유를 알린다
@@ -599,6 +607,7 @@ def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
         req.profile, design_text, owner=req.owner, purpose=req.purpose, now=datetime.now(timezone.utc),
         plan_prefix=START_PLAN_PREFIX if BACKEND.mode == "aws-start" else "",   # 실제 배포 모드: 계획 ID(=세션 태그)가 시작용 역할 신뢰 정책의 `plan-start-check-*`를 맞춘다
         region=START_TEMPLATE_REGION,                            # 승인한 리전은 시드니 하나뿐이다 — 예상 비용도 그 리전의 단가로 낸다
+        budget=_course_budget(request),
     )
     if prepared is None:
         raise HTTPException(400, err)
@@ -1771,3 +1780,9 @@ if BACKEND.deploy is not None:
 # ---- 계획의 누적 예상 비용(`plan_cost_api`). 공용 DB와 수집을 서버에 연결하기 전이라 None이고 409로 답한다 ----
 PLAN_COSTS: plan_cost_api.PlanCosts | None = None
 app.include_router(plan_cost_api.router(lambda: PLAN_COSTS, lambda r, p: _own(r, p)))
+
+
+# ---- 교육 과정의 예산(`course_budget_api`). 공용 DB도, 기관 담당을 확인하는 역할 API도 아직 연결하지 않아 409로 답한다 ----
+COURSE_BUDGETS: course_budget_api.CourseBudgets | None = None
+MANAGES_ORG: Callable[[int, str], bool] | None = None                      # (GitHub 숫자 ID, 기관 ID) → 지금 그 기관의 담당인가
+app.include_router(course_budget_api.router(lambda: COURSE_BUDGETS, lambda: MANAGES_ORG, _uid, _require_current))

@@ -14,11 +14,12 @@ import copy
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from .audit import AuditLog
 from .designer import DesignResult, design_to_plan
 from .gate import Approval, Ledger
+from .model import ResourceSpec
 from .provision_plan import DEFAULT_TTL_DAYS
 from .pricing import Estimate, estimate as estimate_cost, request_text as cost_request_text
 from .provision import (CreateIntentLog, FileIntentLog, IntentLogCorrupt, ProvisionPlan, ProvisionPolicy, ProvisionResult, ResumeResult, confirm_not_created, execute_provision, format_provision_request,
@@ -52,10 +53,12 @@ class PrepareResult:
 
 
 def prepare_deployment(profile: Any, design: Any, *, now: datetime, owner: str, purpose: str, audit: AuditLog | None = None,
-                       request_ttl: timedelta = timedelta(hours=1), run_id: str | None = None, plan_prefix: str = "", region: str | None = None) -> PrepareResult:
+                       request_ttl: timedelta = timedelta(hours=1), run_id: str | None = None, plan_prefix: str = "", region: str | None = None,
+                       budget: Callable[[Sequence[ResourceSpec], str, int], str | None] | None = None) -> PrepareResult:
     """설계서를 검사·변환하고 승인 요청문을 만든다. 거부되면 계획은 없고 사유 코드만 돌려준다(거부도 감사 기록에 남긴다).
     **배포마다 고유한 `run_id`**(기본: 무작위 12자리)를 계획 ID·`provision-id` 태그에 넣는다 — 같은 프로젝트를 같은 분에 동시에 배포해도 서로의 자원을 응답 유실 복구 결과로 오인하지 않게 한다.
-    시험에서 값을 고정하려면 `run_id`를 직접 넘긴다."""
+    시험에서 값을 고정하려면 `run_id`를 직접 넘긴다.
+    `budget`(자원, 리전, 운영 일수)은 서버가 저장한 과정 예산의 판정 문구를 준다(`course_budget`). 예상 비용 뒤에 덧붙일 뿐 요청을 막지 않고 지문에도 들어가지 않는다."""
     try:
         profile = copy.deepcopy(profile)                              # **분석 결과도 진입 시 복사해 고정**한다(설계서는 변환기가 복사한다): 호출자가 준비 뒤에 같은 객체를 고쳐도 승인된 지문이 어긋나지 않게(정경님 리뷰 #53)
         profile_ok = True
@@ -86,7 +89,11 @@ def prepare_deployment(profile: Any, design: Any, *, now: datetime, owner: str, 
     assert res.plan is not None
     expires = now + request_ttl
     cost = _estimate_for(res.plan, res.design, region)
-    text = format_provision_request(res.plan, now, expires, digest, cost_request_text(cost) if cost is not None else None)
+    cost_text = None
+    if cost is not None:
+        verdict = budget(res.plan.specs, cost.region, cost.days) if budget is not None else None
+        cost_text = cost_request_text(cost) + (f" · {verdict}" if verdict else "")
+    text = format_provision_request(res.plan, now, expires, digest, cost_text)
     return PrepareResult("ok", Deployment(res.plan, profile, res.design, digest, text, now, expires, cost), ("ok",))
 
 
