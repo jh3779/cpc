@@ -289,9 +289,8 @@ def _segments(raw: str, posix: bool = True) -> list[list[str]] | None:
     if any(hidden in raw for hidden in _HIDDEN.values()):
         return None
     nested, unclosed = _nested(raw)
-    if not posix and unclosed != _nested(raw, bash=True)[1]:
-        return None
-    if nested and unclosed:
+    unsure = not posix and unclosed != _nested(raw, bash=True)[1]      # 그래도 바깥의 연산자는 끝까지 검사한다
+    if nested and unclosed and not unsure:
         raise _Broken("unclosed")
     masked, commented = _mask(raw)
     lexer = shlex.shlex(masked, posix=True, punctuation_chars="&|;<>()")
@@ -319,6 +318,8 @@ def _segments(raw: str, posix: bool = True) -> list[list[str]] | None:
             out[-1].append(token.translate(_SHOWN))
     if waiting:
         raise _Broken("command expected")
+    if unsure:
+        return None
     return None if commented else [item for item in out if item]
 
 
@@ -456,7 +457,7 @@ def _read_runs(text: str) -> _Run:
         if name == "FROM":
             folder, moved_stage = None, False
             words = [word.lower() for word in args.split() if not word.startswith("--")]
-            posix = stages.get(words[0], True) if words else True                                # `FROM 앞단계`는 그 단계의 `SHELL`을 이어받는다
+            posix = stages.get(words[0], "$" not in words[0]) if words else True                                # `FROM 앞단계`는 그 단계의 `SHELL`을 이어받는다
             stage = words[2] if len(words) > 2 and words[1] == "as" else None
             stages[stage] = posix
         elif name == "SHELL":

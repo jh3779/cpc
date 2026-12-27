@@ -445,6 +445,8 @@ def test_a_quoted_mark_inside_a_command_is_only_a_letter(tmp_path, run):
 
 @pytest.mark.parametrize("head, run, status", [
     ('FROM base\nSHELL ["/bin/bash", "-c"]\n', 'echo "$(( 1 + `printf 2 \\"` ))"', "candidate"), ('FROM base AS a\nSHELL ["bash", "-c"]\nFROM a\n', 'echo "$(( 1 + `printf 2 \\"` ))"', "candidate"),
+    ('FROM base\nSHELL ["bash", "-c"]\n', 'echo "$(( 1 + `printf 2 \\"` ))" &&', "unknown"), ('FROM base\nSHELL ["bash", "-c"]\n', 'echo "$(( 1 + `printf 2 \\"` ))" | | cat', "unknown"),
+    ('ARG BASE=a\nFROM base AS a\nSHELL ["bash", "-c"]\nFROM ${BASE}\n', 'echo "$(( 1 + `printf 2 \\"` ))"', "candidate"), ("ARG BASE=x\nFROM $BASE\n", 'echo "a', "unknown"),
     ("FROM base\n", 'echo "$(( 1 + `printf %s \\"` ))"', "unknown"), ('FROM base AS a\nSHELL ["bash", "-c"]\nFROM base\n', 'echo "$(( 1 + `printf %s \\"` ))"', "unknown"),
     ('FROM base\nSHELL ["/bin/sh", "-c"]\n', 'echo "$(( 1 + `printf %s \\"` ))"', "unknown"), ('FROM base\nSHELL ["bash", "-c"]\n', 'echo "a', "unknown"),
     ('FROM base\nSHELL ["bash", "-c"]\n', 'echo "$((1 + 2))"', "confirmed")])
