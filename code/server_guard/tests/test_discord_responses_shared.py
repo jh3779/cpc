@@ -476,3 +476,16 @@ def test_a_started_delete_takes_no_answer_or_owner_change(seeded, intent_log, st
         tx.insert("permit_resources", permit_id="permit-3", resource_no=number, active_resource_no=number)
     assert _presser(seeded).press(button, APPROVER, _click()).status == status
     assert _store(seeded).change_owner(resource_ref(number), "2", 1) is changed
+
+
+def test_extend_is_also_refused_while_the_approval_is_unreadable(seeded):
+    number, notice = _expiring(seeded)
+    button = _presser(seeded).issue_button(notice.notice_id, "extend:7", expires=NOW + timedelta(days=1))
+    with seeded.transaction() as tx:
+        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1, action="delete",
+                  policy_version="1", state="active", version=1, requested_at=NOW.isoformat())
+        tx.insert("cleanup_request_resources", request_id="q1", resource_no=number, active_resource_no=number)
+        tx.insert("decisions", decision_id="d1", request_id="q1", round=1, decision="approve",
+                  decider_github_id=1, decided_at=NOW.isoformat(), source="discord", targets="not json")
+    assert _presser(seeded).press(button, APPROVER, _click()).status == "approval_unknown"
+    assert _state(seeded, number) == (EXPIRES.isoformat(), 0, [])
