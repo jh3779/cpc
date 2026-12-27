@@ -198,6 +198,9 @@ def _present(root: Path, name: str, errors: list[dict[str, Any]]) -> bool:
     return True
 
 
+_REDIRECTS = frozenset((">", ">>", "<", "<<<", "<>", ">|", ">&", "<&", "&>", "&>>"))
+
+
 class _Broken(ValueError):
     """셸이 문법 오류로 실행하지 못하는 줄."""
 
@@ -236,12 +239,15 @@ def _mask(raw: str) -> tuple[str, bool]:
 _BACKTICK = re.compile(r"`((?:[^\\`]|\\.)*)`", re.S)
 
 
-def _nested(raw: str, bash: bool = False) -> tuple[bool, bool]:
+def _nested(raw: str, bash: bool = False, spans: list[tuple[int, int]] | None = None) -> tuple[bool, bool]:
     """(`$(…)`·`${…}`·백틱·`$'…'`처럼 안쪽을 따로 읽는 구문이 있는지, 따옴표나 그 구문을 닫지 않고 끝나는지).
 
     작은따옴표 안과 `\\$`는 그냥 글자다. `"${…}"` 안의 작은따옴표도 글자다. `$'…'`은 셸마다 달라 닫혔는지 판단하지 않는다.
     백틱 구간은 안쪽 따옴표보다 먼저 정해진다. `\\`가 붙지 않은 다음 백틱에서 끝나고, 그 안을 새 명령으로 다시 읽는다.
-    `"$((…))"` 안의 백틱에서 `\\"`를 dash는 `"`로, Bash는 글자 그대로 읽는다(`bash`)."""
+    `"$((…))"` 안의 백틱에서 `\\"`를 dash는 `"`로, Bash는 글자 그대로 읽는다(`bash`).
+    `spans`를 주면 가장 바깥에 있는 그런 구문의 (시작, 끝)을 담는다."""
+    spans = [] if spans is None else spans
+    outside = 0                                             # 가장 바깥 구문이 시작한 자리
     waiting: list[str] = []                                 # 닫혀야 할 글자. 맨 뒤가 지금 자리다. `$(명령)`은 ")", 계산식이나 묶음은 ") "
     found, i = False, 0
     while i < len(raw):
@@ -256,7 +262,9 @@ def _nested(raw: str, bash: bool = False) -> tuple[bool, bool]:
                 return found, True
             i = close
         elif char == inside:
-            waiting.pop()
+            closed = waiting.pop()
+            if closed != '"' and not waiting[1 if waiting[:1] == ['"'] else 0:]:
+                spans.append((outside, i + 1))
         elif char == '"':
             waiting.append(char)
         elif char == "`":
@@ -265,9 +273,11 @@ def _nested(raw: str, bash: bool = False) -> tuple[bool, bool]:
             quoted = quoted and not (bash and ") " in waiting[len(waiting) - command:])
             if whole is None or _nested(re.sub(r'\\([$`\\"])' if quoted else r"\\([$`\\])", r"\1", whole.group(1)), bash)[1]:
                 return True, True
+            if waiting in ([], ['"']):
+                spans.append((i, whole.end()))
             i = whole.end() - 1
         elif char == "$" and raw[i + 1:i + 2] in ("(", "{"):
-            found = True
+            found, outside = True, i if waiting in ([], ['"']) else outside
             waiting.append("}" if raw[i + 1] == "{" else ") " if raw[i + 2:i + 3] == "(" else ")")
             i += 1
         elif char == "$" and raw[i + 1:i + 2] == "'" and inside != '"':
@@ -280,6 +290,39 @@ def _nested(raw: str, bash: bool = False) -> tuple[bool, bool]:
     return found, bool(waiting)
 
 
+def _check_operators(raw: str, spans: list[tuple[int, int]]) -> None:
+    """바깥의 연산자 앞뒤에 명령이 있는지. 없으면 셸이 실행하지 않는 줄이라 `_Broken`이다. `spans` 안은 한 글자로 바꿔 보지 않는다.
+
+    리다이렉션은 지나가고, 묶음(`(…)`)을 만나면 그 뒤는 판단하지 않는다."""
+    pieces, at = [], 0
+    for start, end in spans:
+        pieces += [raw[at:start], "x"]
+        at = end
+    masked, _ = _mask("".join(pieces) + raw[at:])
+    lexer = shlex.shlex(masked, posix=True, punctuation_chars="&|;<>()")
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        tokens = list(lexer)
+    except ValueError as error:
+        raise _Broken(str(error)) from None
+    words, needed = 0, ""                                   # 지금 명령의 낱말 수, 뒤에 꼭 와야 하는 것이 있는 연산자
+    for token in tokens:
+        if not token or token.strip("&|;<>()"):
+            words, needed = words + 1, ""
+        elif "(" in token or ")" in token:
+            return
+        elif token in _REDIRECTS and needed not in _REDIRECTS:
+            needed = token
+        elif token in ("&&", "||", ";", "|", "|&", "&") and words and not needed:
+            words, needed = 0, "" if token in (";", "&") else token
+        elif token.strip("&|;") and needed not in _REDIRECTS:       # `&&>`처럼 붙여 쓴 것은 나누지 않는다
+            return
+        else:
+            raise _Broken(token)
+    if needed:
+        raise _Broken("command expected")
+
+
 def _segments(raw: str, posix: bool = True) -> list[list[str]] | None:
     """셸 줄을 `&&`·`||`·`;`·`|`로 나눈 명령들.
 
@@ -288,10 +331,19 @@ def _segments(raw: str, posix: bool = True) -> list[list[str]] | None:
     """
     if any(hidden in raw for hidden in _HIDDEN.values()):
         return None
-    nested, unclosed = _nested(raw)
-    unsure = not posix and unclosed != _nested(raw, bash=True)[1]      # 그래도 바깥의 연산자는 끝까지 검사한다
-    if nested and unclosed and not unsure:
+    spans: list[tuple[int, int]] = []
+    nested, unclosed = _nested(raw, spans=spans)
+    unsure = not posix and unclosed != _nested(raw, bash=True)[1]
+    if unsure and unclosed:
+        spans.clear()
+        _nested(raw, bash=True, spans=spans)
+    elif nested and unclosed:
         raise _Broken("unclosed")
+    ansi = nested and "$'" in raw                           # `$'…'`은 셸마다 달라 바깥 구간을 나눌 수 없다
+    if not ansi:
+        _check_operators(raw, spans)
+    if unsure:
+        return None
     masked, commented = _mask(raw)
     lexer = shlex.shlex(masked, posix=True, punctuation_chars="&|;<>()")
     lexer.whitespace_split, lexer.commenters = True, ""
@@ -302,24 +354,17 @@ def _segments(raw: str, posix: bool = True) -> list[list[str]] | None:
             return None
         raise _Broken(str(error)) from None
     out: list[list[str]] = [[]]
-    waiting = False                                         # `&&`·`||`·`|` 뒤에는 명령이 와야 한다
     for token in tokens:
         if token in ("&&", "||", ";", "|"):
+            if not out[-1] and not ansi:                    # 바깥 검사를 지났으니 안쪽 구문의 글자다
+                return None
             if not out[-1]:
                 raise _Broken(token)
-            waiting = token != ";"
             out.append([])
         elif token and not token.strip("&|;<>()"):
-            if not token.strip("&|;") and (token not in ("&", "|&") or not out[-1]):
-                raise _Broken(token)                        # `;;`·`&&&`처럼 셸에 없는 연산자, 앞이 빈 `&`
             return None
         else:
-            waiting = False
             out[-1].append(token.translate(_SHOWN))
-    if waiting:
-        raise _Broken("command expected")
-    if unsure:
-        return None
     return None if commented else [item for item in out if item]
 
 
