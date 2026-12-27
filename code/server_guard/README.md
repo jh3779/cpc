@@ -32,6 +32,8 @@
 | `entry_port_tool.py` | **② 진입점·포트 도구**(#417 PoC, 팀 합의 ⬜): 인자는 서비스 루트 하나이고, 시작 명령은 도구 안에서 `start_command`로 판정해 `entry_port`에 넘긴다. 도구 이름은 `analyze_entry_port`다 |
 | `poc_role_prompts.py` | **3안의 ②·④ 역할 지시문**(#417 PoC, 팀 합의 ⬜): 역할별 담당 필드·도구와 상태 기준을 적은 글이다. 실행 함수가 아직 없어 모델에 보낸 적은 없다 |
 | `poc_runner.py` | **#417 PoC의 0안(규칙)·1안(규칙 + LLM 1회) 실행기**: 1안은 규칙이 확정하지 못한 필드만 묻고, 근거가 보낸 파일의 실제 줄이 아니면 버린다. 파일은 키 파일을 빼고 비밀값을 가려 보낸다. 시험은 가짜 LLM만 쓴다 — 실제 호출은 아직 0회이며 작업별 예산 승인(D-032) 뒤에만 한다. `version`·`env_names`·`db_candidates`·빌드 필드는 연결할 함수가 없어 미확인이다. 0안은 서버 여부·언어·버전·프레임워크를 판정할 함수를 끼울 자리(`inspect_stack`)가 있고, 끼우면 그 결과만 쓴다(참·거짓과 버전 문자열 모양만 검사). 결과 형식은 확정 전 |
+| `service_root.py` | **서비스 루트 확인**(#417 PoC, 팀 합의 ⬜): 서비스 루트가 사례 폴더 안에 있고 그 사이에 링크가 없는지 본다. `..`이 든 경로는 풀기 전에 거절한다. 아직 어느 실행기에도 연결하지 않았다 |
+| `agent_loop.py` | **에이전트의 도구 실행 반복**(#417 PoC, 팀 합의 ⬜): 모델이 답을 낼 때까지 모델 호출과 도구 실행을 번갈아 하고, 도구를 부르는 횟수와 멈추는 조건을 지킨다. 답 검사와 사용량 집계는 하지 않는다. 시험은 가짜 모델만 쓴다 |
 | `poc_scoring.py` | #417 PoC 필드 채점: 정확·오확정·누락·올바른 보류(집합 필드는 tp·fp·fn). 정답이 미확인일 때 후보를 내면 `needs_review`로 사람이 보고, 「해당 없음」을 내면 오확정이다 |
 | `poc_db_scoring.py` | #417 PoC `db_candidates` 채점([#486](https://github.com/jh3779/cpc/issues/486)): 이름을 찾았는지(후보·확정 모두 센 tp·fp·fn)와 확정했는지(판정)를 따로 본다. `score_record`가 이 필드에 기본으로 쓴다 |
 | `poc_collect.py` | #417 PoC 결과 취합(C-10): 결과 JSON을 모아 빠짐·겹침·형식·비교 조건을 알리고, 정답으로 채점해 `scores.json`과 비교표·DB 이름 대조표·변화표(`report.md`)를 만든다. 원본은 고치지 않는다. `PYTHONPATH=src python -m server_guard.poc_collect --runs <결과 폴더> --answers tests/data/poc/answers --out <새 폴더>` |
