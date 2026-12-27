@@ -87,8 +87,9 @@ def mask_values(text: str, name: str) -> str:
 def _lookup(before: str) -> str | None:
     """이 자리를 품은 환경변수 조회에서 `name`(첫 인자나 대괄호 안)인지 `default`(그 뒤의 인자)인지. 조회 안이 아니면 None.
 
-    `getenv((name or "AUTH_TOKEN"), other or "값")`처럼 괄호가 겹쳐도 바깥쪽으로 나가며 찾는다."""
-    depth, comma = 0, False
+    `getenv((name or "AUTH_TOKEN"), other or "값")`처럼 괄호가 겹쳐도 바깥쪽으로 나가며 찾는다.
+    `getenv(default="값", key="AUTH_TOKEN")`처럼 인자 이름을 붙였으면 순서가 아니라 그 이름을 따른다."""
+    depth, comma = 0, None                                       # comma: 이 자리와 같은 깊이의 가장 가까운 쉼표
     for at in range(len(before) - 1, -1, -1):
         char = before[at]
         if char in ")]}":
@@ -97,10 +98,11 @@ def _lookup(before: str) -> str | None:
             depth -= 1
         elif char in "([{":
             if char != "{" and _LOOKUP.search(before[max(0, at - 40):at]):
-                return "default" if comma else "name"
-            comma = False
-        elif char == "," and not depth:
-            comma = True
+                given = re.match(r"\s*(key|default)\s*=(?!=)", before[at + 1 if comma is None else comma + 1:])
+                return "name" if given and given.group(1) == "key" else "default" if given or comma is not None else "name"
+            comma = None
+        elif char == "," and not depth and comma is None:
+            comma = at
     return None
 
 
@@ -117,7 +119,7 @@ def _line(line: str, code: bool) -> str:
         near = before[-200:]
         name = _NAME.fullmatch(inside) or _WORD_NAME.fullmatch(inside) and not _SECRET_CALL.search(near)
         lookup = _lookup(blank[:match.start()][-200:])
-        value = lookup == "default" or lookup is None and _VALUE.search(near) and not _CHECKED.match(after)
+        value = not _CHECKED.match(after) and (lookup == "default" or lookup is None and _VALUE.search(near))
         keep = (not inside or _PLAIN.fullmatch(inside) or name and not value or _KEY.match(after)
                 or _NAMED.search(before) or re.fullmatch(r"\.{0,2}/[\w/.:-]{0,60}", inside) and before.rstrip().endswith("("))
         return match.group() if keep else match.group()[0] + REDACTED + match.group()[-1]
