@@ -1,0 +1,316 @@
+"""기관 AWS 계정에서 **승인한 빈 보안 그룹 하나**를 지우는 실행기 — 기관 연결 실제 시험의 2단계(조회 → 승인 → 삭제 1회 → 잔여 0).
+
+판정과 삭제는 제품 코드가 한다: 조회·삭제는 `org_session.OrgCloud`, 승인 판정은 `gate`, 실행과 의도 기록은 `executor.execute_delete`.
+이 파일은 설정 검사, 대상 보여 주기, 승인 입력, 잔여 확인, 결과 기록만 맡는다. **실제 실행은 소유자의 명시 승인 뒤에만** 한다(DEC-006).
+
+바꾸는 것은 `ec2:DeleteSecurityGroup` 하나다. 나머지는 브로커의 `sts:GetCallerIdentity`, 기관 읽기·삭제 역할 `sts:AssumeRole`,
+읽기 역할의 EC2·CloudWatch 조회다. 아래 가운데 하나라도 어긋나면 삭제 역할을 맡지 않는다.
+- 대상이 `env=test`·계획·만든 사람 태그를 모두 갖고, `keep=true`가 아니며, 쓰는 곳이 없다.
+- 같은 계획의 다른 서버·디스크·스냅샷·보안 그룹이 없다(있으면 끝난 뒤 잔여 0이 될 수 없다).
+- 사람이 그룹 ID를 그대로 입력했다. 이 입력을 건너뛰는 옵션은 없다.
+
+준비(사람이 한다 — 1단계 `l2_org_check`의 준비에 더해):
+1. 계획 ID와 만든 사람 ID: `python -c "import secrets; print('plan-stage2-' + secrets.token_hex(4), 'own_' + secrets.token_hex(8))"`
+2. 브로커 역할의 권한을 `IAM정책-서비스브로커-기관삭제-v01.json`으로 바꾼다(빈칸: 기관 계정·접두어·계획 ID). 시험이 끝나면 되돌리거나 역할을 지운다.
+3. 저장소 밖 연결 설정(`org_check.json`)의 `issued_owner_ids`에 만든 사람 ID를 넣고 `l2_org_check`로 연결 점검을 다시 합격시킨다.
+4. 기관 계정 콘솔(시드니)에서 빈 보안 그룹을 하나 만들고 태그 셋을 붙인다: `env=test`, `provision-id=<계획 ID>`, `<접두어>owner=<만든 사람 ID>`.
+
+실행(`code/server_guard`에서, 환경 변수는 `l2_org_check`와 같다):
+    PYTHONPATH=src python -m server_guard.l2_org_delete --group <sg-…> --plan <계획 ID> --owner <만든 사람 ID> --dry-run   # AWS 호출 없음
+    PYTHONPATH=src python -m server_guard.l2_org_delete --group <sg-…> --plan <계획 ID> --owner <만든 사람 ID> --approve
+
+결과: `results/l2_org_delete_<리전>_<UTC>.md`(계정 번호·External ID·ARN·그룹 ID 전체·만든 사람 ID를 적지 않는다). 첫 AWS 호출 전에 만든다.
+의도·감사 기록은 저장소 밖 `~/.config/server-guard/org_delete/`에 남는다. 결과를 모르는 삭제가 거기 남아 있으면 다음 실행은 새로 지우지 않는다.
+종료 코드 0 합격 · 1 불합격(보류·거부·결과 불명·잔여) · 2 지우지 않았거나 도중에 멈췄거나 결과를 기록하지 못함.
+
+이 시험이 확인하지 않는 것: 연결 해제가 삭제를 기다리는지(연결 저장소는 이 실행만 쓰는 임시 파일이다), 태그가 다른 자원을 IAM이 거부하는지, 보안 그룹 밖의 종류.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import re
+import tempfile
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+import boto3
+
+from .audit import FileAuditLog
+from .aws_session import AwsSession, RealCallNotApproved, SessionConfigError
+from .boto3_cloud import Boto3Cloud
+from .executor import UNRESOLVED_RESULTS, DurableIntentLog, ExecResult, execute_delete, resume
+from .gate import Approval, Ledger
+from .l2_org_check import ENV_BROKER_PROFILE, ENV_CHECK_FILE, CheckConfigError, CheckTarget, _broker_sts, _create, _finish, load_approved_target
+from .org_access import OrgStore
+from .org_aws import PLAN_ID_PATTERN, OrgAwsError, ServiceIdentityError
+from .org_session import OrgCloud
+from .port import AccessDenied, CloudError, NotFound
+from .shared_claims import ClaimConfigError, entry_claims, guard_entry
+from .tag_digest import tag_digest
+
+ENV_ALLOW_ORG_DELETE = "SERVER_GUARD_ALLOW_ORG_DELETE"   # 이 시험의 승인 표시 — 연결 점검(읽기 전용)의 승인 표시로는 열리지 않는다
+SESSION_NAME = "cpc-org-delete"
+OPERATOR = "owner"                                       # 이 실행기를 돌리고 그룹 ID를 입력하는 사람
+POLICY_VERSION = "v1"
+APPROVAL_TTL = timedelta(minutes=10)
+KINDS = ("instance", "volume", "snapshot", "security_group")   # 잔여를 셀 종류 — 읽기 역할이 태그까지 읽을 수 있는 EC2 자원
+SETTLE_ATTEMPTS, SETTLE_SECONDS = 6, 5.0                 # 지운 직후 조회에 잠깐 남아 보이는 것을 기다린다
+
+_GROUP_ID = re.compile(r"sg-(?:[0-9a-f]{8}|[0-9a-f]{17})")
+
+
+class NotDeleted(RuntimeError):
+    """삭제를 시작하기 전에 멈췄다. 문구에 계정 번호·External ID·ARN을 싣지 않는다."""
+
+
+@dataclass(frozen=True)
+class DeleteRequest:
+    target: CheckTarget
+    region: str
+    group_id: str
+    plan_id: str
+    owner_id: str = field(repr=False)
+
+
+def load_request(*, config_path: Path, env: Mapping[str, str], group_id: str, plan_id: str, owner_id: str) -> DeleteRequest:
+    """설정과 인자를 검사한다. AWS를 부르지 않는다."""
+    target, region = load_approved_target(config_path, env)
+    if not _GROUP_ID.fullmatch(group_id):
+        raise CheckConfigError("--group은 보안 그룹 ID(sg-…) 하나여야 한다")
+    if not PLAN_ID_PATTERN.fullmatch(plan_id):
+        raise CheckConfigError("--plan은 plan-으로 시작하는 계획 ID여야 한다")
+    if owner_id not in target.issued_owner_ids:
+        raise CheckConfigError("--owner가 연결 설정의 issued_owner_ids에 없다 — 서비스가 발급한 만든 사람 ID만 쓴다")
+    return DeleteRequest(target, region, group_id, plan_id, owner_id)
+
+
+# ---- 클라우드 ----
+
+def _recording_cloud(calls: list[tuple[str, str]]) -> Callable[[AwsSession], Boto3Cloud]:
+    """역할마다 실제로 부른 AWS 동작을 `calls`에 (역할, 동작)으로 남기는 클라우드. SDK가 스스로 다시 보낸 요청은 세지 않는다."""
+    def build(session: AwsSession) -> Boto3Cloud:
+        role = "delete" if str(session.role_arn).endswith("delete") else "read"
+
+        def record(model: Any, **_: Any) -> None:
+            calls.append((role, model.name))
+        session.session.events.register("before-call.*.*", record)
+        return Boto3Cloud(session.region, session=session.session)
+    return build
+
+
+def _open_cloud(request: DeleteRequest, sts: Any, store_path: Path, calls: list[tuple[str, str]], now: Callable[[], datetime]) -> OrgCloud:
+    """이 실행만 쓰는 연결 저장소를 만들고 제품의 기관 세션을 연다."""
+    account = request.target.account
+    store = OrgStore(store_path)
+    store.init()
+    store.connect(account.org_ref, account.account_id, account.tag_prefix, account.external_id, account.template_version, request.region)
+    store.set_member(account.org_ref, OPERATOR, "admin", True)
+    store.add_plan(account.org_ref, request.plan_id)
+    binding = store.binding(OPERATOR, account.org_ref, account.account_id, request.plan_id)
+    return OrgCloud(binding, plan_id=request.plan_id, region=request.region, resolve_plan=store.binding,
+                    plan_owner=lambda _org, _plan: request.owner_id, hold_connection=lambda held, plan: store.lease(held, plan, lambda: True),
+                    sts=sts, session_name=SESSION_NAME, cloud_factory=_recording_cloud(calls), now=now)
+
+
+def _in_plan(cloud: Any, request: DeleteRequest) -> list[Any]:
+    """이 계획의 태그가 붙었거나 대상 자신인 자원."""
+    return [r for r in cloud.list_inventory(list(KINDS)) if r.id == request.group_id or r.tags.get("provision-id") == request.plan_id]
+
+
+# ---- 단계 ----
+
+def _review(cloud: Any, request: DeleteRequest) -> Any:
+    """지워도 되는 대상인지 보고 돌려준다. 하나라도 어긋나면 승인을 묻지 않는다."""
+    try:
+        group = cloud.get(request.group_id)
+    except NotFound:
+        raise NotDeleted("대상 보안 그룹이 이 리전에 없다") from None
+    wanted = {"env": "test", "provision-id": request.plan_id, request.target.account.owner_tag_key: request.owner_id}
+    wrong = sorted(key for key, value in wanted.items() if group.tags.get(key) != value)
+    if wrong:
+        raise NotDeleted(f"대상의 태그가 없거나 다르다: {', '.join(wrong)}")
+    if group.tags.get("keep") == "true":
+        raise NotDeleted("대상에 보존 표시(keep=true)가 있다")
+    users = cloud.security_group_users(group.id)
+    if users:
+        raise NotDeleted(f"빈 보안 그룹이 아니다 — 쓰는 곳 {len(users)}개")
+    others = [r for r in _in_plan(cloud, request) if r.id != group.id]
+    if others:
+        raise NotDeleted(f"같은 계획의 다른 자원이 {len(others)}개 있다 — 대상 하나만 둔 계획으로 시험한다")
+    return group
+
+
+def _approve(group: Any, request: DeleteRequest, cloud: OrgCloud, audit: FileAuditLog, *, ask: Callable[[str], str], now: Callable[[], datetime]) -> Approval:
+    """사람이 그룹 ID를 그대로 입력해야 승인이다. 승인은 방금 보여 준 태그와 지금 연결에 묶인다."""
+    request_id = f"req-{uuid.uuid4().hex}"
+    audit.append("owner_asked", request_id=request_id, resource_id=group.id, code="delete")
+    try:
+        typed = ask(f"지울 대상: 보안 그룹 {group.id} (계획 {request.plan_id}, 쓰는 곳 0개)\n되돌릴 수 없다. 지우려면 그룹 ID를 그대로 입력한다: ")
+    except EOFError:
+        typed = ""
+    if typed.strip() != group.id:
+        audit.append("denied", request_id=request_id, resource_id=group.id, actor=OPERATOR, code="owner_deny")
+        raise NotDeleted("그룹 ID가 입력되지 않아 승인하지 않은 것으로 본다")
+    issued = now()
+    approval = Approval(request_id, group.id, "delete", OPERATOR, issued, issued + APPROVAL_TTL, cloud.policy_version(POLICY_VERSION),
+                        target_tag_digest=tag_digest(group))
+    audit.append("approval_issued", request_id=request_id, resource_id=group.id, actor=OPERATOR, code="delete")
+    return approval
+
+
+def _count_leftovers(cloud: Any, request: DeleteRequest, *, attempts: int, sleep: Callable[[float], None]) -> int | None:
+    """남은 자원 수. 0이 될 때까지 몇 번 다시 읽고, 마지막 조회가 실패하면 None(모름)이다 — 읽지 못한 것은 0이 아니다."""
+    left: int | None = None
+    for attempt in range(attempts):
+        if attempt:
+            sleep(SETTLE_SECONDS)
+        try:
+            left = len(_in_plan(cloud, request))
+        except CloudError:
+            left = None
+        if left == 0:
+            break
+    return left
+
+
+def _verdict(result: ExecResult, deletes: int, left: int | None) -> tuple[bool, str]:
+    code = result.decision.code if result.decision is not None else ""
+    if result.status == "UNKNOWN":
+        return False, f"결과 불명({code})"
+    if result.status != "EXECUTED":
+        return False, f"불합격({result.status} — {code})"
+    if deletes != 1:
+        return False, f"불합격(삭제 호출 {deletes}회)"
+    if left is None:
+        return False, "불합격(잔여를 확인하지 못함)"
+    return (True, "합격") if left == 0 else (False, f"불합격(잔여 {left}개)")
+
+
+# ---- 기록 ----
+
+def _document(request: DeleteRequest, *, started: datetime, status: str, body: list[str]) -> str:
+    """결과 파일 본문. 가릴 값은 마지막에 한 번 더 바꾼다."""
+    account = request.target.account
+    text = "\n".join([
+        "# 기관 계정의 승인 삭제 1회 — 실제 AWS", "",
+        f"시작 {started:%Y-%m-%d %H:%M:%S} UTC · 리전 {request.region} · 템플릿 {account.template_version} · 대상 보안 그룹 1개", "",
+        "계정 번호·External ID·ARN·그룹 ID 전체·만든 사람 ID는 적지 않는다.", "",
+        f"## 결과: {status}", "", *body, ""])
+    for secret, shown in ((account.external_id, "<EXTERNAL_ID>"), (request.owner_id, "<OWNER>"), (request.group_id, f"sg-…{request.group_id[-4:]}")):
+        text = text.replace(secret, shown)
+    return re.sub(r"[0-9]{12}", "<ACCT>", text)
+
+
+def _calls_table(calls: list[tuple[str, str]]) -> list[str]:
+    counted = {call: calls.count(call) for call in calls}
+    return ["", "| 역할 | 부른 AWS 동작 | 횟수 |", "|---|---|---|", *(f"| {role} | {name} | {n} |" for (role, name), n in counted.items())]
+
+
+def _reason(exc: BaseException) -> str:
+    """보여도 되는 문구만 싣는다. 다른 예외의 문구에는 무엇이 들었는지 모른다."""
+    return str(exc) if isinstance(exc, (NotDeleted, CheckConfigError, ServiceIdentityError, AccessDenied)) else type(exc).__name__
+
+
+def _private_state(state_dir: Path, request: DeleteRequest) -> Path:
+    """계정·리전마다 따로 두는 기록 폴더. 다른 계정의 의도를 이 계정에서 찾아 「사라졌다」로 확정하지 않게 한다."""
+    scope = hashlib.sha256(f"{request.target.account.account_id}/{request.region}".encode()).hexdigest()[:16]
+    path = Path(state_dir) / scope
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+# ---- 실행 ----
+
+def run(*, config_path: Path, env: Mapping[str, str], group_id: str, plan_id: str, owner_id: str, approve: bool, dry_run: bool, out_dir: Path,
+        state_dir: Path, session_factory: Callable[..., Any] = boto3.Session, ask: Callable[[str], str] = input,
+        now: Callable[[], datetime] = lambda: datetime.now(timezone.utc), sleep: Callable[[float], None] = time.sleep,
+        say: Callable[[str], None] = print) -> int:
+    """설정 검사 → (dry-run이면 끝) → 실행 승인 → **시작 기록** → 브로커 확인 → 지난 의도 확정 → 조회 → 그룹 ID 입력 → 삭제 → 잔여 확인 → 완료 기록."""
+    request = load_request(config_path=config_path, env=env, group_id=group_id, plan_id=plan_id, owner_id=owner_id)
+    if dry_run:
+        say(f"설정 검사 통과(AWS 호출 없음): 리전 {request.region}, 템플릿 {request.target.account.template_version}, 대상 보안 그룹 1개")
+        return 0
+    if not (approve or env.get(ENV_ALLOW_ORG_DELETE) == "1"):
+        raise RealCallNotApproved(f"실제 AWS에서 자원을 지운다 — 소유자의 명시 승인(DEC-006) 뒤 {ENV_ALLOW_ORG_DELETE}=1(또는 --approve)로 실행한다")
+    profile = env.get(ENV_BROKER_PROFILE)
+    if not profile:
+        raise CheckConfigError(f"{ENV_BROKER_PROFILE}가 필요하다 — 기본 AWS 자격으로는 실행하지 않는다")
+    claims = entry_claims()
+    state = _private_state(state_dir, request)
+    audit = FileAuditLog(state / "audit.jsonl", now)
+    intents, ledger = DurableIntentLog(state / "intents.json"), Ledger()
+
+    started, calls, body = now(), [], []                  # type: datetime, list[tuple[str, str]], list[str]
+    document = lambda status, lines: _document(request, started=started, status=status, body=lines)
+    path = _create(Path(out_dir), f"l2_org_delete_{request.region}_{started:%Y%m%dT%H%M%SZ}",
+                   document("시작함 — 끝나지 않음", ["이 문구가 남아 있으면 끝나기 전에 멈춘 것이다. 삭제 호출이 있었을 수 있다 — 콘솔에서 대상을 확인한다."]))
+    try:
+        with tempfile.TemporaryDirectory(prefix="cpc-org-delete-") as private:
+            sts = _broker_sts(session_factory, profile, request.region, request.target.broker_principal_arn)
+            cloud = _open_cloud(request, sts, Path(private) / "org.db", calls, now)
+            if UNRESOLVED_RESULTS & set(resume(cloud, ledger, intents, audit=audit).values()):
+                raise NotDeleted("지난 실행의 삭제 결과를 아직 모른다 — 콘솔과 CloudTrail에서 확인하고, 기록 폴더는 지우지 않는다")
+            group = _review(cloud, request)
+            body.append("- 조회: 대상 1개, 태그 일치, 쓰는 곳 0개, 같은 계획의 다른 자원 0개")
+            approval = _approve(group, request, cloud, audit, ask=ask, now=now)
+            body.append("- 승인: 그룹 ID를 직접 입력함")
+            result = execute_delete(cloud=guard_entry(cloud, claims, f"aws/{request.region}"), ledger=ledger, intents=intents, audit=audit,
+                                    dispatch_now=now, verifier=None, approval=approval, resource_id=group.id, action="delete", now=now(),
+                                    policy_version=cloud.policy_version(POLICY_VERSION), approvers=frozenset({OPERATOR}),
+                                    max_backup_age=timedelta(hours=24))
+            deletes = calls.count(("delete", "DeleteSecurityGroup"))
+            body.append(f"- 삭제: {result.status}, 삭제 호출 {deletes}회")
+            left = _count_leftovers(cloud, request, attempts=SETTLE_ATTEMPTS if result.status == "EXECUTED" else 1, sleep=sleep)
+            body.append(f"- 잔여({'·'.join(KINDS)}): {'확인하지 못함' if left is None else f'{left}개'}")
+            body.append(f"- 감사 기록: {'해시 체인 정상' if not audit.verify() else '해시 체인 이상'}")
+    except (Exception, KeyboardInterrupt) as exc:         # Ctrl+C로 멈춰도 어느 기록을 볼지 알린다
+        reason = _reason(exc)
+        sent = any(role == "delete" for role, _ in calls)
+        after = "삭제 호출이 나갔다 — 콘솔에서 대상을 확인한다" if sent else "삭제 호출은 없었다"
+        note = ""
+        try:
+            _finish(path, document("중단", [*body, f"- 이유: {reason}", f"- {after}", *_calls_table(calls)]))
+        except OSError:
+            note = " (중단을 기록하지 못해 시작 기록만 남았다)"
+        say(f"중단: {reason} — {after} → {path}{note}")
+        return 2
+    ok, verdict = _verdict(result, deletes, left)
+    try:
+        _finish(path, document(verdict, [*body, *_calls_table(calls)]))
+    except OSError as exc:
+        say(f"시험은 끝났지만 결과를 기록하지 못했다({type(exc).__name__}): {verdict} — 시작 기록만 남았다: {path}")
+        return 2
+    say(f"{verdict} → {path}")
+    return 0 if ok else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="기관 AWS 계정에서 승인한 빈 보안 그룹 하나를 지우는 시험(소유자 승인 뒤에만)")
+    ap.add_argument("--config", default=None, help=f"연결 설정 파일(저장소 밖). 기본 {ENV_CHECK_FILE} 또는 ~/.config/server-guard/org_check.json")
+    ap.add_argument("--group", required=True, help="지울 보안 그룹 ID")
+    ap.add_argument("--plan", required=True, help="그 그룹의 provision-id 태그 값")
+    ap.add_argument("--owner", required=True, help="그 그룹의 <접두어>owner 태그 값(issued_owner_ids에 있어야 한다)")
+    ap.add_argument("--approve", action="store_true", help=f"{ENV_ALLOW_ORG_DELETE}=1과 같은 실행 승인. 지우기 전의 그룹 ID 입력은 따로 받는다")
+    ap.add_argument("--dry-run", action="store_true", help="AWS를 부르지 않고 설정만 검사한다")
+    args = ap.parse_args(argv)
+    private = Path.home() / ".config/server-guard"
+    try:
+        return run(config_path=Path(args.config or os.environ.get(ENV_CHECK_FILE) or private / "org_check.json"), env=os.environ,
+                   group_id=args.group, plan_id=args.plan, owner_id=args.owner, approve=args.approve, dry_run=args.dry_run,
+                   out_dir=Path("results"), state_dir=private / "org_delete")
+    except (CheckConfigError, ClaimConfigError, OrgAwsError, RealCallNotApproved, SessionConfigError) as exc:
+        print(f"지우지 않았다: {exc}")
+        return 2
+    except Exception as exc:   # 시작 기록을 만들기 전의 오류라 AWS를 부르지 않았다. 문구에 무엇이 들었는지 몰라 종류만 보인다
+        print(f"시작하지 못했다: {type(exc).__name__} — AWS를 부르지 않았다")
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
