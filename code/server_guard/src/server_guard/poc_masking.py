@@ -36,7 +36,7 @@ _VALUE = re.compile(rf"""(?ix)(?:
 _FALLBACK = re.compile(r"(?:\|\||\?\?|\bor)\s*$")              # `조회 or "값"`. 조회의 첫 인자 안이면 값이 아니라 이름을 고르는 것이다
 _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
 _CHECKED = re.compile(r"[\s)]*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b")      # `"AUTH_TOKEN" in os.environ`
-_CALLED = re.compile(r"(?<!\bor)(?<!\band)(?<!\bif)(?<!\belse)(?<!\bnot)(?<!\bin)(?<=[\w)\]])\s*$")      # 괄호 앞이 이러면 묶음이 아니라 호출이다
+_CALLED = re.compile(r"(?<!\bor)(?<!\band)(?<!\bif)(?<!\belse)(?<!\bnot)(?<!\bin)(?<!\bstr)(?<!\bString)(?<=[\w)\]])\s*$")      # 묶음이 아니라 호출. `str("값")`은 값 그대로라 묶음과 같다
 _SECRET_CALL = re.compile(rf"(?i){_WORD}\w*\s*\(\s*$")
 # 문자열 앞이 이렇게 끝나면 그 문자열은 값이 아니라 이름이나 모듈이다
 _NAMED = re.compile(r"(?:getenv|environ|environ\.get|\benv|env\.get|getProperty|require|import|\bfrom)\s*[(\[]?\s*$")

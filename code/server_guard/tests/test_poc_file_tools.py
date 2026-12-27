@@ -189,6 +189,7 @@ MASKED = [
     ("a.py", 'os.getenv("ADMIN_TOKEN" if login(password="SOME_VALUE") else "USER_TOKEN")', "SOME_VALUE", 'else "USER_TOKEN"'),
     ("a.js", 'process.env[login({ password: "SOME_VALUE" }) || "USER_TOKEN"]', "SOME_VALUE", '"USER_TOKEN"'),
     ("a.py", 'os.getenv("A_TOKEN", "SOME_VALUE" if ("B_TOKEN") in os.environ else None)', "SOME_VALUE", '("B_TOKEN") in'),
+    ("a.py", 'os.getenv("A_TOKEN", str("SOME_VALUE"))', "SOME_VALUE", '"A_TOKEN"'), ("a.js", 'getenv("A_TOKEN", String(x || "SOME_VALUE"))', "SOME_VALUE", '"A_TOKEN"'),
     ("a.java", 'env.getOrDefault("AUTH_TOKEN", "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'),
     ("a.py", 'set_password("HUNTER")', "HUNTER", "set_password"), ("Dockerfile", 'ENV AUTH_TOKEN "SOME_VALUE"', "SOME_VALUE", "AUTH_TOKEN"),
     ("Dockerfile", 'RUN tool --token "SOME_VALUE"', "SOME_VALUE", "--token"), ("a.json", '{"apiKey": "SOME_VALUE"}', "SOME_VALUE", "apiKey"),
