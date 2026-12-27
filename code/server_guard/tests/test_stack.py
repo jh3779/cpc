@@ -10,7 +10,7 @@ import pytest
 from server_guard.build_run_mock import TOOL as BUILD_TOOL
 from server_guard.poc_runner import STACK_FIELDS, run_arm0
 from server_guard.poc_scoring import score_field
-from server_guard.stack import MAX_THEN_FILES, TOOL, analyze_stack
+from server_guard.stack import MAX_THEN_FILES, TOOL, _Files, _node_serve_line, analyze_stack
 
 POC = Path(__file__).parent / "data" / "poc"
 FASTAPI = "from fastapi import FastAPI\n\napp = FastAPI()\n"
@@ -1294,7 +1294,11 @@ def test_spaces_and_comments_do_not_hide_what_comes_before(tmp_path, line):
         ("const a = new A()\n  .db;\na.go();", "candidate"), ("const a = new A() || db;\na.go();", "candidate"), ("const a = new A(1)\na.go()", "confirmed"),
         ("const store = { get() { return 1; }, set(v) {}, static() {} };\nnew A(f(1)).go();", "confirmed"), ("class B { get 'go'() {} }\nnew A().go();", "candidate"), ("class B { static 'go'<T>() {} }\nnew A().go();", "candidate"),
         ("const { A: b } = defaults;\nnew A().go();", "confirmed"), ("function f() { const { b: A } = db;\nnew A().go(); }\nf();", "candidate"))],
-    ("const a = !{ b: { if() { app.listen(1); } } };", "candidate"),
+    *[(f"class A {{ go() {{ app.listen(1); }} }}\n{other}\nnew A().go();", status) for other, status in (
+        ("const s = { load/**/() {} };", "confirmed"), (f"const s = {{ load/*{'x' * 300}*/() {{}} }};", "confirmed"), ("const s = { load   () {} };", "confirmed"),
+        (f"const s = {{ go/*{'x' * 300}*/() {{}} }};", "candidate"), ("const s = { async 'go'() {} };", "candidate"), ("const s = { async /**/ 'x' /**/() {} };", "candidate"))],
+    ("class A { constructor() { app.listen(1); } }\nclass B extends A { get/**/() {} }\nnew B();", "confirmed"),
+    ("app.listen < limit > (1);", "unknown"), ("const a = !{ b: { if() { app.listen(1); } } };", "candidate"),
     ("class A extends f(Object) { constructor() { super(); app.listen(1); } }\nnew A();", "confirmed"),
     ("for (const q of [1]) { f({ for() { app.listen(1); } }); }", "candidate"), ("if (x) { class A { static if() { app.listen(1); } } }", "candidate"),
     ("class A { static if() { app.listen(1); } }\nA.if();", "confirmed"), ("class A { go() { app.listen(1); } }\nA.go?.();", "candidate"),
@@ -1308,6 +1312,22 @@ def test_spaces_and_comments_do_not_hide_what_comes_before(tmp_path, line):
 ])
 def test_methods_named_like_keywords_and_postfix_updates(tmp_path, source, status):
     assert _plain_node(tmp_path, f'import {{ app }} from "./h.js";\n{source}\n', 'import { Server } from "http";\nexport const app = new Server();\n')[0] == status
+
+
+@pytest.mark.parametrize("source", [
+    "class A { go() { app.listen(1); } }\nconst a = new A < limit > (1), port = 3000;\nif (typeof a === 'object') a.go();",
+    "class A { go() { app.listen(1); } }\nconst a = new A();\na.go < limit > (1);", "class A { constructor() { app.listen(1); } }\nf(A < limit > (1));\nnew A < limit > (1);",
+    "function go() { app.listen(1); }\ngo < limit > (1);", "open().then < limit > (() => app.listen(1));"])
+def test_a_comparison_in_javascript_is_not_a_type_argument(tmp_path, source):
+    """`new A < b > (1)`은 JavaScript에서는 비교식이고, TypeScript에서는 형식 인자를 준 호출이다."""
+    found = {}
+    for end in ("js", "ts"):
+        (tmp_path / f"server.{end}").write_text(f'import {{ app }} from "./h";\n{source}\n')
+        (tmp_path / f"h.{end}").write_text('import { Server } from "http";\nexport const app = new Server();\n')
+        found[end] = _node_serve_line(_Files(tmp_path.resolve(), []), f"server.{end}")[1]
+        (tmp_path / f"h.{end}").unlink()
+    # `new A < b > (1)`은 비교하기 전에 `A`를 만든다
+    assert found == {"js": "constructor" in source, "ts": True}
 
 
 @pytest.mark.parametrize("call, status", [("const n = +(boot());", "confirmed"), ("const n = 1 +(boot());", "confirmed"), ("const n = + (boot());", "confirmed"),

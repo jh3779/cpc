@@ -107,6 +107,8 @@ _JS_ONE_PARAMETER = re.compile(rf"(?<![\w$.])({_JS_NAME})\s*=>\s*")
 _JS_REQUIRED = re.compile(r"""\s*\(\s*["']([^"'\n]+)["']\s*\)""")
 _JS_CLASS = re.compile(rf"(?<![\w$.#])class\b(?=\s*[\w${{])(?:\s+(?!extends\b)({_JS_NAME}))?(?:\s+extends\s+({_JS_NAME})(?!\s*[.(\[]))?")
 _JS_NEW = re.compile(rf"\s*new\s+({_JS_NAME})(?![\w$])(?!\s*[.\[])(?:\s*<[^<>()]*>)?(?:\s*(?=\())?")
+_JS_TYPED = (".ts", ".tsx", ".mts", ".cts")
+_JS_QUOTED = "\x1f"                                             # 가린 문자열의 자리. 정규식의 `\s`에 맞지만 주석을 가린 빈칸과 다르다
 _JS_CASE = re.compile(r"(?<![\w$.])case\b([^;{}]*)$")
 _JS_LABEL = re.compile(rf"(?:^|[;{{}}])\s*{_JS_NAME}\s*:$")       # `a ?\n b : {{…}}`의 `b:`는 아니다
 _JS_RARE_BREAK = re.compile(r"\r(?!\n)|[\u2028\u2029]")        # 자바스크립트에서는 줄바꿈이지만 여기서는 줄로 세지 않는 글자
@@ -797,7 +799,7 @@ def _js_classes(code: str) -> dict[int, tuple[frozenset[str], bool]]:
     for match in _JS_CLASS.finditer(code):
         at = match.end()
         while at < len(code) and code[at] not in ";)]}":
-            if code[at] == "{" and code[_js_back(code, at) - 1] not in "<,&|:=?" and not _js_keyword(code, at, "extends|implements"):
+            if code[at] == "{" and code[_js_back(code, at) - 1] not in "<%,&|:=?" and not _js_keyword(code, at, "extends|implements"):
                 break
             at = pairs.get(at, at) + 1                           # 상속할 것을 고르는 식의 괄호와 형식의 `{…}`는 건너뛴다
         if code[at:at + 1] != "{":
@@ -832,13 +834,12 @@ def _js_declared(code: str, name: str) -> list[int]:
 
 
 def _js_own_constructor(code: str, body: int) -> bool:
-    """이 클래스가 생성자를 따로 적었는지. 문자열은 가려져 있어, 이름이 없거나 이름과 `(` 사이가 넓은 메서드는 `"constructor" ()`일 수 있다고 본다."""
+    """이 클래스가 생성자를 따로 적었는지. 이름이 문자열인 메서드는 `"constructor" ()`일 수 있다고 본다."""
     pairs = _js_pairs(code)
     at, close = body + 1, pairs.get(body, len(code))
     while at < close:
         if code[at] == "(" and (after := _JS_PARAMETERS_END.match(code, pairs.get(at, at) + 1)) and code[after.end():after.end() + 1] == "{":
-            end = _js_back(code, at)
-            if _js_constructs(code, at) or code[end - 1] in "{};" or at - end >= len('"constructor"') or _js_keyword(code, at, "static|async|get|set"):
+            if _js_constructs(code, at) or _JS_QUOTED in code[_js_back(code, at):at]:
                 return True
         at = pairs.get(at, at) + 1
     return False
@@ -935,11 +936,12 @@ def _js_owner(code: str, item: _JsFunction, fake: frozenset[str]) -> tuple[str |
 
 
 @lru_cache(maxsize=64)
-def _js_code(text: str) -> tuple[str, str, int | None]:
+def _js_code(text: str, typed: bool = False) -> tuple[str, str, int | None]:
     """(정규식의 내용을 지운 원문, 주석·문자열까지 가린 코드, 확실히 읽지 못한 첫 자리). 길이와 줄은 그대로다. 끝까지 확실하면 `None`이다.
 
     `mask_js_noncode`와 달리 정규식을 알아보고, 템플릿 문자열의 `${식}`을 실행되는 코드로 남긴다(`_JS_HOLE`로 여는 괄호로 적는다). 이런 템플릿은
-    글자 부분을 원문에서도 지운다. 정규식인지 나눗셈인지에 따라 뒤의 문자열이나 주석이 달라지면 확실하지 않다."""
+    글자 부분을 원문에서도 지운다. 정규식인지 나눗셈인지에 따라 뒤의 문자열이나 주석이 달라지면 확실하지 않다.
+    `typed`(TypeScript)가 아니면 `new A < b > (1)`은 비교식이라, 형식 인자로 읽지 않게 코드의 `<`를 `%`로 적는다."""
     raw, code, at, doubts = list(text), list(text), 0, []
     waiting: list[tuple[str, int]] = []                          # 아직 닫히지 않은 괄호. `${`는 "$"로 적는다
     opened: dict[int, int] = {}                                  # 닫는 자리 → 여는 자리
@@ -980,7 +982,7 @@ def _js_code(text: str) -> tuple[str, str, int | None]:
             blank(here, at, code)
         elif mark in "'\"":
             at = _JS_STRING.match(text, here).end()
-            blank(here, at, code)
+            code[here:at] = [char if char == "\n" else _JS_QUOTED for char in code[here:at]]
         elif mark == "`":
             at = template(here, at)
         elif mark in "([{":
@@ -1008,7 +1010,11 @@ def _js_code(text: str) -> tuple[str, str, int | None]:
     doubts += [start for kind, start in waiting if kind == "$"]
     if rare := _JS_RARE_BREAK.search("".join(code)):
         doubts.append(rare.start())
-    return "".join(raw), "".join(code), min(doubts, default=None)
+    return "".join(raw), "".join(code) if typed else "".join(code).replace("<", "%"), min(doubts, default=None)
+
+
+def _js_read(files: _Files, path: str) -> tuple[str, str, int | None]:
+    return _js_code(files.text(path) or "", path.endswith(_JS_TYPED))
 
 
 def _js_divides(text: str, code: str, at: int, opened: dict[int, int]) -> bool:
@@ -1101,7 +1107,7 @@ def _js_own_then(files: _Files, path: str) -> bool:
         text, problem = read_service_text(files.root, current)   # 서버 판정에 쓰는 파일이 아니라서 못 읽어도 오류로 적지 않는다
         if problem or text is None or len(seen) > MAX_THEN_FILES:
             return True
-        text, code, doubt = _js_code(text)
+        text, code, doubt = _js_code(text, current.endswith(_JS_TYPED))
         if doubt is not None:
             return True
         if _JS_OWN_THEN.search(code) or _JS_QUOTED_THEN.search(_JS_LITERAL.sub(lambda match: match.group(1) or " ", text)):
@@ -1209,29 +1215,30 @@ def _js_place(code: str, item: _JsFunction, name: str) -> tuple[int, frozenset[s
 
 
 @lru_cache(maxsize=16)
-def _js_fixed_members(code: str) -> bool:
-    """메서드를 이름으로 찾아도 되는지. 이름을 읽을 수 없는 메서드(`"go"() {…}`, `[key]() {…}`)나 속성을 바꾸는 코드가 있으면 아니다."""
+def _js_members(code: str) -> list[str] | None:
+    """메서드의 이름들(정의한 만큼). 메서드를 이름으로 찾을 수 없으면 `None`이다: 이름을 읽을 수 없는 메서드(`"go"() {…}`, `[key]() {…}`)나 속성을 바꾸는 코드가 있을 때."""
     if re.search(r"(?<![\w$])(?:assign|definePropert(?:y|ies)|setPrototypeOf|Reflect|Proxy|__proto__|with)\b|(?<![\w$.])(?:this|super)\s*\[|\bprototype\s*(?:\[|=)|[\w$)\]]\s*\[[^\[\]]*\]\s*=(?![=>])", code):
-        return False
+        return None
+    names = []
     for item in _js_functions(code):
         if item.arrow or _js_body(code, item.start) is None:
             continue
-        name = re.search(rf"({_JS_NAME})\s*(?:<[^<>()]*>\s*)?$", code[max(0, item.start - 200):item.start])
-        if name is None or re.search(r"\s{3}", name.group()):
-            return False                                         # 가린 문자열은 공백이라, `"a"`만큼 넓은 자리에는 이름이 적혀 있었을 수 있다
-    return True
+        end = _js_back(code, item.start)
+        name = re.search(rf"({_JS_NAME})\s*(?:<[^<>()]*>)?$", code[max(0, end - 200):end])
+        if name is None or _JS_QUOTED in name.group() + code[end:item.start]:
+            return None
+        names.append(name.group(1))
+    return names
 
 
 @lru_cache(maxsize=1024)
 def _js_only_member(code: str, name: str) -> bool:
     """점을 찍어 부르는 이름 `name`이 이 파일에서 한 번만 정의됐는지."""
     word = re.escape(name)
-    if not _js_fixed_members(code):
+    members = _js_members(code)
+    if members is None:
         return False
-    return len(re.findall(rf"(?<![\w$]){word}\s*(?:=(?![=>])|:|[-+*/|&?]+=)", code)) + sum(
-        not item.arrow and _js_body(code, item.start) is not None
-        and re.search(rf"(?<![\w$]){word}\s*(?:<[^<>()]*>\s*)?$", code[max(0, item.start - 200):item.start]) is not None
-        for item in _js_functions(code)) == 1
+    return len(re.findall(rf"(?<![\w$]){word}\s*(?:=(?![=>])|:|[-+*/|&?]+=)", code)) + members.count(name) == 1
 
 
 def _js_receives(code: str, at: int, name: str, place: tuple[int, frozenset[str], bool | None] | None) -> bool:
@@ -1470,7 +1477,7 @@ def _js_web(files: _Files, path: str) -> tuple[str, str, set[str], set[str]]:
     """(본문, 주석·문자열을 가린 본문, 웹 프레임워크나 `http`에서 온 이름, 그런 것과 이어져 있지만 확인하지 못한 이름까지).
 
     `h.app`처럼 점이 든 이름은 모듈 `h`에서 꺼낸 `app`이다."""
-    text, code, _ = _js_code(files.text(path) or "")
+    text, code, _ = _js_read(files, path)
     base = Path(path).parent.as_posix()
     web: set[str] = set()
     maybe: set[str] = set()
@@ -1507,7 +1514,7 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
     """다른 파일이 가져다 쓸 수 있는 웹 객체의 이름. `module.exports = 이름`·`export default 이름`은 `default`.
     ES 모듈의 `export`로 내보낸 것은 `*.이름`으로도 적는다(`import * as h`로 받아도 같은 객체다)."""
     text, code, web, _ = _js_web(files, path)
-    if _js_code(files.text(path) or "")[2] is not None:                  # 내보내는 줄이 코드인지 확실하지 않다
+    if _js_read(files, path)[2] is not None:                            # 내보내는 줄이 코드인지 확실하지 않다
         return set()
     base, out = Path(path).parent.as_posix(), set()
 
@@ -1552,7 +1559,7 @@ def _node_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
             continue
         line = text.count("\n", 0, match.start()) + 1
         if _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()) and _js_reached(code, match.start(), fake) and not _js_in_template(code, match.start()):
-            return line, _js_code(files.text(path) or "")[2] is None      # 부르지 않는 함수 안의 줄은 아래에서 후보로 남는다
+            return line, _js_read(files, path)[2] is None      # 부르지 않는 함수 안의 줄은 아래에서 후보로 남는다
         if unsure is None and _js_maybe_web(files, base, text, code, head.group(1), after, maybe):
             unsure = line
     return unsure, False
