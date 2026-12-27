@@ -709,10 +709,13 @@ def _js_imports(text: str) -> tuple[list[tuple[str, int]], list[tuple[str, int]]
     """(가져온 모듈, 줄)의 목록 둘: 확실한 것, 확실히 읽지 못한 자리 뒤에 있어 문자열이나 정규식 속 문구일 수 있는 것. 주석·문자열 안의 문구는 뺀다."""
     raw, masked, doubt = _js_code(text)
     end = len(text) if doubt is None else doubt
+    rest = text[end:]
+    if "`" not in rest and "\\\n" not in rest:                    # 줄을 넘는 문자열이 없으니, 줄 앞의 `/*`는 주석을 연다
+        rest = re.sub(r"\n[^\S\n]*/\*.*?\*/", lambda match: re.sub(r"[^\n]", " ", match.group()), rest, flags=re.S)
     return ([(match.group(1), text.count("\n", 0, match.start()) + 1) for match in _JS_IMPORT.finditer(raw)
              if match.start() < end and not masked[match.start()].isspace()],
-            [(match.group(1), text.count("\n", 0, match.start()) + 1) for match in _JS_IMPORT.finditer(text, end)
-             if not re.match(r"\s*//", text[text.rfind("\n", 0, match.start()) + 1:match.start()])])      # 줄 전체가 `//` 주석이면 뺀다
+            [(match.group(1), text.count("\n", 0, end + match.start()) + 1) for match in _JS_IMPORT.finditer(rest)
+             if not re.match(r"\s*//", rest[rest.rfind("\n", 0, match.start()) + 1:match.start()])])      # 줄 전체가 `//` 주석이면 뺀다
 
 
 def _js_bound(names: str) -> list[tuple[str, str]]:
@@ -771,12 +774,25 @@ def _js_functions(code: str) -> list[_JsFunction]:
     for match in _JS_ONE_PARAMETER.finditer(code):
         add(match.start(), match.end(), [match.group(1)], True)
     for opened, close in pairs.items():
-        if code[opened] == "(" and not re.search(r"\b(?:if|for|while|switch|with)$", code[:_js_back(code, opened)][-20:]):
+        block = re.search(r"\b(?:if|for|while|switch|with)$", code[:_js_back(code, opened)][-20:])
+        if code[opened] == "(" and (block is None or _js_members(code, opened) is not None):       # `class A { switch() {…} }`는 메서드다
             after = _JS_PARAMETERS_END.match(code, close + 1)
             arrow = after is not None and "=>" in after.group()
             if after is not None and (arrow or code[after.end():after.end() + 1] == "{"):
                 add(opened, after.end(), re.findall(rf"(?<![\w$.]){_JS_NAME}", code[opened + 1:close]), arrow)
     return sorted(out, key=lambda item: item.start)
+
+
+def _js_members(code: str, at: int) -> str | None:
+    """`at`을 바로 둘러싼 것이 클래스 본문이나 객체 값이면 클래스의 이름(없으면 빈 글자), 아니면 `None`. 여기서 `이름 (…) {…}`는 메서드다."""
+    opened = max((start for start, _ in _js_around(code, at - 1)), default=None)
+    if opened is None or code[opened] != "{":
+        return None
+    ahead = code[max(0, opened - 300):_js_back(code, opened)]
+    found = re.search(rf"(?<![\w$.])class\b(?:\s+(?!extends\b)({_JS_NAME}))?[^{{}};]*$", ahead)
+    if found:
+        return found.group(1) or ""
+    return "" if re.search(r"(?:[(,:\[?&|]|(?<![=!<>])=)$", ahead) or _js_keyword(code, opened, "return|default") else None
 
 
 @lru_cache(maxsize=16)
@@ -793,8 +809,11 @@ def _js_owner(code: str, item: _JsFunction, fake: frozenset[str]) -> tuple[str |
     """(함수의 이름, 이름 없이도 불리는지). `promise.then(() => …)`처럼 받은 함수를 부르는 곳에 넘긴 함수와 `(() => …)()`다."""
     pairs, before = _js_pairs(code), code[max(0, item.start - 200):item.start]
     if not item.arrow:
-        if re.search(r"\b(?:catch|constructor)\s*$", before):    # `catch (e) {…}`는 함수가 아니다. 생성자는 `new`로 불린다
+        members = _js_members(code, item.start)
+        if members is None and re.search(r"\bcatch\s*$", before):  # `catch (e) {…}`는 함수가 아니다
             return None, True
+        if members is not None and re.search(r"\bconstructor\s*$", before):
+            return members or None, False                        # 생성자는 `new 클래스(…)`로 불린다
         word = re.search(rf"\bfunction\b\s*\*?\s*({_JS_NAME})?\s*(?:<[^<>()]*>)?\s*$", before)
         if word is None:
             method = re.search(rf"({_JS_NAME})\s*(?:<[^<>()]*>)?\s*$", before)
@@ -901,6 +920,8 @@ def _js_divides(text: str, code: str, at: int, opened: dict[int, int]) -> bool:
         return True
     if code[end - 1:end] == ")":
         return not _js_control(text, code, end - 1, opened)
+    if code[end - 2:end] in ("++", "--"):                        # 값과 같은 줄에 붙은 `i++ / 2`
+        return "\n" not in code[_js_back(code, end - 2):end - 2] and _js_divides(text, code, end - 2, opened)
     return re.search(r"[\w$\]]$", code[max(0, end - 1):end]) is not None and _JS_WANTS_VALUE.search(code[max(0, end - 20):end]) is None
 
 

@@ -1196,6 +1196,9 @@ def test_a_pattern_that_looks_like_an_import_is_not_one(tmp_path, line):
     ("await /[\"']/;\nimport { NestFactory } from '@nestjs/core';", "candidate"),
     ("await /[\"']/;\nimport express from 'express';", "candidate"),
     ("await /[\"']/;\n// Previously: import express from 'express';", "confirmed"),
+    ("await /[\"']/;\n/*\n * import express from 'express';\n */", "confirmed"),
+    ("await /[\"']/;\n/* Previously: import express from 'express'; */", "confirmed"),
+    ("await /[\"']/;\nf(`\n/*`);\nimport express from 'express';\n/* */", "candidate"),     # `/*`가 글자일 수 있다
     ("await /[\"']/;\nimport\n* as express from 'express';", "candidate"),         # `*`로 시작해도 주석이 아닐 수 있다
 ])
 def test_an_unclear_regex_keeps_the_imports_before_it(tmp_path, after, status):
@@ -1231,6 +1234,21 @@ def test_a_division_after_a_property_named_like_a_keyword_is_not_a_regex(tmp_pat
 def test_spaces_and_comments_do_not_hide_what_comes_before(tmp_path, line):
     source = f'import {{ app }} from "./h.js";\n{line}\n'
     assert _plain_node(tmp_path, source, 'import { Server } from "http";\nexport const app = new Server();\n')[0] != "confirmed"
+
+
+@pytest.mark.parametrize("source, status", [
+    *[(f"class Hooks {{ static {name} {gap}() {{ app.listen(1); }} }}", "candidate") for name in ("switch", "if", "catch", "with")
+      for gap in ("", "/* a comment that is longer than the window */ ")],
+    ("const hooks = { switch() { app.listen(1); } };", "candidate"), ("f({ a: 1, catch(e) { app.listen(1); } });", "candidate"),
+    ("class A { constructor() { app.listen(1); } }", "candidate"), ("class A { constructor() { app.listen(1); } }\nnew A();", "confirmed"),
+    ("class A extends B { constructor() { app.listen(1); } }\nconst a = new A(1);", "confirmed"),
+    ("switch /* a comment that is longer than the window */ (x) { default: f(); app.listen(1); }", "confirmed"),
+    ("if (x) { app.listen(1); }", "confirmed"), ("try { f(); } catch (e) { app.listen(1); }", "confirmed"),
+    ("const n = i++ / 2 / 3;\napp.listen(1);", "confirmed"), ("const n = a[0]-- / 2 / 3;\napp.listen(1);", "confirmed"),
+    ("i\n++/prefix; app.listen(1)/.lastIndex;", "candidate"), ("if (x) ++/prefix; app.listen(1)/.lastIndex;", "candidate"),
+])
+def test_methods_named_like_keywords_and_postfix_updates(tmp_path, source, status):
+    assert _plain_node(tmp_path, f'import {{ app }} from "./h.js";\n{source}\n', 'import { Server } from "http";\nexport const app = new Server();\n')[0] == status
 
 
 @pytest.mark.parametrize("call, status", [("const n = +(boot());", "confirmed"), ("const n = 1 +(boot());", "confirmed"), ("const n = + (boot());", "confirmed"),
