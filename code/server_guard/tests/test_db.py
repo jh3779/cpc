@@ -54,7 +54,7 @@ def _two_requests(tx):
                        resource_id="i-1", response_gen=0)
     for request_id in ("q1", "q2"):
         tx.insert("cleanup_requests", request_id=request_id, plan_id="plan", requester_github_id=1,
-                  action="delete", policy_version="1", state="active", version=1, requested_at=NOW)
+                  policy_version="1", state="active", version=1, requested_at=NOW)
     return number
 
 

@@ -1,5 +1,5 @@
 -- CPC 공용 DB DDL (MySQL 8.4) — 초안, 운영에 실행하지 않음
--- 기준: docs/erd/cpc-db-erd.dbml (표 41개·외래 키 67개, D-144·D-145, 팀 합의 미확인). 빈 DB에 한 번 실행한다.
+-- 기준: docs/erd/cpc-db-erd.dbml (표 41개·외래 키 62개, D-144·D-145, 팀 합의 미확인). 빈 DB에 한 번 실행한다.
 -- 「소유자 리뷰 전」 표는 D-131 ⑥에 따라 확정하지 않았다. guard_* 4개는 지금 코드의 정의 그대로다.
 -- 시각은 UTC ISO 8601 글자다. 금액은 DECIMAL(18,8)이다.
 
@@ -56,7 +56,6 @@ CREATE TABLE teams (
   institution_id VARCHAR(191) NOT NULL,
   course_id VARCHAR(191),
   name VARCHAR(191),
-  group_tag VARCHAR(191),
   admin_enrollment_id VARCHAR(191),
   admin_generation BIGINT NOT NULL,
   approver_channel_id VARCHAR(191),
@@ -95,7 +94,6 @@ CREATE TABLE enrollments (
   member_id VARCHAR(191) NOT NULL,
   team_id VARCHAR(191) NOT NULL,
   team_role VARCHAR(191),
-  status VARCHAR(191),
   enrolled_at VARCHAR(40),
   active_member_id VARCHAR(191),
   link_notice_confirmed_at VARCHAR(40),
@@ -319,7 +317,6 @@ CREATE TABLE cleanup_requests (
   request_id VARCHAR(191) NOT NULL PRIMARY KEY,
   plan_id VARCHAR(255) NOT NULL,
   requester_github_id BIGINT NOT NULL,
-  action VARCHAR(191) NOT NULL,
   policy_version VARCHAR(191) NOT NULL,
   state VARCHAR(191) NOT NULL,
   version BIGINT NOT NULL,
@@ -484,7 +481,6 @@ CREATE TABLE bot_heartbeat (
 CREATE TABLE bot_lease (
   lease_name VARCHAR(191) NOT NULL PRIMARY KEY,
   holder_token VARCHAR(191),
-  renewed_at VARCHAR(40),
   lease_expires_at VARCHAR(40)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
