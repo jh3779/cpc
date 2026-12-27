@@ -176,6 +176,57 @@ def test_report_keeps_unmeasured_apart_from_zero_and_never_overwrites(tmp_path):
         write_report(out, collect([runs], ANSWERS, ["01"]))
 
 
+def _databases(status, *names):
+    return field(status, candidates=[{"value": name, "evidence": []} for name in names])
+
+
+def _database_section(tmp_path, cases):
+    _, report = write_report(tmp_path / "out", collect([tmp_path / "runs"], ANSWERS, cases))
+    return report.read_text(encoding="utf-8").split("## DB 이름 대조")[1].split("## 변화표")[0]
+
+
+def test_the_report_tells_found_database_names_from_none_found(tmp_path):
+    for case, arm, found in (("02", 0, _databases("candidate", "postgres", "redis")), ("02", 1, field("unknown", reason="no_signal")),
+                             ("02", 2, _databases("candidate", "postgres", "mysql")), ("02", 3, _databases("confirmed", "postgres", "redis")),
+                             ("05", 0, _databases("candidate", "mysql"))):
+        _save(tmp_path / "runs", _record(case, arm, {**_answer(case), "db_candidates": found}))
+    section = _database_section(tmp_path, ["02", "05"])
+    assert "| 02 | 0 | 2 | 0 | 0 | missed |" in section                       # 이름은 다 찾고 후보로 둔 것
+    assert "| 02 | 1 | 0 | 0 | 2 | missed |" in section                       # 하나도 못 찾은 것
+    assert "| 02 | 3 | 2 | 0 | 0 | correct |" in section
+    assert "| 0 | 02, 05 | 2 | 2 | 1 | 1 | 0.67 | 0.67 | 0.67 |" in section            # 두 사례의 건수를 더해 계산한다
+    assert "| 1 | 02 | 1 | 0 | 0 | 2 | - | 0.00 | 0.00 |" in section               # 낸 이름이 없으면 정밀도를 모른다
+    assert "| 2 | 02 | 1 | 1 | 1 | 1 | 0.50 | 0.50 | 0.50 |" in section
+
+
+def test_a_case_without_databases_has_no_ratio(tmp_path):
+    _save(tmp_path / "runs", _record("01", 0))
+    section = _database_section(tmp_path, ["01"])
+    assert "| 01 | 0 | 0 | 0 | 0 | correct |" in section and "| 0 | 01 | 1 | 0 | 0 | 0 | - | - | - |" in section
+
+
+def test_a_record_without_the_database_field_is_not_counted(tmp_path):
+    fields = _answer("02")
+    del fields["db_candidates"]
+    _save(tmp_path / "runs", _record("02", 0, fields))
+    _save(tmp_path / "runs", _record("05", 0))
+    section = _database_section(tmp_path, ["02", "05"])
+    assert "| 02 | 0 | - | - | - | execution_error |" in section
+    assert "| 0 | 05 | 1 | 1 | 0 | 0 | 1.00 | 1.00 | 1.00 |" in section
+
+
+def test_equal_case_counts_from_different_cases_are_told_apart(tmp_path):
+    without = {case: {name: item for name, item in _answer(case).items() if name != "db_candidates"} for case in ("02", "05")}
+    _save(tmp_path / "runs", _record("02", 0))
+    _save(tmp_path / "runs", _record("05", 0, without["05"]))
+    _save(tmp_path / "runs", _record("02", 1, without["02"]))
+    _save(tmp_path / "runs", _record("05", 1, {**_answer("05"), "db_candidates": field("unknown", reason="no_signal")}))
+    section = _database_section(tmp_path, ["02", "05"])
+    assert "| 0 | 02 | 1 | 2 | 0 | 0 | 1.00 | 1.00 | 1.00 |" in section
+    assert "| 1 | 05 | 1 | 0 | 0 | 1 | - | 0.00 | 0.00 |" in section
+    assert "사례 목록이 다른 방식끼리는 점수를 바로 비교하지 않는다" in section
+
+
 def test_out_folder_must_differ_from_the_run_folder(tmp_path):
     _save(tmp_path, _record("01", 0))
     with pytest.raises(SystemExit):
