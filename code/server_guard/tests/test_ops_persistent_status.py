@@ -12,6 +12,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from server_guard import api, web_backend as wb  # noqa: E402
+from server_guard.port import CloudError  # noqa: E402
 
 PLAN = "plan-org"
 
@@ -76,6 +77,33 @@ def test_a_failed_read_reports_only_the_failure_and_shows_no_earlier_result(monk
     r = status(c)
     assert r.status_code == 502 and "PermissionError" in r.json()["detail"]
     assert set(r.json()) == {"detail"} and "123456789012" not in r.text
+
+
+class Denied:
+    """`readable`만 읽히는 클라우드. 로그 그룹은 태그를 읽지 않는 어댑터(실제 AWS)와 같게 둔다."""
+    TAGS_NOT_READ = frozenset({"log_group"})
+
+    def __init__(self, cloud, readable=()):
+        self.cloud, self.readable = cloud, readable
+
+    def list_inventory(self, kinds):
+        if not set(kinds) <= set(self.readable):
+            raise CloudError("arn:aws:iam::123456789012:role/x")
+        return self.cloud.list_inventory(kinds)
+
+    def __getattr__(self, name):
+        return getattr(self.cloud, name)
+
+
+def test_a_read_in_which_every_kind_failed_is_a_failure(monkeypatch, world, expires):
+    r = status(client(monkeypatch, lambda _p: Denied(world.cloud)))
+    assert r.status_code == 502 and set(r.json()) == {"detail"} and "123456789012" not in r.text
+
+
+def test_a_read_in_which_some_kinds_failed_shows_the_rest_and_names_them(monkeypatch, world, expires):
+    r = status(client(monkeypatch, lambda _p: Denied(world.cloud, ("instance",))))
+    assert len(servers(r)) == 1
+    assert all(any(line.startswith(api.OPS_KIND_KO[kind]) for line in r.json()["unchecked"]) for kind in ("volume", "role", "db_instance", "log_group"))
 
 
 def test_a_plan_without_an_org_connection_keeps_the_previous_behaviour(monkeypatch):

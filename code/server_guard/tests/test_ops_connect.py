@@ -187,6 +187,96 @@ def test_a_github_failure_is_not_taken_as_a_missing_repo(store, source, status):
     assert err.value.status == status and row(store)["state"] == "active"
 
 
+def test_a_repo_is_not_back_until_its_commit_is_read(store, source, monkeypatch):
+    connect, _ = connected(store, source)
+    source.error = wg.RepoError(404, "x")
+    press(connect, store, source)
+    source.error = None
+
+    def limited(*_a, **_k):
+        raise wg.RepoError(429, "한도")
+
+    with monkeypatch.context() as m:
+        m.setattr(source, "head_commit", limited)
+        with pytest.raises(cn.ConnectError) as err:
+            press(connect, store, source)
+    assert err.value.status == 429 and row(store)["state"] == "unreachable" and store.public_active() == []
+    press(connect, store, source)
+    assert len(store.public_active()) == 1
+
+
+def test_a_repo_is_not_back_until_its_new_commit_is_analysed(store, source):
+    connect, analyzer = connected(store, source, {B: RuntimeError("x")})
+    source.error = wg.RepoError(404, "x")
+    press(connect, store, source)
+    source.error, source.head = None, B
+    with pytest.raises(cn.ConnectError):
+        press(connect, store, source)
+    assert row(store)["state"] == "unreachable" and store.public_active() == []
+
+
+def test_a_repo_that_turned_private_is_hidden_even_if_the_check_fails(store, source):
+    connect, _ = connected(store, source, {B: RuntimeError("x")})
+    source.private, source.head = True, B
+    with pytest.raises(cn.ConnectError):
+        press(connect, store, source)
+    assert row(store)["is_public"] == 0 and store.public_active() == []
+
+
+def test_a_404_reported_while_analysing_is_not_overwritten(store, source):
+    from datetime import datetime, timezone
+
+    connect, _ = connected(store, source)
+    watch, source.head = row(store)["watch_id"], B
+
+    def slow(repo, sha, *, token):
+        assert store.report_head(watch, None, datetime.now(timezone.utc)) == "accepted"
+        return port(9000)
+
+    connect.analyzer = slow
+    press(connect, store, source)
+    assert row(store)["state"] == "unreachable" and store.public_active() == []
+
+
+# --- 배포한 커밋의 분석이 일부 실패로 남은 경우 ---
+
+PARTIAL = {**record(port=f("unknown")), "run_status": "partial_failure"}
+
+
+def test_a_partly_failed_baseline_is_filled_from_the_deployed_commit_without_a_notice(store, source):
+    connect, analyzer = connected(store, source, {A: PARTIAL})
+    assert press(connect, store, source)["analyzed"] is False         # 다시 분석했지만 또 일부 실패 — 다음에 다시 한다
+    analyzer.table[A] = record()
+    assert press(connect, store, source) == {"kind": "unchanged", "head_sha": A, "analyzed": True}
+    assert store.view("plan-1")["notices"] == [] and row(store)["baseline_sha"] == A
+    press(connect, store, source)
+    assert analyzer.seen == [A, A, A]                                 # 채운 뒤에는 다시 분석하지 않는다
+    source.head = B
+    press(connect, store, source)
+    changes = store.view("plan-1")["changes"]
+    assert [c["field"] for c in changes] == ["port"] and changes[0]["before"]         # 채운 값과 비교한다
+
+
+def test_a_partly_failed_baseline_is_filled_before_a_new_commit_is_compared(store, source):
+    connect, analyzer = connected(store, source, {A: PARTIAL, B: record()})
+    analyzer.table[A], source.head = record(), B
+    assert press(connect, store, source)["analyzed"] is True
+    assert analyzer.seen == [A, A, B] and store.view("plan-1")["notices"] == []       # 포트는 바뀌지 않았다
+
+
+def test_a_baseline_that_cannot_be_read_again_does_not_block_new_commits(store, source):
+    connect, analyzer = connected(store, source, {A: PARTIAL})
+    analyzer.table[A] = RuntimeError("x")
+    with pytest.raises(cn.ConnectError) as err:
+        press(connect, store, source)
+    assert err.value.status == 502                                    # 코드가 그대로면 실패를 「변화 없음」으로 답하지 않는다
+    source.head = B
+    assert press(connect, store, source)["analyzed"] is True
+    base = row(store)["baseline_result"]
+    store.refill_baseline(row(store)["watch_id"], A, record())        # 비교할 분석을 반영한 뒤에는 기준을 바꾸지 않는다
+    assert row(store)["baseline_result"] == base
+
+
 # --- 등록하지 못한 경우 ---
 
 def test_a_registration_that_failed_after_the_deployment_is_made_by_the_button(store, source):
@@ -469,14 +559,50 @@ def test_a_removal_that_ended_before_the_connection_or_the_registration_is_not_m
     assert row(store, plan)["state"] == "closed"
 
 
-def test_a_failure_to_stop_watching_does_not_change_the_removal(web):
+def test_a_failure_to_stop_watching_is_retried_without_changing_the_removal(web, store, monkeypatch):
+    import sqlite3
+
     from server_guard import api
 
-    def broken(_plan_id):
-        raise RuntimeError("저장소 고장")
+    waiting, left = [], [2]
+    monkeypatch.setattr(api.BACKEND.deploy, "_schedule", lambda delay, fn: waiting.append((delay, fn)))
 
-    api.BACKEND.deploy.follow_removals(broken)
+    def locked_twice(plan_id):
+        if left[0]:
+            left[0] -= 1
+            raise sqlite3.OperationalError("database is locked")
+        api._close_watch(plan_id)
+
+    api.BACKEND.deploy.follow_removals(locked_twice)
     plan = deploy(web)
+    waiting.clear()
     teardown(web, plan)
-    assert any(e.get("code") == "deploy_removed_notify_failed" if isinstance(e, dict) else getattr(e, "code", "") == "deploy_removed_notify_failed"
-               for e in api.BACKEND.deploy.audit.entries)
+    for _ in range(2):                                        # 사용자가 아무것도 누르지 않아도 다시 한다
+        assert row(store, plan)["state"] == "active" and len(waiting) == 1
+        delay, again = waiting.pop()
+        assert delay == 60
+        again()
+    assert store.public_active() == [] and row(store, plan)["state"] == "closed" and waiting == []
+    failed = [e for e in api.BACKEND.deploy.audit.entries
+              if (e.get("code") if isinstance(e, dict) else getattr(e, "code", "")) == "deploy_removed_notify_failed"]
+    assert len(failed) == 1
+
+
+def test_a_registration_later_than_the_removal_is_also_retried(web, store, monkeypatch):
+    from server_guard import api
+
+    plan, waiting = deploy(web), []
+    teardown(web, plan)
+    monkeypatch.setattr(api.BACKEND.deploy, "_schedule", lambda _delay, fn: waiting.append(fn))
+    broken = [True]
+
+    def close(plan_id):
+        if broken[0]:
+            raise RuntimeError("저장소 고장")
+        api._close_watch(plan_id)
+
+    monkeypatch.setattr(api.BACKEND.deploy, "_on_removed", close)
+    api._close_if_removed(plan)
+    broken[0] = False
+    waiting.pop()()
+    assert row(store, plan)["state"] == "closed"

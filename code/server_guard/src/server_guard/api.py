@@ -1724,8 +1724,8 @@ def _close_watch(plan_id: str) -> None:
 
 def _close_if_removed(plan_id: str) -> None:
     """등록하는 동안(분석은 오래 걸릴 수 있다) 되돌리기가 먼저 끝났으면 그 알림을 놓쳤다 — 등록한 뒤 한 번 더 본다."""
-    if BACKEND.deploy is not None and BACKEND.deploy.teardown_status(plan_id)["status"] == "done":
-        _close_watch(plan_id)
+    if BACKEND.deploy is not None:
+        BACKEND.deploy.tell_if_removed(plan_id)
 
 
 def _user_key(request: Request) -> str:

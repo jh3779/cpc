@@ -141,17 +141,44 @@ class OpsConnect:
                 raise
             store.record_repo(watch_id, public=None)
             return {"kind": UNREACHABLE, "head_sha": None, "analyzed": False}
-        store.record_repo(watch_id, public=not repo.private)
+        if repo.private:
+            store.hide(watch_id)
+        out = self._check_head(store, source, target, token)
+        store.record_repo(watch_id, public=not repo.private, was=target["state"])      # 커밋 확인과 분석까지 끝난 뒤에만 다시 연다
+        return out
+
+    def _check_head(self, store: OpsWatchStore, source: RepoSource, target: Mapping[str, Any], token: str | None) -> dict[str, Any]:
+        watch_id, full_name = target["watch_id"], target["repo"]
         change = rc.check_head_change(source, _LastSeen(target["last_seen_sha"]), full_name, target["branch"], token=token)
         out = {"kind": change.kind, "head_sha": change.current, "analyzed": False}
-        if change.kind in (rc.UNCHANGED, rc.DOCS_ONLY) and not target["retry"]:
+        same = change.kind in (rc.UNCHANGED, rc.DOCS_ONLY) and not target["retry"]
+        refilled = self._refill(store, target, token, required=same)
+        if same:
             store.record_head(watch_id, seen=change.current)
-            return out
+            return {**out, "analyzed": refilled}
         store.record_head(watch_id)
         if self.analyzer is None:                                   # 새 커밋이 있다는 것만 알린다
             return out
         store.apply_analysis(watch_id, change.current, self._analyze(full_name, change.current, token))
         return {**out, "analyzed": True}
+
+    def _refill(self, store: OpsWatchStore, target: Mapping[str, Any], token: str | None, *, required: bool) -> bool:
+        """배포한 커밋의 분석이 일부 실패로 남았으면 그 커밋을 다시 분석해 비교 기준의 빈칸을 채운다. 채웠는지 돌려준다.
+
+        지금 커밋의 분석으로 반영하면 코드가 그대로인데 「바뀜」 알림이 나온다(배포 때 못 읽은 값을 이번에 읽은 것뿐이다).
+        `required`가 거짓이면(새 커밋도 분석한다) 여기서 실패해도 있던 기준으로 비교를 이어 간다."""
+        if not target["refill"] or self.analyzer is None:
+            return False
+        try:
+            result = self._analyze(target["repo"], target["baseline_sha"], token)
+        except ConnectError:
+            if required:
+                raise
+            return False
+        if result["run_status"] != "success":
+            return False
+        store.refill_baseline(target["watch_id"], target["baseline_sha"], result)
+        return True
 
 
 class _LastSeen:

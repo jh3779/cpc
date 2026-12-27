@@ -792,13 +792,21 @@ class DeployBackend:
         for plan_id in done:
             self._tell_removed(plan_id)
 
-    def _tell_removed(self, plan_id: str) -> None:
+    def tell_if_removed(self, plan_id: str) -> None:
+        """이미 되돌린 계획이면 한 번 더 알린다(등록이 되돌리기보다 늦게 끝나 앞의 알림을 놓쳤을 때)."""
+        if self.teardown_status(plan_id)["status"] == "done":
+            self._tell_removed(plan_id)
+
+    def _tell_removed(self, plan_id: str, *, retrying: bool = False) -> None:
+        """알리지 못해도 되돌리기 결과는 그대로 두고, 알리는 일만 성공할 때까지 다시 한다. 감사 기록은 처음 실패만 남긴다."""
         if self._on_removed is None:
             return
         try:
             self._on_removed(plan_id)
-        except Exception as exc:                            # 알리지 못해도 되돌리기 결과는 그대로다
-            self.audit.append("held", resource_id=plan_id, code="deploy_removed_notify_failed", details={"reason": type(exc).__name__})
+        except Exception as exc:
+            self._schedule(REMOVED_NOTIFY_RETRY_SECONDS, lambda: self._tell_removed(plan_id, retrying=True))
+            if not retrying:
+                self.audit.append("held", resource_id=plan_id, code="deploy_removed_notify_failed", details={"reason": type(exc).__name__})
 
     def teardown_status(self, plan_id: str) -> dict[str, Any]:
         with self._lock:
@@ -1862,10 +1870,13 @@ class WebBackend:
         if self.org_reader is not None:
             try:
                 cloud = self.org_reader(plan_id)
-                if cloud is not None:
-                    return collect_ops_status(cloud, datetime.now(timezone.utc), scope=SCOPE_TAG, plan_id=plan_id)
+                report = None if cloud is None else collect_ops_status(cloud, datetime.now(timezone.utc), scope=SCOPE_TAG, plan_id=plan_id)
             except Exception as exc:                                # 마지막 성공 결과를 대신 보여 주지 않는다 — 실패와 이유 종류만
                 raise WebActionError(502, f"운영 현황을 읽지 못했어요({type(exc).__name__}).") from None
+            if report is not None:
+                if set(OPS_KINDS) <= {kind for kind, _why in report.unchecked}:      # 하나도 못 읽었다 — 빈 목록을 성공으로 답하지 않는다
+                    raise WebActionError(502, "운영 현황을 읽지 못했어요(모든 자원 종류를 확인하지 못함).")
+                return report
         if self.mode == "aws-start" and self.deploy is not None:
             cloud = self.deploy.reader(plan_id)
             try:
@@ -2114,6 +2125,7 @@ AUTO_TEARDOWN_AFTER = timedelta(minutes=50)   # 만든 뒤 50분: 배포 세션(
 DEPLOY_STATE_FILE = "web_deploy_state.json"
 APP_SETUP_GRACE = timedelta(minutes=10)        # 앱 설치에 넉넉히 주는 시간 — 지나도 꺼져 있으면 「준비 중」이 아니라 실패로 본다
 SELF_TERMINATE_MINUTES = 50                     # 실제 배포 모드의 서버는 켜진 뒤 50분에 **스스로 꺼지고 종료된다**(AWS 쪽 안전장치 — 이 서버가 멈춰도 요금이 이어지지 않게)
+REMOVED_NOTIFY_RETRY_SECONDS = 60              # 되돌린 것을 알리지 못했으면 1분마다 다시 알린다
 TEARDOWN_RETRY_SECONDS = 120                    # 다 지우지 못한 정리는 2분마다 다시 시도한다
 TEARDOWN_MAX_RETRIES = 30                       # 최대 30번(약 1시간) — 그 뒤에는 감사 기록에 「포기」를 남기고 사람이 확인한다
 

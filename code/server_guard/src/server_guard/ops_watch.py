@@ -197,24 +197,38 @@ class OpsWatchStore:
     # ----- 「새 커밋 확인」이 쓰는 것(`ops_connect`) -----
 
     def target(self, plan_id: str) -> dict[str, Any] | None:
-        """확인할 저장소. `retry`는 마지막 분석이 실패로 끝나 커밋이 그대로여도 다시 분석할지다."""
+        """확인할 저장소. `retry`는 마지막 분석이 실패로 끝나 커밋이 그대로여도 다시 분석할지다.
+        `refill`은 비교 기준(배포한 커밋)의 분석이 일부 실패로 남았고 그 뒤 반영한 분석이 없어, 기준부터 다시 분석할지다."""
         with closing(self._connect()) as db:
-            row = db.execute("SELECT watch_id, repo, branch, state, last_seen_sha, latest_result FROM ops_watches WHERE plan_id=?",
-                             (plan_id,)).fetchone()
+            row = db.execute("SELECT watch_id, repo, branch, state, last_seen_sha, baseline_sha, baseline_result, latest_result"
+                             " FROM ops_watches WHERE plan_id=?", (plan_id,)).fetchone()
         if row is None:
             return None
         latest = json.loads(row["latest_result"]) if row["latest_result"] is not None else {}
-        return {**{k: row[k] for k in ("watch_id", "repo", "branch", "state", "last_seen_sha")},
-                "retry": latest.get("run_status") in ("failure", "partial_failure")}
+        return {**{k: row[k] for k in ("watch_id", "repo", "branch", "state", "last_seen_sha", "baseline_sha")},
+                "retry": latest.get("run_status") in ("failure", "partial_failure"),
+                "refill": row["latest_result"] is None and json.loads(row["baseline_result"]).get("run_status") != "success"}
 
-    def record_repo(self, watch_id: str, *, public: bool | None) -> None:
-        """조회한 공개 여부. 볼 수 있으면 지금 상태와 관계없이 `active`로 되돌리고, 볼 수 없으면(None) `unreachable`로 둔다.
-        `closed`는 되돌리지 않는다."""
+    def refill_baseline(self, watch_id: str, sha: str, result: Mapping[str, Any]) -> None:
+        """일부 실패로 남은 기준을 **같은 커밋**의 성공한 분석으로 바꾼다. 비교할 분석을 이미 반영했거나 기준이 옮겨졌으면 그대로 둔다."""
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE ops_watches SET baseline_result=? WHERE watch_id=? AND baseline_sha=? AND latest_result IS NULL",
+                       (_slim(result), watch_id, sha))
+
+    def hide(self, watch_id: str) -> None:
+        """비공개로 바뀐 저장소: 뒤의 확인이 실패하더라도 이름이 봇에 나가지 않게 바로 뺀다."""
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE ops_watches SET is_public=0 WHERE watch_id=?", (watch_id,))
+
+    def record_repo(self, watch_id: str, *, public: bool | None, was: str | None = None) -> None:
+        """조회한 공개 여부. 볼 수 있으면 `active`로 되돌리고, 볼 수 없으면(None) `unreachable`로 둔다. `closed`는 되돌리지 않는다.
+        `was`(확인을 시작할 때의 상태)를 주면 그사이 상태가 바뀌었을 때 덮지 않는다 — 분석하는 동안 봇이 404를 보고했을 수 있다."""
         with closing(self._connect()) as db, db:
             if public is None:
                 db.execute("UPDATE ops_watches SET state=? WHERE watch_id=? AND state<>?", (UNREACHABLE, watch_id, CLOSED))
             else:
-                db.execute("UPDATE ops_watches SET state=?, is_public=? WHERE watch_id=? AND state<>?", (ACTIVE, int(public), watch_id, CLOSED))
+                db.execute("UPDATE ops_watches SET state=?, is_public=? WHERE watch_id=? AND state<>? AND state=COALESCE(?, state)",
+                           (ACTIVE, int(public), watch_id, CLOSED, was))
 
     def close(self, plan_id: str) -> None:
         """배포를 되돌려 서버가 없어졌다: 봇의 확인 목록과 보낼 알림에서 뺀다. 감시 대상이 없는 계획이면 아무것도 하지 않는다."""
