@@ -15,7 +15,7 @@ from server_guard.org_registration import InMemoryConnectionStore, disconnect, i
 
 ORG_A, ORG_B, NOW = "org_aaaa1111", "org_bbbb2222", datetime(2026, 12, 26, tzinfo=timezone.utc)
 ACCT, ACCT_2 = "3" * 12, "4" * 12
-PASSED = ConnectionCheck((), ("read", "delete", "tag"), True)
+PASSED = ConnectionCheck((), ("read", "delete", "tag"), True, False)
 FAILED = ConnectionCheck((CheckFinding("assume_failed", "read", "x"),), ())
 
 
@@ -133,7 +133,7 @@ def test_a_failed_check_stores_no_account_so_nobody_can_claim_one_by_typing_it(s
 
 
 def test_an_unfinished_check_is_not_a_pass(store, checks):
-    checks.answer = ConnectionCheck((), ("read", "delete", "tag"), False)
+    checks.answer = ConnectionCheck((), ("read", "delete", "tag"), False, False)
     assert _register(store, issue(ORG_A, "cpc-", store=store)).connection.state == "pending"
 
 
@@ -330,7 +330,7 @@ def test_two_organizations_checking_the_same_account_at_once_leave_one_winner(st
 def test_the_store_answers_only_for_the_organization_and_the_account_asked_for(store, checks):
     first, second = _usable(store), _usable(store, account=ACCT_2)
     assert store.resolve(ORG_A, ACCT).account_id == ACCT and store.resolve(ORG_A, ACCT_2).account_id == ACCT_2
-    assert store.connections(ORG_A) == [first, second] and store.connections(ORG_B) == []
+    assert sorted(store.connections(ORG_A), key=lambda c: c.account_id) == [first, second] and store.connections(ORG_B) == []
     for ask in (lambda: store.resolve(ORG_A, "5" * 12), lambda: store.get(ORG_B, first.connection_id), lambda: store.get(ORG_A, "missing")):
         with pytest.raises(OrgAwsError):
             ask()

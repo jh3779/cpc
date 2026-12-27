@@ -1,14 +1,14 @@
 """기관 AWS 계정 연결 점검을 **실제 AWS**에 돌리는 실행기(`org_aws.check_connection`, D-137 ①). 읽기 전용이다.
 
 부르는 것: 브로커 프로파일의 `sts:GetCallerIdentity`, 기관 **읽기 역할** `sts:AssumeRole`(External ID), 그 세션의 IAM 조회(Get·List)와 태그 조회.
-삭제·태그 역할은 맡지 않고 아무것도 만들거나 바꾸지 않는다. **실제 호출은 소유자의 명시 승인 뒤에만** 한다(DEC-006).
+삭제·태그·배포 역할은 맡지 않고 아무것도 만들거나 바꾸지 않는다. **실제 호출은 소유자의 명시 승인 뒤에만** 한다(DEC-006).
 
 준비(사람이 콘솔·로컬에서 한다 — 이 실행기는 만들지 않는다):
 1. 브로커 역할: **점검할 기관 계정과 다른 계정**(서비스 브로커 계정, D-118 ②)에 만든다. 템플릿은 **특정 역할의 ARN**만 받는다.
-   그 역할에는 기관 계정의 `<접두어>*` 역할에 대한 `sts:AssumeRole` 허용이 필요하다. 그 ARN 한 줄을 **승인 파일**
+   권한은 `IAM정책-서비스브로커-연결점검-v01.json`의 빈칸 둘만 채워 준다(기관의 읽기 역할만 — `<접두어>*`로 넓히면 배포 역할까지 열린다). 브로커 ARN 한 줄을 **승인 파일**
    (기본 `~/.config/server-guard/approved_broker_role_arn`, 설정 파일과 따로)에 적는다 — 설정 파일의 브로커와 다르면 점검하지 않는다.
 2. External ID: `python -c "from server_guard.org_aws import new_external_id; print(new_external_id())"`
-3. 기관(시험) 계정에서 `docs/02_technical-design/policies/CFN템플릿-기관설정-v03.json`으로 스택을 만든다(ExternalId·TagPrefix·BrokerPrincipalArn).
+3. 기관(시험) 계정에서 `docs/02_technical-design/policies/CFN템플릿-기관설정-v05.json`으로 스택을 만든다(ExternalId·TagPrefix·BrokerPrincipalArn, 배포까지 시험하면 EnableDeploy=true).
 4. 브로커 역할을 맡는 AWS 프로파일을 만든다(`role_arn`·`source_profile`, MFA를 요구하면 `mfa_serial` — 코드는 boto3가 실행 때 묻는다).
 5. `org_check.example.json`을 **저장소 밖**(기본 `~/.config/server-guard/org_check.json`)에 복사해 채운다. `issued_owner_ids`는 첫 연결이면 빈 목록이다.
 
@@ -24,7 +24,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import re
@@ -37,7 +36,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .aws_session import APPROVED_REGIONS, ENV_ACCOUNT, RealCallNotApproved, SessionConfigError, resolve_region
-from .org_aws import REPO_ROOT, ConnectionCheck, OrgAwsError, OrgCloudAccount, check_connection, prepare_check
+from .org_aws import REPO_ROOT, ConnectionCheck, OrgAwsError, OrgCloudAccount, ServiceIdentityError, check_connection, prepare_check
 
 ENV_ALLOW_ORG_CHECK = "SERVER_GUARD_ALLOW_ORG_CHECK"   # 이 점검의 승인 표시 — 다른 시험의 승인 표시로는 열리지 않는다
 ENV_BROKER_PROFILE = "SERVER_GUARD_BROKER_PROFILE"     # 브로커 역할을 맡는 프로파일 — 비면 기본 자격으로 넘어가지 않고 멈춘다
@@ -139,14 +138,18 @@ def _document(target: CheckTarget, *, region: str, started: datetime, status: st
     return re.sub(r"[0-9]{12}", "<ACCT>", text)
 
 
+DEPLOY_WORDS = {True: "켜짐", False: "꺼짐", None: "확인하지 못함"}
+
+
 def _result_body(result: ConnectionCheck) -> list[str]:
     lines = [f"- 조회한 역할: {', '.join(result.checked_roles) or '없음'}",
-             f"- 태그 키 충돌 검사: {'끝까지 함' if result.tags_checked else '끝까지 하지 못함'}"]
+             f"- 태그 키 충돌 검사: {'끝까지 함' if result.tags_checked else '끝까지 하지 못함'}",
+             f"- 배포 부분(선택 항목): {DEPLOY_WORDS[result.deploy_enabled]}"]
     if result.findings:
         lines += ["", "| 코드 | 역할 | 내용 |", "|---|---|---|"]
         lines += [f"| `{f.code}` | {f.purpose or '-'} | {f.detail.replace('|', '/')} |" for f in result.findings]
     return lines + ["", "## 이 점검이 확인하지 않는 것", "",
-                    "- 삭제·태그 역할을 실제로 맡아 보기, IAM이 정책을 그렇게 평가하는지(허용·거부 시험)",
+                    "- 삭제·태그·배포 역할을 실제로 맡아 보기, IAM이 정책을 그렇게 평가하는지(허용·거부 시험)",
                     "- 다른 리전의 태그, 서비스 제어 정책 등 계정 밖 정책, 권한 경계"]
 
 
@@ -182,7 +185,8 @@ def run(*, config_path: Path, env: Mapping[str, str], approve: bool, dry_run: bo
         session_factory: Callable[..., Any] = boto3.Session, checker: Callable[..., ConnectionCheck] = check_connection,
         now: datetime | None = None, say: Callable[[str], None] = print) -> int:
     """설정·승인 브로커 검사 → (dry-run이면 끝) → 승인 → **시작 기록** → 브로커 신원 확인 → 점검 → 완료 기록.
-    앞 단계가 어긋나면 뒤를 부르지 않는다."""
+    앞 단계가 어긋나면 뒤를 부르지 않는다. 시작 기록 전의 실패는 예외로 올리고(AWS 호출 없음), 브로커 신원 확인이나
+    점검이 실패하거나 Ctrl+C로 멈추면 중단으로 기록하고 화면에 알린 뒤 2를 돌려준다."""
     target = load_target(config_path)
     region = resolve_region(env=env)
     if region not in APPROVED_REGIONS:
@@ -208,11 +212,15 @@ def run(*, config_path: Path, env: Mapping[str, str], approve: bool, dry_run: bo
         sts = _broker_sts(session_factory, profile, region, target.broker_principal_arn)
         result = checker(target.account, sts=sts, broker_principal_arn=target.broker_principal_arn, session_name=SESSION_NAME,
                          region=region, issued_owner_ids=target.issued_owner_ids)
-    except Exception as exc:
-        reason = str(exc) if isinstance(exc, CheckConfigError) else type(exc).__name__   # 다른 예외의 문구에는 무엇이 들었는지 모른다
-        with contextlib.suppress(OSError):                                                # 기록에 실패해도 원래 오류를 올린다
+    except (Exception, KeyboardInterrupt) as exc:                                         # Ctrl+C로 멈춰도 어느 기록을 볼지 알린다
+        reason = str(exc) if isinstance(exc, (CheckConfigError, ServiceIdentityError)) else type(exc).__name__   # 다른 예외의 문구에는 무엇이 들었는지 모른다
+        note = ""
+        try:
             _finish(path, document("중단", [f"- 이유: {reason}"]))
-        raise
+        except OSError:
+            note = " (중단을 기록하지 못해 시작 기록만 남았다)"
+        say(f"점검 중단: {reason} — AWS 호출이 있었을 수 있다 → {path}{note}")
+        return 2
     codes = ", ".join(sorted({f.code for f in result.findings}))
     verdict = f"{'합격' if result.ok else '불합격'}{f' ({codes})' if codes else ''}"
     try:
@@ -237,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"점검하지 않았다: {exc}")
         return 2
     except Exception as exc:   # 문구에 무엇이 들었는지 모르는 오류는 종류만 보인다(추적 출력으로 계정 번호가 나가지 않게)
-        print(f"점검하다 멈췄다: {type(exc).__name__} — 결과 파일이 생겼으면 「중단」 기록을 확인한다")
+        print(f"점검하다 멈췄다: {type(exc).__name__} — 결과 파일이 생겼으면 그 기록을 확인한다")
         return 2
 
 

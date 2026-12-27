@@ -1,4 +1,4 @@
-"""기관 설정 CloudFormation 템플릿(`CFN템플릿-기관설정-v03.json`, D-117 ②) 정적 시험 — AWS를 호출하지 않는다.
+"""기관 설정 CloudFormation 템플릿(`CFN템플릿-기관설정-v05.json`, D-117 ②) 정적 시험 — AWS를 호출하지 않는다.
 
 이 시험이 보장하는 것: 템플릿이 정책 JSON(단일 원본)과 같고, 역할 4종의 정책이 D-117 ①이 정한 조건·Deny를 **문자 그대로** 담고 있다
 (삭제 역할의 env·계획 태그·owner 태그 일치, owner 태그 변경 Deny, 태그 역할의 허용 키 제한, 읽기 역할의 태그 쓰기 없음, 신뢰 정책의 External ID, 학생 가드레일).
@@ -369,9 +369,9 @@ def test_the_resolved_policies_equal_the_policy_json_sources_with_only_placehold
     assert r["student"] == json.loads(fill((gen.POLICY_DIR / gen.ORG_STUDENT_FILE).read_text(encoding="utf-8")))
 
 
-def test_parameters_are_exactly_external_id_tag_prefix_and_broker_with_safe_defaults(template):
+def test_parameters_are_external_id_tag_prefix_broker_and_the_deploy_switch_with_safe_defaults(template):
     params = template["Parameters"]
-    assert set(params) == {"ExternalId", "TagPrefix", "BrokerPrincipalArn"}
+    assert set(params) == {"ExternalId", "TagPrefix", "BrokerPrincipalArn", "EnableDeploy"}
     assert params["TagPrefix"]["Default"] == "cpc-"
     assert "Default" not in params["ExternalId"] and "Default" not in params["BrokerPrincipalArn"]      # 기본값이 없으면 빠뜨린 스택 생성이 실패한다(실패-폐쇄) — 고정 External ID·브로커가 템플릿에 박히지 않는다
     assert params["ExternalId"]["MinLength"] >= 16 and re.fullmatch(params["ExternalId"]["AllowedPattern"], "x" * 16)
@@ -397,21 +397,22 @@ def test_broker_principal_accepts_only_a_role_arn_never_a_whole_account(template
     assert "root" not in pat and "role/" in pat
 
 
-def test_outputs_are_the_three_role_arns_and_the_template_version(template, gen):
+def test_outputs_are_the_role_arns_and_the_template_version(template, gen):
     out = template["Outputs"]
-    assert set(out) == {"ReadRoleArn", "DeleteRoleArn", "TagRoleArn", "TemplateVersion"}
+    assert set(out) == {"ReadRoleArn", "DeleteRoleArn", "TagRoleArn", "DeployRoleArn", "TemplateVersion"}
     assert [out[k]["Value"] for k in ("ReadRoleArn", "DeleteRoleArn", "TagRoleArn")] == [{"Fn::GetAtt": [rid, "Arn"]} for rid in ("ReadRole", "DeleteRole", "TagRole")]
-    assert out["TemplateVersion"]["Value"] == gen.ORG_TEMPLATE_VERSION == "org-setup-v03"
-    for rid in ("ReadRole", "DeleteRole", "TagRole"):
+    assert out["TemplateVersion"]["Value"] == gen.ORG_TEMPLATE_VERSION == "org-setup-v05"
+    for rid in ("ReadRole", "DeleteRole", "TagRole", "DeployRole", "ServerRole"):
         assert template["Resources"][rid]["Properties"]["Tags"] == [{"Key": {"Fn::Sub": "${TagPrefix}template-version"}, "Value": gen.ORG_TEMPLATE_VERSION}]
 
 
 def test_only_roles_and_one_unattached_managed_policy_no_billable_or_overwriting_resources(template):
     types = {rid: r["Type"] for rid, r in template["Resources"].items()}
-    assert types == {"ReadRole": "AWS::IAM::Role", "DeleteRole": "AWS::IAM::Role", "TagRole": "AWS::IAM::Role", "StudentPolicy": "AWS::IAM::ManagedPolicy"}
+    assert types == {"ReadRole": "AWS::IAM::Role", "DeleteRole": "AWS::IAM::Role", "TagRole": "AWS::IAM::Role", "StudentPolicy": "AWS::IAM::ManagedPolicy",
+                     "DeployRole": "AWS::IAM::Role", "ServerRole": "AWS::IAM::Role", "ServerInstanceProfile": "AWS::IAM::InstanceProfile"}
     props = template["Resources"]["StudentPolicy"]["Properties"]
     assert not {"Users", "Groups", "Roles"} & set(props)                              # 누구에게도 붙이지 않는다 — 붙이는 것은 기관 관리자의 몫
-    for rid in ("ReadRole", "DeleteRole", "TagRole"):
+    for rid in ("ReadRole", "DeleteRole", "TagRole", "DeployRole", "ServerRole"):
         p = template["Resources"][rid]["Properties"]
         assert p["MaxSessionDuration"] == 3600 and len(p["Policies"]) == 1 and "ManagedPolicyArns" not in p and "PermissionsBoundary" not in p
 
@@ -419,7 +420,7 @@ def test_only_roles_and_one_unattached_managed_policy_no_billable_or_overwriting
 def test_the_template_holds_no_account_number_secret_or_placeholder_and_fits_cloudformation_limits(template, gen):
     body = gen.ORG_OUT_FILE.read_text(encoding="utf-8")
     assert "<ACCT>" not in body and not re.search(r"(?<!\d)\d{12}(?!\d)", body)         # 계정 번호는 스택이 채운다(AWS::AccountId)·브로커 주체는 입력이다
-    assert len(body.encode("utf-8")) <= 51_200                                          # 콘솔 직접 업로드 한도
+    assert len(body.encode("utf-8")) <= 51_200                                          # 명령·API로 본문을 직접 넘길 때의 한도(S3를 거치면 1MB)
     assert len(template["Description"].encode("utf-8")) <= 1_024
     r = resolved(template)
     for key in ("read", "delete", "tag"):
@@ -442,7 +443,7 @@ def test_every_tag_prefix_the_parameter_accepts_keeps_the_student_policy_under_t
 
 
 def test_iam_descriptions_use_only_characters_iam_accepts(template):
-    bad = [rid for rid, res in template["Resources"].items() if not re.fullmatch(r"[\t\n\r -~¡-ÿ]*", res["Properties"]["Description"])]
+    bad = [rid for rid, res in template["Resources"].items() if not re.fullmatch(r"[\t\n\r -~¡-ÿ]*", res["Properties"].get("Description", ""))]
     assert bad == [], bad                                                               # IAM은 라틴 문자만 받는다(한글이면 스택 생성이 실패한다, cfn-lint E3031)
 
 
@@ -688,12 +689,12 @@ def test_at_least_eight_distinct_mutation_kinds_are_pinned():
     assert len({marker for _, _, marker in MUTATIONS}) >= 8
 
 
-def test_read_role_reads_inline_and_attached_policies_of_the_three_template_roles_only(docs):
-    """v02(연결 점검, 12-22): 읽기 역할의 정책 조회 권한은 이 템플릿의 세 역할에만 — 계정의 다른 역할(`role/*`) 정책은 읽지 않는다."""
+def test_read_role_reads_inline_and_attached_policies_of_the_template_roles_only(docs):
+    """v02(연결 점검, 12-22), v04(배포 부분): 읽기 역할의 정책 조회 권한은 이 템플릿의 역할에만 — 계정의 다른 역할(`role/*`) 정책은 읽지 않는다."""
     policy_reads = {"iam:ListRolePolicies", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies"}
     stmts = [s for s in _stmts(docs["read"]["policy"], "Allow") if _acts(s) & policy_reads]
     assert len(stmts) == 1 and _acts(stmts[0]) == policy_reads
-    assert sorted(_l(stmts[0]["Resource"])) == sorted(f"arn:aws:iam::ACCOUNT:role/cpc-{p}" for p in ("read", "delete", "tag"))
+    assert sorted(_l(stmts[0]["Resource"])) == sorted(f"arn:aws:iam::ACCOUNT:role/cpc-{p}" for p in ("read", "delete", "tag", "deploy", "server"))
     for who in ("delete", "tag"):
         assert not any(_acts(s) & policy_reads for s in _stmts(docs[who]["policy"], "Allow"))
 
@@ -706,10 +707,10 @@ def test_every_role_lets_only_the_broker_role_carry_its_source_identity(docs):
         assert stmts == [{"Sid": "BrokerMaySetSourceIdentity", "Effect": "Allow", "Principal": {"AWS": BROKER}, "Action": "sts:SetSourceIdentity"}], who
 
 
-def test_v03_differs_from_v02_only_in_the_source_identity_statement_and_the_version(gen, template):
-    """v02는 기록으로 남기고 고치지 않는다 — v03에서 더한 문장과 버전 문자열을 되돌리면 v02와 같아야 한다(다른 권한이 함께 바뀌지 않았다는 확인)."""
+def test_v03_differs_from_v02_only_in_the_source_identity_statement_and_the_version(gen):
+    """둘 다 기록이라 고치지 않는다 — v03에서 더한 문장과 버전 문자열을 되돌리면 v02와 같아야 한다(다른 권한이 함께 바뀌지 않았다는 확인). v04와의 비교는 `test_org_deploy_role.py`에 있다."""
     old = json.loads((gen.POLICY_DIR / "CFN템플릿-기관설정-v02.json").read_text(encoding="utf-8"))
-    back = copy.deepcopy(template)
+    back = json.loads((gen.POLICY_DIR / "CFN템플릿-기관설정-v03.json").read_text(encoding="utf-8"))
     for rid in ("ReadRole", "DeleteRole", "TagRole"):
         stmts = back["Resources"][rid]["Properties"]["AssumeRolePolicyDocument"]["Statement"]
         assert stmts.pop()["Sid"] == "BrokerMaySetSourceIdentity"
