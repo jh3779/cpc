@@ -85,7 +85,7 @@ def _case_usage(usage: dict[str, Any]) -> dict[str, Any]:
     """사례 합계. 읽을 수 없는 감사 줄은 어느 호출인지 모르므로 호출 수에 한 번 더하고 토큰·비용은 null로 둔다(#459)."""
     usage = dict(usage)
     bad_lines = usage.pop("unreadable_audit_lines")
-    if bad_lines:
+    if bad_lines and usage["calls"] is not None:                 # 요청 수를 셀 수 없으면 합계는 이미 모두 null이다
         usage.update(calls=usage["calls"] + bad_lines, unmeasured_calls=usage["unmeasured_calls"] + bad_lines,
                      input_tokens=None, output_tokens=None, cost_usd=None)
     return usage

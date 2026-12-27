@@ -105,6 +105,18 @@ def test_an_unreadable_audit_line_is_added_once_to_the_case(run):
     assert record["usage"]["input_tokens"] is record["usage"]["cost_usd"] is None and "audit_bad_line" in codes(record)
 
 
+def test_a_lost_request_leaves_the_case_total_unknown(run):
+    def swapped():                                                             # 첫 요청의 줄이 모두 없어지고 깨진 줄이 하나 생겼다
+        path = run.path / "a.jsonl"
+        rows = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        first = json.loads(rows[0])["call_id"]
+        path.write_text("".join(row for row in rows if first not in row) + "{깨짐\n", encoding="utf-8")
+        return reply(answer())()
+    record = run(ask(*ALL), swapped)
+    assert [record["usage"][key] for key in ("calls", "unmeasured_calls", "input_tokens", "cost_usd")] == [None] * 4
+    assert record["stop_reason"] == "error" and {"audit_bad_line", "audit_failed"} <= set(codes(record))
+
+
 def test_a_service_in_a_subfolder(run):
     record = run(answer(), case=CASE.parent, service_root="01")
     assert record["service_root"] == "01"
