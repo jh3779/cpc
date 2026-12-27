@@ -1,4 +1,4 @@
-"""기관 설정 CloudFormation 템플릿(`CFN템플릿-기관설정-v04.json`, D-117 ②) 정적 시험 — AWS를 호출하지 않는다.
+"""기관 설정 CloudFormation 템플릿(`CFN템플릿-기관설정-v05.json`, D-117 ②) 정적 시험 — AWS를 호출하지 않는다.
 
 이 시험이 보장하는 것: 템플릿이 정책 JSON(단일 원본)과 같고, 역할 4종의 정책이 D-117 ①이 정한 조건·Deny를 **문자 그대로** 담고 있다
 (삭제 역할의 env·계획 태그·owner 태그 일치, owner 태그 변경 Deny, 태그 역할의 허용 키 제한, 읽기 역할의 태그 쓰기 없음, 신뢰 정책의 External ID, 학생 가드레일).
@@ -401,7 +401,7 @@ def test_outputs_are_the_role_arns_and_the_template_version(template, gen):
     out = template["Outputs"]
     assert set(out) == {"ReadRoleArn", "DeleteRoleArn", "TagRoleArn", "DeployRoleArn", "TemplateVersion"}
     assert [out[k]["Value"] for k in ("ReadRoleArn", "DeleteRoleArn", "TagRoleArn")] == [{"Fn::GetAtt": [rid, "Arn"]} for rid in ("ReadRole", "DeleteRole", "TagRole")]
-    assert out["TemplateVersion"]["Value"] == gen.ORG_TEMPLATE_VERSION == "org-setup-v04"
+    assert out["TemplateVersion"]["Value"] == gen.ORG_TEMPLATE_VERSION == "org-setup-v05"
     for rid in ("ReadRole", "DeleteRole", "TagRole", "DeployRole", "ServerRole"):
         assert template["Resources"][rid]["Properties"]["Tags"] == [{"Key": {"Fn::Sub": "${TagPrefix}template-version"}, "Value": gen.ORG_TEMPLATE_VERSION}]
 

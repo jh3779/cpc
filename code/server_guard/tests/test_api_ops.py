@@ -36,7 +36,7 @@ def test_the_engine_mode_lists_only_test_tagged_resources_and_invents_nothing(mo
     assert body["server_state"] == "running" and any("방치" in f for i in body["items"] for f in i["flags"])
     assert body["reachable"] is False and body["reachable_checked"] is False
     assert body["ttl_days"] is None and body["elapsed_days"] is None and body["test_url"] is None            # 서버가 모르는 값은 비운다
-    assert all(set(i) == {"id", "kind", "kind_label", "state", "age_days", "days_left", "flags", "allocated_storage_gb"} for i in body["items"])    # 소유자·용도 태그(사람 이름일 수 있다)는 싣지 않는다
+    assert all(set(i) == {"id", "kind", "kind_label", "state", "age_days", "days_left", "expires", "flags", "allocated_storage_gb"} for i in body["items"])    # 소유자·용도 태그(사람 이름일 수 있다)는 싣지 않는다
     assert all(i["allocated_storage_gb"] is None for i in body["items"] if i["kind"] != "db_instance")
 
 

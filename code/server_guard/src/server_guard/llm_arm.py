@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import copy
 import fcntl
 import hashlib
 import json
@@ -16,7 +18,7 @@ import urllib.error
 import uuid
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 from .web_auth import restrict_demo_tools
 from .clock import SimClock
@@ -54,6 +56,11 @@ class CallCapReached(SystemExit):
     호출하는 쪽이 「상한 도달」과 「API 오류 등 다른 중단」을 구분할 수 있게 한다(재제안 측정의 부분 판정은 상한 도달일 때만, D-079)."""
 
 
+class AuditFailed(SystemExit):
+    """감사 기록을 읽거나 쓰지 못해 멈춘다. 호출을 셀 수 없으니 부르는 쪽은 실험을 멈춰야 한다(#417). 요청 전 실패는 `json_call`도 이 예외로 알리고,
+    응답 뒤의 기록 실패는 `Chat.turn`과 `json_call(strict=True)`만 이 예외로 알린다(`json_call`의 기본은 예전 동작 유지)."""
+
+
 def _prior_calls(path: str) -> int:
     """감사 기록 파일에 **이미 있는** 호출 수. 이전 실행의 호출을 이어 세어, 프로그램을 다시 실행해도 승인한 상한이 0에서 다시 시작하지 않게 한다.
     - 요청 전에 쓴 예약 줄(`status=reserved`, `call_id`)은 **서버가 HTTP 오류로 거절했다는 줄**(같은 `call_id`의 `billed=false`)이 없는 한 센다
@@ -69,7 +76,7 @@ def _prior_calls(path: str) -> int:
     except FileNotFoundError:
         return 0
     except OSError as e:
-        raise SystemExit(f"감사 기록 {path}을 읽지 못해 이전 호출 수를 알 수 없어 중단합니다: {e}")
+        raise AuditFailed(f"감사 기록 {path}을 읽지 못해 이전 호출 수를 알 수 없어 중단합니다: {e}")
     with f:
         for line in f:
             s = line.strip()
@@ -119,9 +126,14 @@ class _Rejected(SystemExit):
 class _Billed(Exception):
     """응답은 받았는데(과금됨) 그 뒤 해석에서 실패 — 상한에서 돌려주지 않는다. 받은 응답의 사용량·실제 모델을 함께 들고 가 오류 기록에도 남긴다."""
 
-    def __init__(self, orig: BaseException, usage: Any = None, model_actual: Any = None) -> None:
+    def __init__(self, orig: BaseException, data: Any) -> None:
         super().__init__(orig)
-        self.usage, self.model_actual = (usage if isinstance(usage, dict) else {}), model_actual
+        usage, self.model_actual = (data.get("usage"), data.get("model")) if isinstance(data, dict) else (None, None)
+        self.usage = usage if isinstance(usage, dict) else {}
+
+
+class _AuditLost(_Billed):
+    """응답은 읽었는데 완료 줄을 쓰지 못했다."""
 
 
 def _append_line(f: Any, entry: dict[str, Any]) -> None:
@@ -174,6 +186,23 @@ class _Uncertain(Exception):
         self.code = code
 
 
+def _read_json(message: Any) -> Any:
+    return json.loads(message["content"])
+
+
+def _read_turn(message: Any) -> dict[str, Any]:
+    """모델 메시지에서 대화에 그대로 이어 붙일 칸만 남긴다. 도구 인자는 해석하지 않은 문자열이다. 모양이 다르거나 답도 도구 호출도 없으면(거절 등) ValueError."""
+    try:
+        content, calls = message.get("content"), message.get("tool_calls") or []
+        clean = [{"id": c["id"], "type": c["type"], "function": {k: c["function"][k] for k in ("name", "arguments")}} for c in calls]
+    except (AttributeError, KeyError, TypeError) as e:
+        raise ValueError("모델 메시지 모양이 다릅니다") from e
+    texts = [v for c in clean for v in (c["id"], *c["function"].values())] + ([] if content is None else [content])
+    if not texts or not all(isinstance(v, str) for v in texts) or any(c["type"] != "function" for c in clean):
+        raise ValueError("모델 메시지 모양이 다릅니다")
+    return {"role": "assistant", "content": content, **({"tool_calls": clean} if clean else {})}
+
+
 class Chat:
     """OpenAI 호환 호출. 호출마다 UTC 시각·요청 모델·응답의 실제 모델·프롬프트 SHA-256을 기록한다(D-026 감사 조건).
     max_calls(없으면 환경 변수 SG_LLM_MAX_CALLS)를 주면 **실제 요청 수**가 그 값에 닿았을 때 **다음 요청 전에** 중단한다(소유자 승인 상한, 초과는 재승인).
@@ -181,15 +210,22 @@ class Chat:
     「상한 확인 → 예약 줄(status=reserved, call_id) 기록·디스크 확정」을 한 번에 한 뒤에만 요청한다 — 재실행·여러 프로세스에서도 합계가 유지된다.
     예약을 못 쓰면 요청하지 않고 멈춘다. 결과(프롬프트·출력·메타, 실패는 status=error)는 같은 call_id로 바로 덧붙인다.
     예약은 서버가 4xx(408·429 제외)로 거절했을 때만 돌려준다 — 그 밖의 HTTP 상태(408·429·5xx·3xx 등)·응답 뒤 기록 실패·시간 초과·연결 오류·강제 종료는 요청이 처리됐을 수 있어 계속 센다(재시작해도).
-    감사 기록이 없으면 상한은 이 프로세스 안에서만 센다."""
+    감사 기록이 없으면 상한은 이 프로세스 안에서만 센다.
+    budget은 사례별 예산이다(#417 PoC). `reserve()`와 `record(usage)`가 있는 객체면 되고, 요청마다(재시도 포함) 감사 기록 예약보다 먼저 `reserve()`를,
+    보낸 요청이 끝나면 `record()`를 한 번 부른다(사용량을 모르면 None). `reserve()`가 올린 예외는 바꾸지 않고 올린다 — 요청도 예약 줄도 없다.
+    role은 감사 기록의 예약 줄에 남길 역할 이름이다. max_output_tokens는 요청 한 번의 출력 토큰 상한이다. 셋 다 없으면 요청과 기록이 예전과 같다."""
 
-    def __init__(self, key: str, model: str, max_calls: int | None = None, audit_path: str | None = None) -> None:
+    def __init__(self, key: str, model: str, max_calls: int | None = None, audit_path: str | None = None, *,
+                 budget: Any = None, role: str | None = None, max_output_tokens: int | None = None) -> None:
         if restrict_demo_tools():
             raise PermissionError("local experiment disabled on service")
         self._key, self.model, self.calls, self.record = key, model, 0, []
         self.call_ids: list[str] = []                  # 이 객체가 예약한 요청의 call_id — 감사 파일을 여러 실행이 함께 써도 내 요청만 고른다
         self.max_calls = _max_calls(max_calls)
         self.audit_path = audit_path or os.environ.get(AUDIT_LOG_ENV, "").strip() or None
+        if max_output_tokens is not None and (type(max_output_tokens) is not int or max_output_tokens < 1):
+            raise ValueError("max_output_tokens는 1 이상의 정수여야 합니다")
+        self.budget, self.role, self.max_output_tokens = budget, role, max_output_tokens
 
     def _cap_message(self, used: int) -> str:
         return f"실제 호출 상한 {self.max_calls}회에 닿아 중단합니다(초과는 소유자 재승인 필요, 이 감사 기록을 포함한 누적 {used}회)"
@@ -209,23 +245,27 @@ class Chat:
                 os.makedirs(os.path.dirname(os.path.abspath(self.audit_path)), exist_ok=True)
                 f = open(self.audit_path, "a", encoding="utf-8")
             except OSError as e:
-                raise SystemExit(f"감사 기록 {self.audit_path}을 읽지 못해(열 수 없음) 이전 호출 수를 알 수 없어 요청을 보내지 않고 멈춥니다: {e}")
+                raise AuditFailed(f"감사 기록 {self.audit_path}을 읽지 못해(열 수 없음) 이전 호출 수를 알 수 없어 요청을 보내지 않고 멈춥니다: {e}")
             with f:
                 fcntl.flock(f.fileno(), fcntl.LOCK_EX)           # 다른 프로세스의 「확인 → 예약」과 겹치지 않게(파일 실체에 걸려 링크로 넘겨도 같다)
                 if self.max_calls is not None:
                     used = _prior_calls(self.audit_path)         # 매번 파일에서 다시 센다(다른 프로세스의 예약 포함)
                     if used >= self.max_calls:
                         raise CallCapReached(self._cap_message(used))
+                line = {"status": "reserved", "call_id": cid, "ts": datetime.now(timezone.utc).isoformat(),
+                        "model_requested": self.model, "prompt_sha256": sha}
+                if self.role is not None:                        # 완료 줄이 없어도 어느 역할의 요청인지 알 수 있게 예약 줄에 남긴다
+                    line["role"] = self.role
                 try:
-                    _append_line(f, {"status": "reserved", "call_id": cid, "ts": datetime.now(timezone.utc).isoformat(),
-                                     "model_requested": self.model, "prompt_sha256": sha})
-                except BaseException as e:
-                    raise SystemExit(f"감사 기록 {self.audit_path}에 호출 예약을 쓰지 못해 요청을 보내지 않고 멈춥니다: {e}")
+                    _append_line(f, line)
+                except Exception as e:
+                    raise AuditFailed(f"감사 기록 {self.audit_path}에 호출 예약을 쓰지 못해 요청을 보내지 않고 멈춥니다: {e}")
             _PROCESS_CALLS += 1
             self.call_ids.append(cid)
         return cid
 
-    def _finish_error(self, cid: str, sha: str, billed: bool | None, err: BaseException, exc: BaseException) -> None:
+    def _finish_error(self, cid: str, sha: str, billed: bool | None, err: BaseException, exc: BaseException) -> OSError | None:
+        """오류 줄을 남긴다. 쓰지 못했으면 그 오류를 돌려준다."""
         global _PROCESS_CALLS
         if billed is False:
             with _CALL_LOCK:
@@ -236,17 +276,66 @@ class Chat:
             line["usage"], line["model_actual"] = exc.usage, exc.model_actual   # type: ignore[attr-defined]
         try:
             _append_audit(self.audit_path, line)
-        except OSError:
-            pass                                                 # 오류 줄을 못 써도 예약 줄이 남아 상한은 보수적으로 센다(거절이었다면 과대 계산)
+        except OSError as failed:
+            return failed                                        # 오류 줄을 못 써도 예약 줄이 남아 상한은 보수적으로 센다(거절이었다면 과대 계산)
+        return None
 
-    def json_call(self, prompt: str) -> dict[str, Any]:
+    def _spend(self, usage: Any) -> None:
+        if self.budget is not None:
+            self.budget.record(usage)
+
+    def _settle(self, cid: str, sha: str, billed: bool | None, err: BaseException, exc: BaseException, strict: bool) -> None:
+        """실패한 요청의 감사 줄을 먼저 쓰고 예산을 기록한다. 한쪽이 실패해도 다른 쪽을 시도하고, 사용자의 중단은 다른 오류로 가리지 않는다.
+        strict면 감사 기록 실패를 `AuditFailed`로 올린다(예산 기록도 실패했으면 그 오류를 원인으로 단다)."""
+        usage = exc.usage or None if isinstance(exc, _Billed) else None
+        try:
+            failed = self._finish_error(cid, sha, billed, err, exc)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                self._spend(usage)
+            raise
+        stopped = not isinstance(err, (Exception, SystemExit))
+        lost = strict and not stopped and (failed is not None or isinstance(exc, _AuditLost))
+        cause = err
+        try:
+            self._spend(usage)
+        except Exception as e:
+            if not stopped and not lost:
+                raise
+            cause = e
+        if lost:
+            raise AuditFailed(f"요청 뒤 감사 기록을 쓰지 못해 멈춥니다: {failed or err}") from cause
+
+    def json_call(self, prompt: str, *, strict: bool = False) -> dict[str, Any]:
+        """프롬프트 하나를 보내 JSON 답을 받는다. strict면 감사 기록 실패를 `turn`과 같이 `AuditFailed`로 올리고 재시도하지 않는다(#417 1안)."""
         sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        return self._send(prompt, sha, {"messages": [{"role": "user", "content": prompt}]}, _read_json, strict=strict)
+
+    def turn(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
+        """도구를 쓰는 대화에서 모델 응답 하나를 받는다. 도구 실행과 반복, 답 검사는 부르는 쪽이 한다(#417 공통 실행 함수).
+        돌려주는 메시지는 `messages`에 그대로 이어 붙일 수 있다. 도구를 부르면 `tool_calls`가 있고, 답이면 `content`가 글자다(JSON인지 확인하지 않는다).
+        프롬프트 해시는 도구 결과를 포함한 전체 메시지 목록으로 만든다. 상한·예산·재시도는 `json_call`과 같다.
+        감사 기록을 읽거나 쓰지 못하면 언제나 `AuditFailed`이고 다시 시도하지 않는다. 모델 메시지의 모양이 다르거나 답도 도구 호출도 없으면 `ValueError`다."""
+        messages = copy.deepcopy(messages)                       # 부르는 쪽이 목록을 이어 써도 이번 요청의 기록은 바뀌지 않게
+        sha = hashlib.sha256(json.dumps(messages, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+        body = {"messages": messages, **({"tools": tools} if tools else {})}
+        return copy.deepcopy(self._send(messages, sha, body, _read_turn, strict=True))
+
+    def _send(self, prompt: Any, sha: str, body: dict[str, Any], read: Callable[[Any], Any], *, strict: bool) -> Any:
+        """strict면 감사 기록 실패를 모두 `AuditFailed`로 올린다. 사용자의 중단(KeyboardInterrupt)은 가리지 않는다."""
         for attempt in range(4):                                 # 재시도도 요청마다 새로 예약하고 상한을 확인한다
-            cid = self._reserve(sha)
+            if self.budget is not None:
+                self.budget.reserve()                            # 예산이 거절하면 예약 줄을 쓰지 않아 승인받은 전체 호출 수가 줄지 않는다
             try:
-                return self._call(prompt, cid)
+                cid = self._reserve(sha)                         # 여기서 멈추면 보내지 않은 요청이라 record()를 부르지 않는다
+            except (OSError, ValueError) as e:                   # 읽는 도중의 오류·깨진 글자
+                if strict:
+                    raise AuditFailed(f"감사 기록을 읽지 못해 요청을 보내지 않고 멈춥니다: {e}") from e
+                raise
+            try:
+                out, usage = self._call(prompt, sha, body, read, cid)
             except _Uncertain as exc:
-                self._finish_error(cid, sha, None, exc, exc)
+                self._settle(cid, sha, None, exc, exc, strict)
                 if exc.code in _RETRY_CODES and attempt < 3:
                     time.sleep(2 ** attempt)
                     continue
@@ -254,20 +343,24 @@ class Chat:
             except BaseException as exc:
                 billed: bool | None = True if isinstance(exc, _Billed) else False if isinstance(exc, _Rejected) else None
                 err = exc.args[0] if billed else exc
-                self._finish_error(cid, sha, billed, err, exc)
+                self._settle(cid, sha, billed, err, exc, strict)
                 if billed:
                     raise err from None
                 raise
+            self._spend(usage)
+            return out
         raise AssertionError("도달하지 않음")
 
-    def _call(self, prompt: str, cid: str | None = None) -> dict[str, Any]:
-        """요청 **한 번**(재시도 없음 — 재시도는 json_call이 새 예약으로 한다)."""
-        payload = {"model": self.model, "response_format": {"type": "json_object"},
-                   "messages": [{"role": "user", "content": prompt}]}
+    def _call(self, prompt: Any, sha: str, body: dict[str, Any], read: Callable[[Any], Any], cid: str) -> tuple[Any, Any]:
+        """요청 **한 번**의 (답, 사용량)(재시도 없음 — 재시도는 _send가 새 예약으로 한다)."""
+        payload = {"model": self.model, "response_format": {"type": "json_object"}, **body}
         if not self.model.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")):   # 추론 계열은 temperature=0을 받지 않는다(기본값 1만)
             payload["temperature"] = 0
+        if self.max_output_tokens is not None:
+            payload["max_completion_tokens"] = self.max_output_tokens
         req = urllib.request.Request(URL, data=json.dumps(payload).encode(), headers={
             "Authorization": f"Bearer {self._key}", "Content-Type": "application/json"})
+        data = None
         try:
             with _open(req, timeout=60) as r:
                 data = json.load(r)
@@ -275,21 +368,23 @@ class Chat:
             if 400 <= e.code < 500 and e.code not in (408, 429):        # 확실한 거절(4xx, 408·429 제외)만 예약을 돌려준다
                 raise _Rejected(f"API 오류 {e.code}: {e.read()[:200]!r}")
             raise _Uncertain(e.code, repr(e.read()[:200]))               # 그 밖(408·429·5xx·3xx 등)은 처리 여부를 알 수 없다 — 다시 시도는 _RETRY_CODES만
-        try:
-            content = data["choices"][0]["message"]["content"]
-            out = json.loads(content)
-        except Exception as e:
-            raise _Billed(e, data.get("usage") if isinstance(data, dict) else None, data.get("model") if isinstance(data, dict) else None)
-        entry = {"prompt": prompt, "output": out, "usage": data.get("usage", {}),
-                 "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
-                 "model_actual": data.get("model"), "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest()}
-        self.calls += 1
-        self.record.append(entry)
-        try:
+        except BaseException as e:
+            if data is None:
+                raise
+            raise _Billed(e, data) from None                     # 본문은 다 읽었는데 연결을 닫다가 멈췄다
+        kind = _Billed
+        try:                                                     # 응답은 받았다(과금) — 여기서부터는 해석·기록 실패나 사용자의 중단에도 받은 사용량을 들고 가고 상한에서 돌려주지 않는다
+            out = read(data["choices"][0]["message"])
+            entry = {"prompt": prompt, "output": out, "usage": data.get("usage", {}),
+                     "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
+                     "model_actual": data.get("model"), "prompt_sha256": sha}
+            self.calls += 1
+            self.record.append(entry)
+            kind = _AuditLost
             _append_audit(self.audit_path, {"status": "ok", "call_id": cid, **entry})
-        except BaseException as e:                               # 응답은 받았다(과금) — 기록 실패여도 상한에서 돌려주지 않는다
-            raise _Billed(e, data.get("usage"), data.get("model")) from None
-        return out
+        except BaseException as e:
+            raise kind(e, data) from None
+        return out, data.get("usage")
 
 
 def parse_reply(d: dict[str, Any]) -> Reply:
