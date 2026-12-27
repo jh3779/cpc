@@ -645,6 +645,8 @@ def test_another_object_with_the_same_name_is_not_the_server(tmp_path, shape, st
     ("const audit = { 'then': f => f };\naudit.then(() => app.listen(1));", "candidate"),
     ("const [setImmediate] = [require('node:timers/promises').setImmediate];\nsetImmediate(() => app.listen(1));", "candidate"),
     ("for (const setTimeout of timers) setTimeout(() => app.listen(1));", "candidate"), ("globalThis.setTimeout = f => f;\nsetTimeout(() => app.listen(1));", "candidate"),
+    ("metrics.nextTick = 0;\nsetImmediate(() => app.listen(1));", "confirmed"), ("process.nextTick = f => f;\nprocess.nextTick(() => app.listen(1));", "candidate"),
+    ("const bad = /require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"), ("check(/a|(require)/g);\nopen().then(() => app.listen(1));", "confirmed"),
     ("// 'then'\n/* \"finally\" */\nopen().then(() => app.listen(1));", "confirmed"),
     ("const audit = {};\naudit['then'] = f => f;\naudit.then(() => app.listen(1));", "candidate"),
     ("try { f(); } finally { g(); }\ndb.connect().then(() => app.listen(1)).finally(() => g());", "confirmed"),
@@ -690,7 +692,7 @@ def test_a_python_function_that_nobody_calls_does_not_start_a_server(tmp_path, s
 
 
 @pytest.mark.parametrize("line, status", [
-    ("const { audit } = require(`./a.js`);", "candidate"), ("import { audit } from '#audit';", "candidate"), ("import { audit } from '@/a';", "candidate"),
+    ("const { audit } = require(`./a.js`);", "candidate"), ("const { audit } = module.require('./a.js');", "candidate"), ("const { audit } = module.require('./b.js');", "confirmed"), ("import { audit } from '#audit';", "candidate"), ("import { audit } from '@/a';", "candidate"),
     ("const { audit } = await import('./a.js');", "candidate"), ("const { audit } = require(name);", "candidate"), ("const load = require;\nconst { audit } = load('./a.js');", "candidate"),
     ("import { audit } from './gone.js';", "candidate"), ("import { audit } from '../a.js';", "candidate"), ("import { audit } from 'local';", "candidate"),
     ("import audit from 'mongoose';", "confirmed"), ("import audit from '@scope/db/client';", "confirmed"), ("import { audit } from 'node:fs/promises';", "confirmed"),

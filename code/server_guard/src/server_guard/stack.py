@@ -91,7 +91,8 @@ _JS_OWN_THEN = re.compile(r"(?<![\w$.])(?:then|finally)\s*[(:=]|\.\s*(?:then|fin
 _JS_QUOTED_THEN = re.compile(r"""(["'`])(?:then|finally)\1""")
 _JS_LITERAL = re.compile(r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*.*?\*/""", re.S)
 # 다른 파일을 가져오는 자리. `require`를 부르지 않고 넘기는 것도 무엇을 가져올지 알 수 없어 함께 본다
-_JS_LOAD = re.compile(r"""(?<![\w$.])(?:(?:require|import)\s*\(|(?:from|import)(?=\s*["'`])|require\b(?!\s*\.))\s*""")
+_JS_LOAD = re.compile(r"""(?<![\w$.])(?:(?:require|import)\s*\(|(?:from|import)(?=\s*["'`])|require\b(?!\s*\.))\s*|(?<=\.)require\s*\(\s*""")
+_JS_REGEX = re.compile(r"(?:(?<=[=(,:;!&|?\[{\n])|(?<=\breturn))[ \t]*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*")
 _JS_FIXED = re.compile(r"""(["'`])([^"'`\n$\\]+)\1\s*""")
 _NODE_BUILTINS = frozenset("""assert async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns domain events fs http
     http2 https inspector module net os path perf_hooks process punycode querystring readline repl stream string_decoder timers tls trace_events tty url util
@@ -818,7 +819,7 @@ def _js_own_then(files: _Files, path: str) -> bool:
         text, problem = read_service_text(files.root, current)   # 서버 판정에 쓰는 파일이 아니라서 못 읽어도 오류로 적지 않는다
         if problem or text is None or len(seen) > MAX_THEN_FILES:
             return True
-        code = mask_js_noncode(text)
+        code = _JS_REGEX.sub(lambda match: " " * len(match.group()), mask_js_noncode(text))      # `/require/`는 가져오는 것이 아니다
         if _JS_OWN_THEN.search(code) or _JS_QUOTED_THEN.search(_JS_LITERAL.sub(lambda match: match.group(1) or " ", text)):
             return True
         for match in _JS_LOAD.finditer(text):
@@ -858,7 +859,8 @@ def _js_runs(code: str, opened: int, own_then: bool) -> bool:
         return not own_then
     # 부르는 것 말고 다르게 쓴 곳이 있으면 이 파일이 다시 정한 이름일 수 있다(`node:timers/promises`의 `setImmediate`는 받은 함수를 부르지 않는다)
     name = match.group(2) or match.group(3)
-    return re.search(rf"(?<![\w$.]){name}\b(?!\s*[(.<])|\bfunction\s+{name}\b|\.\s*(?:{name}|nextTick)\s*=(?!=)", code) is None
+    changed = r"\bprocess\s*\.\s*nextTick" if name == "process" else rf"\b(?:globalThis|global|window|self)\s*\.\s*{name}"
+    return re.search(rf"(?<![\w$.]){name}\b(?!\s*[(.<])|\bfunction\s+{name}\b|{changed}\s*=(?!=)", code) is None
 
 
 def _js_around(code: str, at: int) -> list[tuple[int, int]]:
