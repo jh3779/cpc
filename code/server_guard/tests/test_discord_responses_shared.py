@@ -11,7 +11,9 @@ from server_guard.discord_notifications import (
     DeliveryState, Destination, ExpiryNotice, NotificationDelivery, resource_ref,
 )
 from server_guard.discord_responses import LinkedAccount
-from server_guard.discord_responses_shared import SharedResponseStore, end_of_day, resource_number, tag_day_of
+from server_guard.discord_responses_shared import (
+    SharedResponseStore, end_of_day, resource_number, tag_day_of, unattended_deadline,
+)
 from server_guard.permit import PermitState
 from server_guard.resource_registry import register_resource
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
@@ -494,10 +496,72 @@ def test_two_approvers_pressing_together_apply_only_once(seeded):
     assert _state(seeded, number) == ("2027-01-15T15:00:00+00:00", 1, [("extend:7", 1, 0, None)])
 
 
-def test_a_late_delivery_moves_the_deadline_to_48_hours_after_it(seeded):
-    sent_at = NOW + timedelta(hours=30)                # 만료 + 72시간보다 전달 + 48시간이 늦다
-    number, _ = _expiring(seeded, sent_at=sent_at)
-    assert _basis(seeded, number, at=sent_at).deadline == sent_at + timedelta(hours=48)
+@pytest.mark.parametrize("sent_after,deadline_after", [
+    (timedelta(hours=24), timedelta(hours=72)),
+    (timedelta(hours=71, minutes=59), timedelta(hours=119, minutes=59)),
+])
+def test_the_deadline_formula(sent_after, deadline_after):
+    assert unattended_deadline(EXPIRES, EXPIRES + sent_after) == EXPIRES + deadline_after
+
+
+@pytest.mark.parametrize("after_midnight,held", [(timedelta(seconds=-1), False), (timedelta(0), True), (timedelta(hours=40), True)])
+def test_a_notice_first_delivered_after_the_tag_day_only_holds(seeded, after_midnight, held):
+    midnight = end_of_day(date(2027, 1, 8))
+    sent_at = midnight + after_midnight
+    number, notice = _expiring(seeded, expires=midnight, sent_at=sent_at)
+    at = sent_at + timedelta(hours=24)
+    assert (_basis(seeded, number, at=at) is None) is held
+    [(_, content, _)] = _remind(seeded, notice, at)      # 보류여도 팀에는 알린다
+    assert ("만료일이 지난 뒤에 전달했습니다" in content) is held and ("자동 삭제 마감" in content) is not held
+
+
+@pytest.mark.parametrize("first_on_time", [True, False])
+def test_a_new_owner_told_after_the_tag_day_counts_only_after_an_on_time_notice(seeded, first_on_time):
+    midnight = end_of_day(date(2027, 1, 8))
+    number, _ = _expiring(seeded, expires=midnight, sent_at=NOW if first_on_time else midnight + timedelta(hours=1))
+    assert _store(seeded).change_owner(resource_ref(number), "2", 1) is True
+    with seeded.transaction() as tx:
+        tx.insert("account_links", discord_user_id=MEMBER, github_id=2, verified_at=NOW.isoformat())
+    again, minute = midnight + timedelta(hours=30), timedelta(minutes=1)
+    notice = ExpiryNotice("due-2", resource_ref(number), "expiry_day", date(2027, 1, 8), 2, "text", "https://example.com")
+    store = SharedDeliveryStore(seeded)
+    claim = store.claim(notice, APPROVERS, again, minute, minute, resource_no=number, response_gen=0, link_version=0)
+    store.finish(notice, APPROVERS, claim.token, DeliveryState.DELIVERED, again, message_id=MESSAGE, sent_at=again)
+    basis = _basis(seeded, number, at=again, seq=2)
+    if first_on_time:
+        assert (basis.alert_id, basis.deadline) == ("due-2", again + timedelta(hours=48))
+    else:
+        assert basis is None
+
+
+@pytest.mark.parametrize("first", ["extend:7", "keep"])
+def test_an_approvers_stop_counts_after_an_extend_or_keep(seeded, first):
+    number, button = _button(seeded, first)
+    stop = _presser(seeded).issue_button("a1", "stop", expires=NOW + timedelta(days=1))
+    assert _presser(seeded).press(button, APPROVER, _click()).status == "applied"
+    before, kept = _state(seeded, number), _kept_at(seeded, number)
+    assert _presser(seeded).press(stop, APPROVER, _click(2)).status == "applied"
+    after = _state(seeded, number)
+    assert after[:2] == before[:2] and _kept_at(seeded, number) == kept      # 만료일과 응답 세대는 그대로다
+    assert after[2] == [(first, 1, 0, None), ("stop", 1, 1, None)]
+
+
+def test_a_stop_after_an_extend_blocks_the_extended_day(seeded):
+    number, button = _button(seeded, "extend:7")
+    stop = _presser(seeded).issue_button("a1", "stop", expires=NOW + timedelta(days=1))
+    assert _presser(seeded).press(button, APPROVER, _click()).status == "applied"
+    with seeded.transaction() as tx:
+        tx.execute("UPDATE users SET link_version = 1 WHERE github_id = 1")
+        tx.insert("account_links", discord_user_id=APPROVER, github_id=1, verified_at=NOW.isoformat())
+    day, minute = date(2027, 1, 15), timedelta(minutes=1)
+    sent_at = end_of_day(day) - timedelta(hours=10)
+    notice = ExpiryNotice("due-2", resource_ref(number), "expiry_day", day, 1, "text", "https://example.com")
+    store = SharedDeliveryStore(seeded)
+    claim = store.claim(notice, APPROVERS, sent_at, minute, minute, resource_no=number, response_gen=1, link_version=1)
+    store.finish(notice, APPROVERS, claim.token, DeliveryState.DELIVERED, sent_at, message_id=MESSAGE, sent_at=sent_at)
+    assert _basis(seeded, number, at=sent_at, generation=1).alert_id == "due-2"
+    assert _presser(seeded).press(stop, APPROVER, _click(2)).status == "applied"
+    assert _basis(seeded, number, at=sent_at, generation=1) is None
 
 
 def test_an_approved_delete_leaves_no_unattended_basis(seeded):

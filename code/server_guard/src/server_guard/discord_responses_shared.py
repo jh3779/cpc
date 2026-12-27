@@ -71,6 +71,11 @@ def end_of_day(day: date) -> datetime:
     return datetime.combine(day + timedelta(days=1), time(), _KST)
 
 
+def unattended_deadline(expired_at: datetime, sent_at: datetime) -> datetime:
+    """무응답 삭제의 마감(D-120 ④). 만료 + 72시간과 당일 알림 전달 + 48시간 가운데 늦은 쪽."""
+    return max(expired_at + timedelta(hours=72), sent_at + timedelta(hours=48))
+
+
 class UnattendedBasis(NamedTuple):
     """응답이 없으면 지울 수 있게 되는 근거. `alert_id`는 허가에 적을 만료 알림이다."""
 
@@ -186,11 +191,11 @@ class SharedResponseStore:
             if state == PermitState.CONFIRMED:           # 삭제 직전 확인이 이 늦은 응답을 보고 멈춘다
                 record(applied=False, permit=permit_id)
                 return ResponseResult("late", reference, generation)
-            if generation != alert["response_gen"]:      # 응답이 겹친 경우의 정책은 미결정이다. 자동 적용하지 않는다
-                return ResponseResult("response_changed", reference, generation)
-            if choice == "stop":
+            if choice == "stop":                         # 자동 삭제를 막기만 하므로 앞선 연장·유지 뒤에 눌러도 받는다
                 record(applied=True, blocks=True)
                 return ResponseResult("applied", reference, generation)
+            if generation != alert["response_gen"]:      # 연장·유지끼리 겹친 경우의 정책은 미결정이다. 자동 적용하지 않는다
+                return ResponseResult("response_changed", reference, generation)
             approval = self._delete_approval(tx, number, now)
             if approval is not None:
                 return ResponseResult("delete_approved" if approval == "approved" else "approval_unknown",
@@ -230,10 +235,12 @@ class SharedResponseStore:
         return None if unanswered is None or unanswered[1] else unanswered[0]
 
     def _unanswered(self, tx, number: int, creator_seq: int, generation: int, approver_channel: Destination,
-                    now: datetime) -> tuple[UnattendedBasis, bool] | None:
-        """승인자 채널에 전달됐고 아직 응답이 없는 당일 알림과, 자동 삭제를 보류하는지.
+                    now: datetime) -> tuple[UnattendedBasis, str | None] | None:
+        """승인자 채널에 전달됐고 아직 응답이 없는 당일 알림과, 자동 삭제를 보류하는 이유(보류가 아니면 None).
 
-        팀 채널 재알림은 보류여도 보낸다(D-120 ③). 자동 삭제는 보류가 아닐 때만 한다.
+        팀 채널 재알림은 보류여도 보낸다(D-120 ③). 자동 삭제는 보류가 아닐 때만 한다. 태그 날짜 안에 전달된 당일 알림이
+        하나도 없으면 보류한다(모듈 지도 설계안 5단계 ⑩). 담당이 바뀌어 그 뒤에 다시 보낸 안내는 앞 담당에게 제때 전달됐으면
+        근거가 되고, 마감은 새 안내의 전달 시각으로 센다(⑪).
         """
         row = tx.one("SELECT * FROM resources WHERE resource_no = ?" + tx.for_update, (number,))
         if (row is None or row["responsibility_seq"] != creator_seq or row["response_gen"] != generation
@@ -249,22 +256,24 @@ class SharedResponseStore:
         day = tag_day_of(expired_at)
         # 응답 세대가 빈 기록(옮긴 기록)은 아래 조건에서 빠진다
         evidence = tx.all(
-            "SELECT alert_id, alert_key, sent_at, message_id, link_version FROM bot_deliveries WHERE resource_no = ? "
-            "AND creator_seq = ? AND response_gen = ? AND kind = 'expiry_day' AND expires_on = ? "
+            "SELECT alert_id, alert_key, sent_at, message_id, link_version, creator_seq FROM bot_deliveries "
+            "WHERE resource_no = ? AND response_gen = ? AND kind = 'expiry_day' AND expires_on = ? "
             "AND channel_id = ? AND state = ?",
-            (number, creator_seq, generation, day.isoformat(), approver_channel.channel_id, DeliveryState.DELIVERED))
-        for found in evidence:
-            if not found["message_id"] or not found["sent_at"]:
+            (number, generation, day.isoformat(), approver_channel.channel_id, DeliveryState.DELIVERED))
+        delivered = [(found, datetime.fromisoformat(found["sent_at"])) for found in evidence
+                     if found["message_id"] and found["sent_at"]
+                     and json.loads(found["alert_key"])[-1] == approver_channel.key]
+        delivered = [(found, sent_at) for found, sent_at in delivered if sent_at <= now]
+        on_time = any(sent_at < end_of_day(day) for _, sent_at in delivered)
+        for found, sent_at in delivered:
+            if found["creator_seq"] != creator_seq:
                 continue
-            if json.loads(found["alert_key"])[-1] != approver_channel.key:
-                continue
-            sent_at = datetime.fromisoformat(found["sent_at"])
-            if sent_at > now:
-                continue
-            deadline = max(expired_at + timedelta(hours=72), sent_at + timedelta(hours=48))
-            held = approval is not None or not self._owner_was_told(tx, row["responsible_github_id"],
-                                                                    found["link_version"])
-            return UnattendedBasis(found["alert_id"], day, sent_at, deadline), held
+            held = None
+            if not on_time:
+                held = "당일 알림을 만료일이 지난 뒤에 전달했습니다."
+            elif approval is not None or not self._owner_was_told(tx, row["responsible_github_id"], found["link_version"]):
+                held = "담당자나 Discord 연결, 승인 상태를 확인하지 못했습니다."
+            return UnattendedBasis(found["alert_id"], day, sent_at, unattended_deadline(expired_at, sent_at)), held
         return None
 
     @staticmethod
@@ -304,7 +313,7 @@ class SharedResponseStore:
         basis, held = unanswered
         if basis.alert_id != due_notice.notice_id or now < basis.sent_at + timedelta(hours=24):
             return None
-        plan = ("자동 삭제 보류: 담당자나 Discord 연결, 승인 상태를 확인하지 못했습니다." if held
+        plan = (f"자동 삭제 보류: {held}" if held
                 else f"자동 삭제 마감: {basis.deadline.astimezone(_KST).isoformat(timespec='seconds')}")
         reminder = ExpiryNotice(
             notice_id=f"{due_notice.notice_id}-team-reminder",
@@ -425,4 +434,5 @@ class SharedResponseStore:
         return row["permit_id"], PermitState.DELETING if started else row["state"]
 
 
-__all__ = ["SharedResponseStore", "end_of_day", "resource_number", "resource_ref", "tag_day_of"]
+__all__ = ["SharedResponseStore", "end_of_day", "resource_number", "resource_ref", "tag_day_of",
+           "unattended_deadline"]
