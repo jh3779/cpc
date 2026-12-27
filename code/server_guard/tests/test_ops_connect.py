@@ -455,6 +455,41 @@ def test_a_change_back_after_a_confirm_is_noticed(store, source):
     assert (row(store)["baseline_sha"], row(store)["latest_sha"], row(store)["last_seen_sha"]) == (B, A, A)
 
 
+def test_a_commit_seen_as_documents_only_is_not_compared_again(store, source):
+    connect, analyzer = connected(store, source)
+    source.head = B
+    press(connect, store, source)
+    before = store.view("plan-1")
+    source.head, source.files = C, ["README.md"]
+    press(connect, store, source)
+    after = store.view("plan-1")
+    assert {k: v for k, v in after.items() if k != "watch"} == {k: v for k, v in before.items() if k != "watch"}
+    assert (after["watch"]["latest_sha"], row(store)["last_seen_sha"], after["watch"]["revision"]) == (C, C, before["watch"]["revision"])
+    source.error = wg.RepoError(404, "x")
+    press(connect, store, source)
+    source.error, compared = None, []
+
+    def failing(*args, **kwargs):
+        compared.append(args)
+        raise wg.RepoError(502, "x")
+
+    source.changed_files = failing
+    assert press(connect, store, source) == {"kind": "unchanged", "head_sha": C, "analyzed": False}
+    assert row(store)["state"] == "active" and [n["kind"] for n in store.bot_notices()[0]] == ["check_config"]
+    assert compared == [] and analyzer.seen == [A, B]
+    with pytest.raises(ow.Conflict):                                  # 문서 커밋을 확인하기 전의 화면
+        store.acknowledge(before["watch"]["watch_id"], B, before["watch"]["revision"])
+    store.acknowledge(after["watch"]["watch_id"], C, after["watch"]["revision"])
+    assert store.view("plan-1")["notices"] == [] and row(store)["baseline_sha"] == C
+
+
+def test_documents_only_without_a_comparison_leaves_no_analysed_commit(store, source):
+    connect, _ = connected(store, source)
+    source.head, source.files = B, ["README.md"]
+    press(connect, store, source)
+    assert (row(store)["last_seen_sha"], row(store)["latest_sha"], row(store)["latest_result"]) == (B, None, None)
+
+
 def test_only_documents_between_the_analysed_commit_and_now_are_not_analysed_again(store, source):
     connect, analyzer = held_back_on_b(store, source)
     watch = store.view("plan-1")["watch"]

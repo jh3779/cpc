@@ -216,7 +216,7 @@ class OpsWatchStore:
     def target(self, plan_id: str) -> dict[str, Any] | None:
         """확인할 저장소. `retry`는 마지막 분석이 실패로 끝나 커밋이 그대로여도 다시 분석할지다.
         `refill`은 비교 기준이 아직 배포한 커밋이고 그 분석이 일부 실패로 남아, 기준부터 다시 분석할지다.
-        `compared`는 기준과 비교한 분석이 이미 있는지, `latest_sha`는 그 분석의 커밋이다."""
+        `compared`는 기준과 비교한 분석이 이미 있는지, `latest_sha`는 그 분석이 맞는 마지막 커밋이다(문서만 바뀐 커밋이면 함께 옮긴다)."""
         with closing(self._connect()) as db:
             row = db.execute("SELECT watch_id, repo, branch, state, last_seen_sha, baseline_sha, baseline_result, latest_sha, latest_result, deployed_sha"
                              " FROM ops_watches WHERE plan_id=?", (plan_id,)).fetchone()
@@ -268,11 +268,14 @@ class OpsWatchStore:
             db.execute("UPDATE ops_watches SET state=? WHERE backend=?", (CLOSED, backend))
 
     def record_head(self, watch_id: str, *, seen: str | None = None) -> None:
-        """커밋을 읽은 시각. `seen`을 주면(분석할 변화가 없는 커밋) 그 커밋까지 본 것으로 하고 기다리던 커밋을 비운다."""
+        """커밋을 읽은 시각. `seen`을 주면(분석할 변화가 없는 커밋) 그 커밋까지 본 것으로 하고 기다리던 커밋을 비운다.
+
+        비교해 둔 분석이 있으면 그 커밋(`latest_sha`)도 함께 옮긴다. 코드가 같아 분석이 그대로 맞고, 두면 확인할 때마다 두 커밋을 또 비교한다."""
         with closing(self._connect()) as db, db:
             db.execute("UPDATE ops_watches SET last_checked_at=? WHERE watch_id=?", (_now(), watch_id))
             if seen is not None:
-                db.execute("UPDATE ops_watches SET last_seen_sha=?, pending_sha=NULL, pending_since=NULL WHERE watch_id=?", (seen, watch_id))
+                db.execute("UPDATE ops_watches SET last_seen_sha=?, latest_sha=CASE WHEN latest_result IS NULL THEN NULL ELSE ? END,"
+                           " pending_sha=NULL, pending_since=NULL WHERE watch_id=?", (seen, seen, watch_id))
 
     # ----- 봇 창구가 쓰는 것(GitHub를 부르지 않는다) -----
 
