@@ -268,9 +268,11 @@ def test_many_lines_just_under_the_limit_are_masked_quickly(unit: str) -> None:
 
 @pytest.mark.parametrize("opened", ["( ", "(  ", "str( ", "String.valueOf( ", "(\t"])
 def test_nested_parentheses_in_a_short_line_are_masked_quickly(root, opened) -> None:
-    (root / "a.py").write_text("token = " + opened * 45 + 'x, "SOME_VALUE")', encoding="utf-8")
+    line = "token = " + opened * 45 + 'x, "B_TOKEN")'             # 나열한 이름이라 남긴다
+    (root / "a.py").write_text(line, encoding="utf-8")
     started = time.perf_counter()
-    assert read_file(root, "a.py")["ok"] and search_files(root, "x,", "a.py")["ok"]
+    assert read_file(root, "a.py")["data"]["content"] == "1: " + line
+    assert len(search_files(root, "x,", "a.py")["data"]["matches"]) == 1
     assert time.perf_counter() - started < 1
 
 
