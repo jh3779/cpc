@@ -443,6 +443,18 @@ def test_a_quoted_mark_inside_a_command_is_only_a_letter(tmp_path, run):
     assert (command["status"], command["value"]) == ("confirmed", "npx tsc")
 
 
+@pytest.mark.parametrize("head, run, status", [
+    ('FROM base\nSHELL ["/bin/bash", "-c"]\n', 'echo "$(( 1 + `printf 2 \\"` ))"', "candidate"), ('FROM base AS a\nSHELL ["bash", "-c"]\nFROM a\n', 'echo "$(( 1 + `printf 2 \\"` ))"', "candidate"),
+    ("FROM base\n", 'echo "$(( 1 + `printf %s \\"` ))"', "unknown"), ('FROM base AS a\nSHELL ["bash", "-c"]\nFROM base\n', 'echo "$(( 1 + `printf %s \\"` ))"', "unknown"),
+    ('FROM base\nSHELL ["/bin/sh", "-c"]\n', 'echo "$(( 1 + `printf %s \\"` ))"', "unknown"), ('FROM base\nSHELL ["bash", "-c"]\n', 'echo "a', "unknown"),
+    ('FROM base\nSHELL ["bash", "-c"]\n', 'echo "$((1 + 2))"', "confirmed")])
+def test_a_quote_that_shells_read_differently_is_only_unclear(tmp_path, head, run, status):
+    """`SHELL`로 Bash를 쓰면 `"$((…`\\"`…))"`가 정상일 수 있어 뒤의 빌드 명령을 지우지 않는다."""
+    _, command, _ = _detect(tmp_path, {"Dockerfile": f"{head}COPY . .\nRUN {run}\nRUN npx tsc\n" + UVICORN, "package.json": _pkg()})
+    assert (command["status"], _values(command) if status == "candidate" else command["value"]) == \
+        (status, ["npx tsc"] if status == "candidate" else "npx tsc" if status == "confirmed" else None)
+
+
 @pytest.mark.parametrize("run", ['echo "$(printf "%s" "it\'s ready")"', 'echo "`printf "%s" "it\'s"`"',
                                  "echo $'it\\'s'", 'echo "${NAME:-"it\'s"}"',
                                  """echo "`printf '%s' '\"'`\"""", """echo "$(echo "${NAME:-it's}" '(')\""""])

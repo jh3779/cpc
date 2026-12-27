@@ -236,11 +236,12 @@ def _mask(raw: str) -> tuple[str, bool]:
 _BACKTICK = re.compile(r"`((?:[^\\`]|\\.)*)`", re.S)
 
 
-def _nested(raw: str) -> tuple[bool, bool]:
+def _nested(raw: str, bash: bool = False) -> tuple[bool, bool]:
     """(`$(…)`·`${…}`·백틱·`$'…'`처럼 안쪽을 따로 읽는 구문이 있는지, 따옴표나 그 구문을 닫지 않고 끝나는지).
 
     작은따옴표 안과 `\\$`는 그냥 글자다. `"${…}"` 안의 작은따옴표도 글자다. `$'…'`은 셸마다 달라 닫혔는지 판단하지 않는다.
-    백틱 구간은 안쪽 따옴표보다 먼저 정해진다. `\\`가 붙지 않은 다음 백틱에서 끝나고, 그 안을 새 명령으로 다시 읽는다."""
+    백틱 구간은 안쪽 따옴표보다 먼저 정해진다. `\\`가 붙지 않은 다음 백틱에서 끝나고, 그 안을 새 명령으로 다시 읽는다.
+    `"$((…))"` 안의 백틱에서 `\\"`를 dash는 `"`로, Bash는 글자 그대로 읽는다(`bash`)."""
     waiting: list[str] = []                                 # 닫혀야 할 글자. 맨 뒤가 지금 자리다. `$(명령)`은 ")", 계산식이나 묶음은 ") "
     found, i = False, 0
     while i < len(raw):
@@ -261,7 +262,8 @@ def _nested(raw: str) -> tuple[bool, bool]:
         elif char == "`":
             found, whole = True, _BACKTICK.match(raw, i)
             quoted = '"' in waiting[len(waiting) - command:]       # `$(명령)` 안은 바깥 큰따옴표의 영향을 받지 않는다. `$((식))`은 받는다
-            if whole is None or _nested(re.sub(r'\\([$`\\"])' if quoted else r"\\([$`\\])", r"\1", whole.group(1)))[1]:
+            quoted = quoted and not (bash and ") " in waiting[len(waiting) - command:])
+            if whole is None or _nested(re.sub(r'\\([$`\\"])' if quoted else r"\\([$`\\])", r"\1", whole.group(1)), bash)[1]:
                 return True, True
             i = whole.end() - 1
         elif char == "$" and raw[i + 1:i + 2] in ("(", "{"):
@@ -278,14 +280,17 @@ def _nested(raw: str) -> tuple[bool, bool]:
     return found, bool(waiting)
 
 
-def _segments(raw: str) -> list[list[str]] | None:
+def _segments(raw: str, posix: bool = True) -> list[list[str]] | None:
     """셸 줄을 `&&`·`||`·`;`·`|`로 나눈 명령들.
 
     묶음·리다이렉션·주석이 있으면 None. 따옴표가 깨졌거나 연산자에 필요한 명령이 없으면 `_Broken`을 올린다.
+    `SHELL`로 다른 셸을 쓰면(`posix=False`) 셸마다 닫혔는지가 갈리는 줄은 알 수 없다(None).
     """
     if any(hidden in raw for hidden in _HIDDEN.values()):
         return None
     nested, unclosed = _nested(raw)
+    if not posix and unclosed != _nested(raw, bash=True)[1]:
+        return None
     if nested and unclosed:
         raise _Broken("unclosed")
     masked, commented = _mask(raw)
@@ -446,9 +451,18 @@ def _classify(argv: list[str]) -> tuple[str | None, str]:
 def _read_runs(text: str) -> _Run:
     run = _Run()
     folder, moved_stage = None, False
+    posix, stage, stages = True, None, {}                              # 이 단계가 기본 셸(`sh`)을 쓰는지, 앞 단계의 이름별 값
     for name, args, start, end in _instructions(text):
         if name == "FROM":
             folder, moved_stage = None, False
+            words = [word.lower() for word in args.split() if not word.startswith("--")]
+            posix = stages.get(words[0], True) if words else True                                # `FROM 앞단계`는 그 단계의 `SHELL`을 이어받는다
+            stage = words[2] if len(words) > 2 and words[1] == "as" else None
+            stages[stage] = posix
+        elif name == "SHELL":
+            shell = _exec_form(args)
+            posix = bool(shell) and shell[0].rsplit("/", 1)[-1] in ("sh", "dash", "ash")
+            stages[stage] = posix
         elif name == "WORKDIR":                                 # 한 단계 안에서 폴더를 옮기면 다른 패키지의 빌드일 수 있다
             moved_stage = moved_stage or (folder is not None and args.rstrip("/") != folder)
             folder = folder if folder is not None else args.rstrip("/")
@@ -458,7 +472,7 @@ def _read_runs(text: str) -> _Run:
         args = _without_flags(args)
         exec_form = _exec_form(args)
         try:
-            commands = [exec_form] if exec_form else None if args.startswith("[") or "<<" in args else _segments(args)
+            commands = [exec_form] if exec_form else None if args.startswith("[") or "<<" in args else _segments(args, posix)
         except _Broken:
             run.broken.append(line)
             continue
