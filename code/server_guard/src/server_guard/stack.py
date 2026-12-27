@@ -89,6 +89,13 @@ _JS_RUNNER = re.compile(r"(?:\.\s*(then|finally)|(?<![\w$.])(setTimeout|setImmed
 # `then`·`finally`를 직접 정의한 것: `then(f) {`, `then: f`, `x.then = f`, `{ then }`, `"then"`(원문에서 찾는다)
 _JS_OWN_THEN = re.compile(r"(?<![\w$.])(?:then|finally)\s*[(:=]|\.\s*(?:then|finally)\s*=(?![=>])|[{,]\s*(?:then|finally)\s*[,}]")
 _JS_QUOTED_THEN = re.compile(r"""(["'`])(?:then|finally)\1""")
+_JS_LITERAL = re.compile(r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*.*?\*/""", re.S)
+# 다른 파일을 가져오는 자리. `require`를 부르지 않고 넘기는 것도 무엇을 가져올지 알 수 없어 함께 본다
+_JS_LOAD = re.compile(r"""(?<![\w$.])(?:(?:require|import)\s*\(|(?:from|import)(?=\s*["'`])|require\b(?!\s*\.))\s*""")
+_JS_FIXED = re.compile(r"""(["'`])([^"'`\n$\\]+)\1\s*""")
+_NODE_BUILTINS = frozenset("""assert async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns domain events fs http
+    http2 https inspector module net os path perf_hooks process punycode querystring readline repl stream string_decoder timers tls trace_events tty url util
+    v8 vm wasi worker_threads zlib""".split())
 _JS_ONE_PARAMETER = re.compile(rf"(?<![\w$.])({_JS_NAME})\s*=>\s*")
 _JS_REQUIRED = re.compile(r"""\s*\(\s*["']([^"'\n]+)["']\s*\)""")
 _JS_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
@@ -803,24 +810,43 @@ def _js_own_then(files: _Files, path: str) -> bool:
     """이 파일이나 여기서 이어지는 저장소 안의 파일이 `then`·`finally`를 직접 정의하는지. 그러면 `x.then(f)`가 `f`를 부르는지 알 수 없다.
 
     다 살피지 못해도 True다. 외부 패키지가 돌려준 객체는 Promise의 약속(받은 함수를 부른다)을 지킨다고 본다."""
-    waiting, seen = deque([path]), {path}
+    waiting, seen, package = deque([path]), {path}, files.json("package.json")
+    packages = {name for table in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies") for name, wanted in _table(package, table).items()
+                if isinstance(wanted, str) and not re.match(r"(?:file|link|portal|workspace):|[./~]", wanted)}
     while waiting:
         current = waiting.popleft()
         text, problem = read_service_text(files.root, current)   # 서버 판정에 쓰는 파일이 아니라서 못 읽어도 오류로 적지 않는다
-        if problem or len(seen) > MAX_THEN_FILES:
+        if problem or text is None or len(seen) > MAX_THEN_FILES:
             return True
-        text = text or ""
-        if _JS_QUOTED_THEN.search(text) or _JS_OWN_THEN.search(mask_js_noncode(text)):
+        code = mask_js_noncode(text)
+        if _JS_OWN_THEN.search(code) or _JS_QUOTED_THEN.search(_JS_LITERAL.sub(lambda match: match.group(1) or " ", text)):
             return True
-        for module, _ in _js_imports(text):
-            stem = os.path.normpath(os.path.join(Path(current).parent.as_posix(), module))
-            if module.startswith(".") and not stem.startswith("..") and not stem.endswith(".json"):
-                found = files.first(stem, *(stem + end for end in _JS_ENDS), *(f"{stem}/index{end}" for end in _JS_ENDS),
-                                    *(re.sub(r"js$", "ts", stem) for _ in range(stem.endswith("js"))))
-                if found and Path(found).as_posix() not in seen:
-                    seen.add(Path(found).as_posix())
-                    waiting.append(Path(found).as_posix())
+        for match in _JS_LOAD.finditer(text):
+            if code[match.start()].isspace():
+                continue
+            module = _JS_FIXED.match(text, match.end())
+            found = _js_local(files, current, module.group(2), packages) if module else None
+            if found is None:
+                return True
+            if found and found not in seen:
+                seen.add(found)
+                waiting.append(found)
     return False
+
+
+def _js_local(files: _Files, current: str, module: str, packages: set[str]) -> str | None:
+    """가져온 모듈이 저장소 안의 파일이면 그 경로, 밖에서 온 것이면 빈 문자열. 별칭(`#x`·`@/x`)처럼 어디인지 알 수 없으면 None."""
+    if not module.startswith((".", "/")):
+        name = "/".join(module.split("/")[:2 if module.startswith("@") else 1])
+        return "" if module.startswith("node:") or name in _NODE_BUILTINS or name in packages else None
+    stem = os.path.normpath(os.path.join(Path(current).parent.as_posix(), module))
+    if module.startswith("/") or stem.startswith(".."):
+        return None
+    if stem.endswith(".json"):
+        return ""
+    found = files.first(stem, *(stem + end for end in _JS_ENDS), *(f"{stem}/index{end}" for end in _JS_ENDS),
+                        *(re.sub(r"js$", "ts", stem) for _ in range(stem.endswith("js"))))
+    return Path(found).as_posix() if found else None
 
 
 def _js_runs(code: str, opened: int, own_then: bool) -> bool:
@@ -830,9 +856,9 @@ def _js_runs(code: str, opened: int, own_then: bool) -> bool:
         return False
     if match.group(1):
         return not own_then
-    # 이 파일이 정하거나 가져온 이름이면 내장 함수가 아닐 수 있다(`node:timers/promises`의 `setImmediate`는 받은 함수를 부르지 않는다)
+    # 부르는 것 말고 다르게 쓴 곳이 있으면 이 파일이 다시 정한 이름일 수 있다(`node:timers/promises`의 `setImmediate`는 받은 함수를 부르지 않는다)
     name = match.group(2) or match.group(3)
-    return re.search(rf"\b(?:function|const|let|var|class|import|as)\s+{name}\b|[{{,:]\s*{name}\s*[,}}=]|(?<![\w$.]){name}\s*=(?!=)", code) is None
+    return re.search(rf"(?<![\w$.]){name}\b(?!\s*[(.<])|\bfunction\s+{name}\b|\.\s*(?:{name}|nextTick)\s*=(?!=)", code) is None
 
 
 def _js_around(code: str, at: int) -> list[tuple[int, int]]:

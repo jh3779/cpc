@@ -643,6 +643,9 @@ def test_another_object_with_the_same_name_is_not_the_server(tmp_path, shape, st
     ("import { setTimeout as wait, setImmediate } from 'node:timers/promises';\nsetImmediate(() => app.listen(1));", "candidate"),
     ("import { later as setImmediate } from './h.js';\nsetImmediate(() => app.listen(1));", "candidate"),
     ("const audit = { 'then': f => f };\naudit.then(() => app.listen(1));", "candidate"),
+    ("const [setImmediate] = [require('node:timers/promises').setImmediate];\nsetImmediate(() => app.listen(1));", "candidate"),
+    ("for (const setTimeout of timers) setTimeout(() => app.listen(1));", "candidate"), ("globalThis.setTimeout = f => f;\nsetTimeout(() => app.listen(1));", "candidate"),
+    ("// 'then'\n/* \"finally\" */\nopen().then(() => app.listen(1));", "confirmed"),
     ("const audit = {};\naudit['then'] = f => f;\naudit.then(() => app.listen(1));", "candidate"),
     ("try { f(); } finally { g(); }\ndb.connect().then(() => app.listen(1)).finally(() => g());", "confirmed"),
     ("db.connect().then(function () { app.listen(1); });", "confirmed"), ("db.connect().then(async function ready() { app.listen(1); });", "confirmed"),
@@ -683,6 +686,20 @@ def test_a_function_that_nobody_calls_does_not_start_a_server(tmp_path, source, 
 ])
 def test_a_python_function_that_nobody_calls_does_not_start_a_server(tmp_path, source, status):
     files = {"requirements.txt": "flask\n", "job.py": f"from flask import Flask\napp = Flask('x')\n{source}", **_docker("python", "job.py")}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+@pytest.mark.parametrize("line, status", [
+    ("const { audit } = require(`./a.js`);", "candidate"), ("import { audit } from '#audit';", "candidate"), ("import { audit } from '@/a';", "candidate"),
+    ("const { audit } = await import('./a.js');", "candidate"), ("const { audit } = require(name);", "candidate"), ("const load = require;\nconst { audit } = load('./a.js');", "candidate"),
+    ("import { audit } from './gone.js';", "candidate"), ("import { audit } from '../a.js';", "candidate"), ("import { audit } from 'local';", "candidate"),
+    ("import audit from 'mongoose';", "confirmed"), ("import audit from '@scope/db/client';", "confirmed"), ("import { audit } from 'node:fs/promises';", "confirmed"),
+    ("import { audit } from './b.js';", "confirmed"), ("// const { audit } = require(name)", "confirmed")])
+def test_a_module_that_cannot_be_followed_may_define_then(tmp_path, line, status):
+    files = {"package.json": json.dumps({"type": "module", "scripts": {"start": "node server.js"}, "imports": {"#audit": "./a.js"},
+                                         "dependencies": {"mongoose": "^8", "@scope/db": "^1", "local": "file:./a"}}),
+             "a.js": "export const audit = { then: f => f };\n", "b.js": "export const audit = open(); // 'then'\n",
+             "server.js": f'import {{ Server }} from "http";\n{line}\nconst app = new Server();\naudit.then(() => app.listen(1));\n'}
     assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
 
 
