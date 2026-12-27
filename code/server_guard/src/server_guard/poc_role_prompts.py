@@ -3,7 +3,7 @@
 필드 뜻과 상태 기준은 0안의 규칙(`start_command`·`entry_port`)과 도구 인자·빌드 결과 형식 초안(#483)을 따른다.
 분석 도구가 확정한 값을 바꾸지 않는 것은 1안과 같은 조건으로 비교하기 위해서다.
 오류를 받았을 때 다음에 할 일은 같은 초안의 안내표를 옮겼다(2안과 같은 안내). 초안이 바뀌면 함께 고친다.
-답 모양은 결과 기록 형식 초안(#459)을 따른다. `db_candidates`를 맡은 역할에만 그 필드의 예외 줄이 붙는다.
+답 모양은 결과 기록 형식 초안(#459)을 따른다. `db_candidates`·`start_command`의 예외 줄은 그 필드를 맡은 역할에만 붙는다.
 """
 from __future__ import annotations
 
@@ -58,6 +58,10 @@ _ANSWER_RULES = """- 근거의 path는 서비스 루트 기준 상대 경로이�
 - 근거 줄을 대지 못하면 unknown이다.
 - 비밀값처럼 보이는 값과 절대 경로는 답에 넣지 않는다.
 """
+# 실행 함수의 답 검사(#517 4절 7번)와 같은 예외다. 없으면 모델이 도구가 낸 후보를 경로 때문에 답에서 뺄 수 있다.
+_COMMAND_ANSWER = ("- `start_command`만은 절대 경로를 적을 수 있다(비밀값은 여기서도 넣지 않는다). 분석 도구가 낸 후보는 어떤 경로가 있어도 그대로 답하고, "
+                   "새로 찾은 명령에는 `/app/server.js` 같은 컨테이너 안의 경로를 적어도 된다. 새로 찾은 명령에 개인 컴퓨터 경로"
+                   "(`/Users/…`, `/home/…`, `~`, `C:\\`)는 적지 않는다.\n")
 
 _ENTRY_PORT = """
 담당 필드
@@ -90,11 +94,12 @@ not_applicable은 build_command에만 쓴다.
 def compose_instructions(tool: str, duty: str) -> str:
     """역할 하나의 지시문 = 공통 순서·오류 안내·상태 + 담당 필드(`duty`) + 답 모양. 다른 역할도 이 함수로 만든다.
 
-    `duty`에 `- db_candidates:` 줄이 있으면 답 모양에 그 필드의 예외 줄을 더한다. 맡지 않은 역할의 지시문에는 넣지 않는다
-    (지시문은 담당 필드만 말한다).
+    `duty`에 `- db_candidates:`나 `- start_command:` 줄이 있으면 답 모양에 그 필드의 예외 줄을 더한다. 맡지 않은 역할의
+    지시문에는 넣지 않는다(지시문은 담당 필드만 말한다).
     """
     db_rule = _DB_ANSWER if "- db_candidates:" in duty else ""
-    return _COMMON.format(tool=tool) + duty + _ANSWER_SHAPE + db_rule + _ANSWER_RULES
+    command_rule = _COMMAND_ANSWER if "- start_command:" in duty else ""
+    return _COMMON.format(tool=tool) + duty + _ANSWER_SHAPE + db_rule + _ANSWER_RULES + command_rule
 
 
 ROLE_INSTRUCTIONS: dict[str, str] = {role: compose_instructions(ROLE_TOOLS[role], duty)
