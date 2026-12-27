@@ -19,6 +19,7 @@ write_report(out_dir, result) -> (scores.json 경로, report.md 경로)
 - `version`은 따로 진단하므로 방식별 합계에 넣지 않고 칸을 나눈다. 필드별 표와 변화표에는 다른 필드와 같이 들어간다.
 - 「DB 이름 대조」는 확정이든 후보든 찾은 이름을 센다(`poc_db_scoring`). 판정이 누락이어도 이름을 다 찾은 것과 못 찾은 것이 구분된다.
   방식별 정밀도·재현율·F1은 사례의 건수를 더해 계산하고, 나눌 수가 0이면 `-`로 적는다. DB 칸이 없는 기록은 세지 않는다.
+  합계에 넣은 사례 번호를 함께 적는다. 사례 수가 같아도 목록이 다르면 다른 문제를 푼 점수다.
 - 모르는 값(`null`)은 `-`로, 0은 0으로 적는다. 방식 사이의 비용·시간은 더하지 않는다(0안의 규칙 단계를 1안이 다시 쓴다).
 - 결과 형식에는 모의 응답을 표시하는 칸이 없다. 모의로 만든 결과는 부르는 쪽이 넘기지 않아야 한다.
 """
@@ -289,7 +290,7 @@ def _ratio(part: int, whole: int) -> str | None:
 def _database_names(rows: list[dict[str, Any]]) -> list[str]:
     """사례별 DB 이름 건수와 방식별 정밀도·재현율·F1. DB 칸이 없던 기록은 `-`로 적고 합계에서 뺀다."""
     each, sums = [], []
-    counts: dict[int, list[tuple[int, int, int]]] = {}
+    counts: dict[int, dict[str, tuple[int, int, int]]] = {}
     for row in rows:
         scored = row["fields"].get("db_candidates")
         if scored is None:
@@ -298,15 +299,15 @@ def _database_names(rows: list[dict[str, Any]]) -> list[str]:
         count = (scored["tp"], scored["fp"], scored["fn"])
         each.append([row["case"], row["arm"], *((None,) * 3 if missing else count), scored["outcome"]])
         if not missing:
-            counts.setdefault(row["arm"], []).append(count)
+            counts.setdefault(row["arm"], {})[row["case"]] = count
     for arm, found in sorted(counts.items()):
-        tp, fp, fn = map(sum, zip(*found))
-        sums.append([arm, len(found), tp, fp, fn, _ratio(tp, tp + fp), _ratio(tp, tp + fn), _ratio(2 * tp, 2 * tp + fp + fn)])
+        tp, fp, fn = map(sum, zip(*found.values()))
+        sums.append([arm, ", ".join(sorted(found)), len(found), tp, fp, fn, _ratio(tp, tp + fp), _ratio(tp, tp + fn), _ratio(2 * tp, 2 * tp + fp + fn)])
     return ["## DB 이름 대조", "",
             "확정이든 후보든 찾은 이름을 정답과 대조한 수다. 판정은 DB를 쓴다고 확정했는지까지 본다.", "",
             *_table(("사례", "안", "맞음", "더 냄", "빠짐", "판정"), each),
-            "방식별 합계. 사례 수가 다른 방식끼리는 바로 비교하지 않는다.", "",
-            *_table(("안", "사례 수", "맞음", "더 냄", "빠짐", "정밀도", "재현율", "F1"), sums)]
+            "방식별 합계. 사례 목록이 다른 방식끼리는 점수를 바로 비교하지 않는다(사례 수가 같아도 마찬가지다).", "",
+            *_table(("안", "사례", "사례 수", "맞음", "더 냄", "빠짐", "정밀도", "재현율", "F1"), sums)]
 
 
 def _markdown(result: dict[str, Any]) -> str:
