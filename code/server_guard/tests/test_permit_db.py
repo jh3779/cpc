@@ -3,6 +3,7 @@
 ㉠ 같은 허가를 동시에 갱신해도 하나만 성공하고 삭제 호출이 1회를 넘지 않는다.
 ㉡ 오래된 백업을 복원해도 끝난 허가가 되살아나지 않고 삭제 호출이 0회다(허가 표 범위. 연장·연결 변경은 다루지 않는다).
 """
+import sqlite3
 import threading
 from datetime import timedelta
 
@@ -10,10 +11,13 @@ import pytest
 
 from conftest import World
 from permit_helpers import T0, gate_permit
+from server_guard import permit_db
+from server_guard.audit import AuditLog
+from server_guard.db import Transaction
 from server_guard.executor import IntentLog, execute_delete
 from server_guard.gate import decide_delete
 from server_guard.permit import PermitCode, PermitState
-from server_guard.permit_db import RestoreNotFrozen, SharedPermitStore, void_restored_permits
+from server_guard.permit_db import PermitStoreBusy, RestoreNotFrozen, SharedPermitStore, void_restored_permits
 from server_guard.recovery_barrier import Record
 from server_guard.shared_claims import ClaimingCloud, SharedClaims
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
@@ -366,3 +370,88 @@ def test_a_permit_issued_while_the_restore_is_being_cleaned_up_does_not_stay_iss
     issuing.join(30)
     record = _store(db).get("p1")
     assert results and (record is None or record.state is PermitState.EXPIRED)
+
+
+@pytest.mark.parametrize("restored_before", [False, True], ids=["first-restore", "second-restore"])
+def test_an_issue_paused_after_reading_the_restore_time_does_not_survive_the_cleanup(db, monkeypatch, restored_before):
+    """복원 시각을 읽고 허가를 넣기 전에 멈춘 발급. 서버 기본 격리 수준이 READ COMMITTED여도 남지 않아야 한다."""
+    if not db.mysql:
+        pytest.skip("SQLite는 쓰기가 한 줄로 선다")
+    connect = db._connect
+
+    def read_committed():
+        connection = connect()
+        with connection.cursor() as cur:
+            cur.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        return connection
+    monkeypatch.setattr(db, "_connect", read_committed)
+    _seed(db, "i-1")
+    _epoch(db, ready=0)
+    if restored_before:
+        void_restored_permits(db, now=RESTORED)
+    paused, results, insert = threading.Event(), [], Transaction.insert
+
+    def slow_insert(tx, table, **values):
+        if table == "permits":
+            paused.set()
+            threading.Event().wait(1)
+        return insert(tx, table, **values)
+    monkeypatch.setattr(Transaction, "insert", slow_insert)
+    bound = {"approved_at": T0.isoformat(), "plan_digest": None, "target_started_at": None, "target_tag_digest": None}
+    issuing = threading.Thread(target=lambda: results.append(_store(db).issue_or_get(_permit(bound=bound))))
+    issuing.start()
+    assert paused.wait(30)
+    void_restored_permits(db, now=T0)
+    issuing.join(30)
+    record = _store(db).get("p1")
+    assert results and (record is None or record.state is PermitState.EXPIRED)
+
+
+def test_a_lost_database_after_the_delete_keeps_the_result_and_records_the_failure(db, monkeypatch):
+    world, instance, calls = _world(db)
+    audit, delete, connect = AuditLog(world.clock.now), world.cloud.delete, db._connect
+    if db.mysql:
+        import pymysql
+        lost = pymysql.err.OperationalError(2003, "lost")
+    else:
+        lost = sqlite3.OperationalError("lost")
+
+    def fail():
+        raise lost
+
+    def delete_then_lose_the_database(*args, **kwargs):
+        answer = delete(*args, **kwargs)
+        monkeypatch.setattr(db, "_connect", fail)
+        return answer
+    world.cloud.delete = delete_then_lose_the_database
+    result = execute_delete(cloud=world.cloud, ledger=world.ledger, intents=_server(db), audit=audit,
+                            **world.gate(world.approval(instance, approver="github:1"), instance))
+    assert result.status == "EXECUTED" and calls == [instance]
+    assert audit.entries[-1]["code"] == "permit_settle_failed"
+    monkeypatch.setattr(db, "_connect", connect)
+    assert _store(db).records()[0].state is PermitState.CONFIRMED and _active(db)[0] is not None    # 자원은 계속 막혀 있다
+
+
+def test_a_lost_database_before_the_delete_calls_nothing(db, monkeypatch):
+    world, instance, calls = _world(db)
+    gate = world.gate(world.approval(instance, approver="github:1"), instance)
+
+    def fail():
+        raise sqlite3.OperationalError("lost")
+    monkeypatch.setattr(db, "_connect", fail)
+    with pytest.raises(OSError):
+        execute_delete(cloud=world.cloud, ledger=world.ledger, intents=_server(db), **gate)
+    assert calls == []
+
+
+def test_running_out_of_retries_is_a_store_failure(db, monkeypatch):
+    _seed(db, "i-1")
+    store = _store(db)
+    store.issue_or_get(_permit())
+
+    def always_changed(*args):
+        raise permit_db._Changed
+    monkeypatch.setattr(store, "_save", always_changed)
+    with pytest.raises(PermitStoreBusy) as caught:
+        store.confirm("p1", T0)
+    assert isinstance(caught.value, OSError) and _store(db).get("p1").state is PermitState.ISSUED

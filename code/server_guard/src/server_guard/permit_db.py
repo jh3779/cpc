@@ -9,6 +9,7 @@
 """
 import json
 import re
+import sqlite3
 from datetime import datetime
 
 from .db import Database, Duplicate
@@ -21,8 +22,16 @@ _ATTEMPTS = 8
 _MYSQL_DEADLOCK = 1213
 
 
-class PermitStoreBusy(RuntimeError):
+class PermitStoreUnavailable(OSError):
+    """DB에 연결하거나 저장하지 못했다. 파일판의 저장 실패와 같은 `OSError`라 실행기가 호출 결과를 지키고 정산 실패를 기록한다."""
+
+
+class PermitStoreBusy(PermitStoreUnavailable):
     """다른 갱신과 계속 겹쳤다. 아무것도 확정하지 않았다."""
+
+
+def _from_driver(error):
+    return isinstance(error, sqlite3.Error) or type(error).__module__.split(".")[0] == "pymysql"
 
 
 class RestoreNotFrozen(RuntimeError):
@@ -65,8 +74,10 @@ class SharedPermitStore(_MapStore):
             except _ApprovedBeforeRestore:               # 이미 쓴 승인과 같게 거부한다
                 return StoreResult(False, PermitCode.PERMIT_ID_CONFLICT)
             except Exception as error:
-                if error.args[:1] != (_MYSQL_DEADLOCK,):
+                if not _from_driver(error):
                     raise
+                if error.args[:1] != (_MYSQL_DEADLOCK,):
+                    raise PermitStoreUnavailable(f"permit store failed: {type(error).__name__}") from error
         raise PermitStoreBusy("permit store is busy")
 
     def _load(self, tx):
