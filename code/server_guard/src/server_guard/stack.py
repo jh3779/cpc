@@ -22,6 +22,7 @@ import json
 import os
 import re
 import tomllib
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -83,7 +84,7 @@ _JS_OTHER_VALUE = re.compile(rf"(?<![\w$.])({_JS_NAME})\s*=(?![=>])(?!\s*[A-Za-z
 _JS_UNPACKED = re.compile(r"\b(?:const|let|var)\s+([{\[][^=;]*[}\]])\s*(?:=(?!\s*require\s*\()|(?:of|in)\b)")
 _JS_PARAMETERS_END = re.compile(r"\s*(?::[\w$\s.<>\[\]|,]*)?(?:=>\s*)?")
 # 첫 인자로 받은 함수를 부른다고 언어나 Node가 정해 둔 것
-_JS_RUNNER = re.compile(r"(?:\.\s*(?:then|finally)|(?<![\w$.])(setTimeout|setImmediate|queueMicrotask)|(?<![\w$.])process\s*\.\s*nextTick)\s*(?:<[^<>()]*>\s*)?$")
+_JS_RUNNER = re.compile(r"(?:\.\s*(then|finally)|(?<![\w$.])(setTimeout|setImmediate|queueMicrotask)|(?<![\w$.])(process)\s*\.\s*nextTick)\s*(?:<[^<>()]*>\s*)?$")
 _JS_ONE_PARAMETER = re.compile(rf"(?<![\w$.])({_JS_NAME})\s*=>\s*")
 _JS_REQUIRED = re.compile(r"""\s*\(\s*["']([^"'\n]+)["']\s*\)""")
 _JS_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
@@ -102,6 +103,7 @@ _JS_WEB_MEMBERS = frozenset({"createServer", "createSecureServer", "Server", "de
 _JS_WEB_CALLS = _JS_WEB_MEMBERS | {"server", "create", "use", "enable", "disable", "engine", "all", "route", "register", "addHook", "withTypeProvider",
                                    "basePath", "onError", "notFound", "listen", "on", "once"}
 _JS_ROUTES = frozenset({"set", "get", "post", "put", "patch", "delete", "options", "head"})      # 인자가 하나면 저장한 값을 꺼낼 수 있다
+_PY_THREADS = frozenset({"threading", "multiprocessing"})
 _PY_WEB_MEMBERS = frozenset({"web", "app", "applications", "application", "httpserver", "default_app", "create_app", "get_app"})
 _IMAGES = {"python": "python", "node": "node", "eclipse-temurin": "java", "amazoncorretto": "java", "openjdk": "java"}
 _IMAGE_VERSION = re.compile(r"\d+(?:\.\d+)*(?=$|[-_+])")
@@ -567,7 +569,7 @@ def _python_web_names(files: _Files, path: str) -> set[str]:
 def _python_reached(nodes: list[Any]) -> Callable[[ast.AST], bool]:
     """받은 줄을 품은 함수가 모두 이 파일에서 불리는지 답하는 함수. `def main(): app.run()`만 있고 `main`을 부르지 않으면 서버가 뜨지 않는다.
 
-    `register(main)`처럼 넘기기만 한 함수는 부르는지 알 수 없다. `Thread(target=main).start()`는 부르는 것으로 본다."""
+    `register(main)`처럼 넘기기만 한 함수는 부르는지 알 수 없다. 표준 라이브러리의 `Thread(target=main)`은 `.start()`가 있으면 부르는 것으로 본다."""
     functions = {id(item): item for item in nodes if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))}
     holders: dict[int, list[Any]] = {}
     for function in functions.values():
@@ -575,8 +577,9 @@ def _python_reached(nodes: list[Any]) -> Callable[[ast.AST], bool]:
             if inner is not function:
                 holders.setdefault(id(inner), []).append(function)
     uses: dict[str, list[ast.AST]] = {}
+    target = _python_threads(nodes)
     for node in nodes:
-        used = _python_called(node) if isinstance(node, ast.Call) else None
+        used = _python_called(node, target) if isinstance(node, ast.Call) else None
         if used is not None:
             uses.setdefault(used, []).append(node)
     reached: set[int] = set()                                    # 불리는 함수. 더 늘지 않을 때까지 넓힌다
@@ -589,13 +592,41 @@ def _python_reached(nodes: list[Any]) -> Callable[[ast.AST], bool]:
         reached |= more
 
 
-def _python_called(call: ast.Call) -> str | None:
+def _python_threads(nodes: list[Any]) -> Callable[[ast.expr], ast.expr | None]:
+    """`.start()` 앞의 식이 표준 라이브러리의 `Thread`·`Process`면 거기 넘긴 `target`을 답하는 함수. 한 번만 대입한 변수도 따라간다."""
+    modules, makers = set(), set()
+    names = Counter(node.arg if isinstance(node, ast.arg) else node.id if isinstance(node, ast.Name) else node.name for node in nodes
+                    if isinstance(node, (ast.arg, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                    or isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load))
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            modules |= {item.asname or item.name for item in node.names if item.name in _PY_THREADS and not names[item.asname or item.name]}
+        elif isinstance(node, ast.ImportFrom) and node.module in _PY_THREADS and not node.level:
+            makers |= {item.asname or item.name for item in node.names if item.name in ("Thread", "Process") and not names[item.asname or item.name]}
+
+    def made(value: ast.expr | None) -> ast.expr | None:
+        if not isinstance(value, ast.Call):
+            return None
+        maker = value.func
+        if not (isinstance(maker, ast.Name) and maker.id in makers or isinstance(maker, ast.Attribute) and maker.attr in ("Thread", "Process")
+                and isinstance(maker.value, ast.Name) and maker.value.id in modules):
+            return None
+        return next((item.value for item in value.keywords if item.arg == "target"), None)
+
+    held = {}
+    for node in nodes:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            place = node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else getattr(node, "target", None)
+            if isinstance(place, ast.Name) and names[place.id] == 1:
+                held[place.id] = made(node.value)
+    return lambda value: held.get(value.id) if isinstance(value, ast.Name) else made(value)
+
+
+def _python_called(call: ast.Call, thread: Callable[[ast.expr], ast.expr | None]) -> str | None:
     """이 호출이 부르는 함수의 이름. `Thread(target=main).start()`면 `main`이다."""
     target: ast.expr = call.func
-    if isinstance(target, ast.Attribute) and target.attr == "start" and isinstance(target.value, ast.Call):
-        maker = target.value.func
-        if (maker.id if isinstance(maker, ast.Name) else maker.attr if isinstance(maker, ast.Attribute) else "") in ("Thread", "Process"):
-            target = next((item.value for item in target.value.keywords if item.arg == "target"), target)
+    if isinstance(target, ast.Attribute) and target.attr == "start":
+        target = thread(target.value) or target
     return target.id if isinstance(target, ast.Name) else target.attr if isinstance(target, ast.Attribute) else None
 
 
@@ -751,8 +782,13 @@ def _js_owner(code: str, item: _JsFunction) -> tuple[str | None, bool]:
 def _js_runs(code: str, opened: int) -> bool:
     """`opened` 자리의 호출이 첫 인자로 받은 함수를 부르는지. 다른 함수나 이벤트 등록(`db.on("open", …)`)은 부르는지 알 수 없다."""
     match = _JS_RUNNER.search(code[max(0, opened - 60):opened])
-    name = match.group(1) if match else None
-    return match is not None and (name is None or re.search(rf"\b(?:function|const|let|var|class)\s+{name}\b|[{{,]\s*{name}\s*[,}}]", code) is None)
+    if match is None:
+        return False
+    if match.group(1):                                           # `then`·`finally`를 이 파일이 직접 정의했으면 Promise의 것인지 알 수 없다
+        name = match.group(1)
+        return re.search(rf"(?<![\w$.]){name}\s*[(:=]|\.\s*{name}\s*=(?![=>])|[{{,]\s*{name}\s*[,}}]", code) is None
+    name = match.group(2) or match.group(3)
+    return re.search(rf"\b(?:function|const|let|var|class)\s+{name}\b(?!\s*=\s*require\b)|[{{,]\s*{name}\s*[,}}]", code) is None
 
 
 def _js_around(code: str, at: int) -> list[tuple[int, int]]:
