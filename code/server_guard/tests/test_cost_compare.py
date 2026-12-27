@@ -99,7 +99,7 @@ def test_an_unknown_existing_amount_is_unconfirmed_even_for_a_large_estimate():
 
 
 @pytest.mark.parametrize("limit,existing", [
-    (D("0"), D("1")), (D("-1"), D("1")), (D("NaN"), D("1")), (D("Infinity"), D("1")), (100, D("1")),
+    (D("0"), D("1")), (D("0.0000005"), D("1")), (D("0.009999"), D("1")), (D("-1"), D("1")), (D("NaN"), D("1")), (D("Infinity"), D("1")), (100, D("1")),
     (D("100"), D("-1")), (D("100"), D("NaN")), (D("100"), 1.5),
 ])
 def test_bad_amounts_are_rejected_by_the_budget_check(limit, existing):
@@ -262,3 +262,15 @@ def test_bad_amounts_are_rejected_by_the_usage_report(kw):
 
 def test_only_a_real_true_confirms_the_cloud_cost():
     assert report("82", confirmed="yes").actions_held
+
+
+def test_the_smallest_accepted_limit_has_no_stage_before_anything_is_spent():
+    result = usage_report(D("0.01"), cloud=D("0"), cloud_confirmed=True, llm_confirmed=D("0"),
+                          thresholds=Thresholds(1, 2, 3, 4))
+    assert (result.stage, result.remaining) == (None, D("0.01"))
+
+
+@pytest.mark.parametrize("limit", ["0.0000005", "0.009999"])
+def test_a_limit_below_the_minimum_is_rejected_by_the_usage_report(limit):
+    with pytest.raises(ValueError):
+        usage_report(D(limit), cloud=D("0"), cloud_confirmed=True, llm_confirmed=D("0"))

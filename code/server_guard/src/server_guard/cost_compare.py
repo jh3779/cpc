@@ -21,6 +21,7 @@ from .pricing import Estimate
 
 MAX_USD = Decimal(1_000_000_000)
 _JUDGE_UNIT = Decimal("0.000001")   # 판정 단위(D-121 ②, K-94)
+MIN_LIMIT_USD = Decimal("0.01")     # 예산 하한. 판정 단위보다 작은 예산은 안 써도 도달이 된다(D-121 ②)
 MIN_ESTIMATES, MAX_ESTIMATES = 2, 4
 WITHIN, REACHED, EXCEEDED, UNCONFIRMED = "within", "reached", "exceeded", "unconfirmed"
 NOTICE, CAUTION, BLOCK_NEW, STOP_RUNNING = "notice", "caution", "block_new", "stop_running"
@@ -94,8 +95,8 @@ def _amount(value: object, label: str) -> Decimal:
 
 
 def _limit(value: object) -> Decimal:
-    if _amount(value, "limit") == 0:
-        raise ValueError("limit: 0보다 커야 합니다")
+    if _amount(value, "limit") < MIN_LIMIT_USD:
+        raise ValueError(f"limit: {MIN_LIMIT_USD}달러 이상이어야 합니다")
     return value  # type: ignore[return-value]
 
 
