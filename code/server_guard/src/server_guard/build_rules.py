@@ -332,17 +332,17 @@ def _check_operators(raw: str, spans: list[tuple[int, int]]) -> None:
         raise _Broken("command expected")
 
 
-def _segments(raw: str, posix: bool = True) -> list[list[str]] | None:
+def _segments(raw: str, shell: str = "sh") -> list[list[str]] | None:
     """셸 줄을 `&&`·`||`·`;`·`|`로 나눈 명령들.
 
     묶음·리다이렉션·주석이 있으면 None. 따옴표가 깨졌거나 연산자에 필요한 명령이 없으면 `_Broken`을 올린다.
     셸마다 읽는 법이 다르면 dash와 Bash로 모두 읽는다. 둘 다 실패해야 깨진 줄이고, 하나만 실패하면 알 수 없다(None).
-    `posix=False`는 `SHELL`로 `sh`가 아닌 셸을 정한 단계다.
+    `shell`은 `SHELL`로 정한 셸이다. `bash`면 Bash가 거부하는 줄은 깨진 줄이다. 빈 문자열이면 어떤 셸인지 모른다.
     """
     if any(hidden in raw for hidden in _HIDDEN.values()):
         return None
     nested, failures = False, []
-    for bash in ((False, True) if not posix or "$'" in raw else (False,)):      # `sh`가 Bash인 이미지도 있다
+    for bash in ((False, True) if shell != "sh" or "$'" in raw else (False,)):      # `sh`가 Bash인 이미지도 있다
         spans: list[tuple[int, int]] = []
         found, unclosed = _nested(raw, bash, spans)
         nested = nested or found
@@ -354,8 +354,8 @@ def _segments(raw: str, posix: bool = True) -> list[list[str]] | None:
             failures.append(error)
         else:
             failures.append(None)
-    if all(failures):                                       # 어느 셸도 실행하지 않는다
-        raise failures[0]
+    if all(failures) or shell == "bash" and failures[1]:    # 이 줄을 실행할 셸이 없다
+        raise failures[-1]
     if any(failures):
         return None
     masked, commented = _mask(raw)
@@ -509,18 +509,18 @@ def _classify(argv: list[str]) -> tuple[str | None, str]:
 def _read_runs(text: str) -> _Run:
     run = _Run()
     folder, moved_stage = None, False
-    posix, stage, stages = True, None, {}                              # 이 단계가 기본 셸(`sh`)을 쓰는지, 앞 단계의 이름별 값
+    shell, stage, stages = "sh", None, {}                       # 이 단계의 셸(모르면 빈 문자열), 앞 단계의 이름별 값
     for name, args, start, end in _instructions(text):
         if name == "FROM":
             folder, moved_stage = None, False
             words = [word.lower() for word in args.split() if not word.startswith("--")]
-            posix = stages.get(words[0], "$" not in words[0]) if words else True                                # `FROM 앞단계`는 그 단계의 `SHELL`을 이어받는다
+            shell = stages.get(words[0], "" if "$" in words[0] else "sh") if words else "sh"                                # `FROM 앞단계`는 그 단계의 `SHELL`을 이어받는다
             stage = words[2] if len(words) > 2 and words[1] == "as" else None
-            stages[stage] = posix
+            stages[stage] = shell
         elif name == "SHELL":
-            shell = _exec_form(args)
-            posix = bool(shell) and shell[0].rsplit("/", 1)[-1] in ("sh", "dash", "ash")
-            stages[stage] = posix
+            program = (_exec_form(args) or [""])[0].rsplit("/", 1)[-1]
+            shell = "sh" if program in ("sh", "dash", "ash") else "bash" if program == "bash" else ""
+            stages[stage] = shell
         elif name == "WORKDIR":                                 # 한 단계 안에서 폴더를 옮기면 다른 패키지의 빌드일 수 있다
             moved_stage = moved_stage or (folder is not None and args.rstrip("/") != folder)
             folder = folder if folder is not None else args.rstrip("/")
@@ -530,7 +530,7 @@ def _read_runs(text: str) -> _Run:
         args = _without_flags(args)
         exec_form = _exec_form(args)
         try:
-            commands = [exec_form] if exec_form else None if args.startswith("[") or "<<" in args else _segments(args, posix)
+            commands = [exec_form] if exec_form else None if args.startswith("[") or "<<" in args else _segments(args, shell)
         except _Broken:
             run.broken.append(line)
             continue

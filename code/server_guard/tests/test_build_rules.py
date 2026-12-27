@@ -459,6 +459,7 @@ def test_a_quoted_mark_inside_a_command_is_only_a_letter(tmp_path, run):
     ("FROM base\n", "echo $'ready' |", "unknown"),
     ('FROM base\nSHELL ["bash", "-c"]\n', "echo $'ready'", "confirmed"), ('FROM base\nSHELL ["bash", "-c"]\n', "echo $'it\\'s' &&", "unknown"), ('FROM base\nSHELL ["bash", "-c"]\n', "echo $'a | | b' && echo b", "confirmed"), ("FROM base\n", "echo a && !", "unknown"), ("FROM base\n", "! echo a", "unknown"),
     ('FROM base\nSHELL ["bash", "-c"]\n', "echo $'it\\'s && b'", "candidate"),
+    ('FROM base\nSHELL ["bash", "-c"]\n', "echo $'it\\' && node --version", "unknown"), ("FROM base\n", "echo $'it\\' && node --version", "candidate"), ('FROM base\nSHELL ["zsh", "-c"]\n', "echo $'it\\' && node --version", "candidate"),
     ("FROM base\n", 'echo "$(( 1 + `printf %s \\"` ))"', "unknown"), ('FROM base AS a\nSHELL ["bash", "-c"]\nFROM base\n', 'echo "$(( 1 + `printf %s \\"` ))"', "unknown"),
     ('FROM base\nSHELL ["/bin/sh", "-c"]\n', 'echo "$(( 1 + `printf %s \\"` ))"', "unknown"), ('FROM base\nSHELL ["bash", "-c"]\n', 'echo "a', "unknown"),
     ('FROM base\nSHELL ["bash", "-c"]\n', 'echo "$((1 + 2))"', "confirmed")])
