@@ -422,6 +422,50 @@ def test_a_repo_is_not_back_when_there_is_no_analyzer_for_its_new_commit(store, 
     assert row(store)["state"] == "active"
 
 
+def held_back_on_b(store, source):
+    """A의 분석이 일부 실패인 채 B를 분석해 비교했다 — 본 커밋은 A에 남는다."""
+    connect, analyzer = connected(store, source, {A: PARTIAL, B: port(9000)})
+    analyzer.table[A] = RuntimeError("x")
+    source.error = wg.RepoError(404, "x")
+    press(connect, store, source)
+    source.error, source.head = None, B
+    press(connect, store, source)
+    assert [n["kind"] for n in store.view("plan-1")["notices"]] == ["check_config"]
+    return connect, analyzer
+
+
+def test_a_branch_back_on_the_deployed_commit_does_not_send_the_change_it_left(store, source):
+    connect, analyzer = held_back_on_b(store, source)
+    analyzer.table[A], source.head, source.status = record(), A, "behind"
+    assert press(connect, store, source) == {"kind": "unchanged", "head_sha": A, "analyzed": True}
+    assert store.bot_notices()[0] == [] and analyzer.seen[-1] == A and analyzer.seen.count(B) == 1
+    assert (row(store)["state"], row(store)["latest_sha"]) == ("active", A)
+    calls = len(analyzer.seen)
+    press(connect, store, source)
+    assert len(analyzer.seen) == calls
+
+
+def test_a_change_back_after_a_confirm_is_noticed(store, source):
+    connect, analyzer = held_back_on_b(store, source)
+    watch = store.view("plan-1")["watch"]
+    store.acknowledge(watch["watch_id"], B, watch["revision"])
+    analyzer.table[A], source.head, source.status = record(), A, "behind"
+    assert press(connect, store, source)["analyzed"] is True
+    assert [(n["kind"], n["fields"]) for n in store.view("plan-1")["notices"]] == [("check_config", ["port"])]
+    assert (row(store)["baseline_sha"], row(store)["latest_sha"], row(store)["last_seen_sha"]) == (B, A, A)
+
+
+def test_only_documents_between_the_analysed_commit_and_now_are_not_analysed_again(store, source):
+    connect, analyzer = held_back_on_b(store, source)
+    watch = store.view("plan-1")["watch"]
+    store.acknowledge(watch["watch_id"], B, watch["revision"])
+    before, source.head = len(analyzer.seen), C
+    source.changed_files = lambda _, base, head, *, token: wg.Comparison(["README.md"] if base == B else ["app.py", "README.md"], False, "ahead")
+    analyzer.table[C] = port(9000)
+    press(connect, store, source)                                     # 본 커밋 A와는 코드가 다르다 — 분석한다
+    assert analyzer.seen[before:] == [C]
+
+
 def test_a_baseline_the_user_moved_is_not_filled(store, source):
     connect, analyzer = connected(store, source, {A: PARTIAL})
     analyzer.table[A], source.head = RuntimeError("x"), B

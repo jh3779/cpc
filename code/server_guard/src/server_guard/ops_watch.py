@@ -216,14 +216,14 @@ class OpsWatchStore:
     def target(self, plan_id: str) -> dict[str, Any] | None:
         """확인할 저장소. `retry`는 마지막 분석이 실패로 끝나 커밋이 그대로여도 다시 분석할지다.
         `refill`은 비교 기준이 아직 배포한 커밋이고 그 분석이 일부 실패로 남아, 기준부터 다시 분석할지다.
-        `compared`는 기준과 비교한 분석이 이미 있는지다."""
+        `compared`는 기준과 비교한 분석이 이미 있는지, `latest_sha`는 그 분석의 커밋이다."""
         with closing(self._connect()) as db:
-            row = db.execute("SELECT watch_id, repo, branch, state, last_seen_sha, baseline_sha, baseline_result, latest_result, deployed_sha"
+            row = db.execute("SELECT watch_id, repo, branch, state, last_seen_sha, baseline_sha, baseline_result, latest_sha, latest_result, deployed_sha"
                              " FROM ops_watches WHERE plan_id=?", (plan_id,)).fetchone()
         if row is None:
             return None
         latest = json.loads(row["latest_result"]) if row["latest_result"] is not None else {}
-        return {**{k: row[k] for k in ("watch_id", "repo", "branch", "state", "last_seen_sha", "baseline_sha")},
+        return {**{k: row[k] for k in ("watch_id", "repo", "branch", "state", "last_seen_sha", "baseline_sha", "latest_sha")},
                 "retry": latest.get("run_status") in ("failure", "partial_failure"),
                 "refill": row["baseline_sha"] == row["deployed_sha"] and json.loads(row["baseline_result"]).get("run_status") != "success",
                 "compared": row["latest_result"] is not None}

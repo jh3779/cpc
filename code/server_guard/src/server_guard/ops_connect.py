@@ -14,6 +14,7 @@ import re
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Iterator, Mapping
 
 from . import repo_change as rc
@@ -154,7 +155,8 @@ class OpsConnect:
         watch_id, full_name = target["watch_id"], target["repo"]
         change = rc.check_head_change(source, _LastSeen(target["last_seen_sha"]), full_name, target["branch"], token=token)
         out = {"kind": change.kind, "head_sha": change.current, "analyzed": False}
-        same = change.kind in (rc.UNCHANGED, rc.DOCS_ONLY) and not target["retry"]
+        same = (change.kind in (rc.UNCHANGED, rc.DOCS_ONLY) and not target["retry"]
+                and not self._left_the_analysed_commit(source, target, change.current, token))
         base, failed = self._baseline_again(target, token, required=same and not target["compared"])
         if same:
             if failed:                                              # 있던 비교는 그대로다 — 다시 열거나 본 커밋을 옮기지 않고 다음에 다시 한다
@@ -167,11 +169,25 @@ class OpsConnect:
         store.record_head(watch_id)
         if self.analyzer is None:                                   # 새 커밋이 있다는 것만 알린다. 분석하지 못했으니 저장소를 다시 열지 않는다
             return out, False
-        result = self._analyze(full_name, change.current, token)
+        if base is not None and change.current == target["baseline_sha"]:      # 방금 읽은 커밋이다 — 두 번 분석하지 않는다
+            result = base
+        else:
+            result = self._analyze(full_name, change.current, token)
         # 채운 기준과 지금 분석을 한 번에 저장한다 — 기준만 먼저 저장하면 옛 분석과 비교한 알림이 그사이 봇에 나간다
         store.apply_analysis(watch_id, change.current, result, baseline=None if base is None else (target["baseline_sha"], base),
                              seen=not failed)                       # 배포한 커밋을 다시 읽지 못했으면 비교는 하되 본 커밋을 옮기지 않는다
         return {**out, "analyzed": True}, result["run_status"] == "success" and not failed
+
+    def _left_the_analysed_commit(self, source: RepoSource, target: Mapping[str, Any], current: str, token: str | None) -> bool:
+        """본 커밋을 옮기지 못한 분석이 저장돼 있는데 지금 코드가 그 분석의 것과 다른가(브랜치가 되돌아간 경우).
+
+        본 커밋과만 비교하면 「변화 없음」이 되어, 지금은 없는 변경의 알림이 남거나 「확인」한 뒤 되돌아간 변화를 놓친다."""
+        latest = target["latest_sha"]
+        if latest is None or latest in (current, target["last_seen_sha"]):
+            return False
+        pinned = SimpleNamespace(head_commit=lambda *_, **__: current, changed_files=getattr(source, "changed_files", None))
+        since = rc.check_head_change(pinned, _LastSeen(latest), target["repo"], target["branch"], token=token)
+        return since.kind not in (rc.UNCHANGED, rc.DOCS_ONLY)
 
     def _baseline_again(self, target: Mapping[str, Any], token: str | None, *,
                         required: bool) -> tuple[Mapping[str, Any] | None, bool]:
