@@ -9,7 +9,7 @@
 요청은 언제나 「기관 → 그 기관의 연결」로만 찾는다. 다른 기관의 연결 ID는 없는 것과 같은 오류다.
 
 부르는 쪽의 책임: 요청한 사람이 `org_ref` 기관의 관리자인지는 여기서 확인하지 않는다. External ID는 그 관리자에게만 보여 주고 기록에
-남기지 않는다(D-141 ④). 저장은 메모리 구현만 있다 — 공용 DB 구현(`cloud_accounts`, D-131 ①)도 `ConnectionStore`의 약속을 따른다.
+남기지 않는다(D-141 ④). 공용 DB 저장은 `org_connection_store`다. 여기의 메모리 구현은 시험과 로컬용이다.
 """
 from __future__ import annotations
 

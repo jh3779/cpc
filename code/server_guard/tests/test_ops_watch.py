@@ -151,12 +151,15 @@ def test_another_plans_notice_and_a_replaced_notice_cannot_be_answered(store):
         store.respond(one, old, "adopt", "", "u1")
 
 
-def test_registering_a_plan_again_replaces_the_old_watch(store):
+def test_registering_a_plan_again_keeps_the_watch_and_another_repo_is_refused(store):
     old = register(store)
-    new = register(store)
-    with pytest.raises(ow.NotFound):
-        store.apply_analysis(old, B, port(9000))
-    assert store.view("plan-1")["watch"]["watch_id"] == new
+    store.apply_analysis(old, B, port(9000))
+    before = store.view("plan-1")
+    assert register(store) == old and store.view("plan-1") == before
+    for repo, branch in (("owner/other", "main"), ("owner/name", "dev")):
+        with pytest.raises(ow.Conflict):
+            store.register(plan_id="plan-1", user_id="u1", repo=repo, branch=branch, baseline_sha=C, result=record())
+    assert store.view("plan-1") == before
 
 
 def test_evidence_lines_are_not_stored(store, tmp_path):
