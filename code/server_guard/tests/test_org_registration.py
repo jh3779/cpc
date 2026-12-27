@@ -15,7 +15,7 @@ from server_guard.org_registration import InMemoryConnectionStore, disconnect, i
 
 ORG_A, ORG_B, NOW = "org_aaaa1111", "org_bbbb2222", datetime(2026, 12, 26, tzinfo=timezone.utc)
 ACCT, ACCT_2 = "3" * 12, "4" * 12
-PASSED = ConnectionCheck((), ("read", "delete", "tag"), True)
+PASSED = ConnectionCheck((), ("read", "delete", "tag"), True, False)
 FAILED = ConnectionCheck((CheckFinding("assume_failed", "read", "x"),), ())
 
 
@@ -133,7 +133,7 @@ def test_a_failed_check_stores_no_account_so_nobody_can_claim_one_by_typing_it(s
 
 
 def test_an_unfinished_check_is_not_a_pass(store, checks):
-    checks.answer = ConnectionCheck((), ("read", "delete", "tag"), False)
+    checks.answer = ConnectionCheck((), ("read", "delete", "tag"), False, False)
     assert _register(store, issue(ORG_A, "cpc-", store=store)).connection.state == "pending"
 
 
