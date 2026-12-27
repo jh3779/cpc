@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-__all__ = ["ROLE_FIELDS", "ROLE_INSTRUCTIONS", "ROLE_TOOLS", "compose_instructions"]
+__all__ = ["BUILD_RUN_DUTY", "ENTRY_PORT_DUTY", "ROLE_FIELDS", "ROLE_INSTRUCTIONS", "ROLE_TOOLS", "compose_instructions"]
 
 # 역할 이름은 예산 객체 초안(#459)의 역할 이름과 같다.
 ROLE_FIELDS: dict[str, tuple[str, ...]] = {
@@ -59,7 +59,7 @@ _ANSWER_RULES = """- 근거의 path는 서비스 루트 기준 상대 경로이�
 - 비밀값처럼 보이는 값과 절대 경로는 답에 넣지 않는다.
 """
 
-_ENTRY_PORT = """
+ENTRY_PORT_DUTY = """
 담당 필드
 - entry: 시작 명령이 띄우는 진입점. Python ASGI·WSGI는 "모듈:객체", Node·Python 스크립트·Spring Boot는 루트 기준 파일 경로다.
   파일이 루트 안에 실제로 있어야 confirmed다. 컨테이너 안 경로가 저장소 경로와 같은지 확인하지 못하면 candidate다.
@@ -69,7 +69,7 @@ _ENTRY_PORT = """
 이 두 필드에는 not_applicable을 쓰지 않는다.
 """
 
-_BUILD_RUN = """
+BUILD_RUN_DUTY = """
 담당 필드
 - build_tool: pip, poetry, uv, npm, yarn, pnpm, gradle, maven 중 하나. 잠금 파일은 있는 것만으로 근거다(1행을 가리킨다).
   package.json만으로 npm을, requirements.txt만으로 pip을 확정하지 않는다. 그 도구의 명령 줄이나 잠금 파일이 있어야 한다.
@@ -98,4 +98,4 @@ def compose_instructions(tool: str, duty: str) -> str:
 
 
 ROLE_INSTRUCTIONS: dict[str, str] = {role: compose_instructions(ROLE_TOOLS[role], duty)
-                                     for role, duty in (("entrypoint", _ENTRY_PORT), ("build_run", _BUILD_RUN))}
+                                     for role, duty in (("entrypoint", ENTRY_PORT_DUTY), ("build_run", BUILD_RUN_DUTY))}
