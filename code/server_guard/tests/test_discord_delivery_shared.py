@@ -147,15 +147,49 @@ def test_a_failed_copy_unblocks_the_old_database(db, tmp_path):
     clock, now = _clock()
     fake = FakeDiscord(now)
     path, notices, _ = _old_history(tmp_path, fake, now)
-    other = Destination("323456789012345678")
-    _build(DeliveryStore(path), fake, now).deliver(notices["sent"], other)    # 같은 알림 ID, 다른 채널
     clock[0] += 60 * SECOND
-    with pytest.raises(Exception, match="(?i)unique|duplicate"):
+    with db.transaction() as tx:
+        tx.insert("institutions", institution_id="already")
+    with pytest.raises(RuntimeError, match="already has data"):
         migrate(db, _web(tmp_path), delivery_path=path, now=now())
     with db.transaction() as tx:
         assert tx.all("SELECT * FROM bot_deliveries") == []
     again = _build(DeliveryStore(path), fake, now)
     assert again.deliver(notices["failed"], Destination(CHANNEL_ID)).state == DeliveryState.DELIVERED
+
+
+def test_a_later_failed_move_keeps_the_block_of_the_first(db, tmp_path):
+    clock, now = _clock()
+    fake = FakeDiscord(now)
+    path, notices, destination = _old_history(tmp_path, fake, now)
+    clock[0] += 60 * SECOND
+    web = _web(tmp_path)
+    migrate(db, web, delivery_path=path, now=now())
+    with pytest.raises(RuntimeError, match="already has data"):
+        migrate(db, web, delivery_path=path, now=now())
+    with pytest.raises(sqlite3.IntegrityError, match="moved to shared database"):
+        _build(DeliveryStore(path), fake, now).deliver(notices["failed"], destination)
+
+
+def test_one_alert_id_in_two_channels_moves_both_rows(db, tmp_path):
+    clock, now = _clock()
+    fake = FakeDiscord(now)
+    path, notices, destination = _old_history(tmp_path, fake, now)
+    other = Destination("923456789012345678")    # 채널 순서가 뒤라 이쪽 행의 내부 ID가 바뀐다
+    fake.crash_after_post = True
+    with pytest.raises(SimulatedCrash):
+        _build(DeliveryStore(path), fake, now).deliver(notices["sent"], other)    # 보낸 뒤 기록 전 중단
+    fake.crash_after_post = False
+    clock[0] += 60 * SECOND
+    report = migrate(db, _web(tmp_path), delivery_path=path, now=now())
+    assert report["copied"]["bot_deliveries"] == 5
+    store = SharedDeliveryStore(db)
+    posts = sum(call[0] == "POST" for call in fake.calls)
+    for channel in (destination, other):    # 두 행 모두 원래 알림 ID로 읽히고, 보낸 메시지를 찾아 다시 보내지 않는다
+        record = _build(store, fake, now).deliver(notices["sent"], channel)
+        assert (record.notice_id, record.channel_id, record.state) == ("sent", channel.channel_id, DeliveryState.DELIVERED)
+    assert sum(call[0] == "POST" for call in fake.calls) == posts
+    assert (other.channel_id, "sent") in [look[:2] for look in fake.lookups]
 
 
 def test_claim_records_team_and_resource_number_only_when_the_row_is_made(tmp_path):

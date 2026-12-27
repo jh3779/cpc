@@ -9,6 +9,7 @@
 import argparse
 import json
 import os
+import re
 import sqlite3
 import sys
 import uuid
@@ -17,11 +18,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .db import Database
-from .discord_delivery_shared import alert_key, timestamp
+from .discord_delivery_shared import alert_key, channel_alert_id, timestamp
 
 ENV_DB = "SERVER_GUARD_DB"
 _WEB_COPIED = ("users", "oauth_states", "plan_owners", "history")
 _ORG_COPIED = ("orgs", "members", "plans")
+
+
+def _require(path, tables, role):
+    """다른 SQLite 파일을 원본으로 받으면 빈 원본처럼 옮기고 성공하므로, 있어야 할 표가 없으면 멈춘다."""
+    present = set(tables)
+    if role == "web":    # 로그인을 끈 서버의 파일에는 history만 있다. 로그인 표는 셋이 함께 만들어진다
+        login = {"users", "oauth_states", "plan_owners"}
+        required = {"history"} | (login if login & present else set())
+    else:
+        required = set(_ORG_COPIED)
+    if missing := sorted(required - present):
+        raise RuntimeError(f"--{role} file {Path(path).name} has no table: {', '.join(missing)}")
 
 
 def _read(path, copied):
@@ -34,6 +47,7 @@ def _read(path, copied):
         db.execute("BEGIN")
         tables = [r[0] for r in db.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+        _require(path, tables, "web" if copied is _WEB_COPIED else "org")
         rows = {name: [dict(r) for r in db.execute(f"SELECT * FROM {name}")] if name in tables else []
                 for name in copied}
         left = {name: db.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0]
@@ -46,7 +60,7 @@ _BLOCKS = [(f"moved_{table}_{action.lower()}", table, action)
 
 
 def _freeze_delivery(path, now):
-    """옛 알림 DB의 쓰기를 막고 행을 읽는다. 한 쓰기 트랜잭션이라 확인과 차단 사이에 새 선점이 끼지 않는다."""
+    """옛 알림 DB의 쓰기를 막고 (행, 이번에 막았는지)를 돌려준다. 한 쓰기 트랜잭션이라 확인과 차단 사이에 새 선점이 끼지 않는다."""
     uri = Path(path).resolve(strict=True).as_uri() + "?mode=rw"
     with closing(sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)) as db:
         db.row_factory = sqlite3.Row
@@ -58,11 +72,12 @@ def _freeze_delivery(path, now):
                 if r["state"] in ("sending", "needs_check") and r["available_at"] > now.timestamp()]
         if busy:
             raise RuntimeError(f"{len(busy)} deliveries are still in flight")
+        blocked = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
         for name, table, action in _BLOCKS:
             db.execute(f"CREATE TRIGGER IF NOT EXISTS {name} BEFORE {action} ON {table} "
                        "BEGIN SELECT RAISE(ABORT, 'moved to shared database'); END")
         db.execute("COMMIT")
-    return rows
+    return rows, not any(name in blocked for name, _, _ in _BLOCKS)
 
 
 def _unfreeze_delivery(path):
@@ -93,15 +108,18 @@ def migrate(target, web_path, org_path=None, delivery_path=None, *, now=None):
     org, org_left = _read(org_path, _ORG_COPIED)
     if delivery_path is None:
         return _copy(target, web, web_left, org, org_left, [])
-    deliveries = _freeze_delivery(delivery_path, now or datetime.now(timezone.utc))
+    deliveries, froze = _freeze_delivery(delivery_path, now or datetime.now(timezone.utc))
+    committing = []
     try:
-        return _copy(target, web, web_left, org, org_left, deliveries)
+        return _copy(target, web, web_left, org, org_left, deliveries, committing)
     except BaseException:
-        _unfreeze_delivery(delivery_path)
+        # 앞선 이전이 건 차단은 남긴다. 저장을 확정하다 난 오류는 옮겨졌는지 알 수 없으므로 막은 채로 둔다
+        if froze and not committing:
+            _unfreeze_delivery(delivery_path)
         raise
 
 
-def _copy(target, web, web_left, org, org_left, deliveries):
+def _copy(target, web, web_left, org, org_left, deliveries, committing=None):
     report = {"copied": {}, "left_in_source": {**web_left, **org_left},
               "disconnected_orgs": [], "plans_without_owner_row": []}
     migrated_at = datetime.now(timezone.utc).isoformat()
@@ -164,8 +182,15 @@ def _copy(target, web, web_left, org, org_left, deliveries):
                 need_user(row["github_id"])
             add("history", **row)
 
-        for row in deliveries:    # 알림 ID가 겹치면 Duplicate로 멈추고 아무것도 넣지 않는다
-            add("bot_deliveries", **_delivery_values(row))
+        alert_ids = set()    # 옛 저장소는 채널이 다르면 같은 알림 ID를 쓸 수 있었다
+        for row in sorted(deliveries, key=lambda r: (r["notice_id"], r["channel_id"])):
+            values = _delivery_values(row)
+            if values["alert_id"] in alert_ids:
+                values["alert_id"] = channel_alert_id(row["notice_id"], row["channel_id"])
+            alert_ids.add(values["alert_id"])
+            add("bot_deliveries", **values)
+        if committing is not None:
+            committing.append(True)
     return report
 
 
@@ -180,10 +205,25 @@ def main(argv=None, env=None):
     if not url:
         print(f"{ENV_DB}를 설정한다", file=sys.stderr)
         return 2
-    target = Database(url)
-    target.initialize_schema()
-    print(json.dumps(migrate(target, args.web, args.org, args.delivery), ensure_ascii=False, indent=2))
+    try:
+        _read(args.web, _WEB_COPIED)    # 잘못 지정한 원본은 대상에 표를 만들기 전에 알린다
+        _read(args.org, _ORG_COPIED)
+        target = Database(url)
+        target.initialize_schema()
+        report = migrate(target, args.web, args.org, args.delivery)
+    except Exception as error:
+        print(f"이전 실패: {_safe(error)}", file=sys.stderr)
+        return 1
+    print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
+
+
+def _safe(error):
+    """DB 오류 문구에는 저장하려던 값(External ID 등, D-141 ④)이 들어가므로 종류와 제약 이름만 남긴다."""
+    if isinstance(error, RuntimeError):    # 이 코드가 만든 문구
+        return str(error)
+    constraint = re.search(r"for key '([\w.]+)'", str(error))
+    return type(error).__name__ + (f" ({constraint[1]})" if constraint else "")
 
 
 if __name__ == "__main__":
