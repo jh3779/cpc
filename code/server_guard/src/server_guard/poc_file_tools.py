@@ -17,10 +17,11 @@ import os
 import stat
 from collections import deque
 from collections.abc import Callable
+from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .analyzer_llm import UnsafeFile, read_safe_bytes
+from .analyzer_llm import MAX_SCAN_ENTRIES, UnsafeFile, read_safe_bytes
 from .analyzer_rules import MAX_DIRS, MAX_FILES, is_link_or_reparse_point, is_secret_file
 from .poc_fields import SKIPPED_DIRS
 from .poc_masking import mask_values
@@ -58,6 +59,11 @@ def _refusal(code: str) -> dict[str, Any]:
     return {"run_status": "failure", "data": {}, "errors": [_error(code, None)]}
 
 
+def _is_git(part: str) -> bool:
+    """대소문자를 가리지 않는 파일 시스템에서는 `.GIT`도 같은 폴더다."""
+    return part.lower() == ".git"
+
+
 def _find(root: Path, path: str) -> Path:
     """`path`가 가리키는 실제 파일이나 폴더. 루트 밖, 비밀 파일, 링크, 없는 경로는 거절한다."""
     wanted = PurePosixPath(path)
@@ -69,7 +75,7 @@ def _find(root: Path, path: str) -> Path:
     for part in wanted.parts:
         if is_secret_file(part.lower()):
             raise _Refused("secret_file")
-        if part.lower() == ".git":
+        if _is_git(part):
             raise _Refused("unsafe_file")
         current = current / part
         try:
@@ -86,7 +92,7 @@ def _walk(root: Path, start: Path, errors: list[dict[str, Any]]) -> tuple[list[t
     """(읽을 수 있는 파일과 비밀 파일의 (실제 경로, 상대 경로), 건너뛴 폴더). 얕은 폴더부터 이름순으로 본다. 상한을 넘으면 `explore_limit`를 남긴다."""
     files: list[tuple[Path, str]] = []
     skipped: list[str] = []
-    waiting, folders, seen = deque([start]), 0, 0
+    waiting, folders, seen, scanned = deque([start]), 0, 0, 0
     while waiting:
         if folders >= MAX_DIRS:
             errors.append(_error("explore_limit", None))
@@ -94,16 +100,21 @@ def _walk(root: Path, start: Path, errors: list[dict[str, Any]]) -> tuple[list[t
         folder = waiting.popleft()
         folders += 1
         shown = folder.relative_to(root).as_posix()
-        if SKIPPED_DIRS.intersection(folder.relative_to(root).parts):
+        parts = folder.relative_to(root).parts
+        if SKIPPED_DIRS.intersection(parts) or any(map(_is_git, parts)):
             skipped.append(shown)
             continue
         try:
             with os.scandir(folder) as entries:
-                children = sorted(entries, key=lambda item: (item.name.lower(), item.name))
+                children = list(islice(entries, MAX_SCAN_ENTRIES - scanned + 1))
         except OSError:
             errors.append(_error("unreadable", shown))
             continue
-        for child in children:
+        scanned += len(children)
+        if scanned > MAX_SCAN_ENTRIES:                           # 덜 읽은 폴더는 버린다. 일부만 쓰면 결과가 읽은 순서에 따라 달라진다
+            errors.append(_error("explore_limit", None))
+            break
+        for child in sorted(children, key=lambda item: (item.name.lower(), item.name)):
             path = folder / child.name
             shown = path.relative_to(root).as_posix()
             if not shown.isprintable() or redact_secrets(shown)[1]:      # 글자로 옮길 수 없거나 비밀값이 든 이름
