@@ -40,6 +40,7 @@
 | `backup.py` · `gate.py` | 백업 검증기와 **삭제 게이트**(7-2절 판정표, 승인 바인딩 포함) |
 | `org_read_guard.py` | 기관 조회 전후의 회원·연결 세대와 읽기 세션을 대조하는 함수. 실제 연결과 권한 원본은 별도 |
 | `org_access.py` | 기관 소속·연결 세대를 대조하는 읽기 조회 라우트(`org_read_guard`·`admin_recovery` 연결)와 임시 SQLite 원본. `SERVER_GUARD_ORG_DB`가 있고 로그인을 켠 engine 모드일 때만 |
+| `org_registration.py` | **기관 AWS 계정 연결의 등록 흐름**(WBS 1.1.2, D-137 ①·⑥): 연결마다 External ID를 발급하고, 관리자가 넣은 역할 ARN 셋이 `org_aws.check_connection`을 통과했을 때만 그 계정을 그 기관에 묶는다. 통과 전에는 계정 번호를 저장하지 않아 남의 계정을 선점할 수 없다. 이미 묶인 계정은 다른 연결로 등록할 수 없고, 끊은 연결은 쓸 수 없으며(끊기 직전에 마지막 연결 확인을 통과한 점검은 읽기 역할을 요청할 수 있고, 이미 받은 임시 자격은 만료될 때까지 남는다) 다시 열면 External ID를 새로 발급한다. 태그 접두어는 기관마다 하나로 고정하고, 계정이 묶인 적 없는 등록 대기는 기관마다 하나만 둔다. 저장은 메모리 구현만 있고 웹 경로에는 연결하지 않았다. 요청한 사람이 그 기관 관리자인지는 부르는 쪽이 확인한다. 시험은 `tests/test_org_registration.py`(실제 AWS 호출 0회) |
 | `ownership.py` | **삭제 게이트의 소유자 대조 정책**(WBS 3.3, 모의까지): `gate.evaluate_delete(..., ownership=OwnershipPolicy(...))`가 승인·범위·태그 지문 검사 뒤에 부른다. 다른 계정이면서 두 팀이 모두 확인되고 서로 다르면 거부(`owner_mismatch`), 팀을 모르면 보류(`owner_team_unknown`), 요청자·만든 사람을 모르거나 기록을 읽지 못해도 보류. `owner_of`는 계획을 만든 사람을 돌려준다(지금 `plan_owners`는 로그인 계정만 기록하고 만들 당시의 팀 저장·조회는 호출자 연결과 함께 구현 ⬜). 자원을 가진 사람(A)이 다르면 그 필드도 나중에 더한다 ⬜. **넘기지 않으면 검사하지 않고(기본 꺼짐) 요청자 신원을 채워 넘기는 호출자 연결은 아직 없다** ⬜ |
 | `stop_proof.py` | **서버의 백업이 멈춘 뒤에 뜬 것인지 증명**(D-099 ④): CPC가 스냅샷을 뜨기 직전에 붙인 태그(원본 서버·마지막 기동 시각)와 마지막 기동 뒤의 `StopInstances` 기록(CloudTrail)을 **둘 다** 요구한다. 읽지 못하면 보류. 서버 안에서 끈 경우·90일보다 오래전에 멈춘 서버는 기록이 없어 보류되고, 실제 AWS의 현재 정리 정책은 증명 태그와 서버 삭제를 허용하지 않는다(새 정책 필요, 실제 AWS ⬜) |
 | `recovery_barrier.py` | 외부 원장과 복구 세대 대조 전 실행 차단. 운영 DB 연결 전 |
@@ -81,8 +82,9 @@
 | `l2_policy_check.py` | **정책 23건 재구성(L2 T1)**: 정책의 리전별 판이 실제 AWS에서 허용 13·거부 10을 기대대로 하는지 확인(스냅샷 삭제는 DryRun, IAM 쓰기는 없는 이름 대상). 서울 11-19 원본 스크립트가 저장소에 없어 결과표를 보고 다시 구현했다. 시험 `tests/test_l2_policy_check.py`(AWS 호출 없음) → `results/l2_t1.md`(서울 11-19 원본 결과)·`results/l2_policy_check_sydney_20261126.md`(시드니 23/23) |
 | `regions.py` | **승인한 리전 상수**(시드니 `ap-southeast-2`). `boto3`를 불러오지 않아 표준 라이브러리만으로 여는 로컬 웹(`webapp_flow`)과 API가 승인 리전을 알 수 있다. `aws_session.APPROVED_REGIONS`는 이 값을 다시 내보낸 같은 객체다. 시험 `tests/test_cost_in_request.py` |
 | `aws_session.py` | **리전·세션 생성(실제 AWS 스크립트 공통)**: 리전 설정은 `SERVER_GUARD_REGION`(기본 서울)이지만 세션은 **시드니(`ap-southeast-2`)만** 연다. 목적별로 역할·승인 표시를 나눈다 — 정리(`sg-cleanup-test`·`SERVER_GUARD_ALLOW_REAL_AWS`), 시작(`sg-start-test`·`SERVER_GUARD_ALLOW_START_AWS`), 도구 비교(`sg-compare-test`·`SERVER_GUARD_ALLOW_COMPARE_AWS`, D-081). **MFA로 역할 맡기**(임시 자격 최대 1시간), 키·MFA 코드는 읽거나 저장하거나 출력하지 않음, 승인 표시·역할 이름·계정·리전이 어긋나면 **MFA 코드를 묻기 전에 중단**. **정리 세션은 저장소 밖 승인 팀 계정 번호 파일**(`~/.config/server-guard/approved_team_account_id` 또는 `SERVER_GUARD_APPROVED_TEAM_ACCOUNT_FILE`)과 설정 계정이 정확히 같아야 연다(D-084 ⑤′). 시험 `tests/test_aws_session.py`·`tests/test_aws_session_team_account.py`·`tests/test_aws_session_compare.py`(가짜 STS, AWS 호출 없음) |
-| `org_aws.py` | **기관 AWS 계정 연결의 자격 층(WBS 1.1.2, D-137 — 기관 모드 먼저, 웹 연결 전)**: 기관 설정 템플릿(v02)이 만드는 연결 기록(같은 계정의 `<접두어>read·delete·tag` 역할 셋, 접두어·External ID는 템플릿 규칙, 아는 템플릿 버전)만 받는 `OrgCloudAccount`, 그 역할을 **External ID로 맡는** `assume_org_role`(MFA·장기 키 없음, 읽기는 세션 태그 없이·삭제·태그는 `provision-id`와 `<접두어>owner` 둘 다, 맡은 결과의 계정·역할 대조), 「한 기관의 요청은 그 기관의 연결로만 · 한 계정은 한 기관에만」을 지키는 저장 약속(`CloudAccountStore`, 메모리 구현만 — 공용 DB 쪽은 D-131), **읽기 역할만** 맡아 세 역할의 ARN·템플릿 버전 태그·신뢰 정책(브로커 하나·External ID 조건·세션 태그 두 키)을 대조하는 연결 점검 `check_connection`(v02부터 권한 정책도 — 인라인 정책은 템플릿의 그 하나·본문 일치, 관리형 정책 없음 · 점검 지역의 태그 키 충돌도 — 감시 키 6개가 붙었는데 `<접두어>owner`가 없거나 서비스가 그 기관에 발급한 owner ID가 아닌 자원이 있으면 사람 확인(첫 연결은 발급 목록이 비어 모두 충돌), 다 못 보면 미검증, D-117 ②). STS 클라이언트는 스스로 만들지 않고 주입받는다(브로커 신원 D-118 ② 전) |
+| `org_aws.py` | **기관 AWS 계정 연결의 자격 층(WBS 1.1.2, D-137 — 기관 모드 먼저, 웹 연결 전)**: 기관 설정 템플릿(v03)이 만드는 연결 기록(같은 계정의 `<접두어>read·delete·tag` 역할 셋, 접두어·External ID는 템플릿 규칙, 아는 템플릿 버전)만 받는 `OrgCloudAccount`, 그 역할을 **External ID로 맡는** `assume_org_role`(MFA·장기 키 없음, 읽기는 세션 태그 없이·삭제·태그는 `provision-id`와 `<접두어>owner` 둘 다, 맡은 결과의 계정·역할 대조), 「한 기관의 요청은 그 기관의 연결로만 · 한 계정은 한 기관에만」을 지키는 저장 약속(`CloudAccountStore`, 메모리 구현만 — 공용 DB 쪽은 D-131), **읽기 역할만** 맡아 세 역할의 ARN·템플릿 버전 태그·신뢰 정책(브로커 하나·External ID 조건·세션 태그 두 키)을 대조하는 연결 점검 `check_connection`(브로커의 소스 신원 허용(v03)과 권한 정책도 — 인라인 정책은 템플릿의 그 하나·본문 일치, 관리형 정책 없음 · 점검 지역의 태그 키 충돌도 — 감시 키 6개가 붙었는데 `<접두어>owner`가 없거나 서비스가 그 기관에 발급한 owner ID가 아닌 자원이 있으면 사람 확인(첫 연결은 발급 목록이 비어 모두 충돌), 다 못 보면 미검증, D-117 ②). STS 클라이언트는 스스로 만들지 않고 주입받는다(브로커 신원 D-118 ② 전) |
 | `org_connect.py` | **기관 연결 점검의 서비스 층**(WBS 1.1.2의 첫 조각, D-137): 그 기관의 연결 기록과 그 기관에 발급한 owner ID를 읽어 `org_aws.check_connection`을 부른다. 조회가 하나라도 실패하면 STS를 부르지 않고, 조회 실패를 「첫 연결」로 바꾸지 않는다. 사용자가 그 기관 소속인지는 부르는 쪽이 확인해야 한다. 저장 구현·웹 경로에는 아직 연결하지 않았고 실제 AWS 호출은 0회다 |
+| `broker_sts.py` | **서비스 브로커 신원의 STS 클라이언트**(D-118 ②, IAM Roles Anywhere): 저장소 밖 설정 파일의 인증서·개인 키로 AWS 자격 도우미를 불러 임시 자격을 메모리에만 받고, 만료 15분 전부터 다시 받으며 그때 실패하면 멈춘다. 이 파일들은 서비스 사용자와 관리자만 바꿀 수 있는 폴더에 두고 심볼릭 링크 없는 경로로 적는다. 주변 AWS 자격으로 넘어가지 않고, 호출자가 설정한 브로커 역할이 아니면 클라이언트를 주지 않는다. `org_aws`의 `sts` 인자로 쓴다. 서버·실행기에는 아직 연결하지 않았다. 시험은 `tests/test_broker_sts.py`(실제 도우미·AWS 호출 0회) |
 | `l2_org_check.py` | **기관 연결 점검 실행기**(읽기 전용): 저장소 밖 설정 파일(`org_check.example.json` 모양)과 브로커 프로파일로 `org_aws.check_connection`을 실제 AWS에 돌린다. 승인 표시(`SERVER_GUARD_ALLOW_ORG_CHECK`)·시드니 리전·따로 고정한 계정 번호·**따로 승인한 서비스 브로커 ARN(점검 계정 밖)**·호출자가 그 브로커 역할일 것 중 하나라도 어긋나면 역할을 맡지 않는다. 결과 파일은 첫 AWS 호출 전에 만든다. `--dry-run`은 AWS 호출 없이 설정만 검사. 준비 순서는 파일 머리글. 시험은 `tests/test_l2_org_check.py`. **실제 AWS 실행 ⬜** |
 | `gcp_cloud.py` | **GCP 어댑터(L2, 실제 GCP 실행 시험용 — 「GCP 지원」 아님, D-082)**: `CloudPort`를 Compute Engine·IAM REST로 구현(인스턴스·디스크·스냅샷·서비스 계정). 승인 표시·프로젝트 정확 일치·`sg-` 가장 계정·서울 영역이 맞아야만 만들어지고(네트워크 전 거부), 바꾸는 호출은 `sg-` 이름에만, 리디렉션 미추적, 토큰은 gcloud 가장으로 메모리에만. 서비스 계정 사용처는 확인할 수 없는 서비스가 켜져 있으면 「모름」(보류). 가짜 전송 시험 `tests/test_gcp_cloud.py` |
 | `gcp_live.py` | **GCP 실행 시험기**: `setup`(소유자 신원: API·시험 계정·맞춤 역할 3개, 삭제·중지·시작은 IAM 조건으로 `sg-` 이름에만) → `check`(읽기) → `run`(시나리오 11개 — 실제 GCP 11/11 ✅ 2026-12-03(목), D-082, 고치지 않은 게이트·실행기) → `teardown`(남은 `sg-` 0개 확인). 결과 파일에 프로젝트 ID·계정 없음. 오프라인 리허설 시험 `tests/test_gcp_live.py` |
@@ -249,17 +251,26 @@ guard_inflight(scope VARBINARY(255), claim_id VARBINARY(255), resource VARBINARY
 
 | 요청 | 뜻 |
 |---|---|
-| `GET /api/org/plans/{plan_id}` | 그 계획의 기관에 속한 회원에게만 정리 계획 행을 답한다. 조회 중 회수·연결 해제·세션 만료면 403, 남의 기관·없는 계획은 404 |
+| `GET /api/org/plans/{plan_id}` | 그 계획의 기관에 속한 회원에게만 정리 계획 행을 답한다. 조회 중 회수·연결 해제·세션 만료면 403, 남의 기관·없는 계획은 404, 저장된 연결의 템플릿 버전이 옛것이면 503(다시 연결 필요) |
 | `GET /api/org/{org}/teams/{team}/admin` | 권한 원본(`set-admin-head`) 대조를 통과하고, 지금도 같은 소속 세대의 관리자 역할인 사람에게만 200 |
 
 ```bash
 export SERVER_GUARD_ORG_DB=/경로/org.db SERVER_GUARD_ORG_EXTERNAL_ID=<16자 이상>
 python -m server_guard.org_access init
-python -m server_guard.org_access connect --org <기관 ID> --account <ACCT> --tag-prefix cpc- --template org-setup-v02 --region ap-northeast-2
+python -m server_guard.org_access connect --org <기관 ID> --account <ACCT> --tag-prefix cpc- --template org-setup-v04 --region ap-northeast-2
 python -m server_guard.org_access add-plan --org <기관 ID> --plan <계획 ID>
 python -m server_guard.org_access add-member --org <기관 ID> --member <GitHub 숫자 ID>
 python -m server_guard.org_access revoke-member --org <기관 ID> --member <GitHub 숫자 ID>   # 바로 반영
 ```
+
+**템플릿 버전이 오른 뒤(`org-setup-v02`·`org-setup-v03` → `org-setup-v04`)**: 전에 옛 버전으로 저장한 연결은 새 서버가 읽지 않는다. 기관이 자기 계정의 스택을 v04로 올린 뒤(배포는 `EnableDeploy`로 따로 켜며 기본은 꺼짐), 운영자가 기관마다 `upgrade-template`를 실행한다. 이 명령은 **지금 연결돼 있는** 옛 버전 연결만 한 번에 확인하고 바꾼다. 목록을 뽑은 뒤 그사이 끊긴 기관이면 바꾸지 않고 `실패`로 끝난다. 전환에 `connect`를 쓰지 않는다 — `connect`는 끊은 기관도 다시 활성으로 만들어 남아 있던 회원이 계획을 다시 볼 수 있게 된다. 끊은 기관을 다시 여는 일은 운영자가 따로 정한다.
+
+```bash
+sqlite3 -readonly "$SERVER_GUARD_ORG_DB" "SELECT org FROM orgs WHERE active=1 AND template IN ('org-setup-v02', 'org-setup-v03')"   # 전환할 기관
+python -m server_guard.org_access upgrade-template --org <기관 ID>
+```
+
+계정·접두어·External ID·리전과 회원·계획·관리자 이력은 그대로 남고, 연결 세대가 하나 올라 진행 중이던 조회는 거절된다.
 
 회수·연결 변경·관리자 원본 변경 명령은 내보내는 중인 기관 응답이 끝난 뒤에 반영된다(30초 안에 안 끝나면 실패한다). 저장소 옆의 `.gate`·`.readers` 파일이 그 잠금이라 같은 컴퓨터의 프로세스만 지원하고, 응답 전송은 10초 상한이다.
 
