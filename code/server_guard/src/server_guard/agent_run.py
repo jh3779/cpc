@@ -1,0 +1,227 @@
+"""2안·3안이 함께 쓰는 공통 실행 함수(#417 PoC, 팀 합의 ⬜). 에이전트 하나를 끝까지 돌리고 답을 검사한다. 2안은 한 번, 3안은 역할마다 부른다.
+
+run_agent(role, *, instructions, fields, tools, service_root, case_dir, budget, model, synthetic_confirmed, max_calls, audit_path)
+    -> {"role", "run_status", "stop_reason", "errors", "fields", "usage", "llm_calls", "tool_log", "elapsed_ms"}
+
+- 모양과 규칙은 `docs/02_technical-design/PoC-실행함수-명세-20261225.md`(#517)를 따른다. 모의 응답(`agent_run_mock`)과 같은 모양이다.
+- 사례가 비밀값 없는 합성 사례인지는 부르는 쪽이 확인하고 `synthetic_confirmed=True`로 알린다(D-032). 이 함수는 내용을 검사해 확인하지 않는다.
+- 분석 도구가 확정한 값은 모델의 답으로 바꾸지 않는다. 나머지는 도구가 준 줄이나 모델이 읽은 줄을 근거로 댄 값만 받는다.
+- 결과 파일 저장, 3안 취합, 깨진 감사 줄을 사례 합계에 더하는 것은 실행기가 한다.
+- 키는 환경 변수에서만 읽는다(`llm_arm.load_key`). 실제 LLM 호출은 작업별 예산 승인 뒤에만 한다(D-032).
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from collections.abc import Iterator, Sequence
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+from .agent_loop import FILE_CALLS_PER_CASE, FILE_CALLS_PER_ROLE, LoopResult, Tool, ToolRun, run_loop
+from .llm_arm import Chat, load_key
+from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES, field
+from .poc_runner import NOT_APPLICABLE_FIELDS, audit_attempts, audit_end, audit_usage, option_value, usable, valid_value
+from .service_root import service_root_in
+
+__all__ = ["run_agent"]
+
+_SETTLED = ("confirmed", "not_applicable")
+# 있는 것만으로 근거인 파일. 20KB를 넘어 읽지 못하는 일이 많아 `list_files`에 나온 것의 1행을 인정한다(#483)
+_LOCK_FILES = frozenset({"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock", "Pipfile.lock",
+                         "gradle.lockfile"})
+Lines = dict[str, set[int]]
+
+
+def run_agent(role: str | None, *, instructions: str, fields: Sequence[str], tools: Sequence[Tool], service_root: str | Path,
+              case_dir: str | Path, budget: Any, model: str, synthetic_confirmed: bool, max_calls: int | None = None,
+              audit_path: str | None = None, max_output_tokens: int | None = None) -> dict[str, Any]:
+    """`role`이 None이면 2안이다. `budget`은 사례의 `Budget`이고 역할 몫은 여기서 만든다. 시작 조건이 안 되면 모델을 부르지 않고 실패로 돌려준다."""
+    if not fields or set(fields) - set(FIELD_NAMES):
+        raise ValueError("fields")
+    started = time.perf_counter()
+    root = service_root_in(case_dir, service_root)
+    chat = None
+    refusal = "synthetic_case_unconfirmed" if synthetic_confirmed is not True else "invalid_root" if root is None else None
+    if refusal is None:
+        chat, refusal = _chat(role, budget, model, max_calls, audit_path, max_output_tokens)
+    offset = audit_end(chat) if chat else 0
+    if chat is None or root is None:
+        result = LoopResult().stop("error", refusal or "llm_config_missing")
+    else:
+        result = run_loop(chat, instructions, tools, root, file_limit=FILE_CALLS_PER_CASE if role is None else FILE_CALLS_PER_ROLE)
+    calls, bad_lines = audit_attempts(chat, offset, 0, 0) if chat and chat.call_ids else ([], 0)
+    for call in calls:
+        call["role"] = role
+    if chat and bad_lines is not None and len(chat.call_ids) - len(calls) > bad_lines:       # 보낸 요청의 줄이 통째로 없어졌다
+        bad_lines = None
+    if bad_lines:
+        result.add_error("audit_bad_line")
+    if bad_lines is None or any(call["status"] == "unknown" for call in calls):      # 요청을 셀 수 없거나 완료 줄이 없다
+        if any(item["code"] == "llm_call_cap" for item in result.errors):            # 추가 승인이 필요하다는 표시는 가리지 않는다
+            result.add_error("audit_failed")
+        else:
+            result.stop("error", "audit_failed")
+    found = _analyzed(result.runs, {tool.name for tool in tools if tool.analysis}, fields)
+    answer = _answer(result) if result.stop_reason is None else None
+    if answer is None:
+        reason = "agent_failed" if role is None else "role_failed"
+        checked = {name: found.get(name) or field("unknown", reason=reason) for name in fields}
+        left = any(item["status"] != "unknown" for item in checked.values())
+        status = "partial_failure" if left else "failure"
+    else:
+        case_paths = {os.path.abspath(case_dir), os.path.realpath(case_dir)} - {os.sep}
+        checked, status = _checked(answer, fields, found, _seen(result.runs, found), case_paths, result), "success"
+    return {"role": role, "run_status": status, "stop_reason": result.stop_reason,
+            "errors": [{**item, "role": role} if role else item for item in result.errors], "fields": checked,
+            "usage": _usage(calls, bad_lines, role, budget, result), "llm_calls": calls,
+            "tool_log": [{"tool": run.tool, "code": run.code} for run in result.runs],
+            "elapsed_ms": round((time.perf_counter() - started) * 1000)}
+
+
+def _chat(role: str | None, budget: Any, model: str, max_calls: int | None, audit_path: str | None,
+          max_output_tokens: int | None) -> tuple[Chat | None, str | None]:
+    """(호출 객체, 시작하지 않는 이유). 승인받은 전체 호출 상한과 감사 파일이 둘 다 있어야 시작한다."""
+    try:
+        chat = Chat(load_key(), model, max_calls, audit_path, budget=budget if role is None else budget.for_role(role), role=role,
+                    max_output_tokens=max_output_tokens)
+    except PermissionError:                                      # 배포된 서비스에서는 실험을 돌리지 않는다
+        return None, "service_disabled"
+    except SystemExit:                                           # 키가 없거나 상한이 숫자가 아니다
+        return None, "llm_config_missing"
+    return (chat, None) if chat.max_calls is not None and chat.audit_path else (None, "llm_config_missing")
+
+
+def _usage(calls: list[dict[str, Any]], bad_lines: int | None, role: str | None, budget: Any, result: LoopResult) -> dict[str, Any]:
+    """호출 수와 토큰은 감사 기록에서, 비용은 예산 객체에서 읽는다. 재지 못한 호출이 있으면 합계는 null이다."""
+    usage = audit_usage(calls, None if bad_lines is None else 0)
+    if usage["calls"] == 0:
+        usage["cost_usd"] = 0
+    elif usage["unmeasured_calls"] == 0:
+        spent = budget.summary()
+        usage["cost_usd"] = (spent if role is None else spent["by_role"][role])["cost_usd"]
+    return {**usage, "unreadable_audit_lines": bad_lines, "tool_calls": result.tool_calls, "tool_calls_rejected": result.tool_calls_rejected}
+
+
+# ---- 답 검사 (명세 4절) ----
+def _analyzed(runs: list[ToolRun], names: set[str], fields: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """분석 도구가 낸 담당 필드."""
+    found: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        given = run.response.get("fields") if run.tool in names else None
+        for name, item in given.items() if isinstance(given, dict) else ():
+            if name in fields and name not in found and _well_formed(item):
+                found[name] = deepcopy(item)
+    return found
+
+
+def _well_formed(item: Any) -> bool:
+    """약속한 모양의 도구 결과인지. 틀린 모양 하나 때문에 이미 부른 모델의 결과까지 잃지 않게 한다."""
+    options = item.get("candidates") if isinstance(item, dict) else None
+    if not isinstance(options, list) or item.get("status") not in STATUSES:
+        return False
+    return all(isinstance(holder, dict) and isinstance(holder.get("evidence"), list) and all(
+        isinstance(entry, dict) and isinstance(entry.get("path"), str) and type(entry.get("line_start")) is int and type(entry.get("line_end")) is int
+        for entry in holder["evidence"]) for holder in (item, *options))
+
+
+def _seen(runs: list[ToolRun], found: dict[str, dict[str, Any]]) -> Lines:
+    """근거로 인정하는 줄: 분석 도구가 준 줄, 읽거나 검색한 줄, `list_files`에 나온 잠금 파일의 1행."""
+    seen: Lines = {}
+    for item in found.values():
+        for proof in (item, *item["candidates"]):
+            for entry in proof["evidence"]:
+                seen.setdefault(entry["path"], set()).update(range(entry["line_start"], entry["line_end"] + 1))
+    for run in runs:
+        data = run.response.get("data")
+        if not isinstance(data, dict) or not data:
+            continue
+        if run.tool == "read_file":
+            seen.setdefault(data["path"], set()).update(range(data["line_start"], data["line_end"] + 1))
+        elif run.tool == "search_files":
+            for match in data["matches"]:
+                seen.setdefault(match["path"], set()).add(match["line"])
+        elif run.tool == "list_files":
+            for path in data["files"]:
+                if path.rsplit("/", 1)[-1] in _LOCK_FILES:
+                    seen.setdefault(path, set()).add(1)
+    return seen
+
+
+def _answer(result: LoopResult) -> dict[str, Any] | None:
+    try:
+        answer = json.loads(result.answer or "")
+        if isinstance(answer, dict) and isinstance(answer.get("fields"), dict):
+            return answer["fields"]
+    except (ValueError, RecursionError):
+        pass
+    result.stop("error", "invalid_answer")
+    return None
+
+
+def _checked(answer: dict[str, Any], fields: Sequence[str], found: dict[str, dict[str, Any]], seen: Lines, case_paths: set[str],
+             result: LoopResult) -> dict[str, dict[str, Any]]:
+    """담당 필드만 검사해 담는다. 받지 못한 답은 `errors`에 어느 필드인지 남긴다(1안과 같은 코드)."""
+    checked = {}
+    for name in fields:
+        tooled, item = found.get(name), answer.get(name)
+        if tooled and tooled["status"] in _SETTLED:
+            checked[name] = tooled
+            continue
+        accepted = _accept(name, item, tooled, seen, case_paths)
+        if accepted is None and item is not None and not (isinstance(item, dict) and item.get("status") == "unknown"):
+            result.errors.append({"code": "llm_field_rejected", "field": name})
+        checked[name] = accepted or field("unknown")
+        if tooled and tooled["status"] == checked[name]["status"]:       # 상태가 바뀌었으면 도구가 적은 이유는 맞지 않는다
+            checked[name]["reason"] = tooled.get("reason")
+    if set(answer) - set(fields):
+        result.errors.append({"code": "llm_field_rejected"})             # 이름은 모델이 지어낸 글일 수 있어 남기지 않는다
+    return checked
+
+
+def _accept(name: str, item: Any, tooled: dict[str, Any] | None, seen: Lines, case_paths: set[str]) -> dict[str, Any] | None:
+    """받을 수 있는 답이면 결과 모양으로 옮긴다. 아니면 None. 후보는 받을 수 없는 것만 뺀다."""
+    status = item.get("status") if isinstance(item, dict) else None
+    proof = _proof(item.get("evidence"), seen) if isinstance(item, dict) else []
+    if status == "not_applicable":
+        return field(status, evidence=proof) if proof and name in NOT_APPLICABLE_FIELDS else None
+    known = [option_value(name, option) for option in tooled["candidates"]] if tooled else []
+
+    def fits(values: list) -> bool:                              # 도구가 낸 값은 경로를 보지 않는다(0안의 후보가 여기서만 빠지지 않게)
+        return usable(name, values, known) and not any(path in text for value in values if value not in known
+                                                       for text in _texts(value) for path in case_paths)
+
+    if status == "confirmed" and name != "db_candidates":
+        value = item.get("value")
+        values = value if name in SET_FIELDS else [value]
+        return field(status, value, proof) if proof and valid_value(name, value) and fits(values) else None
+    if status not in ("confirmed", "candidate") or not isinstance(item.get("candidates"), list):
+        return None
+    options = []
+    for option in item["candidates"]:
+        lines = _proof(option["evidence"], seen) if isinstance(option, dict) and "evidence" in option else proof
+        if isinstance(option, dict) and lines and fits([value := option_value(name, option)]):
+            options.append({**(value if name == "start_command" else {"value": value}), "evidence": lines})
+    if not options:
+        return None
+    return field(status, candidates=options, evidence=proof or [line for option in options for line in option["evidence"]])
+
+
+def _proof(given: Any, seen: Lines) -> list[dict[str, Any]]:
+    """인정하는 근거만 남긴다. 구간은 모든 줄을 보았을 때만 인정한다."""
+    kept = []
+    for entry in given if isinstance(given, list) else ():
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            continue
+        start, end, lines = entry.get("line_start"), entry.get("line_end"), seen.get(entry["path"], set())
+        if type(start) is int and type(end) is int and 0 <= end - start < len(lines) and lines.issuperset(range(start, end + 1)):
+            kept.append({"path": entry["path"], "line_start": start, "line_end": end})
+    return kept
+
+
+def _texts(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        yield from value["argv"]
