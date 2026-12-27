@@ -60,6 +60,7 @@ class UsageEvent:
     size_gb: int | None = None
     instance_type: str | None = None
     public_ip: bool | None = None
+    disputed: frozenset[str] = frozenset()    # 합친 기록끼리 값이 달랐던 사양. 다른 값으로 채우지 않는다
 
     def __post_init__(self) -> None:
         if self.event_type not in _TYPES[self.key.kind]:
@@ -74,7 +75,8 @@ class Resource:
     """단가를 고르는 데 필요한 사실. 모르는 값은 None으로 두면 「계산 못 함」이 된다.
 
     사양(`instance_type`·`public_ip`·`size_gb`)은 **마지막으로 만든 자원**의 것이다. 그 앞에 같은 이름으로 있던 자원의
-    구간은 생성 기록에 실린 사양만 쓴다. 생성 기록에 사양이 있으면 그 값이 먼저다.
+    구간은 생성 기록에 실린 사양만 쓴다. 생성 기록에 사양이 있으면 그 값이 먼저다. 조회 시각 뒤에 다시 만든 기록이 있으면
+    조회 시각까지의 구간에는 이 사양을 쓰지 않는다.
     """
     region: str
     instance_type: str | None = None          # 서버
@@ -92,6 +94,7 @@ class Interval:
     size_gb: int | None = None                # 이 자원의 생성 기록에 실린 사양
     instance_type: str | None = None
     public_ip: bool | None = None
+    disputed: frozenset[str] = frozenset()    # 출처끼리 값이 달라 모르는 사양
 
     @property
     def confirmed(self) -> bool:
@@ -108,6 +111,7 @@ class Timeline:
     missing: tuple[str, ...]                  # 구간으로 만들 수 없는 빈 곳의 이유
     alive: bool                               # 마지막 기록까지 지워지지 않았는가
     last_life: int = 0                        # 마지막으로 만든 자원의 번호(`Interval.life`)
+    last_made: datetime | None = None         # 그 자원이 생긴 시각. 생긴 기록을 보지 못했으면 None
 
 
 @dataclass(frozen=True)
@@ -160,13 +164,15 @@ def _utc(value: object, label: str) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _agreed(a: object, b: object) -> object:
-    """한쪽만 알면 그 값, 서로 다르면 모름."""
-    return b if a is None else a if b is None or a == b else None
-
-
 def _combine(a: UsageEvent, b: UsageEvent) -> UsageEvent:
-    return replace(a, **{f: _agreed(getattr(a, f), getattr(b, f)) for f in _SPEC})
+    """한쪽만 아는 사양은 그 값을 쓴다. 한 번이라도 서로 달랐던 사양은 뒤에 어떤 기록이 와도 모르는 값이다."""
+    disputed, known = set(a.disputed | b.disputed), {}
+    for f in _SPEC:
+        x, y = getattr(a, f), getattr(b, f)
+        if x is not None and y is not None and x != y:
+            disputed.add(f)
+        known[f] = None if f in disputed else y if x is None else x
+    return replace(a, disputed=frozenset(disputed), **known)
 
 
 def _merge(events: Iterable[UsageEvent], as_of: datetime, deletions: Iterable[datetime] = ()) -> list[UsageEvent]:
@@ -237,11 +243,13 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
     life, used = 0, False                                # 지금 자원의 번호와, 그 자원의 기록을 보았는가
     spec: dict[str, object] = {}
     opened: dict[str, object] = {}
+    unordered = False                                    # 지금 시각의 시작·중지가 어느 자원의 것인지 모르는가
+    last_made: datetime | None = None
 
     def open_(at: datetime, source: str, *reasons: str) -> None:
         nonlocal open_at, notes, opened
         opened = {"life": life, **spec}
-        open_at, notes = at, {*reasons, *({WEAK_SOURCE} if source == CPC_RECORD else ())}
+        open_at, notes = at, {*reasons, *({WEAK_SOURCE} if source == CPC_RECORD else ()), *({ORDER_UNKNOWN} if unordered else ())}
 
     def close(at: datetime, source: str, *reasons: str) -> None:
         nonlocal open_at
@@ -253,7 +261,9 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
     for at in sorted(by_time):
         group = by_time[at]
         types = {g[0] for g in group}
-        if CREATED in types and types & {DELETED, _WITH_SERVER} and types & {STARTED, STOPPED}:
+        # 앞 자원은 어느 순서로도 이 시각에 끝난다. 달라지는 것은 이 시각에 시작하는 구간이다
+        unordered = bool(CREATED in types and types & {DELETED, _WITH_SERVER} and types & {STARTED, STOPPED})
+        if unordered:
             missing.add(ORDER_UNKNOWN)
         order = _tie_order(types, alive=alive, running=open_at is not None)
         for event_type, source, event in sorted(group, key=lambda g: (order.index(g[0]), _RANK[g[1]])):
@@ -261,7 +271,8 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
                 if alive:                                # 삭제 기록 없이 또 생겼다. 앞 자원은 이때까지로 본다
                     close(at, source, DELETE_MISSING)
                     missing.add(DELETE_MISSING)
-                life, spec = life + used, {f: getattr(event, f) for f in _SPEC}
+                life, spec = life + used, {f: getattr(event, f) for f in (*_SPEC, "disputed")}
+                last_made = at
                 alive, gone, started_once = True, False, kind != INSTANCE
                 if kind != INSTANCE:
                     open_(at, source)
@@ -269,7 +280,7 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
                 if open_at is not None:
                     close(at, source, STOP_MISSING)
                 if gone:                                 # 만든 기록을 못 본 새 자원이라 사양을 모른다
-                    life, spec = life + 1, {}
+                    life, spec, last_made = life + 1, {}, at
                 open_(at, source, *((CREATE_MISSING,) if gone else ()))   # 지운 뒤에 만든 기록 없이 켜졌다
                 alive, gone, started_once = True, False, True
             elif event_type == STOPPED:
@@ -297,7 +308,7 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
         intervals.append(Interval(open_at, None, tuple(sorted(notes)), **opened))
     if alive and not started_once:
         missing.add(START_MISSING)
-    return Timeline(tuple(intervals), tuple(sorted(missing)), alive or not seen, life)
+    return Timeline(tuple(intervals), tuple(sorted(missing)), alive or not seen, life, last_made)
 
 
 def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Resource], *, as_of: datetime,
@@ -328,9 +339,15 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
     def one(key: ResourceKey) -> ResourceCost:
         facts = resources.get(key)
         parent = facts.deleted_with if facts is not None and key.kind == VOLUME else None
-        deletions = ([(e.occurred_at, e.source) for e in _merge(grouped.get(parent, ()), as_of) if e.event_type == DELETED]
-                     if parent else [])
-        line = rebuild(key.kind, grouped[key], as_of=as_of, server_deletions=deletions)
+
+        def timeline(until: datetime) -> Timeline:
+            gone = [(e.occurred_at, e.source) for e in _merge(grouped.get(parent, ()), until) if e.event_type == DELETED] if parent else []
+            return rebuild(key.kind, grouped[key], as_of=until, server_deletions=gone)
+
+        line = timeline(as_of)
+        newest = max((e.occurred_at for e in grouped[key]), default=as_of)
+        made = timeline(newest).last_made if newest > as_of else None
+        made_later = made is not None and made > as_of   # `facts`의 사양은 조회 시각 뒤에 만든 자원의 것이다
         seen_until = until.get((key.account, key.location))
         intervals = []
         for item in line.intervals:
@@ -347,7 +364,7 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
             reasons.add(NOT_COLLECTED)
         elif line.alive and stale(seen_until):           # 꺼진 서버도 수집이 늦으면 그 사이 켜졌을 수 있다
             reasons.add(RECORDS_STALE)
-        return _cost(key, facts, tuple(intervals), line.last_life, tuple(sorted(reasons)), as_of, prices, unreadable)
+        return _cost(key, facts, tuple(intervals), line.last_life, tuple(sorted(reasons)), as_of, prices, unreadable, made_later)
 
     costs = tuple(one(key) for key in sorted(grouped))
     behind = tuple(sorted(scope for scope, at in until.items() if stale(at)))
@@ -355,7 +372,8 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
 
 
 def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, ...], last_life: int,
-          reasons: tuple[str, ...], as_of: datetime, prices: Mapping[tuple[str, str], Price], unreadable: bool) -> ResourceCost:
+          reasons: tuple[str, ...], as_of: datetime, prices: Mapping[tuple[str, str], Price], unreadable: bool,
+          made_later: bool) -> ResourceCost:
     server = address = storage = Decimal(0)
     uncosted: set[str] = set()
     unverified: set[str] = set()
@@ -370,12 +388,16 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
         return found.unit_price
 
     def spec(item: Interval, name: str):
-        """생성 기록의 사양이 먼저다. 없으면 마지막 자원에만 `Resource`의 값을 쓴다."""
+        """생성 기록의 사양이 먼저다. 없으면 마지막 자원에만 `Resource`의 값을 쓴다. 출처끼리 다르면 모른다."""
+        if name in item.disputed:
+            return None
         value = getattr(item, name)
-        return value if value is not None or item.life != last_life else getattr(facts, name)
+        return value if value is not None or made_later or item.life != last_life else getattr(facts, name)
 
-    # 구간이 없어도 마지막 자원의 모르는 사실은 알린다
-    spans = [(i, i.seconds(as_of)) for i in intervals] or [(Interval(as_of, as_of, life=last_life), 0)]
+    # 구간이 없어도 마지막 자원의 모르는 사실은 알린다. 그 자원이 아직 없던 때를 물었으면 알릴 것이 없다
+    spans = [(i, i.seconds(as_of)) for i in intervals]
+    if not spans and not made_later:
+        spans = [(Interval(as_of, as_of, life=last_life), 0)]
     if unreadable:
         uncosted.add("price_table_unreadable")
     elif facts is None:

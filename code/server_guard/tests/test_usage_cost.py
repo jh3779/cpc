@@ -307,6 +307,14 @@ def test_start_and_stop_in_the_same_second_as_a_recreation_are_not_confirmed():
     events = [ev("started", at(9)), ev("deleted", at(10)), ev("created", at(10)), ev("started", at(10)), ev("stopped", at(10))]
     result = cost(events, {SERVER: MICRO}, at(13))
     assert uc.ORDER_UNKNOWN in result.resources[0].reasons and not result.confirmed
+    old, new = result.resources[0].intervals
+    assert (old.confirmed, new.start, new.end, new.reasons) == (True, at(10), None, (uc.ORDER_UNKNOWN,))
+
+
+def test_an_unclear_start_stays_unclear_after_it_stops_but_not_for_the_next_run():
+    events = [ev("started", at(9)), ev("deleted", at(10)), ev("created", at(10)), ev("started", at(10)),
+              ev("stopped", at(11)), ev("started", at(12)), ev("stopped", at(13))]
+    assert [i.confirmed for i in rebuild(uc.INSTANCE, events, as_of=at(14)).intervals] == [True, False, True]
 
 
 def test_a_disk_created_again_after_its_server_was_deleted_is_not_merged_into_the_old_one():
@@ -357,6 +365,68 @@ def test_two_records_that_disagree_on_size_leave_it_unknown():
     events = [made(at(9), size_gb=8), made(at(9, 1), source=uc.RESOURCE_READ, size_gb=10)]
     line = rebuild(uc.VOLUME, events, as_of=at(10))
     assert line.intervals[0].size_gb is None
+
+
+@pytest.mark.parametrize("third", [None, 8, 10, 30])
+@pytest.mark.parametrize("latest", [None, 8])
+def test_a_disputed_size_is_never_filled_in(third, latest):
+    records = [made(at(9), size_gb=8), made(at(9, 1), source=uc.RESOURCE_READ, size_gb=10), ev("deleted", at(19), DISK)]
+    if third is not None:
+        records.append(made(at(9, 2), source=uc.CPC_RECORD, size_gb=third))
+    for order in itertools.permutations(records):
+        result = cost(order, {DISK: Resource(SYDNEY, size_gb=latest)}, at(20))
+        assert (result.storage, result.resources[0].uncosted, result.confirmed) == (D(0), ("bad_size",), False)
+
+
+def test_rows_of_one_source_that_disagree_are_disputed_too():
+    records = [made(at(9), size_gb=8), made(at(9), size_gb=10), made(at(9), size_gb=8)]
+    assert not cost(records, {DISK: DISK_8}, at(20)).confirmed
+
+
+def test_a_dispute_does_not_reach_the_next_disk_of_the_same_name():
+    records = [made(at(9), size_gb=8), made(at(9, 1), source=uc.RESOURCE_READ, size_gb=10), made(at(11))] + TWICE
+    result = cost(records, {DISK: Resource(SYDNEY, size_gb=30)}, at(13))
+    assert (result.storage, result.resources[0].uncosted) == (D("0.096") * 30 / 730, ("bad_size",))
+
+
+@pytest.mark.parametrize("old_size,expected", [(None, D(0)), (10, D("0.096") * 50 / 730)])
+def test_asking_about_the_past_does_not_use_the_spec_of_a_later_disk(old_size, expected):
+    records = [made(at(9), size_gb=old_size), ev("deleted", at(14), DISK), made(at(15))]
+    result = cost(records, {DISK: Resource(SYDNEY, size_gb=30)}, at(14))
+    assert (result.storage, result.confirmed) == (expected, old_size is not None)
+    after = cost(records, {DISK: Resource(SYDNEY, size_gb=30)}, at(16))
+    assert after.storage == expected + D("0.096") * 30 / 730
+
+
+def test_asking_about_the_past_does_not_use_the_spec_of_a_later_server():
+    remade = [ev("created", at(15)), ev("started", at(15))]
+    for later in (remade, remade[1:]):                   # 만든 기록 없이 다시 켜진 것만 보아도 새 서버다
+        result = cost(RUN + later, {SERVER: MICRO}, at(14))
+        assert (result.server, result.resources[0].uncosted) == (D(0), ("no_price", "public_ip_unknown"))
+
+
+def test_later_records_of_the_same_resource_keep_its_spec():
+    late = [made(at(9, 1), source=uc.RESOURCE_READ), ev("deleted", at(12), DISK)]
+    result = cost([made(at(9))] + late, {DISK: DISK_8}, at(9, 0, 30))
+    assert result.storage > 0 and result.confirmed
+    assert cost(RUN, {SERVER: MICRO}, at(10, 30)).server == D("0.0132")
+
+
+def test_a_disk_remade_after_its_server_was_deleted_is_a_later_disk():
+    events = RUN[:2] + [ev("deleted", at(9, 2)), made(at(9)), made(at(9, 4), source=uc.RESOURCE_READ)]
+    result = cost(events, {SERVER: MICRO, DISK: Resource(SYDNEY, size_gb=30, deleted_with=SERVER)}, at(9, 1))
+    disk = next(r for r in result.resources if r.key == DISK)
+    assert (disk.storage, disk.uncosted) == (D(0), ("bad_size",))
+
+
+def test_a_disk_made_exactly_at_the_asked_time_keeps_its_spec():
+    result = cost(HOLD, {DISK: DISK_8}, at(9))
+    assert (result.storage, result.confirmed) == (D(0), True)
+
+
+def test_a_stop_in_the_same_second_as_a_recreation_is_reported_even_without_a_start():
+    events = [ev("started", at(9)), ev("deleted", at(10)), ev("created", at(10)), ev("stopped", at(10)), ev("started", at(11)), ev("stopped", at(12))]
+    assert rebuild(uc.INSTANCE, events, as_of=at(13)).missing == (uc.ORDER_UNKNOWN,)
 
 
 def test_a_public_address_is_charged_by_the_time_it_ran():
