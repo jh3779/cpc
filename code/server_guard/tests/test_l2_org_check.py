@@ -432,7 +432,8 @@ def test_the_report_does_not_call_an_open_deploy_role_locked(tmp_path):
     (ClientError({"Error": {"Code": "ExpiredToken", "Message": ACCT}}, "GetCallerIdentity"), "ExpiredToken"),
     (ServiceIdentityError("기관 역할 맡기 실패: ExpiredToken"), "ExpiredToken"),
     (OrgAwsError(f"예상하지 못한 문구 {ACCT}"), "OrgAwsError"),
-    (RuntimeError(ACCT), "RuntimeError")])
+    (RuntimeError(ACCT), "RuntimeError"),
+    (KeyboardInterrupt(), "KeyboardInterrupt")])
 @pytest.mark.parametrize("recordable", [True, False])
 def test_the_screen_says_stopped_once_aws_may_have_been_called(tmp_path, monkeypatch, capsys, failure, shown, recordable):
     """「점검하지 않았다」는 AWS를 부르기 전에만 쓴다. 시작 기록을 만든 뒤에는 무엇으로 멈춰도 중단과 결과 파일을 알린다."""
