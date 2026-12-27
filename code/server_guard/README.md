@@ -54,6 +54,7 @@
 | `engine_state.py` | engine 모드의 선택형 영속 기록(감사·의도)과 `content` 복원 검사 연결(모의 포트). `SERVER_GUARD_WEB_STATE_DIR`·`SERVER_GUARD_WEB_RESTORE_CHECK` 설정이 있을 때만 |
 | `shared_claims.py` | 웹 정리 삭제 호출 앞의 공용 선점(`recovery_store` 연결), 처리 중 표, 복구 전환 명령. `SERVER_GUARD_CLAIM_*` 설정이 있을 때만 |
 | `db.py` | SQLite·MySQL 공용 데이터 접근 층(D-131 ①): 트랜잭션, 중복 거절 구분, 빈 DB에 `schema/` 표 만들기. 주소 형식은 `shared_claims`와 같다. 아직 서비스에 연결한 기능은 없다 |
+| `permit_db.py` | 허가 표를 공용 DB에 두는 `PermitStore`(규칙은 `permit.py` 그대로)와 백업 복원 뒤 허가를 무효로 하는 함수. 소유자 리뷰 전 초안이고 서비스에는 연결하지 않음 |
 | `db_migrate.py` | 기존 SQLite의 웹 서버 표, 기관·회원 표, 알림 전달 기록을 공용 DB로 옮기는 명령(D-131 ④⑤, D-144 ⑦). 세션은 옮기지 않고, 남긴 것을 보고한다. 옮긴 알림 원본은 쓰기를 막고, 이미 막힌 원본의 이전은 거절한다. 명령이 복사 중에 죽었거나 「알림 원본은 막힌 채」라고 알리면 저장이 아직 처리 중일 수 있으므로 새 DB가 비어 보이는 것만으로 풀지 않는다. ① 실패한 실행이 쓴 **바로 그 DB**에서 `SHOW PROCESSLIST`와 `information_schema.INNODB_TRX`로 이전 명령의 연결과 트랜잭션이 끝난 것을 확인하고, ② 그 뒤에 이 명령이 옮기는 표 8개(`users`·`oauth_states`·`institutions`·`cloud_accounts`·`members`·`plan_owners`·`history`·`bot_deliveries`)가 **모두** 비어 있으면 되돌려진 것이다(한 표에라도 행이 있으면 옮겨진 것이므로 풀지 않는다). 되돌려진 것을 확인했을 때만 원본에서 `moved_notification_delivery_*`·`moved_notification_review_*` 트리거 6개를 `DROP TRIGGER`로 지우고, 빈 DB를 새로 준비해 다시 실행한다. 하나라도 확실하지 않으면 막은 채로 두고 다시 실행하지 않는다. **[알려진 한계]** 알림 ID(두 채널에 같은 ID가 있으면 줄바꿈과 채널 번호를 붙인 값)가 255자를 넘으면 MySQL로 옮기지 못하고 시작 전에 멈추고 필요한 길이를 알린다. 옛 DB의 ID는 Discord 메시지를 찾는 데 쓰므로 고치지 않는다. 768자까지는 MySQL의 `bot_deliveries.alert_id`와 이를 가리키는 칸, `ALERT_ID_MAX`를 늘려 다시 실행하고, 그보다 길면 원래 ID를 담는 칸이 따로 필요하다 |
 | `discord_delivery_shared.py` | 알림 전달 기록을 공용 DB `bot_deliveries`에 두는 저장소와 알림 키 규칙. `discord_notifications`의 저장소와 같은 동작. 만료 응답 코드가 아직 옛 표를 읽어 서비스에는 연결하지 않음 |
 | `resource_registry.py` | 클라우드 자원을 공용 DB `resources`에 한 번 등록하고 번호를 돌려준다(D-144 ①). 담당은 `plan_owners`에서 읽고, 이미 있는 행은 비어 있던 계획·담당만 채운다. 아직 부르는 코드는 없다 |
@@ -243,7 +244,7 @@ guard_claim(scope VARBINARY(255), resource VARBINARY(255), request_id VARBINARY(
 guard_inflight(scope VARBINARY(255), claim_id VARBINARY(255), resource VARBINARY(255) NOT NULL, state VARCHAR(16) NOT NULL, PRIMARY KEY(scope, claim_id))
 ```
 
-복구 전환 순서: ① `freeze --generation G --tail T` ② 실행 중인 서버를 모두 멈추고 `status`의 처리 중 행마다 종료를 확인해 `confirm-stopped --claim <ID>` ③ DB를 되돌렸다면 원장 머리 파일을 새 세대로 바꾼 뒤 `restore`. 동결 전이거나 처리 중 행이 남아 있으면 `restore`가 거부한다. 원장에서 시작·불명·완료인 자원은 다시 열기 **전에** 점유한다. 선점 저장에 실패하면 클라우드를 부르지 않고, 저장 결과를 알 수 없으면 그 서버 프로세스는 다시 켤 때까지 삭제하지 않는다. 결과를 모르는 호출의 점유를 푸는 명령은 없다.
+복구 전환 순서: ① `freeze --generation G --tail T` ② 실행 중인 서버를 모두 멈추고 `status`의 처리 중 행마다 종료를 확인해 `confirm-stopped --claim <ID>` ③ DB를 되돌렸다면 원장 머리 파일을 새 세대로 바꾼 뒤 `restore`. **공용 DB 허가 저장소(`permit_db.py`)를 쓰면 그 사이에 `void_restored_permits`를 실행하고, 성공한 것을 확인한 뒤에만 `restore`한다.** 거부하거나 실패하면 `restore`하지 않는다. 건너뛰면 백업 뒤에 취소한 승인으로 삭제가 다시 나갈 수 있고, `restore`는 정리했는지 검사하지 않는다. 동결 전이거나 처리 중 행이 남아 있으면 `restore`가 거부한다. 원장에서 시작·불명·완료인 자원은 다시 열기 **전에** 점유한다. 선점 저장에 실패하면 클라우드를 부르지 않고, 저장 결과를 알 수 없으면 그 서버 프로세스는 다시 켤 때까지 삭제하지 않는다. 결과를 모르는 호출의 점유를 푸는 명령은 없다.
 
 **engine 모드의 영속 기록과 복원 검사(선택, 모의)** — 설정하지 않으면 지금처럼 메모리에만 둔다. 실제 AWS는 부르지 않는다.
 
