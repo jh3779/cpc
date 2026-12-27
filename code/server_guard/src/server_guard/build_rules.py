@@ -259,7 +259,8 @@ def _nested(raw: str) -> tuple[bool, bool]:
             waiting.append(char)
         elif char == "`":
             found, whole = True, _BACKTICK.match(raw, i)
-            if whole is None or _nested(re.sub(r'\\([$`\\"])' if '"' in waiting else r"\\([$`\\])", r"\1", whole.group(1)))[1]:
+            quoted = '"' in "".join(waiting).rpartition(")")[2]    # `$(…)` 안은 새 명령이라 바깥 큰따옴표의 영향을 받지 않는다
+            if whole is None or _nested(re.sub(r'\\([$`\\"])' if quoted else r"\\([$`\\])", r"\1", whole.group(1)))[1]:
                 return True, True
             i = whole.end() - 1
         elif char == "$" and raw[i + 1:i + 2] in ("(", "{"):

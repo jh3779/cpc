@@ -400,7 +400,7 @@ def test_a_semicolon_may_end_a_command(tmp_path, run):
 
 @pytest.mark.parametrize("broken", ["npm ci &&", "npm ci ||", "| tee log", "npm ci ;; echo a", "echo 'a",
                                     "echo '${NAME}' && echo 'ready", "echo '$(date)' \"a", 'echo "${NAME} ready', "echo $(date", "echo ${NAME",
-                                    "echo '`' && echo 'a", "echo `date", """echo "`printf '%s' '`'`\"""", "echo `echo 'a`", 'echo \\$(date) "a', 'echo "$(printf "a)"'])
+                                    "echo '`' && echo 'a", "echo `date", """echo "`printf '%s' '`'`\"""", "echo `echo 'a`", 'echo "`printf %s \\"`"', 'echo \\$(date) "a', 'echo "$(printf "a)"'])
 def test_a_broken_run_keeps_a_later_build_from_being_offered(tmp_path, broken):
     """셸이 실행하지 못하는 줄이 있으면 뒤의 명령도 고르지 않고, 그 줄을 근거로 남긴다."""
     _, command, _ = _detect(tmp_path, {"Dockerfile": _docker(broken, "npx tsc"), "package.json": _pkg(build="tsc")})
@@ -436,7 +436,8 @@ def test_a_hash_inside_a_word_is_not_a_comment(tmp_path, run):
 
 
 @pytest.mark.parametrize("run", ["""echo "$(printf '%s' '(')\"""", """echo "$(printf '%s' ')')\"""", """echo "$(printf '%s' '$(')\"""", """echo "$(printf '%s' '`')\"""",
-                                 """echo "`printf '%s' '\\`'`\"""", "echo `echo \\`date\\``"])
+                                 """echo "`printf '%s' '\\`'`\"""", "echo `echo \\`date\\``",
+                                 'echo "$(echo `printf %s \\"`)"', 'echo `printf %s \\"`', 'echo "`printf %s \\"a\\"`"'])
 def test_a_quoted_mark_inside_a_command_is_only_a_letter(tmp_path, run):
     _, command, _ = _detect(tmp_path, {"Dockerfile": _docker(run, "npx tsc"), "package.json": _pkg()})
     assert (command["status"], command["value"]) == ("confirmed", "npx tsc")
