@@ -235,7 +235,7 @@ def test_a_click_after_execution_was_confirmed(seeded, state, status, answers):
 def test_extend_is_refused_once_a_person_approved_the_delete(seeded, decision, status):
     number, button = _button(seeded, "extend:7")
     with seeded.transaction() as tx:
-        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1, action="delete",
+        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1,
                   policy_version="1", state="active", version=1, requested_at=NOW.isoformat())
         tx.insert("cleanup_request_resources", request_id="q1", resource_no=number, active_resource_no=number)
         tx.insert("decisions", decision_id="d1", request_id="q1", round=1, decision=decision,
@@ -449,7 +449,7 @@ def test_the_team_reminder_stops_only_for_a_readable_approval(seeded, approved):
     number, notice = _expiring(seeded)
     targets = json.dumps([{"resource_no": number}]) if approved else "not json"
     with seeded.transaction() as tx:
-        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1, action="delete",
+        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1,
                   policy_version="1", state="active", version=1, requested_at=NOW.isoformat())
         tx.insert("cleanup_request_resources", request_id="q1", resource_no=number, active_resource_no=number)
         tx.insert("decisions", decision_id="d1", request_id="q1", round=1, decision="approve",
@@ -504,7 +504,7 @@ def test_an_approved_delete_leaves_no_unattended_basis(seeded):
     number, _ = _expiring(seeded)
     assert _basis(seeded, number) is not None
     with seeded.transaction() as tx:
-        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1, action="delete",
+        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1,
                   policy_version="1", state="active", version=1, requested_at=NOW.isoformat())
         tx.insert("cleanup_request_resources", request_id="q1", resource_no=number, active_resource_no=number)
         tx.insert("decisions", decision_id="d1", request_id="q1", round=1, decision="approve",
@@ -564,7 +564,7 @@ def test_only_the_approved_targets_count_as_approved(seeded, targets, status):
     number, notice = _expiring(seeded)
     button = _presser(seeded).issue_button(notice.notice_id, "keep", expires=NOW + timedelta(days=1))
     with seeded.transaction() as tx:
-        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1, action="delete",
+        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1,
                   policy_version="1", state="active", version=1, requested_at=NOW.isoformat())
         tx.insert("cleanup_request_resources", request_id="q1", resource_no=number, active_resource_no=number)
         tx.insert("decisions", decision_id="d1", request_id="q1", round=1, decision="approve",
@@ -588,7 +588,7 @@ def test_extend_is_also_refused_while_the_approval_is_unreadable(seeded):
     number, notice = _expiring(seeded)
     button = _presser(seeded).issue_button(notice.notice_id, "extend:7", expires=NOW + timedelta(days=1))
     with seeded.transaction() as tx:
-        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1, action="delete",
+        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1,
                   policy_version="1", state="active", version=1, requested_at=NOW.isoformat())
         tx.insert("cleanup_request_resources", request_id="q1", resource_no=number, active_resource_no=number)
         tx.insert("decisions", decision_id="d1", request_id="q1", round=1, decision="approve",

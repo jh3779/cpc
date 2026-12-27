@@ -334,7 +334,7 @@ class SharedResponseStore:
             "SELECT d.decision, d.targets FROM cleanup_request_resources rr "
             "JOIN cleanup_requests r ON r.request_id = rr.request_id "
             "JOIN decisions d ON d.request_id = r.request_id "
-            "WHERE rr.active_resource_no = ? AND r.action = 'delete' AND r.state <> 'closed' "
+            "WHERE rr.active_resource_no = ? AND r.state <> 'closed' "
             "AND d.round = (SELECT MAX(round) FROM decisions WHERE request_id = r.request_id)", (number,))
         requested = None
         if request is not None and request["decision"] == "approve":
