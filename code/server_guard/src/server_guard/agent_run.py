@@ -56,9 +56,9 @@ def run_agent(role: str | None, *, instructions: str, fields: Sequence[str], too
         call["role"] = role
     if bad_lines:
         result.add_error("audit_bad_line")
-    if chat and len(calls) < len(chat.call_ids):                 # 보낸 요청의 줄이 통째로 없어졌다. 깨진 줄이 그 요청의 것인지는 알 수 없다
-        bad_lines = None
-    if bad_lines is None or any(call["status"] == "unknown" for call in calls):      # 요청을 셀 수 없거나 완료 줄이 없다
+    # 감사 파일을 읽지 못했거나, 보낸 요청의 줄이 통째로 없어졌다. 깨진 줄이 있어도 그 요청의 것인지는 알 수 없다
+    uncounted = bad_lines is None or chat is not None and len(calls) < len(chat.call_ids)
+    if uncounted or any(call["status"] == "unknown" for call in calls):      # 요청을 셀 수 없거나 완료 줄이 없다
         if any(item["code"] == "llm_call_cap" for item in result.errors):            # 추가 승인이 필요하다는 표시는 가리지 않는다
             result.add_error("audit_failed")
         else:
@@ -75,7 +75,7 @@ def run_agent(role: str | None, *, instructions: str, fields: Sequence[str], too
         checked, status = _checked(answer, fields, found, _seen(result.runs, found), case_paths, result), "success"
     return {"role": role, "run_status": status, "stop_reason": result.stop_reason,
             "errors": [{**item, "role": role} if role else item for item in result.errors], "fields": checked,
-            "usage": _usage(calls, bad_lines, role, budget, result), "llm_calls": calls,
+            "usage": _usage(calls, bad_lines, uncounted, role, budget, result), "llm_calls": calls,
             "tool_log": [{"tool": run.tool, "code": run.code} for run in result.runs],
             "elapsed_ms": round((time.perf_counter() - started) * 1000)}
 
@@ -93,9 +93,10 @@ def _chat(role: str | None, budget: Any, model: str, max_calls: int | None, audi
     return (chat, None) if chat.max_calls is not None and chat.audit_path else (None, "llm_config_missing")
 
 
-def _usage(calls: list[dict[str, Any]], bad_lines: int | None, role: str | None, budget: Any, result: LoopResult) -> dict[str, Any]:
+def _usage(calls: list[dict[str, Any]], bad_lines: int | None, uncounted: bool, role: str | None, budget: Any,
+           result: LoopResult) -> dict[str, Any]:
     """호출 수와 토큰은 감사 기록에서, 비용은 예산 객체에서 읽는다. 재지 못한 호출이 있으면 합계는 null이다."""
-    usage = audit_usage(calls, None if bad_lines is None else 0)
+    usage = audit_usage(calls, None if uncounted else 0)
     if usage["calls"] == 0:
         usage["cost_usd"] = 0
     elif usage["unmeasured_calls"] == 0:
