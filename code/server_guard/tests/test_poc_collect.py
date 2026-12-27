@@ -121,3 +121,54 @@ def test_out_folder_must_differ_from_the_run_folder(tmp_path):
     with pytest.raises(SystemExit):
         main(["--runs", str(tmp_path), "--answers", str(ANSWERS), "--out", str(tmp_path), "--cases", "01"])
     assert not (tmp_path / "scores.json").exists()
+
+
+def test_a_run_stopped_by_the_total_call_cap_is_not_compared(tmp_path):
+    _save(tmp_path, _record("01", 0))
+    _save(tmp_path, _record("01", 1, run_status="partial_failure", stop_reason="calls",
+                            errors=[{"code": "llm_call_cap", "path": None}]))
+    result = collect([tmp_path], ANSWERS, ["01"])
+    assert _codes(result) == ["llm_call_cap"]
+    assert [row["arm"] for row in result["rows"]] == [0] and result["changes"][0]["cases"] == []
+    assert [(row["arm"], row["elapsed_ms"]) for row in result["capped"]] == [(1, 5)]
+    assert {"case": "01", "arm": 1} not in result["missing"]
+    _, report = write_report(tmp_path / "out", result)
+    assert "| 01 | 1 | 5 | - | - | 0 | 0 | 0 | - | 0 |" in report.read_text(encoding="utf-8")
+
+
+def test_a_run_that_used_up_its_case_budget_is_compared(tmp_path):
+    _save(tmp_path, _record("01", 1, run_status="partial_failure", stop_reason="calls"))
+    result = collect([tmp_path], ANSWERS, ["01"])
+    assert [row["arm"] for row in result["rows"]] == [1] and result["capped"] == []
+
+
+def test_a_candidate_start_command_that_only_changes_its_condition_is_listed(tmp_path):
+    def command(condition):
+        return field("candidate", candidates=[{"argv": ["node", "boot.js"], "condition": condition, "evidence": []}])
+
+    _save(tmp_path, _record("01", 1, {**_answer(), "start_command": command("docker")}))
+    _save(tmp_path, _record("01", 2, {**_answer(), "start_command": command("package_script")}))
+    changed = collect([tmp_path], ANSWERS, ["01"])["changes"][1]["changed"]
+    assert [c["field"] for c in changed] == ["start_command"]
+    assert "docker" in changed[0]["before_value"] and "package_script" in changed[0]["after_value"]
+
+
+@pytest.mark.parametrize("name, item", [
+    ("port", field("confirmed", "8000")),
+    ("port", field("confirmed")),
+    ("is_server", field("confirmed", "true")),
+    ("env_names", field("confirmed", "LOG_LEVEL")),
+    ("port", field("candidate", candidates=[{"value": "8000", "evidence": []}])),
+    ("start_command", field("confirmed", "node boot.js")),
+])
+def test_a_value_of_the_wrong_type_is_reported_not_scored(tmp_path, name, item):
+    _save(tmp_path, _record("01", 0, {**_answer(), name: item}))
+    result = collect([tmp_path], ANSWERS, ["01"])
+    assert _codes(result) == ["invalid_record"] and result["problems"][0]["fields"] == [name]
+    assert result["rows"] == []
+
+
+@pytest.mark.parametrize("case", ["01", "02", "04", "05"])
+def test_every_answer_has_values_of_the_expected_type(tmp_path, case):
+    _save(tmp_path, _record(case, 0))
+    assert collect([tmp_path], ANSWERS, [case])["problems"] == []
