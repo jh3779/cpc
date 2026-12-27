@@ -390,6 +390,7 @@ class DeployBackend:
         self.expected_role_arn = expected_role_arn   # aws-start: 이 서버가 맡는 시작용 역할 — 화면에 붙여 넣은 ARN을 이것과 대조한다
         self._reader_for = reader_for                # aws-start: 이미 만든 세션으로만 읽는다(새 MFA를 묻지 않는다)
         self._sleep, self._monotonic = sleep, monotonic
+        self._on_removed: Callable[[str], None] | None = None   # 되돌리기가 끝난 계획을 알린다(운영 변경 알림을 멈춘다)
         self._now = now or (lambda: datetime.now(timezone.utc))
         self.disabled_reason = disabled_reason       # 배포를 닫은 이유(화면에 그대로 보인다)
         self._plans: OrderedDict[str, Deployment] = OrderedDict()
@@ -777,9 +778,35 @@ class DeployBackend:
                               details={"left": len(result["left"])})
             if self.run_ledger is not None:
                 self._ledger_quiet("teardown", plan_id, outcome=result["status"], left=len(result["left"]))
+            if result["status"] == "done":
+                self._tell_removed(plan_id)
         # 지우는 일은 데몬이 아니다 — 서버를 정상 종료(Ctrl-C)하면 끝날 때까지 기다린다. 강제로 죽으면 「지우는 중」 기록으로 다시 켤 때 이어서 지운다
         threading.Thread(target=work, name=f"teardown-{plan_id}", daemon=False).start()
         return self.teardown_status(plan_id)
+
+    def follow_removals(self, callback: Callable[[str], None]) -> None:
+        """되돌리기가 끝날 때마다 계획 ID를 알린다. 서버를 다시 켜며 이어 지운 것이 먼저 끝났을 수 있어 이미 끝난 계획도 알린다."""
+        self._on_removed = callback
+        with self._lock:
+            done = [pid for pid, st in self._state.items() if (st.get("teardown") or {}).get("status") == "done"]
+        for plan_id in done:
+            self._tell_removed(plan_id)
+
+    def tell_if_removed(self, plan_id: str) -> None:
+        """이미 되돌린 계획이면 한 번 더 알린다(등록이 되돌리기보다 늦게 끝나 앞의 알림을 놓쳤을 때)."""
+        if self.teardown_status(plan_id)["status"] == "done":
+            self._tell_removed(plan_id)
+
+    def _tell_removed(self, plan_id: str, *, retrying: bool = False) -> None:
+        """알리지 못해도 되돌리기 결과는 그대로 두고, 알리는 일만 성공할 때까지 다시 한다. 감사 기록은 처음 실패만 남긴다."""
+        if self._on_removed is None:
+            return
+        try:
+            self._on_removed(plan_id)
+        except Exception as exc:
+            self._schedule(REMOVED_NOTIFY_RETRY_SECONDS, lambda: self._tell_removed(plan_id, retrying=True))
+            if not retrying:
+                self.audit.append("held", resource_id=plan_id, code="deploy_removed_notify_failed", details={"reason": type(exc).__name__})
 
     def teardown_status(self, plan_id: str) -> dict[str, Any]:
         with self._lock:
@@ -803,6 +830,13 @@ class DeployBackend:
         dep = self._plans.get(plan_id)
         server = next((s for s in dep.plan.specs if s.kind == "instance"), None) if dep is not None else None
         return server.params.get("app") if server is not None else None
+
+    def deployed_app(self, plan_id: str) -> dict[str, Any] | None:
+        """끝까지 만들었고 아직 지우지 않은 배포의 앱(저장소 주소·커밋). 앱이 없거나 일부만 만들었거나 지웠으면 None."""
+        with self._lock:
+            st = self._state.get(plan_id) or {}
+            whole = st.get("approval") == "executed" and bool(st.get("created")) and len(st["created"]) == len(st.get("kinds") or [])
+            return dict(st["app"]) if whole and st.get("app") and not st.get("teardown") else None
 
     # ---- 앱 응답 확인(R2): 서버 안에서 서비스 상태와 HTTP 응답을 한 번 본다(읽기만) ----
     def app_check(self, plan_id: str) -> dict[str, Any]:
@@ -1804,6 +1838,9 @@ class WebBackend:
     # 서버 인스턴스 ID(시작할 때마다 새로). 화면은 위험 작업 직전에 모드·인스턴스를 다시 받아 함께 보내고, 서버는 자기 것과 다르면 거부한다 —
     # 화면을 열어 둔 채 서버를 다른 모드로 다시 띄웠을 때 옛 표기를 믿고 승인하는 것을 막는다.
     instance: str = field(default_factory=lambda: secrets.token_hex(8))
+    # 배포 이후 지속 조회: 기관 계정에 배포한 계획이면 그때마다 새로 만든 읽기 어댑터를 돌려주고, 그런 계획이 아니면 None.
+    # 연결이 끊겼거나 읽기 세션을 만들지 못하면 None이 아니라 예외를 낸다(다른 자료로 대신 답하지 않는다). 실제 제공자는 아직 연결하지 않았다.
+    org_reader: Callable[[str], Any] | None = None
 
     @property
     def label(self) -> str:
@@ -1830,6 +1867,16 @@ class WebBackend:
     def ops_report(self, plan_id: str) -> OpsReport:
         """운영 현황(D-049, 읽기 전용). mock은 보여 줄 실제 값이 없으므로 지어내지 않고 거절한다.
         aws-start는 그 계획을 배포할 때 만든 세션으로만 읽는다(새 MFA를 묻지 않는다, 세션이 끝났으면 거절)."""
+        if self.org_reader is not None:
+            try:
+                cloud = self.org_reader(plan_id)
+                report = None if cloud is None else collect_ops_status(cloud, datetime.now(timezone.utc), scope=SCOPE_TAG, plan_id=plan_id)
+            except Exception as exc:                                # 마지막 성공 결과를 대신 보여 주지 않는다 — 실패와 이유 종류만
+                raise WebActionError(502, f"운영 현황을 읽지 못했어요({type(exc).__name__}).") from None
+            if report is not None:
+                if set(OPS_KINDS) <= {kind for kind, _why in report.unchecked}:      # 하나도 못 읽었다 — 빈 목록을 성공으로 답하지 않는다
+                    raise WebActionError(502, "운영 현황을 읽지 못했어요(모든 자원 종류를 확인하지 못함).")
+                return report
         if self.mode == "aws-start" and self.deploy is not None:
             cloud = self.deploy.reader(plan_id)
             try:
@@ -2078,6 +2125,7 @@ AUTO_TEARDOWN_AFTER = timedelta(minutes=50)   # 만든 뒤 50분: 배포 세션(
 DEPLOY_STATE_FILE = "web_deploy_state.json"
 APP_SETUP_GRACE = timedelta(minutes=10)        # 앱 설치에 넉넉히 주는 시간 — 지나도 꺼져 있으면 「준비 중」이 아니라 실패로 본다
 SELF_TERMINATE_MINUTES = 50                     # 실제 배포 모드의 서버는 켜진 뒤 50분에 **스스로 꺼지고 종료된다**(AWS 쪽 안전장치 — 이 서버가 멈춰도 요금이 이어지지 않게)
+REMOVED_NOTIFY_RETRY_SECONDS = 60              # 되돌린 것을 알리지 못했으면 1분마다 다시 알린다
 TEARDOWN_RETRY_SECONDS = 120                    # 다 지우지 못한 정리는 2분마다 다시 시도한다
 TEARDOWN_MAX_RETRIES = 30                       # 최대 30번(약 1시간) — 그 뒤에는 감사 기록에 「포기」를 남기고 사람이 확인한다
 
