@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import sqlite3
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
@@ -22,6 +24,7 @@ from server_guard import shared_claims
 from server_guard.audit import AuditLog
 from server_guard.executor import execute_delete
 from server_guard.model import ResourceSpec
+from server_guard.org_access import OrgStore
 from server_guard.org_aws import OrgCloudAccount, assume_org_role
 from server_guard.org_read_guard import ReadBinding
 from server_guard.org_session import READS, OrgCloud
@@ -82,6 +85,21 @@ class RoleCloud:
         return call
 
 
+class Hold:
+    """저장소의 읽기 임대 대역. 연결이 바뀌었는지는 보지 않는다 — `OrgCloud`가 스스로 대조하는지 시험하려는 것이다."""
+
+    def __init__(self, org):
+        self._org = org
+
+    def __enter__(self):
+        self._org.held, self._org.holds = True, self._org.holds + 1
+
+    def __exit__(self, *_exc):
+        self._org.held = False
+        if self._org.release_error is not None:
+            raise self._org.release_error
+
+
 class Org:
     """기관 하나의 시험 세계. 저장소·STS·클라우드를 모두 모의로 바꾼다."""
 
@@ -89,6 +107,7 @@ class Org:
         self.w, self.sts, self.calls, self.hooks = World(), Sts(), [], {}
         self.active, self.owner, self.now = MINE, OWNER, None
         self.on_lookup, self.lookups, self.lookups_before_delete = lambda: None, 0, 0
+        self.held, self.holds, self.release_error = False, 0, None
         self.hooks["delete"] = lambda: setattr(self, "lookups_before_delete", self.lookups)
         self.rid = self.group(TAGS if tags is None else tags)
         self.cloud = self.connect()
@@ -104,8 +123,13 @@ class Org:
         asked = (member, org, account_id, plan_id) == (MINE.member, MINE.org, ACCT, PLAN)
         return self.active if asked else None
 
+    def hold_connection(self, binding, plan_id):
+        self.held_for = (binding, plan_id)
+        return Hold(self)
+
     def connect(self, binding=MINE, **over):
         kw = dict(plan_id=PLAN, region=REGION, resolve_plan=self.resolve_plan, plan_owner=lambda org, plan: self.owner, sts=self.sts,
+                  hold_connection=self.hold_connection,
                   session_name="cpc-cleanup", now=lambda: self.now or self.w.clock.now(),
                   cloud_factory=lambda s: RoleCloud(self.w.fake, s.role_arn.rsplit("-", 1)[-1], self.calls, self.hooks))
         kw.update(over)
@@ -403,9 +427,17 @@ def test_a_lost_delete_response_stays_unknown():
     assert o.deletes == [("delete", "delete")]
 
 
+def _with_response(response):
+    error = RuntimeError("odd")
+    error.response = response
+    return error
+
+
 @pytest.mark.parametrize("error,request_id", [
     (ClientError({"Error": {"Code": "InternalError", "Message": ACCT}, "ResponseMetadata": {"RequestId": "aws-req-1"}}, "DeleteSecurityGroup"), "aws-req-1"),
     (RuntimeError(ACCT), None), (AlreadyExists("x"), None),
+    (_with_response(None), None), (_with_response({"ResponseMetadata": None}), None), (_with_response("text"), None), (_with_response({}), None),
+    (_with_response({"ResponseMetadata": {"RequestId": 7}}), None),
 ])
 def test_a_delete_error_the_executor_does_not_know_is_recorded_as_unknown(error, request_id):
     o, audit = Org(), AuditLog(World().clock.now)
@@ -494,6 +526,78 @@ def test_a_freeze_during_the_last_connection_lookup_stops_the_delete(claim_env):
     assert frozen == [True] and o.deletes == []
 
 
+def test_the_connection_is_held_from_the_last_checks_until_the_delete_returns():
+    o, seen = Org(), []
+    o.hooks["delete"] = lambda: seen.append(("delete", o.held))
+    o.cloud.delete(o.rid, recheck=lambda final=False: seen.append((f"recheck final={final}", o.held)))
+    assert seen == [("recheck final=False", False), ("recheck final=False", True), ("recheck final=True", True), ("delete", True)]
+    assert o.holds == 1 and not o.held and o.held_for == (MINE, PLAN)
+
+
+@pytest.mark.parametrize("error", [PermissionError("inactive binding"), sqlite3.OperationalError("database is locked")])
+def test_a_connection_that_cannot_be_held_deletes_nothing(error):
+    o = Org()
+
+    @contextmanager
+    def refuse(_binding, _plan):
+        raise error
+        yield
+    result = o.execute(cloud=o.connect(hold_connection=refuse))
+    assert result.status == "DENIED"
+    o.assert_nothing_deleted(assumed=1)
+    assert o.execute().status == "EXECUTED"                       # 승인은 쓰이지 않았다
+
+
+def test_a_refusal_while_the_connection_is_held_lets_go_of_it():
+    o = Org()
+
+    def recheck(final=False):
+        if final:
+            raise NotPermitted("expired")
+    with pytest.raises(NotPermitted, match="expired"):
+        o.cloud.delete(o.rid, recheck=recheck)
+    assert o.holds == 1 and not o.held and o.deletes == []
+
+
+@pytest.mark.parametrize("lost, status", [(False, "EXECUTED"), (True, "UNKNOWN")])
+def test_failing_to_let_go_of_the_connection_does_not_change_the_result(lost, status):
+    """삭제가 끝난 뒤의 실패다. 「아무 일도 없었다」로 옮기면 이미 쓴 승인이 되살아난다."""
+    o = Org()
+    o.release_error = sqlite3.OperationalError("disk I/O error")
+    if lost:
+        def lose():
+            raise CloudTimeout("lost")
+        o.hooks["delete"] = lose
+    assert o.execute().status == status
+    assert len(o.deletes) == 1
+
+
+def test_disconnecting_during_the_last_claim_check_waits_for_the_delete(claim_env, tmp_path, monkeypatch):  # noqa: F811
+    """실제 연결 저장소와 공용 선점을 함께 쓴다. 마지막 선점 확인 도중의 연결 해제는 삭제가 끝날 때까지 저장되지 않는다."""
+    claims = shared_claims.open_checked(claim_env)
+    store = OrgStore(tmp_path / "org.db", timeout=0.2)
+    store.init()
+    store.connect(MINE.org, ACCT, "cpc-", MINE.account.external_id, MINE.template, REGION)
+    store.set_member(MINE.org, MINE.member, "member", True)
+    store.add_plan(MINE.org, PLAN)
+    o, tried = Org(), []
+    cloud = o.connect(resolve_plan=store.binding, hold_connection=lambda b, plan: store.lease(b, plan, lambda: True))
+    ensure = claims.ensure_current
+
+    def disconnect_first(*args):
+        if len(o.sts.roles("delete")) == 1:
+            with pytest.raises(sqlite3.OperationalError):
+                store.disconnect(MINE.org)
+            tried.append(len(o.deletes))
+        return ensure(*args)
+    monkeypatch.setattr(claims, "ensure_current", disconnect_first)
+    assert o.execute(cloud=shared_claims.ClaimingCloud(cloud, claims, "aws/org")).status == "EXECUTED"
+    assert tried == [0] and len(o.deletes) == 1
+    store.disconnect(MINE.org)                                     # 삭제가 끝나면 끊을 수 있고, 그 뒤로는 읽지도 못한다
+    with pytest.raises(AccessDenied):
+        cloud.get(o.rid)
+
+
 def test_the_shared_claim_lets_one_approved_delete_through(claim_env):  # noqa: F811
     o, claims = Org(), shared_claims.open_checked(claim_env)
     assert o.execute(cloud=shared_claims.guard_entry(o.cloud, claims, f"aws/{REGION}")).status == "EXECUTED"
@@ -513,7 +617,8 @@ def test_the_default_adapter_deletes_through_the_two_roles(monkeypatch):
         vpc = inside.create_vpc(CidrBlock="10.0.0.0/16")["Vpc"]["VpcId"]
         o.rid = inside.create_security_group(GroupName="app", Description="x", VpcId=vpc, TagSpecifications=[
             {"ResourceType": "security-group", "Tags": [{"Key": k, "Value": v} for k, v in TAGS.items()]}])["GroupId"]
-        w, binding = o.w, dict(plan_id=PLAN, region=REGION, resolve_plan=o.resolve_plan, plan_owner=lambda org, plan: OWNER)
+        w, binding = o.w, dict(plan_id=PLAN, region=REGION, resolve_plan=o.resolve_plan, plan_owner=lambda org, plan: OWNER,
+                                hold_connection=o.hold_connection)
         cloud = OrgCloud(MINE, sts=o.sts, session_name="cpc-cleanup", **binding)
         assert o.execute(w.approval(o.rid), cloud=cloud).status == "EXECUTED"
         assert o.rid not in {g["GroupId"] for g in inside.describe_security_groups()["SecurityGroups"]}
