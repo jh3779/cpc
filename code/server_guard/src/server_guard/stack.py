@@ -106,6 +106,7 @@ _NODE_BUILTINS = frozenset("""assert async_hooks buffer child_process cluster co
 _JS_ONE_PARAMETER = re.compile(rf"(?<![\w$.])({_JS_NAME})\s*=>\s*")
 _JS_REQUIRED = re.compile(r"""\s*\(\s*["']([^"'\n]+)["']\s*\)""")
 _JS_CLASS = re.compile(rf"(?<![\w$.#])class\b(?=\s*[\w${{])(?:\s+(?!extends\b)({_JS_NAME}))?(?:\s+extends\s+({_JS_NAME})(?!\s*[.(\[]))?")
+_JS_NEW = re.compile(rf"\s*new\s+({_JS_NAME})(?![\w$])(?!\s*[.\[])(?:\s*<[^<>()]*>)?(?:\s*(?=\())?")
 _JS_CASE = re.compile(r"(?<![\w$.])case\b([^;{}]*)$")
 _JS_LABEL = re.compile(rf"(?:^|[;{{}}])\s*{_JS_NAME}\s*:$")       # `a ?\n b : {{…}}`의 `b:`는 아니다
 _JS_RARE_BREAK = re.compile(r"\r(?!\n)|[\u2028\u2029]")        # 자바스크립트에서는 줄바꿈이지만 여기서는 줄로 세지 않는 글자
@@ -827,7 +828,7 @@ def _js_declared(code: str, name: str) -> list[int]:
     name = re.escape(name)
     return [found.start() for found in re.finditer(
         rf"\b(?:class|function|const|let|var)\s+{name}(?![\w$])|(?<![\w$.]){name}\s*(?::[^=;(){{}}]*)?=(?![=>])", code)] + [
-        found.start() for found in _JS_UNPACKED.finditer(code) if re.search(rf"(?<![\w$.]){name}(?![\w$])", found.group(1))]
+        found.start() for found in _JS_UNPACKED.finditer(code) if re.search(rf"(?<![\w$.]){name}(?![\w$]|\s*:)", found.group(1))]      # `{ A: b }`가 선언하는 것은 `b`다
 
 
 def _js_own_constructor(code: str, body: int) -> bool:
@@ -1216,8 +1217,8 @@ def _js_fixed_members(code: str) -> bool:
         if item.arrow or _js_body(code, item.start) is None:
             continue
         name = re.search(rf"({_JS_NAME})\s*(?:<[^<>()]*>\s*)?$", code[max(0, item.start - 200):item.start])
-        if name is None or name.group(1) in ("static", "async", "get", "set") or len(name.group()) >= 2 * len(name.group(1)) + 2 and "<" not in name.group():
-            return False                                         # 가린 문자열은 공백이라, 넓은 자리에는 이름이 적혀 있었을 수 있다
+        if name is None or re.search(r"\s{3}", name.group()):
+            return False                                         # 가린 문자열은 공백이라, `"a"`만큼 넓은 자리에는 이름이 적혀 있었을 수 있다
     return True
 
 
@@ -1242,19 +1243,23 @@ def _js_receives(code: str, at: int, name: str, place: tuple[int, frozenset[str]
     if place is None:
         return False
     body, names, own = place
-    def made(text: str, start: int, ending: str) -> bool:
-        """`start`에서 시작하는 `text`가 이 클래스를 만드는 `new 이름`인지."""
-        found = re.search(rf"(?<![\w$.])new\s+({_JS_NAME})(?![\w$])(?!\s*[.\[]){ending}", text)
-        return found is not None and not own and found.group(1) in names and not _js_shadowed(code, found.group(1), start + found.start())
 
-    end = _js_back(code, dot - 1 - (code[dot - 2:dot - 1] in ("?", "!")))
+    def made(start: int) -> int | None:
+        """`start`의 식이 이 클래스를 만드는 `new 이름(…)`이면 그 끝."""
+        found = _JS_NEW.match(code, start)
+        if found is None or own or found.group(1) not in names or _js_shadowed(code, found.group(1), start):
+            return None
+        return pairs.get(found.end(), found.end() - 1) + 1 if code[found.end():found.end() + 1] == "(" else found.end()
+
+    pairs, end = _js_pairs(code), _js_back(code, dot - 1 - (code[dot - 2:dot - 1] in ("?", "!")))
     if code[end - 1:end] == ")":                                 # `new A(…).go()`, `(new A()).go()`
-        start = next((opened for opened, close in _js_pairs(code).items() if close == end - 1), 0)
+        start = next((opened for opened, close in pairs.items() if close == end - 1), 0)
         before = _js_back(code, start)
-        if made(code[max(0, before - 200):before], max(0, before - 200), "$"):
-            return True
-        return re.search(r"[\w$)\]]", code[before - 1:before]) is None and made(code[start + 1:end - 1], start + 1, r"\s*(?:\([^()]*\)\s*)?$") \
-            and re.match(r"\s*new\b", code[start + 1:end - 1]) is not None
+        used = re.search(rf"(?<![\w$.])new\s+{_JS_NAME}\s*(?:<[^<>()]*>)?$", code[max(0, before - 200):before])
+        if used is not None:
+            return made(max(0, before - 200) + used.start()) == end
+        inside = made(start + 1)
+        return inside is not None and _js_back(code, end - 1) == _js_back(code, inside) and re.search(r"[\w$)\]]", code[before - 1:before]) is None
     found = re.search(rf"(?<![\w$#])({_JS_NAME})$", code[max(0, end - 100):end])
     if found is None or code[_js_back(code, end - len(found.group())) - 1:][:1] == ".":
         return False
@@ -1270,8 +1275,9 @@ def _js_receives(code: str, at: int, name: str, place: tuple[int, frozenset[str]
         return own is not False                                  # `static`이 아니면 `A.go`에는 없다
     if len(_js_declared(code, held)) != 1:
         return False
-    kept = re.search(rf"(?<![\w$.]){re.escape(held)}\s*(?::[^=;(){{}}]*)?=\s*(new\s[^;\n]*)", code)
-    return kept is not None and re.match(rf"new\s+{_JS_NAME}\s*(?:<[^<>()]*>\s*)?(?:\([^()]*\)\s*)?$", kept.group(1)) is not None and made(kept.group(1), kept.start(1), "")
+    kept = re.search(rf"(?<![\w$.]){re.escape(held)}\s*(?::[^=;(){{}}]*)?=(?![=>])", code)
+    last = made(kept.end()) if kept else None
+    return last is not None and re.compile(r"\s*(?:[;,}]|$)|[^\S\n]*\n\s*(?!in\b|instanceof\b)[\w$@{]").match(code, last) is not None      # 식이 여기서 끝난다
 
 
 @lru_cache(maxsize=16)

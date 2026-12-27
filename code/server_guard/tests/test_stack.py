@@ -1288,6 +1288,12 @@ def test_spaces_and_comments_do_not_hide_what_comes_before(tmp_path, line):
     *[(f"class A {{ go() {{ app.listen(1); }} }}\nconst a = new A();\n{change}\na.go();", "candidate")
       for change in ("a.go = () => {};", "Object.assign(a, db);", "A.prototype.go = f;", "A.prototype[k] = f;", "a[k] = f;", "a['go'] = f;", "class B { 'go'() {} }", "class B { [k]() {} }")],
     ("const a = { go() { app.listen(1); }, ...db };\na.go();", "candidate"), ("class A { go() { app.listen(1); } boot() { this.go(); } }\nnew A().boot.call(db);", "candidate"),
+    *[(f"class A {{ go() {{ app.listen(1); }} }}\n{use}", status) for use, status in (
+        ("(new Date() || new A()).go();", "candidate"), ("(x, new A()).go();", "candidate"), ("(new A() && db).go();", "candidate"),
+        ("const a = new A(f(1), 2), port = 3000;\na.go();", "confirmed"), ("const port = 3000, a = new A();\na.go();", "confirmed"),
+        ("const a = new A()\n  .db;\na.go();", "candidate"), ("const a = new A() || db;\na.go();", "candidate"), ("const a = new A(1)\na.go()", "confirmed"),
+        ("const store = { get() { return 1; }, set(v) {}, static() {} };\nnew A(f(1)).go();", "confirmed"), ("class B { get 'go'() {} }\nnew A().go();", "candidate"), ("class B { static 'go'<T>() {} }\nnew A().go();", "candidate"),
+        ("const { A: b } = defaults;\nnew A().go();", "confirmed"), ("function f() { const { b: A } = db;\nnew A().go(); }\nf();", "candidate"))],
     ("const a = !{ b: { if() { app.listen(1); } } };", "candidate"),
     ("class A extends f(Object) { constructor() { super(); app.listen(1); } }\nnew A();", "confirmed"),
     ("for (const q of [1]) { f({ for() { app.listen(1); } }); }", "candidate"), ("if (x) { class A { static if() { app.listen(1); } } }", "candidate"),
