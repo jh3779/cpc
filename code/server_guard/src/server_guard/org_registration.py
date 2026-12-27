@@ -28,6 +28,21 @@ T = TypeVar("T")
 NOT_FOUND = "이 기관의 연결이 아니다"
 
 
+class ConnectionNotFound(OrgAwsError):
+    """그 기관의 연결이 아니다. 없는 연결과 다른 기관의 연결을 가르지 않는다."""
+
+    def __init__(self) -> None:
+        super().__init__(NOT_FOUND)
+
+
+class ConnectionStateError(OrgAwsError):
+    """지금 연결의 상태와 맞지 않는 요청이다(이미 등록함·그사이 바뀜·접두어가 다름)."""
+
+
+class ConnectionStoreError(OrgAwsError):
+    """연결이나 발급 owner ID를 읽거나 저장하지 못했다. 요청이 틀린 것은 아니다."""
+
+
 @dataclass(frozen=True)
 class Connection:
     """연결 하나. `account`는 점검을 통과해 쓸 수 있을 때만 있고, `account_id`는 한 번 묶인 뒤에는 끊거나 다시 열어도 남는다."""
@@ -64,18 +79,18 @@ class ConnectionStore(Protocol):
 
     def open_pending(self, new: Connection) -> Connection:
         """그 기관에 아직 계정이 묶인 적 없는 등록 대기 연결이 있으면 그것을, 없으면 `new`를 넣어 돌려준다. 그 기관의 태그 접두어가
-        이미 정해졌는데 `new`와 다르면 `OrgAwsError` — 접두어는 기관마다 하나고 끊은 연결의 것도 센다(D-117 ④, DB에서는 `institutions.tag_prefix`)."""
+        이미 정해졌는데 `new`와 다르면 `ConnectionStateError` — 접두어는 기관마다 하나고 끊은 연결의 것도 센다(D-117 ④, DB에서는 `institutions.tag_prefix`)."""
 
     def get(self, org_ref: str, connection_id: str) -> Connection:
-        """그 기관의 연결. 없거나 다른 기관의 것이면 같은 `OrgAwsError`."""
+        """그 기관의 연결. 없거나 다른 기관의 것이면 `ConnectionNotFound`."""
 
     def connections(self, org_ref: str) -> list[Connection]:
         """그 기관의 연결 전부."""
 
     def swap(self, new: Connection, *, expected_version: int) -> None:
-        """저장된 연결의 판이 `expected_version`일 때만 바꾼다(아니면 `OrgAwsError`). 다른 연결이 이미 묶은 계정 번호나 쓰고 있는
+        """저장된 연결의 판이 `expected_version`일 때만 바꾼다(아니면 `ConnectionStateError`). 다른 연결이 이미 묶은 계정 번호나 쓰고 있는
         External ID면 `CloudAccountConflict` — 끊은 연결의 계정 번호도 묶인 것으로 센다. 계정이 묶인 적 없는 등록 대기는 기관마다
-        하나뿐이다 — 이 변경으로 둘이 되면 `OrgAwsError`."""
+        하나뿐이다 — 이 변경으로 둘이 되면 `ConnectionStateError`."""
 
     def resolve(self, org_ref: str, account_id: str) -> OrgCloudAccount:
         """그 기관이 지금 쓸 수 있는 연결의 기록. 등록 대기·끊김·다른 기관이면 `OrgAwsError`(어느 쪽인지 가르지 않는다)."""
@@ -93,7 +108,7 @@ def issue(org_ref: str, tag_prefix: str, *, store: ConnectionStore) -> Connectio
 def template_parameters(connection: Connection, broker_principal_arn: str) -> dict[str, str]:
     """관리자가 스택을 만들 때 넣을 매개변수. 등록 대기일 때만 준다."""
     if connection.state != "pending":
-        raise OrgAwsError("등록을 기다리는 연결이 아니다")
+        raise ConnectionStateError("등록을 기다리는 연결이 아니다")
     return {"ExternalId": connection.external_id, "TagPrefix": connection.tag_prefix, "BrokerPrincipalArn": broker_principal_arn}
 
 
@@ -104,13 +119,13 @@ def register(org_ref: str, connection_id: str, role_arns: Mapping[str, str], *, 
     _aware(now)
     current = _get(store, org_ref, connection_id)
     if current.state != "pending":
-        raise OrgAwsError("등록을 기다리는 연결이 아니다")
+        raise ConnectionStateError("등록을 기다리는 연결이 아니다")
     account = _account(current, role_arns)
     if current.account_id not in (None, account.account_id):
         raise OrgAwsError("다시 연 연결은 처음 묶었던 계정으로만 등록한다 — 다른 계정은 새 연결로 등록한다")
     issued = _call(lambda: owners.issued_owner_ids(org_ref), "발급 owner ID를 읽지 못해 점검을 시작하지 않았다")
     if _get(store, org_ref, connection_id) != current:       # 그사이 끊겼으면 역할을 맡지 않는다
-        raise OrgAwsError("그사이 연결이 바뀌었다 — 다시 시도한다")
+        raise ConnectionStateError("그사이 연결이 바뀌었다 — 다시 시도한다")
     check = check_connection(account, sts=sts, broker_principal_arn=broker_principal_arn, session_name=session_name, region=region,
                              iam_factory=iam_factory, tagging_factory=tagging_factory, issued_owner_ids=issued)
     if not check.ok:
@@ -130,7 +145,7 @@ def reopen(org_ref: str, connection_id: str, *, store: ConnectionStore) -> Conne
     """끊은 연결을 새 External ID로 다시 등록 대기로 돌린다(D-137 ⑥ 「연결을 다시 만들면 새로 발급한다」)."""
     current = _get(store, org_ref, connection_id)
     if current.state != "disconnected":
-        raise OrgAwsError("끊은 연결만 다시 연다")
+        raise ConnectionStateError("끊은 연결만 다시 연다")
     return _swap(store, current, account=None, region=None, checked_at=None, disconnected_at=None,
                  external_id=new_external_id(), template_version=max(TEMPLATE_VERSIONS))
 
@@ -146,7 +161,7 @@ class InMemoryConnectionStore:
         with self._lock:
             mine = [row for row in self._rows.values() if row.org_ref == new.org_ref]
             if any(row.tag_prefix != new.tag_prefix for row in mine):
-                raise OrgAwsError("이 기관의 태그 접두어와 다르다 — 접두어는 정한 뒤 바꾸지 않는다")
+                raise ConnectionStateError("이 기관의 태그 접두어와 다르다 — 접두어는 정한 뒤 바꾸지 않는다")
             for row in mine:
                 if _never_bound(row):
                     return row
@@ -160,7 +175,7 @@ class InMemoryConnectionStore:
         with self._lock:
             row = self._rows.get(connection_id)
         if row is None or row.org_ref != org_ref:
-            raise OrgAwsError(NOT_FOUND)
+            raise ConnectionNotFound()
         return row
 
     def connections(self, org_ref: str) -> list[Connection]:
@@ -171,12 +186,12 @@ class InMemoryConnectionStore:
         with self._lock:
             row = self._rows.get(new.connection_id)
             if row is None or row.org_ref != new.org_ref:
-                raise OrgAwsError(NOT_FOUND)
+                raise ConnectionNotFound()
             if row.version != expected_version or new.version != expected_version + 1:
-                raise OrgAwsError("그사이 연결이 바뀌었다 — 다시 시도한다")
+                raise ConnectionStateError("그사이 연결이 바뀌었다 — 다시 시도한다")
             if _never_bound(new) and any(_never_bound(r) for r in self._rows.values()
                                          if r.org_ref == new.org_ref and r.connection_id != new.connection_id):
-                raise OrgAwsError("이미 등록을 기다리는 새 연결이 있다 — 그 연결로 등록하거나 먼저 끊는다")
+                raise ConnectionStateError("이미 등록을 기다리는 새 연결이 있다 — 그 연결로 등록하거나 먼저 끊는다")
             self._unique(new)
             self._rows[new.connection_id] = new
 
@@ -212,13 +227,13 @@ def _account(connection: Connection, role_arns: Mapping[str, str]) -> OrgCloudAc
 def _get(store: ConnectionStore, org_ref: str, connection_id: str) -> Connection:
     found = _call(lambda: store.get(org_ref, connection_id), "연결을 읽지 못했다")
     if found.connection_id != connection_id:
-        raise OrgAwsError(NOT_FOUND)
+        raise ConnectionNotFound()
     return _own(found, org_ref)
 
 
 def _own(found: Connection, org_ref: str) -> Connection:
     if found.org_ref != org_ref:                         # 저장 구현이 약속을 어겨도 다른 기관의 External ID를 내보내지 않는다
-        raise OrgAwsError(NOT_FOUND)
+        raise ConnectionNotFound()
     return found
 
 
@@ -235,7 +250,7 @@ def _call(work: Callable[[], T], message: str) -> T:
     except OrgAwsError:
         raise
     except Exception:
-        raise OrgAwsError(message) from None
+        raise ConnectionStoreError(message) from None
 
 
 def _aware(now: datetime) -> None:
