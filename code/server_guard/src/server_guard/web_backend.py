@@ -804,6 +804,13 @@ class DeployBackend:
         server = next((s for s in dep.plan.specs if s.kind == "instance"), None) if dep is not None else None
         return server.params.get("app") if server is not None else None
 
+    def deployed_app(self, plan_id: str) -> dict[str, Any] | None:
+        """끝까지 만들었고 아직 지우지 않은 배포의 앱(저장소 주소·커밋). 앱이 없거나 일부만 만들었거나 지웠으면 None."""
+        with self._lock:
+            st = self._state.get(plan_id) or {}
+            whole = st.get("approval") == "executed" and bool(st.get("created")) and len(st["created"]) == len(st.get("kinds") or [])
+            return dict(st["app"]) if whole and st.get("app") and not st.get("teardown") else None
+
     # ---- 앱 응답 확인(R2): 서버 안에서 서비스 상태와 HTTP 응답을 한 번 본다(읽기만) ----
     def app_check(self, plan_id: str) -> dict[str, Any]:
         from .app_run import check_command

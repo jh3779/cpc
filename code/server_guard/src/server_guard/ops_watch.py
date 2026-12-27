@@ -98,16 +98,18 @@ class OpsWatchStore:
 
     def register(self, *, plan_id: str, user_id: str, repo: str, branch: str, baseline_sha: str,
                  result: Mapping[str, Any], public: bool = False) -> str:
-        """계획 하나에 감시 대상 하나. 다시 등록하면 앞의 알림·기록을 지우고 새로 시작한다.
+        """계획 하나에 감시 대상 하나. 승인은 계획마다 한 번만 실행되므로 같은 계획의 등록이 또 오면 반복 요청으로 본다:
+        저장소와 브랜치가 같으면 있던 감시 번호와 기록을 그대로 두고, 다르면 지우지 않고 `Conflict`로 거절한다.
 
         `public`이 참인 저장소만 봇의 확인 목록에 나간다. 모르면 거짓이다(비공개 저장소 이름이 봇에 나가지 않게)."""
         watch_id = uuid.uuid4().hex
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            old = db.execute("SELECT watch_id FROM ops_watches WHERE plan_id=?", (plan_id,)).fetchone()
+            old = db.execute("SELECT watch_id, repo, branch FROM ops_watches WHERE plan_id=?", (plan_id,)).fetchone()
             if old:
-                for table in ("ops_notices", "ops_history", "ops_watches"):
-                    db.execute(f"DELETE FROM {table} WHERE watch_id=?", (old["watch_id"],))
+                if (old["repo"], old["branch"]) != (repo, branch):
+                    raise Conflict("other_repo")
+                return old["watch_id"]
             db.execute("INSERT INTO ops_watches (watch_id, plan_id, user_id, repo, branch, last_seen_sha, last_checked_at,"
                        " baseline_sha, baseline_result, latest_sha, latest_result, revision, state, is_public)"
                        " VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,0,?,?)",
@@ -116,17 +118,20 @@ class OpsWatchStore:
         return watch_id
 
     def apply_analysis(self, watch_id: str, sha: str, result: Mapping[str, Any]) -> None:
-        """지금 커밋의 분석을 반영한다. 내용이 같으면 알림을 그대로 두고, 달라지면 새 알림으로 바꾼다."""
+        """지금 커밋의 분석을 반영한다. 내용이 같으면 알림을 그대로 두고, 달라지면 새 알림으로 바꾼다.
+
+        기다리던 커밋(`pending_sha`)은 비운다. 남겨 두면 브랜치가 그 커밋으로 되돌아갔을 때 봇의 보고가 중복으로 걸러진다."""
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             watch = self._watch(db, watch_id)
             base, stored, now = watch["baseline_sha"], _slim(result), _now()
             if (sha, stored) == (watch["latest_sha"], watch["latest_result"]):     # 같은 분석을 다시 저장하면 알림 상태를 그대로 둔다
-                db.execute("UPDATE ops_watches SET last_seen_sha=?, last_checked_at=? WHERE watch_id=?", (sha, now, watch_id))
+                db.execute("UPDATE ops_watches SET last_seen_sha=?, last_checked_at=?, pending_sha=NULL, pending_since=NULL"
+                           " WHERE watch_id=?", (sha, now, watch_id))
                 return
             report = oc.compare(json.loads(watch["baseline_result"]), json.loads(stored))
-            db.execute("UPDATE ops_watches SET latest_sha=?, latest_result=?, last_seen_sha=?, last_checked_at=?, revision=revision+1"
-                       " WHERE watch_id=?", (sha, stored, sha, now, watch_id))           # 같은 커밋도 결과가 다르면 새 판
+            db.execute("UPDATE ops_watches SET latest_sha=?, latest_result=?, last_seen_sha=?, last_checked_at=?, revision=revision+1,"
+                       " pending_sha=NULL, pending_since=NULL WHERE watch_id=?", (sha, stored, sha, now, watch_id))           # 같은 커밋도 결과가 다르면 새 판
             wanted = {n.change_key: n for n in oc.notices(report, watch_id, base)}
             rows = db.execute("SELECT notice_id, kind, change_key FROM ops_notices WHERE watch_id=? AND status='open'",
                               (watch_id,)).fetchall()
@@ -186,6 +191,34 @@ class OpsWatchStore:
             db.execute("INSERT INTO ops_notices (notice_id, watch_id, kind, change_key, fields, baseline_sha, created_at, status)"
                        " VALUES (?,?,?,?,?,?,?,'open')", (uuid.uuid4().hex, watch_id, CLEARED, uuid.uuid4().hex, "[]", base, now))
 
+    # ----- 「새 커밋 확인」이 쓰는 것(`ops_connect`) -----
+
+    def target(self, plan_id: str) -> dict[str, Any] | None:
+        """확인할 저장소. `retry`는 마지막 분석이 실패로 끝나 커밋이 그대로여도 다시 분석할지다."""
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT watch_id, repo, branch, last_seen_sha, latest_result FROM ops_watches WHERE plan_id=?",
+                             (plan_id,)).fetchone()
+        if row is None:
+            return None
+        latest = json.loads(row["latest_result"]) if row["latest_result"] is not None else {}
+        return {**{k: row[k] for k in ("watch_id", "repo", "branch", "last_seen_sha")},
+                "retry": latest.get("run_status") in ("failure", "partial_failure")}
+
+    def record_repo(self, watch_id: str, *, public: bool | None) -> None:
+        """조회한 공개 여부. 볼 수 있으면 지금 상태와 관계없이 `active`로 되돌리고, 볼 수 없으면(None) `unreachable`로 둔다."""
+        with closing(self._connect()) as db, db:
+            if public is None:
+                db.execute("UPDATE ops_watches SET state=? WHERE watch_id=?", (UNREACHABLE, watch_id))
+            else:
+                db.execute("UPDATE ops_watches SET state=?, is_public=? WHERE watch_id=?", (ACTIVE, int(public), watch_id))
+
+    def record_head(self, watch_id: str, *, seen: str | None = None) -> None:
+        """커밋을 읽은 시각. `seen`을 주면(분석할 변화가 없는 커밋) 그 커밋까지 본 것으로 하고 기다리던 커밋을 비운다."""
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE ops_watches SET last_checked_at=? WHERE watch_id=?", (_now(), watch_id))
+            if seen is not None:
+                db.execute("UPDATE ops_watches SET last_seen_sha=?, pending_sha=NULL, pending_since=NULL WHERE watch_id=?", (seen, watch_id))
+
     # ----- 봇 창구가 쓰는 것(GitHub를 부르지 않는다) -----
 
     def public_active(self) -> list[dict[str, str]]:
@@ -204,7 +237,7 @@ class OpsWatchStore:
         걸러져도 봇이 다음 주기에 다시 보고한다. 커밋을 읽은 것도 확인이라 `last_checked_at`을 앞으로만 옮긴다.
         `head_sha`가 없으면 404 보고다: 곧바로 `unreachable`로 바꿔 확인 목록에서 뺀다(비공개로 바뀐 저장소의 이름이 계속 나가지
         않게). 그보다 나중에 확인에 성공했으면 바꾸지 않고 `duplicate`로 답한다. `is_public`은 그대로 두고, 저장소를 다시 볼 수
-        있을 때 `active`로 되돌리는 일은 서버의 재조회가 맡는다(아직 없음)."""
+        있을 때 `active`로 되돌리는 일은 서버의 재조회가 맡는다(`record_repo`: 사용자가 「새 커밋 확인」을 누를 때. 자동 재조회는 아직 없음)."""
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT state, is_public, last_seen_sha, pending_sha, last_checked_at, head_observed_at"

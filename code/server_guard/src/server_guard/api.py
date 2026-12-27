@@ -28,7 +28,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -44,6 +44,8 @@ from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageB
 from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
 from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
 from . import ops_watch_api
+from .ops_connect import OpsConnect
+from .ops_watch import OpsWatchStore
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_attention as describe_ops_attention
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
@@ -857,7 +859,7 @@ def _recorded_deploy(req: DeployApprovalIn, out: DeployApprovalOut, uid: int | N
 
 
 @app.post("/api/deploy/approval/submit", response_model=DeployApprovalOut)
-def deploy_submit_approval(req: DeployApprovalIn, request: Request) -> DeployApprovalOut:
+def deploy_submit_approval(req: DeployApprovalIn, request: Request, after: BackgroundTasks) -> DeployApprovalOut:
     _own(request, req.plan_id)
     if req.action not in ("approve", "hold", "resume"):
         raise HTTPException(400, "모르는 action이에요.")
@@ -874,6 +876,8 @@ def deploy_submit_approval(req: DeployApprovalIn, request: Request) -> DeployApp
                     BACKEND.mfa.withdraw(req.plan_id)            # 쓰지 않았어도(검사에서 거절 등) 남기지 않는다
         except WebActionError as exc:
             raise _http(exc) from None
+        if out.status == "created":
+            _watch_deployed_repo(request, req.plan_id, after)
         return _recorded_deploy(req, DeployApprovalOut(verdict=out.verdict, held=out.held, status=out.status, created=out.created, error=out.error, mode=BACKEND.mode), _uid(request))
     state = _deploy_state_for(req.plan_id)
     if req.action == "hold":
@@ -1703,5 +1707,35 @@ if os.environ.get("SERVER_GUARD_ORG_DB", "").strip():                      # bot
     _install_org_access(app, auth=AUTH, mode=BACKEND.mode, rows_for=_org_plan_rows)
 
 
+def _watch_deployed_repo(request: Request, plan_id: str, after: BackgroundTasks) -> None:
+    """앱을 넣은 배포가 끝나면 그 저장소를 운영 변경 알림에 등록한다. 응답을 보낸 뒤에 하고, 실패해도 배포 결과를 바꾸지 않는다."""
+    app_spec = BACKEND.deploy.deployed_app(plan_id) if BACKEND.deploy is not None else None
+    if OPS_WATCH is None or app_spec is None:
+        return
+    after.add_task(OPS_CONNECT.register_deployed, OPS_WATCH, REPOS, plan_id, _user_key(request), app_spec, _token_or_none(request))
+
+
+def _user_key(request: Request) -> str:
+    user = _user(request)
+    return user.approver if user is not None else "owner"
+
+
+def _token_or_none(request: Request) -> str | None:
+    try:
+        return AUTH.github_token_for(request.cookies.get(SESSION_COOKIE))
+    except AuthStoreError:                                                 # 배포는 이미 끝났다 — 공개 저장소로만 읽는다
+        return None
+
+
+def _check_repo_now(request: Request, store: OpsWatchStore, plan_id: str) -> dict[str, Any]:
+    token = _github_token(request)
+    if AUTH.enabled and token is None:                                     # 토큰 없이 물으면 비공개 저장소가 「볼 수 없음」으로 바뀐다
+        raise HTTPException(401, "저장소를 확인하려면 다시 로그인해 주세요.")
+    app_spec = BACKEND.deploy.deployed_app(plan_id) if BACKEND.deploy is not None else None
+    return OPS_CONNECT.check(store, REPOS, plan_id, _user_key(request), app_spec, token)
+
+
+OPS_CONNECT = OpsConnect.from_env()                                        # 저장소 확인과 분석기(`ops_connect`). 분석기는 아직 모의만 있다
 OPS_WATCH = ops_watch_api.store_from_env()                                 # 운영 변경 알림(`ops_watch_api`)
-app.include_router(ops_watch_api.router(lambda: OPS_WATCH, lambda r, p: _own(r, p), lambda r: _approver(r)[0]))
+app.include_router(ops_watch_api.router(lambda: OPS_WATCH, lambda r, p: _own(r, p), lambda r: _approver(r)[0],
+                                    _check_repo_now, lambda: OPS_CONNECT.analysis))
