@@ -107,7 +107,7 @@ class HistoryLookup(Protocol):
         """
 
 
-_REVIEW_OFFSETS = tuple(timedelta(minutes=minutes) for minutes in (5, 15, 30))
+REVIEW_OFFSETS = tuple(timedelta(minutes=minutes) for minutes in (5, 15, 30))
 
 
 def rename_legacy_column(db: sqlite3.Connection, table: str, old: str, new: str) -> None:
@@ -299,7 +299,7 @@ class DeliveryStore:
         review = db.execute("""SELECT started_at FROM notification_review
             WHERE channel_id=? AND notice_id=?""", key).fetchone()
         started = datetime.fromtimestamp(review["started_at"], timezone.utc)
-        next_check = next((started + offset for offset in _REVIEW_OFFSETS if started + offset > now), None)
+        next_check = next((started + offset for offset in REVIEW_OFFSETS if started + offset > now), None)
         if next_check is None or now >= deadline:
             db.execute("""UPDATE notification_review SET operator_at=?
                 WHERE channel_id=? AND notice_id=? AND operator_at IS NULL""", (now.timestamp(), *key))
