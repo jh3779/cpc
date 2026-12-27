@@ -1707,31 +1707,45 @@ def _js_rewired(code: str, web: set[str]) -> bool:
 def _js_exports_moved(text: str, code: str) -> set[str] | None:
     """CommonJS로 내보내는 값 가운데 따로 바꾼 이름들. 어느 이름을 바꿨는지 모르면 `None`이다.
 
-    `exports`가 나오는 자리를 모두 보고 아는 모양만 인정한다: `module.exports = 값` 한 번, `exports.이름 = 값`, 읽기만 하는 것, TypeScript가 만드는 것."""
+    `exports`가 나오는 자리를 모두 보고 아는 모양만 인정한다: `module.exports = 값` 한 번, `exports.이름 = 값`, 읽기만 하는 것, TypeScript가 만드는 것.
+    괄호로 감싸거나 `this`로 적어도 같은 자리로 본다."""
     moved: set[str] = set()
     pairs, stores = _js_pairs(code), re.compile(rf"\s*(?:=(?![=>])|{_JS_STORES}|\+\+|--)")
     if len(_JS_EXPORT_WHOLE.findall(code)) > 1 or re.search(r"(?<![\w$.])module\s*\[|(?<![=!])=\s*module(?![\w$]|\s*\.)|[(,]\s*module\s*[,)]", code):
         return None
-    for match in re.finditer(rf"(?<![\w$.])this\s*(?:\.\s*{_JS_NAME}|{_JS_INDEX})\s*(?:=(?![=>])|{_JS_STORES}|\+\+|--)", code):      # 함수 밖의 `this`는 `exports`다
-        if all(item.arrow or _js_catches(code, item) for item in _js_functions(code) if item.start <= match.start() <= item.end) and not any(
-                opened in _js_classes(code) for opened, _ in _js_around(code, match.start())):
-            return None
-    for match in _JS_EXPORTS.finditer(code):
-        ahead, after = code[max(0, match.start() - 200):_js_back(code, match.start())], re.compile(r"\s*").match(code, match.end()).end()
+    opening = {close: opened for opened, close in pairs.items()}
+    for match in re.finditer(r"(?<![\w$.])this(?![\w$])|" + _JS_EXPORTS.pattern, code):
+        bare = match.group() == "this"                           # 함수 밖의 `this`는 `exports`다
+        if bare and not (all(item.arrow or _js_catches(code, item) for item in _js_functions(code) if item.start <= match.start() <= item.end)
+                         and not any(opened in _js_classes(code) for opened, _ in _js_around(code, match.start()))):
+            continue
+        after = re.compile(r"\s*").match(code, match.end()).end()
+        key = re.compile(rf"\.\s*({_JS_NAME})").match(code, after)
+        first, last = match.start(), key.end() if key else pairs.get(after, after) + 1 if code[after:after + 1] == "[" else match.end()
+        wrapped = False                                          # `(exports.app)`처럼 감싼 괄호까지가 한 자리다
+        while (closed := re.compile(r"\s*\)").match(code, last)) and opening.get(closed.end() - 1) == _js_back(code, first) - 1:
+            first, last, wrapped = opening[closed.end() - 1], closed.end(), True
+        ahead = code[max(0, first - 200):_js_back(code, first)]
         if match.group(1) not in (None, "module.") or re.search(r"(?:(?<![\w$.])delete|\+\+|--|(?<![\w$.])for\s*(?:await\s*)?\()$", ahead) or any(
                 opened < match.start() < close and not _js_keyword(code, opened, "const|let|var") for opened, close, _ in _js_unpacked(code)):
             return None
-        key = re.compile(rf"\.\s*({_JS_NAME})").match(code, after)
         if key or code[after:after + 1] == "[":
-            stored = stores.match(code, key.end() if key else pairs.get(after, after) + 1)
-            if stored and (key is None or stored.group().strip() != "=" or key.group() != "." + key.group(1)):
+            stored = stores.match(code, last)
+            if stored and (bare or wrapped or key is None or stored.group().strip() != "=" or key.group() != "." + key.group(1)) or re.search(
+                    r"(?<![\w$])(?:assign|definePropert(?:y|ies)|setPrototypeOf|set|deleteProperty)\s*\($", ahead):
+                return None
+        elif bare:
+            if not re.compile(r"\s*&&").match(code, last):       # TypeScript의 `(this && this.__importDefault) || …`
                 return None
         elif code[after:after + 1] == "=" and code[after + 1:after + 2] not in ("=", ">"):
-            if match.group(1) is None and not re.compile(r"=\s*module\.exports(?![\w$])").match(code, after) and not re.search(r"(?<![\w$.])module\.exports\s*=$", ahead):
+            if match.group(1) is None and not re.compile(r"=\s*module\.exports(?![\w$]|\s*[.\[])").match(code, after) and not re.search(r"(?<![\w$.])module\.exports\s*=$", ahead):
                 return None
         elif call := re.compile(r"""\s*,\s*["']([\w$]+)["']\s*,""").match(text, match.end()):      # `Object.defineProperty(exports, "__esModule", …)`는 그 이름만 바꾼다
             moved.add(call.group(1))
-        elif not re.search(r"(?<![\w$.])(?:typeof|(?:module\.)?exports\s*=|__exportStar\s*\(\s*require\s*\([^()]*\)\s*,)$", ahead):
+        elif re.search(r"(?<![\w$.])(?:module\.)?exports\s*=$", ahead):
+            if not _js_whole(code, match.end()):                 # `module.exports = exports || {}`
+                return None
+        elif not re.search(r"(?<![\w$.])(?:typeof|__exportStar\s*\(\s*require\s*\([^()]*\)\s*,)$", ahead):
             return None
     return moved
 
@@ -1750,10 +1764,13 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
     for match in _JS_EXPORT_DEFAULT.finditer(code):
         if is_web(match, match.group(1)):
             out |= {"default", "*.default"} if match.group().startswith("export") else {"default"}
-    whole = len(_JS_EXPORT_WHOLE.findall(code))
-    apart = whole and re.search(r"(?<![\w$.])exports\s*=(?![=>])|(?<![\w$.])module\.exports\s*=\s*exports(?![\w$])", code) is None      # `module.exports = …`가 있으면 `exports.app = …`은 내보내지 않는 객체에 담는다
+    same = re.search(r"(?<![\w$.])module\.exports\s*=\s*exports(?![\w$]|\s*[.\[=])", code)      # 두 이름이 처음부터 같은 객체다
+    whole = [match.end() for match in _JS_EXPORT_WHOLE.finditer(code) if not same]
+    joined = [match.end() for match in re.finditer(r"(?<![\w$.])exports\s*=(?![=>])", code)]
+    apart = whole and not joined                                 # `module.exports = …`가 있으면 `exports.app = …`은 내보내지 않는 객체에 담는다
     for match in _JS_EXPORT_NAME.finditer(code):
-        if is_web(match, match.group(2)) and not (apart and code[match.start() - 1:match.start()] != "."):
+        short = code[match.start() - 1:match.start()] != "."
+        if is_web(match, match.group(2)) and not (short and apart) and match.start() > max(whole + (joined if short and whole else []), default=-1):      # 통째로 바꾸기 전에 담은 것은 버려진다
             out.add(match.group(1))
             named.add(match.start())
     for match in _JS_EXPORT_LIST.finditer(code):

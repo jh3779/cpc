@@ -1394,6 +1394,16 @@ def test_a_name_loaded_in_a_block_stays_there(tmp_path, source, status):
     ("exports.app = app;\nthis.app = other.app;", "candidate"), ("exports.app = app;\nfunction Thing() { this.app = 1; }\nclass Other { app() { this.app = 1; } }", "confirmed"),
     ("exports.app = app;\nconst kept = exports[key];", "confirmed"), ("exports.app = app;\nexports[keys[0]] = other;", "candidate"),
     ('"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.app = void 0;\nexports.app = app;', "confirmed"), ('exports.app = app;\nObject.defineProperty(exports, "app", { value: other });', "candidate"),
+    ("exports.app = app;\nexports.other = other;\nmodule.exports = exports.other;", "candidate"), ("exports.app = app;\nexports.other = other;\nmodule.exports = exports['other'];", "candidate"),
+    ("exports.app = app;\nexports.other = other;\nmodule.exports = exports\n  .other;", "candidate"), ("exports.app = app;\nmodule.exports = exports || {};", "candidate"),
+    ("exports = module.exports.other;\nexports.app = app;", "candidate"), ("exports.app = app;\ndelete (exports[key]);", "candidate"), ("exports.app = app;\n(exports[key]) = other.app;", "candidate"),
+    ("exports.app = app;\n((exports.app)) = other.app;", "candidate"), ("exports.app = app;\n(exports[key])++;", "candidate"), ("exports.app = app;\nfor ((exports[key]) of [other.app]) {}", "candidate"),
+    ("exports.app = app;\nconst kept = (exports[key]);", "confirmed"), ("exports.app = app;\nf((exports.app));", "confirmed"), ("exports.app = app;\ndelete (this[key]);", "candidate"),
+    ("exports.app = app;\nconst self = this;\nself.app = other.app;", "candidate"), ("exports.app = app;\nObject.assign(exports.app, { listen() {} });", "candidate"),
+    ("var load = (this && this.__importDefault) || function (m) { return m; };\nexports.app = app;", "confirmed"),
+    ("module.exports.app = app;\nmodule.exports = { ...other };", "candidate"), ("exports.app = app;\nexports = module.exports = {};", "candidate"),
+    ("module.exports = {};\nexports.app = app;\nexports = module.exports;", "candidate"), ("module.exports = {};\nexports = module.exports;\nexports.app = app;", "confirmed"),
+    ("exports.app = app;\nmodule.exports = exports;", "confirmed"), ("exports.app = app;\nObject.assign((exports[key]), { listen() {} });", "candidate"),
     ("module.exports = { app };\nmodule.exports['app'] = other;", "candidate"), ("module.exports = { app };\nObject.assign(module.exports, other);", "candidate"), ("app.listen = () => {};\nmodule.exports = { app };", "candidate"),
 ])
 def test_an_export_changed_later_is_not_a_server(tmp_path, exported, status):
