@@ -21,6 +21,7 @@ import ast
 import json
 import os
 import re
+import unicodedata
 import tomllib
 from collections import Counter, deque
 from collections.abc import Callable
@@ -76,14 +77,14 @@ _FLASK_VALUE_OPTIONS = frozenset({"--app", "-A", "--env-file", "-e"})
 _HTTP_MODULES = frozenset({"http", "https", "http2", "node:http", "node:https", "node:http2"})
 _JS_IMPORT = re.compile(r"""\b(?:require\s*\(\s*|from\s*|import\s*\(?\s*)["']([^"'\n]+)["']""")
 _OUT_DIR = re.compile(r'^(?:(?!//|/\*).)*?"outDir"\s*:\s*"(?:\./)?([A-Za-z0-9_.-]+)/?"', re.M)
-_JS_NAME = r"[A-Za-z_$][\w$]*"
+_JS_NAME = r"(?<![\w$])(?:[^\W\d]|\$)[\w$]*"                    # 한글 이름도 통째로 읽는다. `서버start`에서 `start`만 읽지 않는다
 _JS_GLOBALS = ("globalThis", "global", "window", "self")
 _JS_GLOBAL = re.compile(rf"(?<![\w$])(?<!(?<!\.\.)\.)(?:{'|'.join(_JS_GLOBALS)})(?![\w$])")
 _JS_BINDING = re.compile(rf"""\b(?:const|let|var)\s+({_JS_NAME}|\{{[^{{}}]*\}})\s*=\s*require\s*\(\s*["']([^"'\n]+)["']|"""
                          rf"""\bimport\s+([^"';]+?)\s+from\s*["']([^"'\n]+)["']""")
 _JS_ASSIGNMENT = re.compile(rf"(?:\b(?:const|let|var)\s+)?(?<![\w$.])({_JS_NAME})\s*=\s*(?:await\s+)?(?:new\s+)?({_JS_NAME})\b")
 # 이름을 따라갈 수 없는 값을 담는 자리: `이름 = {…}`(문자열·숫자·괄호도), `const 이름: 형식 =`, `for (const 이름 of …)`, `const { 이름 } = …`
-_JS_OTHER_VALUE = re.compile(rf"(?<![\w$.])({_JS_NAME})\s*=(?![=>])(?!\s*[A-Za-z_$])|\b(?:const|let|var)\s+({_JS_NAME})\s*(?::[^=;]*=|(?:of|in)\b)")
+_JS_OTHER_VALUE = re.compile(rf"(?<![\w$.])({_JS_NAME})\s*=(?![=>])(?!\s*(?:[^\W\d]|\$))|\b(?:const|let|var)\s+({_JS_NAME})\s*(?::[^=;]*=|(?:of|in)\b)")
 _JS_UNPACKED = re.compile(r"\b(?:const|let|var)\s+([{\[][^=;]*[}\]])\s*(?:=(?!\s*require\s*\()|(?:of|in)\b)")
 _JS_PARAMETERS_END = re.compile(r"\s*(?::[\w$\s.<>\[\]|,]*)?(?:=>\s*)?")
 # 첫 인자로 받은 함수를 부른다고 언어나 Node가 정해 둔 것
@@ -833,7 +834,7 @@ def _js_declared(code: str, name: str) -> list[int]:
     name = re.escape(name)
     return [found.start() for found in re.finditer(
         rf"\b(?:class|function|const|let|var)\s+{name}(?![\w$])|(?<![\w$.]){name}\s*(?::[^=;(){{}}]*)?=(?![=>])", code)] + [
-        found.start() for found in _JS_UNPACKED.finditer(code) if re.search(rf"(?<![\w$.]){name}(?![\w$]|\s*:)", found.group(1))]      # `{ A: b }`가 선언하는 것은 `b`다
+        found.start() for found in _JS_UNPACKED.finditer(code) if re.search(rf"(?:(?<![\w$.])|(?<=\.\.\.)){name}(?![\w$]|\s*:)", found.group(1))]      # `{ A: b }`가 선언하는 것은 `b`다
 
 
 @lru_cache(maxsize=1024)
@@ -927,14 +928,14 @@ def _js_owner(code: str, item: _JsFunction, fake: frozenset[str]) -> tuple[str |
             return "new " + "|".join(sorted(names)) if names else None, now
         word = re.search(rf"\bfunction\b\s*\*?\s*({_JS_NAME})?\s*(?:<[^<>()]*>)?\s*$", before)
         if word is None:
-            method = re.search(rf"({_JS_NAME})\s*(?:<[^<>()]*>)?\s*$", before)
+            method = re.search(rf"(#?{_JS_NAME})\s*(?:<[^<>()]*>)?\s*$", before)
             return (method.group(1), False) if method else (None, False)
         if word.group(1) and not re.search(r"[(,=:]\s*(?:async\s*)?$", before[:word.start()]):
             return word.group(1), False
         before = before[:word.start()]
     before = re.sub(r"(?:\basync\s*)?(?:<[^<>()]*>\s*)?$", "", before).rstrip()
     after = re.compile(r"\s*\}?\s*").match(code, item.end)
-    named = re.search(rf"({_JS_NAME})\s*(?::[^=;(){{}}]*)?=$|({_JS_NAME})\s*:$", before)
+    named = re.search(rf"(#?{_JS_NAME})\s*(?::[^=;(){{}}]*)?=$|({_JS_NAME})\s*:$", before)
     if named:
         return named.group(1) or named.group(2), False
     if not item.arrow and after is not None and code[after.end():after.end() + 1] == "(":
@@ -1024,6 +1025,8 @@ def _js_code(text: str, typed: bool = False) -> tuple[str, str, int | None]:
         elif waiting:
             opened[here] = waiting.pop()[1]
     doubts += [start for kind, start in waiting if kind == "$"]
+    doubts += [match.start() for match in re.finditer(r"\\|[^\x00-\x7f\w\s]", "".join(code))      # `\u0073tart`나 결합 문자가 든 이름은 통째로 읽지 못한다
+               if match.group() == "\\" or match.group() != "\ufeff" and unicodedata.category(match.group()) in ("Mn", "Mc", "Pc", "Cf")][:1]
     if rare := _JS_RARE_BREAK.search("".join(code)):
         doubts.append(rare.start())
     return "".join(raw), "".join(code) if typed else "".join(code).replace("<", "%"), min(doubts, default=None)
@@ -1277,7 +1280,7 @@ def _js_members(code: str) -> list[str] | None:
         if item.arrow or _js_body(code, item.start) is None:
             continue
         end = _js_back(code, item.start)
-        name = re.search(rf"({_JS_NAME})\s*(?:<[^<>()]*>)?$", code[max(0, end - 200):end])
+        name = re.search(rf"(#?{_JS_NAME})\s*(?:<[^<>()]*>)?$", code[max(0, end - 200):end])
         if name is None or _JS_QUOTED in name.group() + code[end:item.start]:
             return None
         names.append(name.group(1))
@@ -1299,7 +1302,7 @@ def _js_receives(code: str, at: int, name: str, place: tuple[int, frozenset[str]
     그것을 `new`로 만들어 한 번만 담은 이름이어야 한다. 그 밖에는 어느 함수인지 모른다."""
     dot = _js_back(code, at)
     if code[dot - 1:dot] != ".":
-        return place is None
+        return place is None and not _js_shadowed(code, name, at)
     if place is None:
         return False
     body, names, own = place
@@ -1557,7 +1560,13 @@ def _js_web(files: _Files, path: str) -> tuple[str, str, set[str], set[str]]:
                     maybe |= {f"{local}.{shown}" for shown in theirs if not shown.startswith("*.")}
     maybe |= web
     other = {match.group(1) or match.group(2) for match in _JS_OTHER_VALUE.finditer(code)}
-    other |= {name for match in _JS_UNPACKED.finditer(code) for name in re.findall(rf"(?<![\w$.]){_JS_NAME}", match.group(1))}
+    other |= {name for match in _JS_UNPACKED.finditer(code) for name in re.findall(rf"(?:(?<![\w$.])|(?<=\.\.\.)){_JS_NAME}", match.group(1))}
+    other |= {name for name in re.findall(rf"(?<![\w$.#])class\s+({_JS_NAME})|(?<![\w$.])({_JS_NAME})\s*(?:&&|\|\||\?\?)=", code) for name in name if name}
+    for opened, close in _js_pairs(code).items():                # `[app] = b`, `({ x: app } = b)`
+        if code[opened] in "[{" and re.compile(r"\s*=(?![=>])").match(code, close + 1):
+            ahead = _js_back(code, opened)
+            if not re.search(r"[\w$)\]]", code[ahead - 1:ahead]) or code[opened] == "{" and not _js_keyword(code, ahead, "const|let|var"):
+                other |= set(re.findall(_JS_NAME, code[opened:close]))
     for _ in range(2):                                           # 함수가 돌려준 객체를 다시 이름에 담는 것까지
         web = _held({name for name in web if not name.startswith("!") and name.split(".")[0] not in other}, other, False, False)
         for match in _JS_ASSIGNMENT.finditer(code):
@@ -1623,7 +1632,9 @@ def _node_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
             continue
         line = text.count("\n", 0, match.start()) + 1
         if _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()) and _js_reached(code, match.start(), fake) and not _js_in_template(code, match.start()):
-            changed = re.search(r"\.\s*(?:listen|createServer)\s*=(?![=>])", code) is not None
+            word = "|".join(re.escape(name) for name in sorted(web) if "." not in name and not name.startswith("!")) or "(?!)"
+            changed = re.search(rf"\.\s*(?:listen|createServer)\s*=(?![=>])|(?<![\w$.])(?:{word})\s*\[[^\[\]]*\]\s*=(?![=>])"
+                                rf"|(?<![\w$])(?:assign|definePropert(?:y|ies)|setPrototypeOf)\s*\(\s*(?:{word})\s*,", code) is not None
             return line, _js_read(files, path)[2] is None and not changed      # 부르지 않는 함수 안의 줄은 아래에서 후보로 남는다
         if unsure is None and _js_maybe_web(files, base, text, code, head.group(1), after, maybe):
             unsure = line

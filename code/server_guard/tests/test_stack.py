@@ -1312,6 +1312,18 @@ def test_spaces_and_comments_do_not_hide_what_comes_before(tmp_path, line):
     ("class A { set go(v) { app.listen(1); } }\nnew A().go();", "candidate"), ("class A { set() { app.listen(1); } }\nnew A().set();", "confirmed"),
     ("const o = { go() { app.listen(1); } }.x;\no.go();", "candidate"), ("const o = { go() { app.listen(1); } }, p = 1;\no.go();", "confirmed"),
     ("class A { x = app.listen(1); }", "candidate"), ("class A { x = app.listen(1); }\nnew A();", "confirmed"), ("app.listen = () => {};\napp.listen(1);", "candidate"),
+    *[(f"class A {{ {own}() {{ app.listen(1); }} {more} }}\nconst a = new A();\n{use}", status) for own, more, use, status in (
+        ("서버start", "", "a.start();", "candidate"), ("서버start", "", "a.서버start();", "confirmed"), ("서버", "", "a.서버();", "confirmed"), ("é", "", "a.é();", "confirmed"),
+        ("e\u0301go", "", "a.go();", "candidate"), ("x\u200dgo", "", "a.go();", "candidate"), ("\\u0078go", "", "a.go();", "candidate"), ("$go", "", "a.go();", "candidate"),
+        ("#go", "", "a.go();", "candidate"), ("#go", "boot() { this.#go(); }", "a.boot();", "confirmed"), ("#go", "go() {} boot() { this.go(); }", "a.boot();", "candidate"))],
+    ("function 서버go() { app.listen(1); }\ngo();", "candidate"), ("function 서버() { app.listen(1); }\n서버();", "confirmed"), ("const 서버go = () => app.listen(1);\ngo();", "candidate"),
+    ("class 서버A { constructor() { app.listen(1); } }\nnew A();", "candidate"), ("const 서버 = app;\n서버.listen(1);", "confirmed"), ("let 서버 = app;\n서버 = db;\n서버.listen(1);", "candidate"),
+    *[(f"function go() {{ app.listen(1); }}\n{use}", "candidate") for use in (
+        "(go => go())(f);", "(({ go }) => go())(db);", "(({ x: go }) => go())(db);", "(function (go) { go(); })(f);", "try { throw f; } catch (go) { go(); }", "{ const { ...go } = db; go(); }")],
+    *[(f"{change}\ns.listen(1);", "candidate") for change in (
+        "let s = app;\n[s] = [db];", "let s = app;\n({ s } = db);", "let s = app;\n({ q: s } = db);", "let s = app;\ns &&= db;", "const s = app;\nObject.assign(s, db);", "const s = app;\ns['listen'] = f;")],
+    ("{ class app { static listen() {} } app.listen(1); }", "candidate"), ("{ const { ...app } = db; app.listen(1); }", "candidate"),
+    ("const s = app;\nObject.assign(s.locals, db);\ncache[1] = 2;\n[db.x] = [1];\ns.listen(1);", "confirmed"),
     ("app.listen < limit > (1);", "unknown"), ("const a = !{ b: { if() { app.listen(1); } } };", "candidate"),
     ("class A extends f(Object) { constructor() { super(); app.listen(1); } }\nnew A();", "confirmed"),
     ("for (const q of [1]) { f({ for() { app.listen(1); } }); }", "candidate"), ("if (x) { class A { static if() { app.listen(1); } } }", "candidate"),
