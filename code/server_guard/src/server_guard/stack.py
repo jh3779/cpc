@@ -1768,6 +1768,8 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
     whole = [match.end() for match in _JS_EXPORT_WHOLE.finditer(code) if not same]
     joined = [match.end() for match in re.finditer(r"(?<![\w$.])exports\s*=(?![=>])", code)]
     apart = whole and not joined                                 # `module.exports = …`가 있으면 `exports.app = …`은 내보내지 않는 객체에 담는다
+    fresh = apart and re.compile(r"\s*(?:[{\[]|(?:new|function|class)(?![\w$]))").match(code, whole[-1])      # 새로 만든 객체다. `exports.me`에서 꺼낸 값은 원래 객체일 수 있다
+    runs = _js_functions(code) if whole else []
     for match in _JS_EXPORT_NAME.finditer(code):
         short = code[match.start() - 1:match.start()] != "."
         if is_web(match, match.group(2)) and not (short and apart) and match.start() > max(whole + (joined if short and whole else []), default=-1):      # 통째로 바꾸기 전에 담은 것은 버려진다
@@ -1791,8 +1793,11 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
         if match.group(1) in web:
             out |= {match.group(1), "*." + match.group(1)}
     moved = _js_exports_moved(text, code)                        # CommonJS는 내보내는 값을 나중에 바꿀 수 있다
-    lost |= (moved or set()) | {match.group(2) for match in _JS_EXPORT_KEY.finditer(code) if match.group("empty") is None and not (apart and match.group(1) is None)
-                                and match.start() + len(match.group(1) or "") not in named}
+    lost |= moved or set()
+    for match in _JS_EXPORT_KEY.finditer(code):
+        dropped = whole and match.start() < whole[-1] and not any(item.start <= match.start() <= item.end for item in runs)      # 통째로 바꾸기 전에 끝난 대입
+        if match.group("empty") is None and not dropped and not (fresh and match.group(1) is None) and match.start() + len(match.group(1) or "") not in named:
+            lost.add(match.group(2))
     return {name for name in out if name.startswith("*.") or "*." + name in out or moved is not None and name not in lost}
 
 
