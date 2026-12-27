@@ -1337,6 +1337,18 @@ def test_spaces_and_comments_do_not_hide_what_comes_before(tmp_path, line):
     (f"class A {{ x = '{'a' * 420}'; }}\napp.listen(1);", "confirmed"), (f"class A {{ x = '{'a' * 420}'; static y = app.listen(1); }}", "confirmed"),
     ("class A { static\nx = app.listen(1); }", "confirmed"), ("class A { y\nx = app.listen(1); }", "candidate"), ("class A { static y\nx = app.listen(1); }", "candidate"),
     ("function f({ app } = {}) {}\napp.listen(1);", "confirmed"), ("{ const { app = 1 } = db; app.listen(1); }", "candidate"), ("function f(a = app) { app.listen(1); }\nf();", "confirmed"),
+    *[(f"const a = {{}};\na.go = () => {{ app.listen(1); }};\n{use}", status) for use, status in (
+        ("for (const { a } of [db]) { a.go(); }", "candidate"), ("if (x) { let { q: a } = db; a.go(); }", "candidate"), ("{ a.go(); }", "confirmed"), ("class B { a = f; }\na.go();", "confirmed"), ("a.go();\n({ a = f } = {});", "candidate"))],
+    ("function A() {}\nA.prototype.go = function () { app.listen(1); };\nnew A().go();", "confirmed"),
+    *[(f"let s = app;\n{change}\ns.listen(1);", status) for change, status in (
+        ("({ s } = require('./w.js'));", "candidate"), ("function f(_ = ([s] = [db])) {}\nf();", "candidate"), ("function f([s] = [db]) {}\nf();", "confirmed"), ("function f({ a: { s } = {}, b: [t] = [s] }) {}\nf(db);", "confirmed"),
+        ("function f(_ = [[s] = [db]]) {}\nf();", "candidate"), ("[db.s] = [1];", "confirmed"), ("[(s)] = [db];", "candidate"), ("for (s of db) {}", "candidate"), ("s += 1;", "candidate"), ("s++;", "candidate"), ("if (n <= s) {}", "confirmed"))],
+    ("{ const { app } = require('./w.js'); app.listen(1); }", "candidate"),
+    *[(f"function go() {{ app.listen(1); }}\n{use}\ngo();", status) for use, status in (
+        ("[db.go] = [1];", "confirmed"), ("[db[go]] = [1];", "confirmed"), ("({ x: db.go } = db);", "confirmed"), ("for (go of db) {}", "candidate"), ("go++;", "candidate"), ("--go;", "candidate"), ("({ go } = require('./w.js'));", "candidate"))],
+    ("class A { static\n= app.listen(1); }", "candidate"), ("class A { static\n= app.listen(1); }\nnew A();", "confirmed"), ("class A { static = app.listen(1); }", "candidate"), ("class A { static static = app.listen(1); }", "confirmed"),
+    ("class A { static () { app.listen(1); } }\nnew A().static();", "confirmed"), ("class A { static () { app.listen(1); } }\nA.static();", "candidate"), ("class A { static x = 1\n go() { app.listen(1); } }\nA.go();", "candidate"),
+    ("class A { static x = 1\n go() { app.listen(1); } }\nnew A().go();", "confirmed"), ("class A { static async\ngo() { app.listen(1); } }\nnew A().go();", "candidate"),
     ("app.listen < limit > (1);", "unknown"), ("const a = !{ b: { if() { app.listen(1); } } };", "candidate"),
     ("class A extends f(Object) { constructor() { super(); app.listen(1); } }\nnew A();", "confirmed"),
     ("for (const q of [1]) { f({ for() { app.listen(1); } }); }", "candidate"), ("if (x) { class A { static if() { app.listen(1); } } }", "candidate"),
