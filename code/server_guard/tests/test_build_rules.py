@@ -488,7 +488,10 @@ BROKEN = "RUN echo 'a\n"
         "LABEL note=from=" + "9" * 4500, "COPY --from=" + "9" * 4500 + " /x /x", "COPY --from=\u0660 /x /x", "RUN --mount=type=bind,source=from=debug,target=/x echo a")],
     *[("FROM a AS debug\n" + BROKEN + f"FROM a\n{line}\nRUN npx tsc\n", False) for line in (
         "COPY --chown=a --from=$X /x /x", "COPY --from=000 /x /x", 'RUN --mount="type=bind,from=debug,target=/x y" echo a',
-        "RUN --network=none --mount=type=cache,target=/c,from=debug echo a", "ONBUILD COPY --from=debug /x /x")],
+        "RUN --network=none --mount=type=cache,target=/c,from=debug echo a", "ONBUILD COPY --from=debug /x /x",
+        "COPY --exclude=team\\'s --from=debug /src /app", 'COPY --exclude="a\\"b" --from=debug /src /app', "COPY --exclude=a\\ b --from=debug /src /app",
+        "COPY --exclude=it's --from=debug /src /app", "COPY --exclude=a\t--from=debug /src /app")],
+    ("FROM a\nRUN --mount=type=bind,source=team\\'s,target=/x npx tsc\n" + "FROM a AS debug\n" + BROKEN + "FROM a\nRUN npx tsc\n", True),
     # 만들 수 없는 단계의 모르는 명령은 최종 빌드와 무관하다. 다른 단계의 것은 그대로 보수적으로 본다
     ("FROM a AS debug\nRUN curl --version\n" + BROKEN + "FROM a\nRUN npx tsc\n", True),
     ("FROM a AS debug\n" + BROKEN + "FROM debug AS more\nRUN curl --version\nFROM a\nRUN npx tsc\n", True),

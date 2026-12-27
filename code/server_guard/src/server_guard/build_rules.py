@@ -144,7 +144,7 @@ def _close(out: list[tuple[str, str, int, int]], logical: str, start: int, end: 
     return [(match.group(1) == "-", match.group(3)) for match in _HEREDOC.finditer(args)]
 
 
-_FLAG = re.compile(r"""(--(?:"[^"]*"|'[^']*'|[^\s"'])*)(?:\s+|$)""")
+_FLAG = re.compile(r"""(--(?:\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'\\]|["'\\](?!.*["'\\]))*)(?:\s+|$)""")   # `\'`는 따옴표 글자다
 
 
 def _split_flags(args: str) -> tuple[list[str], str]:
