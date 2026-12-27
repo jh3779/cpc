@@ -68,6 +68,7 @@ def test_direct_calls_are_frozen():
         ("l2_start_check", "_delete_kind", "delete"): 1,
         ("l2_start_check", "_drain_instances", "delete"): 1,
         ("ncp_cloud", "_discard_temp_volume", "delete"): 1,
+        ("org_session", "delete", "delete"): 1,          # 실행기가 넘긴 재확인 함수가 없으면 여기까지 오지 않는다(test_org_session)
         ("runner", "run_one", "delete"): 2,
         ("web_backend", "_resolve_temp", "delete"): 1,
         ("web_backend", "work", "delete"): 1,
