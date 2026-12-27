@@ -49,6 +49,23 @@ def test_the_list_shows_secret_files_and_names_skipped_folders(root):
     assert list_files(root, "dist")["data"] == {"files": [], "skipped_dirs": ["dist"]}
 
 
+def test_git_is_skipped_in_any_case(tmp_path):
+    root = tmp_path.resolve()
+    (root / "app" / ".GIT").mkdir(parents=True)
+    (root / "app" / ".GIT" / "config").write_text("needle", encoding="utf-8")
+    assert list_files(root)["data"] == {"files": [], "skipped_dirs": ["app/.GIT"]}
+    assert search_files(root, "needle")["data"]["matches"] == []
+    assert code(read_file(root, "app/.GIT/config")) == code(search_files(root, "needle", "app/.GIT")) == [("unsafe_file", None)]
+
+
+def test_a_folder_with_too_many_entries_is_dropped_whole(root, monkeypatch):
+    monkeypatch.setattr(poc_file_tools, "MAX_SCAN_ENTRIES", 10)
+    (root / "app" / "deep").mkdir()                                            # 루트 7개, app 3개
+    assert code(list_files(root)) == []
+    (root / "app" / "one.py").write_text("x", encoding="utf-8")
+    assert code(list_files(root)) == [("explore_limit", None)] and list_files(root)["data"]["files"] == ["main.py", "README.md"]
+
+
 def test_search_is_literal_and_skips_what_the_list_skips(root):
     assert search_files(root, "x = ")["data"]["matches"] == [{"path": "main.py", "line": 2, "text": "x = 1"}, {"path": "app/web.py", "line": 1, "text": "x = 2"}]
     assert search_files(root, "x.=")["data"]["matches"] == [] and search_files(root, "X = ")["data"]["matches"] == []
@@ -158,6 +175,11 @@ MASKED = [
     ("a.xml", "<password>hunter2</password>", "hunter2", "</password>"), ("a.xml", "<name>db.password</name>\n<value>hunter2</value>", "hunter2", "db.password"),
     ("a.json", '{"apiKey": "hunter2", "port": "80"}', "hunter2", '"apiKey"'), ("a.txt", "postgres://user:hunter2@db/app", "hunter2", "postgres://user:"),
     ("a.txt", "Authorization: Bearer hunter2hunter2", "hunter2", "Authorization"), ("a.txt", "AKIA" + "Q" * 16, "AKIA", ""),
+    ("a.py", 'AUTH_TOKEN = "SOME_TOKEN_VALUE"', "SOME_TOKEN_VALUE", "AUTH_TOKEN"), ("a.py", 'auth_token: str = "SOME_VALUE"', "SOME_VALUE", "auth_token"),
+    ("a.py", 'os.environ["AUTH_TOKEN"] = "SOME_VALUE"', "SOME_VALUE", '"AUTH_TOKEN"'), ("a.py", 'os.getenv("AUTH_TOKEN", "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'),
+    ("a.js", 'const key = process.env.API_KEY || "SOME_VALUE";', "SOME_VALUE", "API_KEY"), ("a.js", 'login({ password: "HUNTER" })', "HUNTER", "password"),
+    ("a.py", 'set_password("HUNTER")', "HUNTER", "set_password"), ("Dockerfile", 'ENV AUTH_TOKEN "SOME_VALUE"', "SOME_VALUE", "AUTH_TOKEN"),
+    ("Dockerfile", 'RUN tool --token "SOME_VALUE"', "SOME_VALUE", "--token"), ("a.json", '{"apiKey": "SOME_VALUE"}', "SOME_VALUE", "apiKey"),
     ("a.txt", "a\n-----BEGIN " + "PRIVATE KEY-----\nhunter2\n-----END " + "PRIVATE KEY-----\nb", "hunter2", "b"),
 ]
 
@@ -175,11 +197,14 @@ def test_values_are_masked_and_names_stay(root, name, text, secret, kept):
     ("a.py", 'token = os.environ["AUTH_TOKEN"]'), ("a.py", 'names = ["DB_PASSWORD", "AUTH_TOKEN"]'), ("a.js", 'const jwt = require("jsonwebtoken");'),
     ("a.js", 'import NextAuth from "next-auth";'), ("a.js", 'app.use("/auth", router);'), ("package.json", '"jsonwebtoken": "^9.0.2",'),
     ("a.yml", "password: ${DB_PASSWORD}"), ("a.py", "app.run(port=9000)"), ("Dockerfile", 'CMD ["uvicorn", "app.main:app", "--port", "9000"]'),
-    ("requirements.txt", "psycopg2==2.9.9"),
+    ("requirements.txt", "psycopg2==2.9.9"), ("a.py", 'names = ["PORT", "DB_HOST", "AUTH_TOKEN"]'), ("a.js", 'requireEnv("PORT", "DB_HOST", "AUTH_TOKEN");'),
+    ("a.json", '{"env": ["PORT", "DB_HOST", "AUTH_TOKEN"]}'), ("a.py", 'port, token = os.getenv("PORT"), os.getenv("AUTH_TOKEN")'),
+    ("a.py", 'TOKEN_ENV = "AUTH_TOKEN"'), ("a.py", 'password: str = Field(alias="DB_PASSWORD")'), ("a.py", 'x = get_secret("DB_HOST")'),
 ])
 def test_lines_without_a_value_are_left_alone(root, name, line):
     (root / name).write_text(line, encoding="utf-8")
     assert read_file(root, name)["data"]["content"] == "1: " + line
+    assert search_files(root, line, name)["data"]["matches"] == [{"path": name, "line": 1, "text": line}]
 
 
 def test_a_name_that_is_not_text_does_not_break_the_answer(root):
@@ -199,6 +224,15 @@ def test_very_long_line_is_masked_quickly(unit: str) -> None:
     shown = mask_values(f"{line}\nPORT=3000", "a.yml")
     assert time.perf_counter() - started < 1
     assert shown == "<redacted>\nPORT=3000"
+
+
+@pytest.mark.parametrize("unit", ["token.", "token-", "token_", 'token"a"', "--token ", '"A_B" token='])
+def test_many_lines_just_under_the_limit_are_masked_quickly(unit: str) -> None:
+    text = "\n".join([(unit * 200)[:990] + ' "X"'] * 20)
+    started = time.perf_counter()
+    mask_values(text, "a.yml")
+    mask_values(text, "a.py")
+    assert time.perf_counter() - started < 2
 
 
 def test_long_line_inside_a_multi_line_string_keeps_the_state() -> None:
