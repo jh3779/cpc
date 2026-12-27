@@ -236,15 +236,16 @@ def _mask(raw: str) -> tuple[str, bool]:
     return "".join(out), False
 
 
+_ANSI = re.compile(r"\$'(?:[^\\']|\\.)*'", re.S)
 _BACKTICK = re.compile(r"`((?:[^\\`]|\\.)*)`", re.S)
 
 
 def _nested(raw: str, bash: bool = False, spans: list[tuple[int, int]] | None = None) -> tuple[bool, bool]:
     """(`$(…)`·`${…}`·백틱·`$'…'`처럼 안쪽을 따로 읽는 구문이 있는지, 따옴표나 그 구문을 닫지 않고 끝나는지).
 
-    작은따옴표 안과 `\\$`는 그냥 글자다. `"${…}"` 안의 작은따옴표도 글자다. `$'…'`은 셸마다 달라 닫혔는지 판단하지 않는다.
+    작은따옴표 안과 `\\$`는 그냥 글자다. `"${…}"` 안의 작은따옴표도 글자다.
     백틱 구간은 안쪽 따옴표보다 먼저 정해진다. `\\`가 붙지 않은 다음 백틱에서 끝나고, 그 안을 새 명령으로 다시 읽는다.
-    `"$((…))"` 안의 백틱에서 `\\"`를 dash는 `"`로, Bash는 글자 그대로 읽는다(`bash`).
+    `"$((…))"` 안의 백틱에서 `\\"`를 dash는 `"`로, Bash는 글자 그대로 읽는다(`bash`). `$'…\\'…'`도 Bash만 한 문자열로 읽는다.
     `spans`를 주면 가장 바깥에 있는 그런 구문의 (시작, 끝)을 담는다."""
     spans = [] if spans is None else spans
     outside = 0                                             # 가장 바깥 구문이 시작한 자리
@@ -281,7 +282,13 @@ def _nested(raw: str, bash: bool = False, spans: list[tuple[int, int]] | None = 
             waiting.append("}" if raw[i + 1] == "{" else ") " if raw[i + 2:i + 3] == "(" else ")")
             i += 1
         elif char == "$" and raw[i + 1:i + 2] == "'" and inside != '"':
-            return True, False
+            found, whole = True, _ANSI.match(raw, i) if bash else None      # dash는 `$` 뒤에 보통 작은따옴표가 온 것으로 읽는다
+            if bash and whole is None:
+                return True, True
+            if whole:
+                if not waiting:
+                    spans.append((i, whole.end()))
+                i = whole.end() - 1
         elif char == "(" and inside == ")":
             waiting.append(") ")
         elif char == "#" and not waiting and (i == 0 or raw[i - 1] in " \t;&|()<>"):
@@ -307,7 +314,9 @@ def _check_operators(raw: str, spans: list[tuple[int, int]]) -> None:
         raise _Broken(str(error)) from None
     words, needed = 0, ""                                   # 지금 명령의 낱말 수, 뒤에 꼭 와야 하는 것이 있는 연산자
     for token in tokens:
-        if not token or token.strip("&|;<>()"):
+        if token == "!" and not words and needed not in _REDIRECTS:
+            needed = token                                  # 뒤에 뒤집을 명령이 와야 한다
+        elif not token or token.strip("&|;<>()"):
             words, needed = words + 1, ""
         elif "(" in token or ")" in token:
             return
@@ -327,22 +336,27 @@ def _segments(raw: str, posix: bool = True) -> list[list[str]] | None:
     """셸 줄을 `&&`·`||`·`;`·`|`로 나눈 명령들.
 
     묶음·리다이렉션·주석이 있으면 None. 따옴표가 깨졌거나 연산자에 필요한 명령이 없으면 `_Broken`을 올린다.
-    `SHELL`로 다른 셸을 쓰면(`posix=False`) 셸마다 닫혔는지가 갈리는 줄은 알 수 없다(None).
+    셸마다 읽는 법이 다르면 dash와 Bash로 모두 읽는다. 둘 다 실패해야 깨진 줄이고, 하나만 실패하면 알 수 없다(None).
+    `posix=False`는 `SHELL`로 `sh`가 아닌 셸을 정한 단계다.
     """
     if any(hidden in raw for hidden in _HIDDEN.values()):
         return None
-    spans: list[tuple[int, int]] = []
-    nested, unclosed = _nested(raw, spans=spans)
-    unsure = not posix and unclosed != _nested(raw, bash=True)[1]
-    if unsure and unclosed:
-        spans.clear()
-        _nested(raw, bash=True, spans=spans)
-    elif nested and unclosed:
-        raise _Broken("unclosed")
-    ansi = nested and "$'" in raw                           # `$'…'`은 셸마다 달라 바깥 구간을 나눌 수 없다
-    if not ansi:
-        _check_operators(raw, spans)
-    if unsure:
+    nested, failures = False, []
+    for bash in ((False, True) if not posix or "$'" in raw else (False,)):      # `sh`가 Bash인 이미지도 있다
+        spans: list[tuple[int, int]] = []
+        found, unclosed = _nested(raw, bash, spans)
+        nested = nested or found
+        try:
+            if found and unclosed:
+                raise _Broken("unclosed")
+            _check_operators(raw, spans)
+        except _Broken as error:
+            failures.append(error)
+        else:
+            failures.append(None)
+    if all(failures):                                       # 어느 셸도 실행하지 않는다
+        raise failures[0]
+    if any(failures):
         return None
     masked, commented = _mask(raw)
     lexer = shlex.shlex(masked, posix=True, punctuation_chars="&|;<>()")
@@ -356,10 +370,8 @@ def _segments(raw: str, posix: bool = True) -> list[list[str]] | None:
     out: list[list[str]] = [[]]
     for token in tokens:
         if token in ("&&", "||", ";", "|"):
-            if not out[-1] and not ansi:                    # 바깥 검사를 지났으니 안쪽 구문의 글자다
+            if not out[-1]:                                 # 바깥 검사를 지났으니 안쪽 구문의 글자다
                 return None
-            if not out[-1]:
-                raise _Broken(token)
             out.append([])
         elif token and not token.strip("&|;<>()"):
             return None
