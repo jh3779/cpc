@@ -109,7 +109,8 @@ _JS_CLASS = re.compile(rf"(?<![\w$.#])class\b(?=\s*[\w${{])(?:\s+(?!extends\b)({
 _JS_NEW = re.compile(rf"\s*new\s+({_JS_NAME})(?![\w$])(?!\s*[.\[])(?:\s*<[^<>()]*>)?(?:\s*(?=\())?")
 _JS_NOT_RUN = re.compile(rf"\*\s*(?:{_JS_NAME}|\[[^\[\]]*\])?\s*(?:<[^<>()]*>)?\s*$|(?<![\w$.#])set\s+(?:{_JS_NAME}|\[[^\[\]]*\])\s*$")      # `function* f()`·`*f()`는 불러도 본문이 바로 돌지 않고, `set f(값)`은 부르는 것이 아니다
 _JS_STORES = r"(?:&&|\|\||\?\?|\*\*|>>>?|[-+*/&|^])="             # `a ||= b`, `a += b`
-_JS_BEFORE_STEP = r"(?:(?<![^\n])|(?<=[^\w$)\]\s])|(?<=return)|(?<=void)|(?<=typeof))[^\S\n]*(?:\+\+|--)\s*"      # `++a`. `i++`의 다음 줄에 오는 `a`는 아니다
+_JS_BEFORE_STEP = r"(?:(?:\+\+|--)[^\S\n]*|(?:(?<![^\n])|(?<=[^\w$)\]\s])|(?<=return)|(?<=void)|(?<=typeof))[^\S\n]*(?:\+\+|--)\s*)"      # `++a`. `i++`의 다음 줄에 오는 `a`는 아니다
+_JS_INDEX = r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]"                       # `[key]`, `[keys[0]]`
 _JS_FROM_REQUIRE = re.compile(r"\s*=\s*require\s*\(")
 _JS_TYPED = (".ts", ".tsx", ".mts", ".cts")
 _JS_VALUE_END = re.compile(r"\s*(?:[;,}]|$)|[^\S\n]*\n\s*(?!in\b|instanceof\b)[\w$@{]")      # 값이 여기서 끝난다. `.x`나 `|| b`가 이어지지 않는다
@@ -1659,8 +1660,10 @@ def _js_web(files: _Files, path: str) -> tuple[str, str, set[str], set[str]]:
                     around = _js_block(whole, match.start())
                     if around[0] >= 0 and re.match(r"\s*(?:const|let)\b", match.group()):
                         renamed = next(unused) + local[1:]       # 그 블록에서만 쓰는, 길이가 같은 다른 이름으로 바꿔 바깥 이름과 섞이지 않게 한다
-                        inside = re.sub(rf"(?<![\w$.]){re.escape(local)}(?![\w$])", renamed, code[slice(*around)])
-                        code = code[:around[0]] + inside + code[around[1]:]
+                        for use in re.compile(rf"(?<![\w$]){re.escape(local)}(?![\w$])").finditer(code, *around):
+                            ahead = code[_js_back(code, use.start()) - 1]
+                            if ahead not in ".#" and not (ahead in "{," and re.compile(r"\s*:").match(code, use.end())):      # 속성 이름은 그대로 둔다
+                                code = code[:use.start()] + renamed + code[use.end():]
                         maybe.add(renamed)
                     else:
                         other.add(local)
@@ -1691,7 +1694,7 @@ def _js_web(files: _Files, path: str) -> tuple[str, str, set[str], set[str]]:
 def _js_rewired(code: str, web: set[str]) -> bool:
     """웹 객체의 `listen`을 바꿀 수 있는 코드가 있는지: `app.listen = …`, `app[이름] = …`, `Object.assign(app, …)`."""
     word = "|".join(re.escape(name) for name in sorted(web) if "." not in name and not name.startswith("!")) or "(?!)"
-    return re.search(rf"\.\s*(?:listen|createServer)\s*=(?![=>])|(?<![\w$.])(?:{word})\s*\[[^\[\]]*\]\s*=(?![=>])"
+    return re.search(rf"\.\s*(?:listen|createServer)\s*=(?![=>])|(?<![\w$.])(?:{word})\s*{_JS_INDEX}\s*=(?![=>])"
                      rf"|(?<![\w$])(?:assign|definePropert(?:y|ies)|setPrototypeOf)\s*\(\s*(?:{word})\s*,", code) is not None
 
 
@@ -1699,7 +1702,7 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
     """다른 파일이 가져다 쓸 수 있는 웹 객체의 이름. `module.exports = 이름`·`export default 이름`은 `default`.
     ES 모듈의 `export`로 내보낸 것은 `*.이름`으로도 적는다(`import * as h`로 받아도 같은 객체다)."""
     text, code, web, _ = _js_web(files, path)
-    if _js_read(files, path)[2] is not None or _js_rewired(code, web):                            # 내보내는 줄이 코드인지 확실하지 않다
+    if _js_read(files, path)[2] is not None or _js_rewired(code, web):      # 내보내는 줄이 코드인지 확실하지 않다
         return set()
     base, out, named, twice = Path(path).parent.as_posix(), set(), set(), set()
 
@@ -1709,27 +1712,35 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
     for match in _JS_EXPORT_DEFAULT.finditer(code):
         if is_web(match, match.group(1)):
             out |= {"default", "*.default"} if match.group().startswith("export") else {"default"}
+    whole = len(_JS_EXPORT_WHOLE.findall(code))
+    apart = whole and re.search(r"(?<![\w$.])exports\s*=(?![=>])", code) is None      # `module.exports = …`가 있으면 `exports.app = …`은 내보내지 않는 객체에 담는다
     for match in _JS_EXPORT_NAME.finditer(code):
-        if is_web(match, match.group(2)):
+        if is_web(match, match.group(2)) and not (apart and code[match.start() - 1:match.start()] != "."):
             out.add(match.group(1))
             named.add(match.start())
     for match in _JS_EXPORT_LIST.finditer(code):
         es_module = match.group(1) is not None
-        if not es_module and "..." in match.group(2):            # `{ app, ...other }`의 `other`가 `app`을 바꿀 수 있다
-            continue
-        for name, other in _js_bound("{" + (match.group(1) or match.group(2)) + "}"):
+        listed = match.group(1) or match.group(2)
+        if not es_module and "..." in listed:                    # `{ app, ...other }`의 `other`가 `app`을 바꿀 수 있다. 뒤에 적은 것은 그대로다
+            listed = listed.rpartition("...")[2].partition(",")[2]
+        for name, other in _js_bound("{" + listed + "}"):
             local, shown = (name, other) if es_module else (other, name)
             if local in web:
                 out |= {shown, "*." + shown} if es_module else {shown}
+                twice.discard(shown)
             else:                                                # `{ app, app: other }`는 뒤의 것이다
                 twice.add(shown)
     for match in _JS_EXPORT_DECLARATION.finditer(code):
         if match.group(1) in web:
             out |= {match.group(1), "*." + match.group(1)}
-    whole = len(_JS_EXPORT_WHOLE.findall(code))                  # CommonJS는 내보내는 값을 나중에 바꿀 수 있다
-    changed = whole > 1 or re.search(r"(?<![\w$.])(?:module\.)?exports\s*\[|\(\s*(?:module\.)?exports\s*,", code) is not None
-    lost = twice | {match.group(2) for match in _JS_EXPORT_KEY.finditer(code) if match.group("empty") is None and not {match.start(), match.start() + len(match.group(1) or "")} & named      # `module.exports.app`은 `exports.app`부터 센다
-            or match.group(1) is None and whole and re.search(r"(?<![\w$.])exports\s*=(?![=>])", code) is None}
+    # CommonJS는 내보내는 값을 나중에 바꿀 수 있다
+    changed = whole > 1 or re.search(rf"(?<![\w$.])(?:module\.)?exports\s*{_JS_INDEX}\s*(?:=(?![=>])|{_JS_STORES}|\+\+|--)", code) is not None
+    for match in re.finditer(r"\(\s*(?:module\.)?exports\s*,", code):
+        key = re.compile(r"""\s*["']([\w$]+)["']\s*,""").match(text, match.end())      # `Object.defineProperty(exports, "__esModule", …)`는 그 이름만 바꾼다
+        changed |= key is None
+        twice |= {key.group(1)} if key else set()
+    lost = twice | {match.group(2) for match in _JS_EXPORT_KEY.finditer(code) if match.group("empty") is None and not (apart and match.group(1) is None)
+                    and match.start() + len(match.group(1) or "") not in named}
     return {name for name in out if name.startswith("*.") or "*." + name in out or not changed and name not in lost}
 
 
