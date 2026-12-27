@@ -28,15 +28,13 @@ _ASSIGN = re.compile(rf"(?i)^(\s*(?:-\s+)?(?:(?:export|ENV|ARG)\s+)?[\w.-]*{_WOR
 _PLAIN = re.compile(r"(?i)(?:true|false|null|none|[|>][+-]?|[\^~<>=v]*\d+(?:\.[\dx*]+)+[\w.-]*|\$\{[^{}:]+\}|\$\w+|<redacted>|\$\{[^{}]*<redacted>\})")
 _NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
 _WORD_NAME = re.compile(r"[A-Z]{2,}")                            # `PORT`처럼 밑줄이 없는 이름
-# 문자열 앞이 이렇게 끝나면 그 자리는 값이다: 비밀 이름에 대입, 환경변수 조회의 기본값, `set_password(…)`의 인자, 명령의 옵션
+# 문자열 앞이 이렇게 끝나면 그 자리는 값이다: 비밀 이름에 대입, `or` 뒤의 기본값, `set_password(…)`의 인자, 명령의 옵션
 _VALUE = re.compile(rf"""(?ix)(?:
     (?<![\w.-]) (?![\w.-]*(?:env|name|var)\b) [\w.-]*{_WORD}[\w.-]* ["']?\]? \s* (?: (?::\s*[\w.|\[\] ]+)? = | : ) \s*
-  | (?:getenv|environ\.get|env\.get|getProperty|getOrDefault) \s*\( (?:[^()\[\],]|\([^()]*\)|\[[^\[\]]*\])+ ,\s*
   | (?:\|\||\?\?|\bor) \s*
   | (?<![a-z0-9]) (?:set|reset|change|update|with|hash) \w*{_WORD}\w* \s*\(\s* (?:[\w.]+\s*,\s*)*
   | (?:\bENV\s+[\w.-]*|--?[\w-]*) {_WORD}[\w-]* \s+ )$""")
-# 환경변수 조회의 첫 인자 안. `getenv(name or "AUTH_TOKEN")`의 문자열은 값이 아니라 이름이다
-_LOOKUP = re.compile(r"(?:getenv|getProperty|\benv(?:iron)?(?:\.get)?)\s*[(\[](?:[^()\[\],]|\([^()]*\)|\[[^\[\]]*\])*$")
+_LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
 _CHECKED = re.compile(r"\s*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b")      # `"AUTH_TOKEN" in os.environ`
 _SECRET_CALL = re.compile(rf"(?i){_WORD}\w*\s*\(\s*$")
 # 문자열 앞이 이렇게 끝나면 그 문자열은 값이 아니라 이름이나 모듈이다
@@ -86,17 +84,41 @@ def mask_values(text: str, name: str) -> str:
     return "\n".join(out)
 
 
+def _lookup(before: str) -> str | None:
+    """이 자리를 품은 환경변수 조회에서 `name`(첫 인자나 대괄호 안)인지 `default`(그 뒤의 인자)인지. 조회 안이 아니면 None.
+
+    `getenv((name or "AUTH_TOKEN"), other or "값")`처럼 괄호가 겹쳐도 바깥쪽으로 나가며 찾는다."""
+    depth, comma = 0, False
+    for at in range(len(before) - 1, -1, -1):
+        char = before[at]
+        if char in ")]}":
+            depth += 1
+        elif char in "([{" and depth:
+            depth -= 1
+        elif char in "([{":
+            if char != "{" and _LOOKUP.search(before[max(0, at - 40):at]):
+                return "default" if comma else "name"
+            comma = False
+        elif char == "," and not depth:
+            comma = True
+    return None
+
+
 def _line(line: str, code: bool) -> str:
     line = _SCHEME.sub(rf"\1\2{REDACTED}", _USERINFO.sub(rf"\1{REDACTED}\2", line))
     if not _SECRET.search(line):
         return line
     line = _TAG.sub(rf"\1{REDACTED}\3", _DEFAULT.sub(rf"\1{REDACTED}\2", line))
 
+    blank = _STRING.sub(lambda match: "x" * len(match.group()), line)        # 문자열 속 괄호와 쉼표는 세지 않는다
+
     def string(match: re.Match[str]) -> str:
         inside, before, after = match.group()[1:-1], line[:match.start()], line[match.end():]
         near = before[-200:]
         name = _NAME.fullmatch(inside) or _WORD_NAME.fullmatch(inside) and not _SECRET_CALL.search(near)
-        keep = (not inside or _PLAIN.fullmatch(inside) or name and (_LOOKUP.search(near) or _CHECKED.match(after) or not _VALUE.search(near)) or _KEY.match(after)
+        lookup = _lookup(blank[:match.start()][-200:])
+        value = lookup == "default" or lookup is None and _VALUE.search(near) and not _CHECKED.match(after)
+        keep = (not inside or _PLAIN.fullmatch(inside) or name and not value or _KEY.match(after)
                 or _NAMED.search(before) or re.fullmatch(r"\.{0,2}/[\w/.:-]{0,60}", inside) and before.rstrip().endswith("("))
         return match.group() if keep else match.group()[0] + REDACTED + match.group()[-1]
 
