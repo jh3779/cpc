@@ -38,7 +38,7 @@ STACK_DUTY = """
 ENV_DB_DUTY = """
 담당 필드
 - env_names: 코드와 설정이 읽는 환경변수의 이름 목록. 값과 기본값은 적지 않는다. candidate면 candidates의 value 하나에 이름 하나를 담는다.
-  이름을 알 수 없는 접근(process.env[key])이 있거나 읽지 못한 파일이 있으면 confirmed로 두지 않는다.
+  테스트와 빌드 산출물 폴더의 코드는 세지 않는다. 이름을 알 수 없는 접근(process.env[key])이 있거나 읽지 못한 파일이 있으면 confirmed로 두지 않는다.
 - db_candidates: 서비스가 쓰는 DB의 소문자 이름(예: postgres, mysql, mongodb, redis). candidates의 value 하나에 DB 하나를 담는다.
   드라이버를 의존성에 적은 것만으로는 candidate다. 실제로 연결하는 코드나 설정이 있어야 confirmed다.
   PostgreSQL은 postgres로 적는다. 찾지 못했으면 unknown이다.
