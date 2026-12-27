@@ -1,10 +1,12 @@
 """`SharedDeliveryStore`가 SQLite 저장소의 시험을 그대로 통과하는지와, 옛 기록 이전(D-131 ④의 (가)(나))."""
 import json
 import sqlite3
+import sys
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -248,14 +250,17 @@ def test_an_alert_id_over_the_column_stops_before_anything_changes(db, tmp_path,
     old.deliver(replace(notice, notice_id="next", resource_id="next"), Destination(CHANNEL_ID))    # 옛 DB는 막히지 않았다
 
 
-def test_the_command_checks_alert_ids_before_it_connects_to_mysql(tmp_path, capsys):
+def test_the_command_checks_alert_ids_before_it_connects_to_mysql(tmp_path, capsys, monkeypatch):
+    connects = []    # 드라이버가 없는 환경(GitHub CI)에서도 돌도록 가짜를 쓴다
+    monkeypatch.setitem(sys.modules, "pymysql", SimpleNamespace(connect=lambda **values: connects.append(values)))
     _, now = _clock()
     path = tmp_path / "delivery.db"
     notice = ExpiryNotice("n" * 256, "r", "expiry_day", now().date(), 1, "만료", "https://example.invalid/r")
     _build(DeliveryStore(path), FakeDiscord(now), now).deliver(notice, Destination(CHANNEL_ID))
-    url = "mysql://u:p@127.0.0.1:1/none?ssl=disabled"    # 연결하면 다른 오류가 난다
+    url = "mysql://u:p@127.0.0.1:1/none?ssl=disabled"
     assert main(["--web", str(_web(tmp_path)), "--delivery", str(path)], {"SERVER_GUARD_DB": url}) == 1
     assert "필요한 길이 256자" in capsys.readouterr().err
+    assert connects == []
 
 
 def test_a_target_with_only_history_counts_as_already_moved(db, tmp_path):
