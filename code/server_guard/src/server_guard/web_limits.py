@@ -29,7 +29,7 @@ def category(path):
         return "login"
     if path == "/api/analyze/upload":
         return "upload"
-    if path in ("/api/github/repos", "/api/analyze/github"):
+    if path in ("/api/github/repos", "/api/analyze/github", "/api/ops/changes/check"):
         return "github"
     if "/approval" in path or path.endswith(("/stop", "/start", "/retention")):
         return "approval"
