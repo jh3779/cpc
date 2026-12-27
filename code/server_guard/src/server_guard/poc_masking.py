@@ -37,7 +37,8 @@ _FALLBACK = re.compile(r"(?:\|\||\?\?|\bor)\s*$")              # `조회 or "값
 _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
 _CHECKED = re.compile(r"[\s)]*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b")      # `"AUTH_TOKEN" in os.environ`
 _CALLED = re.compile(r"(?<!\bor)(?<!\band)(?<!\bif)(?<!\belse)(?<!\bnot)(?<!\bin)(?<!\bstr)(?<!\bString)(?<!\bString\.valueOf)(?<=[\w)\]])\s*$")      # 묶음이 아니라 호출. `str("값")`은 값 그대로라 묶음과 같다
-_GROUP = re.compile(r"(?:(?<![\w.)\]])(?:str|String(?:\.valueOf)?)?\(\s*)+$")       # 문자열 하나만 감싼 `(`·`str(`
+_GROUP = re.compile(r"(?<![\w.)\]])(?:str|String(?:\.valueOf)?)?\(\s*$")       # 묶음이나 `str(`을 여는 괄호 하나
+_CLOSED = re.compile(r"(?:\s*\))*")
 _SECRET_CALL = re.compile(rf"(?i){_WORD}\w*\s*\(\s*$")
 # 문자열 앞이 이렇게 끝나면 그 문자열은 값이 아니라 이름이나 모듈이다
 _NAMED = re.compile(r"(?:getenv|environ|environ\.get|\benv|env\.get|getProperty|require|import|\bfrom)\s*[(\[]?\s*$")
@@ -89,7 +90,8 @@ def mask_values(text: str, name: str) -> str:
 def _checked(before: str, after: str) -> bool:
     """문자열이 `in os.environ`으로 확인하는 이름인지. 문자열 뒤에서 닫힌 괄호가 묶음일 때만이다.
 
-    `derive(password="값") in os.environ`은 함수가 돌려준 이름을 확인하는 것이라 안쪽 문자열은 이름이 아니다."""
+    `derive(password="값") in os.environ`은 함수가 돌려준 이름을 확인하는 것이라 안쪽 문자열은 이름이 아니다.
+    `getenv("TOKEN_NAME", "AUTH_TOKEN") in os.environ`의 기본값은 조회가 그대로 돌려주므로 이름이다."""
     match = _CHECKED.match(after)
     left, depth = match.group().count(")") if match else 0, 0
     for at in range(len(before) - 1, -1, -1):
@@ -100,7 +102,8 @@ def _checked(before: str, after: str) -> bool:
         elif before[at] in "([{" and depth:
             depth -= 1
         elif before[at] in "([{":
-            if _CALLED.search(before[max(0, at - 40):at]):
+            ahead = before[max(0, at - 40):at]
+            if _CALLED.search(ahead) and not _LOOKUP.search(ahead):
                 return False
             left -= 1
     return match is not None and not left
@@ -173,8 +176,11 @@ def _line(line: str, code: bool) -> str:
         name = _NAME.fullmatch(inside) or _WORD_NAME.fullmatch(inside) and not _SECRET_CALL.search(near)
         shape = blank[:match.start()][-200:]
         lookup = _lookup(shape)
-        group = _GROUP.search(shape) if re.match(r"\s*\)", after) else None
-        end = group.start() if group else len(shape)             # `password=("값")`은 괄호를 벗기고도 본다
+        end = len(shape)                                         # `password=("값")`은 괄호를 벗기고도 본다. `(("이름"),)`의 바깥 괄호는 남긴다
+        for _ in range(_CLOSED.match(after).group().count(")")):
+            if not (group := _GROUP.search(shape[:end])):
+                break
+            end = group.start()
         given = (_VALUE.search(near) or _VALUE.search(near[:end])) and not (lookup == "name" and _ternary(shape[:end]))
         value = not _checked(shape, after) and (given or lookup == "default" or lookup is None and _FALLBACK.search(near[:end]))
         keep = (not inside or _PLAIN.fullmatch(inside) or name and not value or _KEY.match(after)
