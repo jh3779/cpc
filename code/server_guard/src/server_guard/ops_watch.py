@@ -39,6 +39,7 @@ _ADDED_COLUMNS = (("ops_watches", "state", "TEXT NOT NULL DEFAULT 'active'"), ("
                   ("ops_watches", "head_observed_at", "TEXT"), ("ops_notices", "superseded_at", "TEXT"))
 ACTIVE = "active"
 UNREACHABLE = "unreachable"                 # 404: 비공개 전환과 삭제를 가를 수 없다
+CLOSED = "closed"                           # 배포를 되돌려 서버가 없다 — 다시 열지 않는다. 알림과 기록은 남긴다
 REPLACED_FOR = timedelta(hours=24)          # 대체된 알림의 보고를 기다리는 시간(대체된 때부터, 근거를 잰 값은 아니다)
 
 
@@ -196,21 +197,27 @@ class OpsWatchStore:
     def target(self, plan_id: str) -> dict[str, Any] | None:
         """확인할 저장소. `retry`는 마지막 분석이 실패로 끝나 커밋이 그대로여도 다시 분석할지다."""
         with closing(self._connect()) as db:
-            row = db.execute("SELECT watch_id, repo, branch, last_seen_sha, latest_result FROM ops_watches WHERE plan_id=?",
+            row = db.execute("SELECT watch_id, repo, branch, state, last_seen_sha, latest_result FROM ops_watches WHERE plan_id=?",
                              (plan_id,)).fetchone()
         if row is None:
             return None
         latest = json.loads(row["latest_result"]) if row["latest_result"] is not None else {}
-        return {**{k: row[k] for k in ("watch_id", "repo", "branch", "last_seen_sha")},
+        return {**{k: row[k] for k in ("watch_id", "repo", "branch", "state", "last_seen_sha")},
                 "retry": latest.get("run_status") in ("failure", "partial_failure")}
 
     def record_repo(self, watch_id: str, *, public: bool | None) -> None:
-        """조회한 공개 여부. 볼 수 있으면 지금 상태와 관계없이 `active`로 되돌리고, 볼 수 없으면(None) `unreachable`로 둔다."""
+        """조회한 공개 여부. 볼 수 있으면 지금 상태와 관계없이 `active`로 되돌리고, 볼 수 없으면(None) `unreachable`로 둔다.
+        `closed`는 되돌리지 않는다."""
         with closing(self._connect()) as db, db:
             if public is None:
-                db.execute("UPDATE ops_watches SET state=? WHERE watch_id=?", (UNREACHABLE, watch_id))
+                db.execute("UPDATE ops_watches SET state=? WHERE watch_id=? AND state<>?", (UNREACHABLE, watch_id, CLOSED))
             else:
-                db.execute("UPDATE ops_watches SET state=?, is_public=? WHERE watch_id=?", (ACTIVE, int(public), watch_id))
+                db.execute("UPDATE ops_watches SET state=?, is_public=? WHERE watch_id=? AND state<>?", (ACTIVE, int(public), watch_id, CLOSED))
+
+    def close(self, plan_id: str) -> None:
+        """배포를 되돌려 서버가 없어졌다: 봇의 확인 목록과 보낼 알림에서 뺀다. 감시 대상이 없는 계획이면 아무것도 하지 않는다."""
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE ops_watches SET state=? WHERE plan_id=?", (CLOSED, plan_id))
 
     def record_head(self, watch_id: str, *, seen: str | None = None) -> None:
         """커밋을 읽은 시각. `seen`을 주면(분석할 변화가 없는 커밋) 그 커밋까지 본 것으로 하고 기다리던 커밋을 비운다."""
@@ -277,8 +284,8 @@ class OpsWatchStore:
         """봇에 줄 (보낼 알림, 보고만 되찾을 알림). 공개 저장소의, 전송 성공 보고가 없는 알림만 준다.
 
         한 번의 조회로 읽어 나누므로, 읽는 동안 404가 처리돼도 한 알림이 두 목록에 함께 들어가지 않는다.
-        - 보낼 알림: `active`인 저장소의 열린 알림. 볼 수 없다는 알림(`unwatchable`)만 `active`가 아니어도 보낸다.
-        - 되찾을 알림: 최근 대체됐거나 저장소를 볼 수 없어 보류한 알림. 봇이 보낸 직후 꺼졌는지 채널에서 찾는 용도라
+        - 보낼 알림: `active`인 저장소의 열린 알림. 볼 수 없다는 알림(`unwatchable`)만 `unreachable`이어도 보낸다.
+        - 되찾을 알림: 최근 대체됐거나, 저장소를 볼 수 없거나 배포를 되돌려 보류한 알림. 봇이 보낸 직후 꺼졌는지 채널에서 찾는 용도라
           저장소 이름 없이 ID와 만든 시각만 준다. 보류한 알림은 `active`로 돌아오면 보낼 알림에 다시 나온다.
         비공개 저장소의 알림과 사용자가 확인한 알림은 어느 쪽에도 없다(운영 화면에서만 보인다)."""
         since = datetime.now(timezone.utc) - REPLACED_FOR
@@ -289,7 +296,7 @@ class OpsWatchStore:
                               " ORDER BY n.created_at, n.notice_id").fetchall()
         send, look_up = [], []
         for row in rows:
-            if row["status"] == "open" and (row["state"] == ACTIVE or row["kind"] == "unwatchable"):
+            if row["status"] == "open" and (row["state"] == ACTIVE or (row["kind"] == "unwatchable" and row["state"] != CLOSED)):
                 send.append({k: row[k] for k in ("notice_id", "kind", "repo", "change_key", "created_at")})
             elif row["status"] == "open" or datetime.fromisoformat(row["superseded_at"] or row["created_at"]) >= since:
                 look_up.append({k: row[k] for k in ("notice_id", "created_at")})

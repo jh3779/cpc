@@ -388,3 +388,85 @@ def test_the_button_shares_the_github_request_limit():
     from server_guard.web_limits import category
 
     assert category("/api/ops/changes/check") == "github"
+
+
+# --- 배포를 되돌린 뒤 ---
+
+def test_a_closed_watch_leaves_the_bots_lists_and_is_not_opened_again(store, source):
+    connect, analyzer = connected(store, source)
+    source.head = B
+    press(connect, store, source)
+    before = store.view("plan-1")
+    assert store.bot_notices()[0]
+    store.close("plan-1")
+    assert store.public_active() == [] and store.bot_notices()[0] == []
+    calls = source.calls
+    with pytest.raises(cn.ConnectError) as err:
+        press(connect, store, source)
+    assert err.value.status == 409 and source.calls == calls and analyzer.seen == [A, B]
+    watch = before["watch"]["watch_id"]
+    store.record_repo(watch, public=True)                     # 확인하는 사이에 되돌리기가 끝난 경우
+    store.record_repo(watch, public=None)
+    connect.register_deployed(store, source, "plan-1", "u1", APP, None)
+    after = store.view("plan-1")
+    assert after["watch"]["state"] == "closed"
+    assert (after["notices"], after["history"]) == (before["notices"], before["history"])      # 기록은 남긴다
+
+
+def test_an_unwatchable_notice_of_a_removed_server_is_not_sent(store, source):
+    connect, _ = connected(store, source)
+    source.head = B
+    press(connect, store, source)
+    with store._connect() as db:
+        db.execute("UPDATE ops_notices SET kind='unwatchable'")
+        db.execute("UPDATE ops_watches SET state='unreachable'")
+    assert len(store.bot_notices()[0]) == 1
+    store.close("plan-1")
+    assert store.bot_notices()[0] == []
+
+
+def teardown(c, plan):
+    b = c.get("/api/backend").json()
+    r = c.post("/api/deploy/teardown", json={"plan_id": plan, "expected_mode": b["mode"], "server_instance": b["instance"]})
+    assert r.status_code == 200
+    for t in threading.enumerate():
+        if t.name == f"teardown-{plan}":
+            t.join(30)
+    assert c.get("/api/deploy/teardown", params={"plan_id": plan}).json()["status"] == "done"
+
+
+def test_undoing_the_deployment_stops_watching_only_that_plan(web, store, source):
+    from server_guard import api
+
+    api.BACKEND.deploy.follow_removals(api._close_watch)      # 서버는 시작할 때 연결한다(여기서는 백엔드를 바꿔 끼웠다)
+    first, second = deploy(web), deploy(web)
+    teardown(web, first)
+    assert (row(store, first)["state"], row(store, second)["state"]) == ("closed", "active")
+    assert web.post("/api/ops/changes/check", json={"plan_id": first}).status_code == 409
+
+
+def test_a_removal_that_ended_before_the_connection_or_the_registration_is_not_missed(web, store):
+    from server_guard import api
+
+    plan = deploy(web)
+    teardown(web, plan)
+    assert row(store, plan)["state"] == "active"              # 아직 연결하지 않았다
+    api.BACKEND.deploy.follow_removals(api._close_watch)
+    assert row(store, plan)["state"] == "closed"
+    with store._connect() as db:
+        db.execute("UPDATE ops_watches SET state='active'")
+    api._close_if_removed(plan)
+    assert row(store, plan)["state"] == "closed"
+
+
+def test_a_failure_to_stop_watching_does_not_change_the_removal(web):
+    from server_guard import api
+
+    def broken(_plan_id):
+        raise RuntimeError("저장소 고장")
+
+    api.BACKEND.deploy.follow_removals(broken)
+    plan = deploy(web)
+    teardown(web, plan)
+    assert any(e.get("code") == "deploy_removed_notify_failed" if isinstance(e, dict) else getattr(e, "code", "") == "deploy_removed_notify_failed"
+               for e in api.BACKEND.deploy.audit.entries)

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
 from . import repo_change as rc
-from .ops_watch import OpsWatchStore
+from .ops_watch import CLOSED, OpsWatchStore
 from .web_github import RepoError, RepoSource
 
 Analyzer = Callable[..., Mapping[str, Any]]        # (저장소, 커밋, token=...) → PoC 결과 형식
@@ -131,6 +131,8 @@ class OpsConnect:
     def _check(self, store: OpsWatchStore, source: RepoSource, plan_id: str, token: str | None) -> dict[str, Any]:
         target = store.target(plan_id)
         assert target is not None
+        if target["state"] == CLOSED:
+            raise ConnectError(409, "되돌린 배포라 저장소를 더 확인하지 않아요.")
         watch_id, full_name = target["watch_id"], target["repo"]
         try:
             repo = source.repo(full_name, token=token)

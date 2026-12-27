@@ -23,7 +23,7 @@ import os
 import re
 import tempfile
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal
@@ -695,6 +695,7 @@ class OpsItemOut(BaseModel):
     state: str
     age_days: int
     days_left: int | None
+    expires: date | None = None           # 클라우드 expires 태그의 만료일
     flags: list[str]
     allocated_storage_gb: int | None = None  # DB 설정 용량. 실제 저장 공간 사용량은 아님
 
@@ -763,7 +764,7 @@ def ops_status(request: Request, plan_id: str = "ops-view") -> OpsStatusOut:
         mode=BACKEND.mode, label=BACKEND.label, taken_at=report.taken_at.isoformat(timespec="seconds"), scope="=".join(report.scope),
         server_state=server_state, out_of_scope=report.out_of_scope,
         attention=_ops_attention_out(report), attention_counts=report.attention_counts(),
-        items=[OpsItemOut(id=i.id, kind=i.kind, kind_label=OPS_KIND_KO.get(i.kind, i.kind), state=i.state, age_days=i.age_days, days_left=i.days_left,
+        items=[OpsItemOut(id=i.id, kind=i.kind, kind_label=OPS_KIND_KO.get(i.kind, i.kind), state=i.state, age_days=i.age_days, days_left=i.days_left, expires=i.expires,
                           flags=[OPS_FLAG_KO[f] for f in i.flags], allocated_storage_gb=i.allocated_storage_gb) for i in report.items],
         unchecked=[f"{OPS_KIND_KO.get(kind, '방치 판정' if kind == 'idle_detector' else kind)} 확인 못 함({why.split('(')[0]})" for kind, why in report.unchecked])
 
@@ -1713,6 +1714,18 @@ def _watch_deployed_repo(request: Request, plan_id: str, after: BackgroundTasks)
     if OPS_WATCH is None or app_spec is None:
         return
     after.add_task(OPS_CONNECT.register_deployed, OPS_WATCH, REPOS, plan_id, _user_key(request), app_spec, _token_or_none(request))
+    after.add_task(_close_if_removed, plan_id)
+
+
+def _close_watch(plan_id: str) -> None:
+    if OPS_WATCH is not None:
+        OPS_WATCH.close(plan_id)
+
+
+def _close_if_removed(plan_id: str) -> None:
+    """등록하는 동안(분석은 오래 걸릴 수 있다) 되돌리기가 먼저 끝났으면 그 알림을 놓쳤다 — 등록한 뒤 한 번 더 본다."""
+    if BACKEND.deploy is not None and BACKEND.deploy.teardown_status(plan_id)["status"] == "done":
+        _close_watch(plan_id)
 
 
 def _user_key(request: Request) -> str:
@@ -1732,10 +1745,15 @@ def _check_repo_now(request: Request, store: OpsWatchStore, plan_id: str) -> dic
     if AUTH.enabled and token is None:                                     # 토큰 없이 물으면 비공개 저장소가 「볼 수 없음」으로 바뀐다
         raise HTTPException(401, "저장소를 확인하려면 다시 로그인해 주세요.")
     app_spec = BACKEND.deploy.deployed_app(plan_id) if BACKEND.deploy is not None else None
-    return OPS_CONNECT.check(store, REPOS, plan_id, _user_key(request), app_spec, token)
+    try:
+        return OPS_CONNECT.check(store, REPOS, plan_id, _user_key(request), app_spec, token)
+    finally:
+        _close_if_removed(plan_id)
 
 
 OPS_CONNECT = OpsConnect.from_env()                                        # 저장소 확인과 분석기(`ops_connect`). 분석기는 아직 모의만 있다
 OPS_WATCH = ops_watch_api.store_from_env()                                 # 운영 변경 알림(`ops_watch_api`)
 app.include_router(ops_watch_api.router(lambda: OPS_WATCH, lambda r, p: _own(r, p), lambda r: _approver(r)[0],
                                     _check_repo_now, lambda: OPS_CONNECT.analysis))
+if BACKEND.deploy is not None:
+    BACKEND.deploy.follow_removals(_close_watch)                           # 배포를 되돌리면 그 저장소를 더 확인하지 않는다
