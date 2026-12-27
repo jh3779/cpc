@@ -1,0 +1,175 @@
+"""`SharedDeliveryStore`가 SQLite 저장소의 시험을 그대로 통과하는지와, 옛 기록 이전(D-131 ④의 (가)(나))."""
+import json
+import sqlite3
+from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+from server_guard import web_auth, web_history
+from server_guard.db import Database
+from server_guard.db_migrate import migrate
+from server_guard.discord_delivery_shared import SharedDeliveryStore, alert_key, first_link_alert_key
+from server_guard.discord_notifications import DeliveryState, DeliveryStore, Destination, ExpiryNotice, NotificationDelivery
+from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
+from test_discord_notifications import (  # noqa: F401 — 아래 setup_delivery를 써서 다시 돈다
+    CHANNEL_ID, MESSAGE_ID, SECOND, FakeDiscord, SimulatedCrash,
+    test_ambiguous_response_requires_verified_history_before_retry,
+    test_creator_seq_day_and_destination_are_part_of_key,
+    test_definite_failure_can_retry_after_delay,
+    test_expired_worker_cannot_send_after_slow_permission_check,
+    test_notice_delivered_and_survives_restart,
+    test_only_one_worker_claims_delivery,
+    test_restart_after_claim_before_post,
+    test_restart_after_post_does_not_send_duplicate,
+    test_stale_worker_cannot_replace_recovered_result,
+    test_success_without_valid_id_recovers_without_duplicate,
+    test_team_channel_access_is_checked_before_post,
+)
+
+TEMPLATE = "test_discord_notifications"
+
+
+def _build(store, fake, now, *, can_view=lambda _: True, lookup=None, lease=5 * SECOND):
+    return NotificationDelivery(store, fake, lookup or fake.find, can_view, now,
+                                lease=lease, confirmation_delay=2 * SECOND, retry_delay=SECOND)
+
+
+@pytest.fixture
+def setup_delivery(db):
+    from test_discord_notifications import datetime, timezone
+    clock = [datetime(2026, 12, 23, tzinfo=timezone.utc)]
+
+    def now():
+        return clock[0]
+
+    fake = FakeDiscord(now)
+    notice = ExpiryNotice("notice-1", "fake-resource", "expiry_day", now().date(), 4,
+                          "시험 자원이 오늘 만료됩니다.", "https://example.invalid/resources/fake-resource")
+    build = lambda **kwargs: _build(SharedDeliveryStore(db), fake, now, **kwargs)
+    return build, fake, notice, Destination(CHANNEL_ID), clock
+
+
+def test_the_first_link_warning_has_its_own_key_per_team_and_channel():
+    other_channel = "323456789012345678"
+    keys = [first_link_alert_key(1, 2, "first_link_team_notice", team, channel)
+            for team, channel in (("t1", CHANNEL_ID), ("t2", CHANNEL_ID), ("t1", other_channel))]
+    assert keys[0] == '[1,2,"first_link_team_notice","t1","123456789012345678"]'
+    assert len(set(keys)) == 3                           # 두 팀이 같은 채널을 써도 경고가 따로 남는다(D-145)
+    assert type(json.loads(keys[0])[0]) is int and type(json.loads(alert_key("1", "k", "d", 1, "c"))[0]) is str
+
+
+def test_the_same_alert_id_cannot_name_two_alerts(setup_delivery):
+    build, _, notice, destination, _ = setup_delivery
+    build().deliver(notice, destination)
+    with pytest.raises(ValueError):
+        build().deliver(notice, Destination("323456789012345678"))
+
+
+def _old_history(tmp_path, fake, now):
+    """옛 저장소에 남는 네 경우: 전달됨 · 확실한 실패 · 보내기 전 중단 · 보낸 뒤 기록 전 중단."""
+    path = tmp_path / "delivery.db"
+    old = _build(DeliveryStore(path), fake, now)
+    base = ExpiryNotice("n", "r", "expiry_day", now().date(), 1, "만료", "https://example.invalid/r")
+    notices = {name: replace(base, notice_id=name, resource_id=name)
+               for name in ("sent", "failed", "crash-before", "crash-after")}
+    destination = Destination(CHANNEL_ID)
+    old.deliver(notices["sent"], destination)
+    fake.response = (403, {})
+    old.deliver(notices["failed"], destination)
+    fake.response = (201, {"id": MESSAGE_ID})
+    old.store.claim(notices["crash-before"], destination, now(), 5 * SECOND, 2 * SECOND)
+    fake.crash_after_post = True
+    with pytest.raises(SimulatedCrash):
+        old.deliver(notices["crash-after"], destination)
+    fake.crash_after_post = False
+    return path, notices, destination
+
+
+def _web(tmp_path):
+    path = tmp_path / "web.db"
+    web_history.HistoryStore(path)
+    with sqlite3.connect(path) as source:
+        for statement in web_auth._SCHEMA:
+            source.execute(statement)
+    return path
+
+
+def _clock():
+    from test_discord_notifications import datetime, timezone
+    clock = [datetime(2026, 12, 23, tzinfo=timezone.utc)]
+    return clock, lambda: clock[0]
+
+
+def test_converted_alerts_are_each_sent_exactly_once(db, tmp_path):
+    clock, now = _clock()
+    fake = FakeDiscord(now)
+    path, notices, destination = _old_history(tmp_path, fake, now)
+    clock[0] += 60 * SECOND
+    report = migrate(db, _web(tmp_path), delivery_path=path, now=now())
+    assert report["copied"]["bot_deliveries"] == 4
+    new = _build(SharedDeliveryStore(db), fake, now)
+    for _ in range(2):
+        for notice in notices.values():
+            assert new.deliver(notice, destination).state == DeliveryState.DELIVERED
+        clock[0] += 60 * SECOND
+    sent = [body["content"].splitlines()[-1] for _, _, body in fake.calls]
+    # 실패했던 것과 보내기 전에 멈춘 것만 새 저장소가 한 번 보낸다. 전부 합쳐 알림마다 성공 전송은 한 번이다
+    assert sorted(sent) == sorted(["알림 ID: sent", "알림 ID: failed", "알림 ID: failed",
+                                   "알림 ID: crash-before", "알림 ID: crash-after"])
+
+
+def test_the_old_database_refuses_new_claims_after_the_move(db, tmp_path):
+    clock, now = _clock()
+    fake = FakeDiscord(now)
+    path, notices, destination = _old_history(tmp_path, fake, now)
+    clock[0] += 60 * SECOND
+    migrate(db, _web(tmp_path), delivery_path=path, now=now())
+    calls = len(fake.calls)
+    with pytest.raises(sqlite3.IntegrityError, match="moved"):
+        _build(DeliveryStore(path), fake, now).deliver(
+            replace(notices["sent"], notice_id="new", resource_id="new"), destination)
+    assert len(fake.calls) == calls
+
+
+def test_a_delivery_in_flight_stops_the_move_and_leaves_the_old_database_usable(db, tmp_path):
+    clock, now = _clock()
+    fake = FakeDiscord(now)
+    path, notices, destination = _old_history(tmp_path, fake, now)    # 임대가 아직 남아 있다
+    web = _web(tmp_path)
+    with pytest.raises(RuntimeError, match="in flight"):
+        migrate(db, web, delivery_path=path, now=now())
+    clock[0] += 60 * SECOND
+    assert _build(DeliveryStore(path), fake, now).deliver(notices["failed"], destination).state == DeliveryState.DELIVERED
+
+
+def test_a_failed_copy_unblocks_the_old_database(db, tmp_path):
+    clock, now = _clock()
+    fake = FakeDiscord(now)
+    path, notices, _ = _old_history(tmp_path, fake, now)
+    other = Destination("323456789012345678")
+    _build(DeliveryStore(path), fake, now).deliver(notices["sent"], other)    # 같은 알림 ID, 다른 채널
+    clock[0] += 60 * SECOND
+    with pytest.raises(Exception, match="(?i)unique|duplicate"):
+        migrate(db, _web(tmp_path), delivery_path=path, now=now())
+    with db.transaction() as tx:
+        assert tx.all("SELECT * FROM bot_deliveries") == []
+    again = _build(DeliveryStore(path), fake, now)
+    assert again.deliver(notices["failed"], Destination(CHANNEL_ID)).state == DeliveryState.DELIVERED
+
+
+def test_claim_records_team_and_resource_number_only_when_the_row_is_made(tmp_path):
+    database = Database(f"sqlite:///{tmp_path / 'shared.db'}")
+    database.initialize_schema()
+    with database.transaction() as tx:
+        tx.insert("institutions", institution_id="i1", name="i1", mode="team")
+        tx.insert("teams", team_id="t1", institution_id="i1", name="t1", admin_generation=1, approver_set_version=1)
+    store = SharedDeliveryStore(database)
+    notice = ExpiryNotice(notice_id="n1", resource_id="i-1", kind="expiry_due", day=date(2027, 1, 8),
+                          creator_seq=1, text="text", dashboard_url="https://example.com")
+    now, minute = datetime(2027, 1, 8, tzinfo=timezone.utc), timedelta(minutes=1)
+    store.claim(notice, Destination(CHANNEL_ID), now, minute, minute, team_id="t1")
+    store.claim(notice, Destination(CHANNEL_ID), now + 3 * minute, minute, minute)   # 다시 잡아도 지우지 않는다
+    with database.transaction() as tx:
+        row = tx.one("SELECT team_id, resource_no FROM bot_deliveries WHERE alert_id = ?", ("n1",))
+    assert (row["team_id"], row["resource_no"]) == ("t1", None)
