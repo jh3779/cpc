@@ -36,7 +36,11 @@ _VALUE = re.compile(rf"""(?ix)(?:
   | (?:\bENV\s+[\w.-]*|--?[\w-]*) {_WORD}[\w-]* \s+ )$""")
 _FALLBACK = re.compile(r"(?:\|\||\?\?|\bor)\s*$")              # `조회 or "값"`. 조회의 첫 인자 안이면 값이 아니라 이름을 고르는 것이다
 _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
-_SAME = r"(?:[lr]?strip|upper|lower|casefold|trim(?:Start|End)?|to(?:Upper|Lower)Case|toString|replace(?:All)?|remove(?:prefix|suffix))"      # 이름 자체를 가공하는 것. `"_".join(…)`의 문자열은 이름이 아니다
+# 문자열 자신을 가공해 돌려주는 함수. `"_".join(…)`의 문자열은 이름이 아니라 구분자다
+_SAME = (r"(?:[lr]?strip|upper|lower|casefold|title|capitalize|swapcase|[lr]just|center|zfill|expandtabs|translate|format(?:_map)?|remove(?:prefix|suffix)"
+         r"|trim(?:Start|End|Left|Right)?|to(?:Locale)?(?:Upper|Lower)Case|toString|valueOf|normalize|concat|pad(?:Start|End)|slice|substr(?:ing)?|repeat"
+         r"|replace(?:All)?)")
+_OTHER = re.compile(rf"(?:\s*\.\s*{_SAME}\b)*\s*\.\s*(?!{_SAME}\b)\w")   # 괄호를 지운 뒤, 문자열에 바로 이어 부른 것 가운데 그 밖의 함수
 _CHECKED = re.compile(rf"(?:\s*(?:\)|\.\s*{_SAME}\s*\([^()]{{0,80}}\)))*"
                       r"\s*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b"
                       r"(?!\s*(?:\[|\.(?!\s*(?:keys\b|copy\s*\(\s*\)(?!\s*(?:\[|\.(?!\s*keys\b)))))))")   # `"AUTH_TOKEN" in os.environ`. `os.environ.values()`·`os.environ["X"]`는 이름이 아니라 값이다
@@ -108,9 +112,12 @@ def _checked(before: str, after: str) -> bool:
 
 
 def _selected(part: str) -> bool:
-    """묶음 안에서 문자열 뒤의 `part`까지 지나도 그 문자열이 묶음의 값이 될 수 있는지. 조건으로만 쓰였으면(`… if "값" == x else …`) 거짓이다."""
+    """묶음 안에서 문자열 뒤의 `part`까지 지나도 그 문자열이 묶음의 값이 될 수 있는지. 조건으로만 쓰였거나(`… if "값" == x else …`)
+    다른 문자열을 만드는 데 쓰였으면(`"값".join(…)`) 거짓이다."""
     while part != (part := _INNER.sub("", part)):
         pass
+    if _OTHER.match(part):
+        return False
     first = _CHOICE.search(part)
     return first is None or first.group() in ("if", ":")
 
