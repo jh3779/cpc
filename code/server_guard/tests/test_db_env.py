@@ -186,6 +186,37 @@ def test_js_destructuring_and_java_getenv(tmp_path):
     assert {"path": "config.ts", "line_start": 3, "line_end": 3} in field["evidence"]
 
 
+def _java(tmp_path, body):
+    return analyze_env_db(_project(tmp_path, {"src/A.java": "class A {\n" + body + "\n}\n"}))
+
+
+def test_java_value_annotations_are_read_with_getenv(tmp_path):
+    field = _env(_java(tmp_path, '@Value("${PAY_KEY}") String k;\nString u = System.getenv("DB_URL");'))
+    assert field["status"] == "confirmed" and field["value"] == ["DB_URL", "PAY_KEY"]
+    assert {"path": "src/A.java", "line_start": 2, "line_end": 2} in field["evidence"]
+
+
+def test_a_java_value_default_is_not_kept(tmp_path):
+    response = _java(tmp_path, '@Value(value = "${APP_PORT:fake-default-789}") String p;')
+    assert _env(response)["value"] == ["APP_PORT"]
+    assert "fake-default-789" not in json.dumps(response, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("line", ['// @Value("${NO}")', '/* @Value("${NO}") */', 'String s = "@Value(\\"${NO}\\")";',
+                                  '@Value("${pay.key}") String k;', '@Value(staticConstructor = "of") class B {}',
+                                  '@Value( staticConstructor = "of") class B {}'])
+def test_java_values_that_are_not_environment_names_change_nothing(tmp_path, line):
+    field = _env(_java(tmp_path, line + '\nString u = System.getenv("DB_URL");'))
+    assert field["status"] == "confirmed" and field["value"] == ["DB_URL"]
+
+
+@pytest.mark.parametrize("argument", ["KEY", '"${" + NAME + "}"', "\"#{systemEnvironment['PAY_KEY']}\""])
+def test_an_unreadable_java_value_keeps_the_list_open(tmp_path, argument):
+    field = _env(_java(tmp_path, f'@Value({argument}) String k;\nString u = System.getenv("DB_URL");'))
+    assert field["status"] == "candidate" and field["reason"] == "dynamic_name"
+    assert [item["value"] for item in field["candidates"]] == ["DB_URL"]
+
+
 def test_evidence_points_into_dependencies_not_other_sections(tmp_path):
     root = _project(tmp_path, {"package.json": '{\n "scripts": {\n  "redis": "docker run redis",\n  "pg": "psql {x}"\n },\n'
                                                ' "dependencies": {\n  "pg": "^8",\n  "redis": "^4"\n }\n}\n'})

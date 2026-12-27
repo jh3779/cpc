@@ -18,6 +18,7 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
   다만 탐색 상한에는 이 폴더들도 들어가, 파일이 많으면 서비스 코드를 다 못 읽을 수 있다(`incomplete_scan`).
 - 확정하지 않는 것: DB 엔진(선언만으로는 후보), `pydantic` 설정 클래스의 환경변수, JS 템플릿 문자열 안의 `process.env`.
 - 놓치는 모양: `import os as o`의 `o.getenv`, `"X" in os.environ`, `process?.env?.X`, `import.meta.env.X`, `globalThis.process.env.X`(앞에 점이 붙은 `process`는 자체 설정 객체일 수 있어 읽지 않는다).
+- Java에서는 `environment.getProperty("X")`와, 설정 파일에 없이 환경변수로만 주는 점 있는 키(`@Value("${a.b}")`)도 놓친다.
 - 환경 전체를 읽는 `os.environ.items()`·`dict(os.environ)`·`Object.keys(process.env)`는 이름을 알 수 없는데도 확정을 막지 않는다.
 """
 from __future__ import annotations
@@ -48,6 +49,9 @@ _JS_ENV_HEAD = re.compile(r"process\s*\.\s*env")                    # 주석·�
 _JAVA_ENV_CALL = re.compile(r"(?<![\w$])System\s*\.\s*getenv\s*\((?!\s*\))")
 _JAVA_ENV_HEAD = re.compile(r"System\s*\.\s*getenv")
 _JAVA_ENV = re.compile(r'''(?<![\w$])System\s*\.\s*getenv\s*\(\s*"([A-Za-z_]\w*)"\s*\)''')
+# Spring의 `@Value(...)`. 괄호가 없거나 `value` 말고 다른 인자만 있는 것(Lombok의 `@Value`)은 뺀다
+_JAVA_VALUE = re.compile(r"@(?:org\.springframework\.beans\.factory\.annotation\.)?Value\s*\((?!\s*(?!value\b)\w+\s*=(?!=))\s*(?:value\s*=\s*)?")
+_JAVA_VALUE_TEXT = re.compile(r'"((?:[^"\\\n]|\\.)*)"\s*\)')
 _SPRING_CONFIG = re.compile(r"^(?:application|bootstrap)(?:-[\w.-]+)?\.(?:properties|ya?ml)$")
 _SPRING_PLACEHOLDER = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?=[:}])")     # 점이 있는 이름은 다른 설정 키 참조라 뺀다
 
@@ -120,7 +124,7 @@ def _scan_gaps(root: Path) -> tuple[bool, list[str]]:
 
 
 def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]]) -> dict[str, Any]:
-    """C-02: `os.getenv`·`os.environ`·`process.env`·`System.getenv`·Spring 설정의 `${이름}`에서 이름을 모은다."""
+    """C-02: `os.getenv`·`os.environ`·`process.env`·`System.getenv`·Java `@Value`와 Spring 설정의 `${이름}`에서 이름을 모은다."""
     found: list[tuple[str, str, int]] = []                              # (이름, 파일, 줄)
     unnamed = False                                                      # 이름을 읽지 못한 접근이 있었나
     for path in paths:
@@ -254,6 +258,14 @@ def _java_env(text: str) -> list[tuple[str | None, int]]:
         if _JAVA_ENV_HEAD.match(code, m.start()):
             named = _JAVA_ENV.match(text, m.start())
             out.append((named.group(1) if named else None, _line_of(text, m.start())))
+    for m in _JAVA_VALUE.finditer(text):
+        if not code.startswith("@", m.start()):                        # 주석·문자열 안
+            continue
+        literal = _JAVA_VALUE_TEXT.match(text, m.end())
+        if literal is None or "systemEnvironment" in literal.group(1):  # 상수·이어 붙인 글·SpEL은 이름을 읽지 못한다
+            out.append((None, _line_of(text, m.start())))
+        else:                                                          # 이름 규칙은 설정 파일과 같다. 기본값은 담지 않는다
+            out += [(name.group(1), _line_of(text, m.start())) for name in _SPRING_PLACEHOLDER.finditer(literal.group(1))]
     return out
 
 
