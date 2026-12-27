@@ -257,16 +257,16 @@ guard_inflight(scope VARBINARY(255), claim_id VARBINARY(255), resource VARBINARY
 ```bash
 export SERVER_GUARD_ORG_DB=/경로/org.db SERVER_GUARD_ORG_EXTERNAL_ID=<16자 이상>
 python -m server_guard.org_access init
-python -m server_guard.org_access connect --org <기관 ID> --account <ACCT> --tag-prefix cpc- --template org-setup-v03 --region ap-northeast-2
+python -m server_guard.org_access connect --org <기관 ID> --account <ACCT> --tag-prefix cpc- --template org-setup-v04 --region ap-northeast-2
 python -m server_guard.org_access add-plan --org <기관 ID> --plan <계획 ID>
 python -m server_guard.org_access add-member --org <기관 ID> --member <GitHub 숫자 ID>
 python -m server_guard.org_access revoke-member --org <기관 ID> --member <GitHub 숫자 ID>   # 바로 반영
 ```
 
-**템플릿 버전이 오른 뒤(`org-setup-v02` → `org-setup-v03`)**: 전에 `--template org-setup-v02`로 저장한 연결은 새 서버가 읽지 않는다. 기관이 자기 계정의 스택을 v03으로 올린 뒤, 운영자가 기관마다 `upgrade-template`를 실행한다. 이 명령은 **지금 연결돼 있는** v02 연결만 한 번에 확인하고 바꾼다. 목록을 뽑은 뒤 그사이 끊긴 기관이면 바꾸지 않고 `실패`로 끝난다. 전환에 `connect`를 쓰지 않는다 — `connect`는 끊은 기관도 다시 활성으로 만들어 남아 있던 회원이 계획을 다시 볼 수 있게 된다. 끊은 기관을 다시 여는 일은 운영자가 따로 정한다.
+**템플릿 버전이 오른 뒤(`org-setup-v02`·`org-setup-v03` → `org-setup-v04`)**: 전에 옛 버전으로 저장한 연결은 새 서버가 읽지 않는다. 기관이 자기 계정의 스택을 v04로 올린 뒤(배포는 `EnableDeploy`로 따로 켜며 기본은 꺼짐), 운영자가 기관마다 `upgrade-template`를 실행한다. 이 명령은 **지금 연결돼 있는** 옛 버전 연결만 한 번에 확인하고 바꾼다. 목록을 뽑은 뒤 그사이 끊긴 기관이면 바꾸지 않고 `실패`로 끝난다. 전환에 `connect`를 쓰지 않는다 — `connect`는 끊은 기관도 다시 활성으로 만들어 남아 있던 회원이 계획을 다시 볼 수 있게 된다. 끊은 기관을 다시 여는 일은 운영자가 따로 정한다.
 
 ```bash
-sqlite3 -readonly "$SERVER_GUARD_ORG_DB" "SELECT org FROM orgs WHERE active=1 AND template='org-setup-v02'"   # 전환할 기관
+sqlite3 -readonly "$SERVER_GUARD_ORG_DB" "SELECT org FROM orgs WHERE active=1 AND template IN ('org-setup-v02', 'org-setup-v03')"   # 전환할 기관
 python -m server_guard.org_access upgrade-template --org <기관 ID>
 ```
 
