@@ -231,12 +231,11 @@ def test_a_security_group_name_starting_with_sg_is_refused_before_any_aws_call(c
 
 
 def test_the_designer_never_names_the_security_group_with_the_reserved_prefix_but_keeps_sg_for_iam_names():
-    from datetime import datetime as _dt
     from server_guard.designer import design_to_plan
     profile = {"project": "My Shop_2", "kind": "web_app", "needs": {"db": "none", "db_engine": "unknown", "storage": "none"}}
     for run_id in (None, "aaaa1111"):
         res = design_to_plan(profile, {"project": "My Shop_2", "ttl_days": 1, "access": "ssm", "resources": [{"kind": "instance", "params": {"instance_type": "t3.micro"}}]},
-                             now=_dt(2026, 11, 27, 9, 0), owner="a", purpose="p", run_id=run_id)
+                             now=datetime(2026, 11, 27, 9, 0, tzinfo=timezone.utc), owner="a", purpose="p", run_id=run_id)
         names = {s.kind: s.name for s in res.plan.specs if s.name}
         assert not names["security_group"].lower().startswith("sg-") and names["role"].startswith("sg-") and names["instance_profile"].startswith("sg-")
 

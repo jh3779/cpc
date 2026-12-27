@@ -147,7 +147,7 @@ def build_router(*, auth: WebAuth, store: ConnectionStore, owners: OwnerIdDirect
             return {"connections": [_view(c) for c in scope_of(request, org).connections(org)]}
 
     @router.post("", openapi_extra=_body_schema(IssueIn))
-    def issue(org: str, request: Request, raw: bytes = Depends(_raw_body)) -> dict[str, Any]:
+    def issue(org: str, request: Request, raw: bytes | None = Depends(_raw_body)) -> dict[str, Any]:
         """등록 대기 연결과 스택 매개변수. 기다리는 연결이 이미 있으면 그것을 그대로 준다."""
         with _answers():
             scoped = scope_of(request, org)
@@ -170,7 +170,7 @@ def build_router(*, auth: WebAuth, store: ConnectionStore, owners: OwnerIdDirect
             return FileResponse(path, media_type="application/json", filename=f"{version}.json")
 
     @router.post("/{connection_id}/register", openapi_extra=_body_schema(RegisterIn))
-    def register(org: str, connection_id: str, request: Request, raw: bytes = Depends(_raw_body)) -> dict[str, Any]:
+    def register(org: str, connection_id: str, request: Request, raw: bytes | None = Depends(_raw_body)) -> dict[str, Any]:
         """역할 셋을 점검하고 통과하면 쓸 수 있는 연결로 바꾼다. 어긋난 점이 있으면 200과 `ok: false`로 알리고 연결은 그대로 둔다."""
         with _answers():
             scoped = scope_of(request, org)
@@ -200,12 +200,16 @@ def build_router(*, auth: WebAuth, store: ConnectionStore, owners: OwnerIdDirect
     return router
 
 
-async def _raw_body(request: Request) -> bytes:
-    return await request.body()
+async def _raw_body(request: Request) -> bytes | None:
+    """JSON이라고 밝힌 본문. 아니면 `None`이고, 거부는 담당을 확인한 뒤 `_parse`가 한다."""
+    media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    return await request.body() if media_type == "application/json" else None
 
 
-def _parse(model: type[T], raw: bytes) -> T:
+def _parse(model: type[T], raw: bytes | None) -> T:
     """FastAPI에 맡기면 담당인지 보기 전에 422가 나가므로, 담당을 확인한 뒤 여기서 검사한다. 응답에서 입력값을 빼는 일은 앱의 422 처리가 한다."""
+    if raw is None:
+        raise RequestValidationError([{"type": "content_type", "loc": ("body",), "msg": "Content-Type은 application/json이어야 해요."}])
     try:
         return model.model_validate_json(raw)
     except ValidationError as exc:

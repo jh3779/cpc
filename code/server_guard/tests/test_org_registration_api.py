@@ -172,6 +172,20 @@ def test_an_outsiders_wrong_input_gets_the_same_answer(web, checks, step, conten
     assert checks.seen == []
 
 
+@pytest.mark.parametrize("sent, status", [("application/json", 200), ("Application/JSON; charset=utf-8", 200), ("application/problem+json", 422),
+                                          ("text/plain", 422), ("application/x-www-form-urlencoded", 422), ("application/jsonx", 422), (None, 422)])
+def test_only_a_json_body_starts_anything(web, checks, sent, status):
+    checks.answer = PASSED
+    headers = {} if sent is None else {"Content-Type": sent}
+    opened = web.signed_in(A).post(_url(ORG_A), content=b"{}", headers=headers)
+    assert opened.status_code == status and len(web.store.connections(ORG_A)) == (status == 200)
+    waiting = _issue(web.signed_in(A))
+    register = _url(ORG_A, waiting["connection_id"], "register")
+    assert web.signed_in(B).post(register, content=json.dumps(_body()), headers=headers).status_code == 404
+    assert web.signed_in(A).post(register, content=json.dumps(_body()), headers=headers).status_code == status
+    assert len(checks.seen) == (status == 200)
+
+
 def test_a_wrong_body_is_named_by_its_field_without_its_value(web):
     client = web.signed_in(A)
     response = client.post(_url(ORG_A, _issue(client)["connection_id"], "register"), json=_body(region=ACCT * 4))

@@ -24,7 +24,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import re
@@ -186,7 +185,8 @@ def run(*, config_path: Path, env: Mapping[str, str], approve: bool, dry_run: bo
         session_factory: Callable[..., Any] = boto3.Session, checker: Callable[..., ConnectionCheck] = check_connection,
         now: datetime | None = None, say: Callable[[str], None] = print) -> int:
     """설정·승인 브로커 검사 → (dry-run이면 끝) → 승인 → **시작 기록** → 브로커 신원 확인 → 점검 → 완료 기록.
-    앞 단계가 어긋나면 뒤를 부르지 않는다."""
+    앞 단계가 어긋나면 뒤를 부르지 않는다. 시작 기록 전의 실패는 예외로 올리고(AWS 호출 없음), 브로커 신원 확인이나
+    점검이 실패하거나 Ctrl+C로 멈추면 중단으로 기록하고 화면에 알린 뒤 2를 돌려준다."""
     target = load_target(config_path)
     region = resolve_region(env=env)
     if region not in APPROVED_REGIONS:
@@ -212,11 +212,15 @@ def run(*, config_path: Path, env: Mapping[str, str], approve: bool, dry_run: bo
         sts = _broker_sts(session_factory, profile, region, target.broker_principal_arn)
         result = checker(target.account, sts=sts, broker_principal_arn=target.broker_principal_arn, session_name=SESSION_NAME,
                          region=region, issued_owner_ids=target.issued_owner_ids)
-    except Exception as exc:
+    except (Exception, KeyboardInterrupt) as exc:                                         # Ctrl+C로 멈춰도 어느 기록을 볼지 알린다
         reason = str(exc) if isinstance(exc, (CheckConfigError, ServiceIdentityError)) else type(exc).__name__   # 다른 예외의 문구에는 무엇이 들었는지 모른다
-        with contextlib.suppress(OSError):                                                # 기록에 실패해도 원래 오류를 올린다
+        note = ""
+        try:
             _finish(path, document("중단", [f"- 이유: {reason}"]))
-        raise
+        except OSError:
+            note = " (중단을 기록하지 못해 시작 기록만 남았다)"
+        say(f"점검 중단: {reason} — AWS 호출이 있었을 수 있다 → {path}{note}")
+        return 2
     codes = ", ".join(sorted({f.code for f in result.findings}))
     verdict = f"{'합격' if result.ok else '불합격'}{f' ({codes})' if codes else ''}"
     try:
@@ -241,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"점검하지 않았다: {exc}")
         return 2
     except Exception as exc:   # 문구에 무엇이 들었는지 모르는 오류는 종류만 보인다(추적 출력으로 계정 번호가 나가지 않게)
-        print(f"점검하다 멈췄다: {type(exc).__name__} — 결과 파일이 생겼으면 「중단」 기록을 확인한다")
+        print(f"점검하다 멈췄다: {type(exc).__name__} — 결과 파일이 생겼으면 그 기록을 확인한다")
         return 2
 
 
