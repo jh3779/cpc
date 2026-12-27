@@ -92,6 +92,32 @@ def test_a_row_that_no_longer_fits_is_not_usable_but_can_be_closed_and_reopened(
     assert again.state == "pending" and again.external_id != done.external_id
 
 
+@pytest.mark.parametrize("change", [None, ("UPDATE cloud_accounts SET template_version = ?", "org-setup-v01"),
+                                    ("UPDATE institutions SET tag_prefix = ?", "abc-"), ("UPDATE cloud_accounts SET read_role_ref = ?", None),
+                                    ("UPDATE cloud_accounts SET check_result = ?", "unverified"),
+                                    ("UPDATE cloud_accounts SET checked_at = ?", None)])
+def test_closing_keeps_what_was_checked_and_only_reopening_clears_it(store, checks, db, change):
+    """지금 규칙으로 읽지 못하는 행도 끊을 때는 그대로 둔다 — 언제 어떤 역할을 점검했는지는 다시 열 때 지운다."""
+    done = _usable(store)
+    if change:
+        _set(db, *change)
+    before = _rows(db)[0]
+    disconnect(ORG_A, done.connection_id, store=store, now=NOW)
+    closed = _rows(db)[0]
+    assert {name for name in before if before[name] != closed[name]} == {"disconnected_at", "connection_version"}
+    reopen(ORG_A, done.connection_id, store=store)
+    again = _rows(db)[0]
+    assert not any(again[name] for name in ("checked_at", "check_result", "read_role_ref", "delete_role_ref", "tag_role_ref", "disconnected_at"))
+    assert again["account_ref"] == ACCT and again["external_id"] != before["external_id"]
+
+
+def test_a_change_made_while_closing_is_still_stored(store, checks):
+    done = _usable(store)
+    changed = replace(done, version=done.version + 1, disconnected_at=NOW, account=None, checked_at=None, external_id=new_external_id())
+    store.swap(changed, expected_version=done.version)
+    assert store.get(ORG_A, done.connection_id) == changed
+
+
 def test_a_connection_copied_from_the_old_database_is_used_only_after_a_new_check(store, checks, db):
     with db.transaction() as tx:                         # `db_migrate`가 적는 칸만 채운다 — 역할 ARN과 점검 기록은 옛 DB에 없다
         tx.execute("UPDATE institutions SET tag_prefix = 'cpc-' WHERE institution_id = ?", (ORG_A,))

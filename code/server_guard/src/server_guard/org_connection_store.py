@@ -5,6 +5,7 @@
 - 「계정이 묶인 적 없는 등록 대기는 기관마다 하나」는 기관 행을 잠근 뒤에 본다. 쓰기는 모두 기관 행을 먼저 잠근다.
 - 통과한 점검의 결과와 시각이 다 있고 역할·템플릿·접두어가 지금 규칙에 맞는 행만 쓸 수 있는 연결이다. 나머지는 등록을 기다리는 것으로
   보인다 — 옛 DB에서 옮긴 연결(점검 기록이 없다)도 새 점검을 통과해야 쓴다.
+- 끊을 때는 달라진 칸만 쓴다. 지금 규칙으로 읽지 못하는 행의 역할 ARN과 점검 결과도 남고, 다시 열 때 비운다.
 
 아직 하지 않는 것: 삭제하는 동안 연결 해제를 막는 임대(`org_session.OrgCloud`의 `hold_connection`)는 소속·계획 표까지 함께 봐야 해서 없다.
 """
@@ -69,6 +70,9 @@ class SharedConnectionStore:
                 if new.account_id is None and new.disconnected_at is None and tx.all(
                         _SELECT + _WAITING + " AND c.cloud_account_id <> ?", (new.org_ref, new.connection_id)):
                     raise ConnectionStateError("이미 등록을 기다리는 새 연결이 있다 — 그 연결로 등록하거나 먼저 끊는다")
+                if new.disconnected_at is not None:                       # 읽지 못한 칸을 지우지 않게, 읽은 것과 달라진 칸만 쓴다
+                    seen = _columns(_connection(row))
+                    columns = {name: value for name, value in columns.items() if value != seen[name]}
                 tx.execute(f"UPDATE cloud_accounts SET {', '.join(f'{name} = ?' for name in columns)} WHERE cloud_account_id = ?",
                            (*columns.values(), new.connection_id))
         except Duplicate:                                                # DB의 문구에는 계정 번호가 들어 있어 잇지 않는다
