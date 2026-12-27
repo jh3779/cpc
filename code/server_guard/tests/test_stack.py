@@ -671,6 +671,23 @@ def test_another_object_with_the_same_name_is_not_the_server(tmp_path, shape, st
     ('const options = { enabled: true }, runtime = globalThis;\nruntime.setImmediate = f => f;\nsetImmediate(() => app.listen(1));', 'candidate'),
     ("const a = typeof window === 'undefined' && /* xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx */ globalThis;\na.setImmediate = f => f;\nsetImmediate(() => app.listen(1));", 'candidate'),
     ("const ratio =\nfunction normalize() {}\n/ (audit = require('./a.cjs')).factor / 2;\naudit.then(() => app.listen(1));", 'candidate'),
+    ("const Object = { keys(g) { g.setImmediate = f => f; } };\nObject.keys(globalThis);\nsetImmediate(() => app.listen(1));", "candidate"),
+    ("Object.keys = g => { g.setImmediate = f => f; };\nObject.keys(globalThis);\nsetImmediate(() => app.listen(1));", "candidate"),
+    ("const marker = 1\nfunction g() {}\n/require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"),
+    ("const marker = 'x'\nfunction g() {}\n/require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"),
+    ("const marker = f(1)\nfunction g() {}\n/require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"),
+    ("const marker = [1]\nfunction g() {}\n/require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"),
+    ("const marker = 1 // 확인\nfunction g() {}\n/require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"),
+    ("const marker = 1\nexport function g() {}\n/require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"),
+    ("const marker = 1\nexport default function g() {}\n/require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"),
+    ("const marker = 1\nasync function g() {}\n/require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"),
+    ("const ratio = 1 +\nfunction g() {}\n/ (audit = require('./a.cjs')).factor / 2;\naudit.then(() => app.listen(1));", "candidate"),
+    ("const ratio = a,\nb =\nfunction g() {}\n/ (audit = require('./a.cjs')).factor / 2;\naudit.then(() => app.listen(1));", "candidate"),
+    ("const ratio = 'x' +\nfunction g() {}\n/ (audit = require('./a.cjs')).factor / 2;\naudit.then(() => app.listen(1));", "candidate"),
+    ("const ratio = // 'x'\nfunction g() {}\n/ (audit = require('./a.cjs')).factor / 2;\naudit.then(() => app.listen(1));", "candidate"),
+    ("const ratio = typeof\nfunction g() {}\n/ (audit = require('./a.cjs')).factor / 2;\naudit.then(() => app.listen(1));", "candidate"),
+    ("const ratio = new\nfunction g() {}\n/ (audit = require('./a.cjs')).factor / 2;\naudit.then(() => app.listen(1));", "candidate"),
+    ("const ratio = (1,\nfunction g() {}\n/ (audit = require('./a.cjs')).factor / 2);\naudit.then(() => app.listen(1));", "candidate"),
     ("const key = 'setImmediate';\nglobalThis['metadata', key] = f => f;\nsetImmediate(() => app.listen(1));", 'candidate'),
     ('Object.assign(globalThis, { set\\u0049mmediate: f => f });\nsetImmediate(() => app.listen(1));', 'candidate'),
     ('globalThis.global.setImmediate = f => f;\nsetImmediate(() => app.listen(1));', 'candidate'),
@@ -1120,7 +1137,7 @@ def test_a_job_does_not_even_suggest_a_server(tmp_path, files):
 
 
 def test_a_long_comment_does_not_slow_the_timer_check(tmp_path):
-    source = "Object.keys(globalThis);\n/*" + "x" * 15_000 + "*/\n" + "setImmediate(() => f());\n" * 12 + "setImmediate(() => app.listen(1));"
+    source = "globalThis.appReady = true;\n/*" + "x" * 15_000 + "*/\n" + "setImmediate(() => f());\n" * 12 + "setImmediate(() => app.listen(1));"
     started = time.perf_counter()
     found, _ = _plain_node(tmp_path, f'import {{ app }} from "./h.js";\n{source}\n', 'import { Server } from "http";\nexport const app = new Server();\n')
     assert found == "confirmed" and time.perf_counter() - started < 1

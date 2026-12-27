@@ -840,34 +840,43 @@ def _js_starts_value(text: str, code: str, at: int, opened: dict[int, int]) -> b
         return True
     last, before = code[end - 1], code[max(0, end - 20):end]
     if last == ")":                                              # `if (…) /x/.test(y)`
-        return _js_control(code, end - 1, opened)
+        return _js_control(text, code, end - 1, opened)
     if last == "}":                                              # `if (…) { … }` 뒤는 새 문장이다. 객체 값 뒤는 나눗셈이다
         start = opened.get(end - 1, 0)
         ahead = code[max(0, start - 200):start].rstrip()
-        return (_js_control(code, max(0, start - 200) + len(ahead) - 1, opened, block=True) if ahead.endswith(")")
+        return (_js_control(text, code, max(0, start - 200) + len(ahead) - 1, opened, block=True) if ahead.endswith(")")
                 else re.search(r"(?<![\w$.])(?:else|do|try|finally|catch)$", ahead) is not None)
     if last == "!":                                              # TypeScript의 `값! / 2`
         return re.search(r"[\w$)\]!]\s*!$", before) is None
     return last in "=(,:;&|?[{" or re.search(r"(?<![\w$.])(?:return|typeof|case|else|do|void|delete|throw)$", before) is not None
 
 
-def _js_control(code: str, close: int, opened: dict[int, int], block: bool = False) -> bool:
+def _js_control(text: str, code: str, close: int, opened: dict[int, int], block: bool = False) -> bool:
     """`close`에서 닫힌 괄호가 `if (…)` 같은 제어문의 것인지. `block`이면 뒤에 블록이 오는 선언도 본다."""
     start = opened.get(close, 0)
     ahead = code[max(0, start - 100):start]
     return (re.search(r"(?<![\w$.])(?:if|while|for|with)\s*$", ahead) is not None
             or block and re.search(r"(?<![\w$.])(?:switch|catch|for\s+await)\s*$", ahead) is not None
-            or block and _js_declares(code[:start]))
+            or block and _js_declares(text, code, start))
 
 
-def _js_declares(before: str) -> bool:
-    """`before`가 문장 자리에서 시작한 함수 선언의 머리(`function 이름`)로 끝나는지. 줄바꿈만으로는 문장 자리로 보지 않는다."""
-    match = re.search(r"(?<![\w$.])(?:async\s+)?function\b\s*\*?\s*[\w$]+\s*$", before[-200:])
+_JS_WANTS_VALUE = re.compile(r"(?<![\w$])(?:return|typeof|case|else|do|void|delete|throw|in|of|instanceof|new|await|yield|extends|default)$")
+
+
+def _js_declares(text: str, code: str, end: int) -> bool:
+    """`end` 앞이 문장 자리에서 시작한 함수 선언의 머리(`function 이름`)인지. 확실할 때만 True다."""
+    match = re.compile(r"(?<![\w$.])(export\s+(?:default\s+)?)?(?:async\s+)?function\b\s*\*?\s*[\w$]+\s*$").search(code, max(0, end - 200), end)
     if match is None:
         return False
-    head = before[:len(before) - len(before[-200:]) + match.start()].rstrip()
-    head = re.sub(r"(?<![\w$.])export(?:\s+default)?$", "", head).rstrip()
-    return not head or head[-1] in ";{}"
+    head = code[:match.start()].rstrip()
+    if match.group(1) or not head or head[-1] in ";{}":
+        return True
+    # 세미콜론을 생략해도, 끝난 식의 다음 줄에 `function`이 오면 자바스크립트가 문장을 나눈다. `=`나 `typeof` 뒤처럼 값이 더 필요하면 함수 값이다
+    if "\n" not in code[len(head):match.start()]:
+        return False
+    if _JS_COMMENT.sub("", text[len(head):match.start()]).strip():       # 지워진 문자열로 끝난 식
+        return True
+    return re.search(r"[\w$)\]]$", head) is not None and _JS_WANTS_VALUE.search(head[-20:]) is None
 
 
 def _js_own_then(files: _Files, path: str) -> bool:
@@ -944,13 +953,11 @@ def _js_changed(text: str, code: str, name: str) -> bool:
 def _js_global_kept(text: str, code: str, match: re.Match[str], name: str) -> bool:
     """전역 객체를 쓴 이 자리가 타이머 `name`을 바꿀 수 없는 모양인지.
 
-    다른 이름에 담기·함수에 넘기기·계산한 속성처럼 따라가야 알 수 있는 쓰임은 따라가지 않고 False다."""
+    다른 이름에 담기·함수에 넘기기(`Object`도 이 파일이 다시 정했을 수 있다)·계산한 속성처럼 따라가야 알 수 있는 쓰임은 따라가지 않고 False다."""
     before = code[max(0, match.start() - 40):match.start()].rstrip()
     after = code[match.end():match.end() + 200]
     if re.search(r"(?<![\w$.])typeof$", before) or (before.endswith(("{", ",")) and re.match(r"\s*:", after)):
         return True                                             # `typeof window`, 객체의 키 `{ window: 60 }`
-    if re.search(r"(?<![\w$.])Object\s*\.\s*(?:keys|getOwnPropertyNames)\s*\($", before) and re.match(r"\s*\)", after):
-        return True                                             # 이름만 읽는다
     member = re.match(rf"\s*\??\.\s*({_JS_NAME})", after)
     if member:
         if member.group(1) in (name, *_JS_GLOBALS) or member.group(1).startswith("__"):
