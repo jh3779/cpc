@@ -104,7 +104,6 @@ CREATE TABLE enrollments (
   CONSTRAINT uq_enrollments_active_member_id UNIQUE (active_member_id),
   CONSTRAINT fk_enrollments_member_id FOREIGN KEY (member_id) REFERENCES members (member_id),
   CONSTRAINT fk_enrollments_team_id FOREIGN KEY (team_id) REFERENCES teams (team_id),
-  CONSTRAINT fk_enrollments_active_member_id FOREIGN KEY (active_member_id) REFERENCES members (member_id),
   CONSTRAINT ck_enrollments_active CHECK (active_member_id IS NULL OR active_member_id = member_id)
 );
 
@@ -114,9 +113,9 @@ CREATE TABLE invites (
   course_id TEXT,
   team_id TEXT,
   grant_role TEXT,
-  token_hash TEXT,
+  token_hash TEXT NOT NULL,
   created_by TEXT NOT NULL,
-  expires_at TEXT,
+  expires_at TEXT NOT NULL,
   used_at TEXT,
   used_by_github_id INTEGER,
   CONSTRAINT uq_invites_token_hash UNIQUE (token_hash),
@@ -179,7 +178,6 @@ CREATE TABLE llm_usage_records (
   github_id INTEGER,
   member_id TEXT,
   team_id TEXT,
-  course_id TEXT,
   model TEXT,
   input_tokens INTEGER,
   output_tokens INTEGER,
@@ -193,8 +191,7 @@ CREATE TABLE llm_usage_records (
   CONSTRAINT uq_llm_usage_records_request_id UNIQUE (request_id),
   CONSTRAINT fk_llm_usage_records_github_id FOREIGN KEY (github_id) REFERENCES users (github_id),
   CONSTRAINT fk_llm_usage_records_member_id FOREIGN KEY (member_id) REFERENCES members (member_id),
-  CONSTRAINT fk_llm_usage_records_team_id FOREIGN KEY (team_id) REFERENCES teams (team_id),
-  CONSTRAINT fk_llm_usage_records_course_id FOREIGN KEY (course_id) REFERENCES courses (course_id)
+  CONSTRAINT fk_llm_usage_records_team_id FOREIGN KEY (team_id) REFERENCES teams (team_id)
 );
 
 -- 소유자 리뷰 전(D-131 ⑥)
@@ -232,10 +229,10 @@ CREATE TABLE oauth_states (
 
 CREATE TABLE sessions (
   token_hash TEXT NOT NULL PRIMARY KEY,
-  github_id INTEGER,
-  expires_at TEXT,
+  github_id INTEGER NOT NULL,
+  expires_at TEXT NOT NULL,
   member_id TEXT,
-  issued_at TEXT,
+  issued_at TEXT NOT NULL,
   last_seen_at TEXT,
   revoke_epoch INTEGER,
   CONSTRAINT fk_sessions_github_id FOREIGN KEY (github_id) REFERENCES users (github_id)
@@ -247,14 +244,12 @@ CREATE TABLE plan_owners (
   created_at TEXT,
   member_id TEXT,
   team_id TEXT,
-  course_id TEXT,
   cloud_account_id TEXT,
   is_migrated INTEGER NOT NULL,
   CONSTRAINT fk_plan_owners_github_id FOREIGN KEY (github_id) REFERENCES users (github_id),
   CONSTRAINT fk_plan_owners_member_id FOREIGN KEY (member_id) REFERENCES members (member_id),
   CONSTRAINT fk_plan_owners_cloud_account_id FOREIGN KEY (cloud_account_id) REFERENCES cloud_accounts (cloud_account_id),
   CONSTRAINT fk_plan_owners_team_id FOREIGN KEY (team_id) REFERENCES teams (team_id),
-  CONSTRAINT fk_plan_owners_course_id FOREIGN KEY (course_id) REFERENCES courses (course_id),
   CONSTRAINT ck_plan_owners_migrated CHECK (is_migrated IN (0, 1))
 );
 
@@ -272,10 +267,12 @@ CREATE TABLE resources (
   first_seen_at TEXT,
   ask_again_at TEXT,
   expires_at TEXT,
+  kept_at TEXT,
   CONSTRAINT uq_resources_1 UNIQUE (cloud_account_id, location, resource_type, resource_id),
   CONSTRAINT fk_resources_plan_id FOREIGN KEY (plan_id) REFERENCES plan_owners (plan_id),
   CONSTRAINT fk_resources_cloud_account_id FOREIGN KEY (cloud_account_id) REFERENCES cloud_accounts (cloud_account_id),
-  CONSTRAINT fk_resources_responsible_github_id FOREIGN KEY (responsible_github_id) REFERENCES users (github_id)
+  CONSTRAINT fk_resources_responsible_github_id FOREIGN KEY (responsible_github_id) REFERENCES users (github_id),
+  CONSTRAINT ck_resources_kept CHECK (kept_at IS NULL OR expires_at IS NULL)
 );
 
 CREATE TABLE history (
@@ -315,7 +312,6 @@ CREATE TABLE link_attempts (
   state_hash TEXT,
   CONSTRAINT uq_link_attempts_active_github_id UNIQUE (active_github_id),
   CONSTRAINT fk_link_attempts_github_id FOREIGN KEY (github_id) REFERENCES users (github_id),
-  CONSTRAINT fk_link_attempts_active_github_id FOREIGN KEY (active_github_id) REFERENCES users (github_id),
   CONSTRAINT ck_link_attempts_active CHECK (active_github_id IS NULL OR active_github_id = github_id)
 );
 
@@ -354,12 +350,11 @@ CREATE TABLE bot_deliveries (
   resource_no INTEGER,
   resource_kind TEXT,
   creator_seq INTEGER,
-  state TEXT,
-  kind TEXT,
+  state TEXT NOT NULL,
+  kind TEXT NOT NULL,
   expires_on TEXT,
   channel_id TEXT,
   message_id TEXT,
-  requester_github_id INTEGER,
   discord_user_id TEXT,
   link_version INTEGER,
   response_gen INTEGER,
@@ -375,8 +370,7 @@ CREATE TABLE bot_deliveries (
   escalated_at TEXT,
   CONSTRAINT uq_bot_deliveries_alert_key UNIQUE (alert_key),
   CONSTRAINT fk_bot_deliveries_team_id FOREIGN KEY (team_id) REFERENCES teams (team_id),
-  CONSTRAINT fk_bot_deliveries_resource_no FOREIGN KEY (resource_no) REFERENCES resources (resource_no),
-  CONSTRAINT fk_bot_deliveries_requester_github_id FOREIGN KEY (requester_github_id) REFERENCES users (github_id)
+  CONSTRAINT fk_bot_deliveries_resource_no FOREIGN KEY (resource_no) REFERENCES resources (resource_no)
 );
 
 CREATE TABLE bot_buttons (
@@ -385,8 +379,8 @@ CREATE TABLE bot_buttons (
   request_version INTEGER,
   alert_id TEXT,
   link_attempt_id TEXT,
-  choice TEXT,
-  expires_at TEXT,
+  choice TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
   CONSTRAINT fk_bot_buttons_link_attempt_id FOREIGN KEY (link_attempt_id) REFERENCES link_attempts (link_attempt_id),
   CONSTRAINT fk_bot_buttons_alert_id FOREIGN KEY (alert_id) REFERENCES bot_deliveries (alert_id),
   CONSTRAINT fk_bot_buttons_request_id FOREIGN KEY (request_id) REFERENCES cleanup_requests (request_id)
@@ -400,11 +394,11 @@ CREATE TABLE responses (
   alert_id TEXT,
   token TEXT,
   discord_user_id TEXT,
-  choice TEXT,
-  applied INTEGER,
-  responded_at TEXT,
+  choice TEXT NOT NULL,
+  applied INTEGER NOT NULL,
+  responded_at TEXT NOT NULL,
   resource_no INTEGER,
-  github_id INTEGER,
+  github_id INTEGER NOT NULL,
   permit_id TEXT,
   blocks_auto_delete INTEGER,
   responsibility_seq INTEGER,
@@ -439,16 +433,16 @@ CREATE TABLE decisions (
 -- 소유자 리뷰 전(D-131 ⑥)
 CREATE TABLE permits (
   permit_id TEXT NOT NULL PRIMARY KEY,
-  kind TEXT,
-  state TEXT,
-  action TEXT,
+  kind TEXT NOT NULL,
+  state TEXT NOT NULL,
+  action TEXT NOT NULL,
   requester_github_id INTEGER,
   approver_github_id INTEGER,
-  policy_version TEXT,
-  issued_at TEXT,
-  expires_at TEXT,
-  bound TEXT,
-  retry_mark INTEGER,
+  policy_version TEXT NOT NULL,
+  issued_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  bound TEXT NOT NULL,
+  retry_mark INTEGER NOT NULL,
   intent_log TEXT,
   decision_id TEXT,
   expiry_alert_id TEXT,
@@ -555,6 +549,7 @@ CREATE TABLE ops_watches (
   last_seen_sha TEXT NOT NULL,
   last_checked_at TEXT,
   head_observed_at TEXT,
+  deployed_sha TEXT NOT NULL,
   baseline_sha TEXT NOT NULL,
   baseline_result TEXT NOT NULL,
   latest_sha TEXT,

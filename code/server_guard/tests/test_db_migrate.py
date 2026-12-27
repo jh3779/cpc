@@ -63,7 +63,7 @@ def test_web_rows_are_copied_and_sessions_are_not(db, tmp_path):
         assert [r["id"] for r in tx.all("SELECT id FROM history ORDER BY id")] == [7, 8]
     owner = _owner(db)
     assert (owner["github_id"], owner["is_migrated"]) == (ALICE, 1)
-    assert [owner[k] for k in ("member_id", "team_id", "course_id", "cloud_account_id")] == [None] * 4
+    assert [owner[k] for k in ("member_id", "team_id", "cloud_account_id")] == [None] * 3
 
 
 @pytest.mark.parametrize("org_rows", [
