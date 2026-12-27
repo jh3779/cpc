@@ -1704,6 +1704,13 @@ def _js_rewired(code: str, web: set[str]) -> bool:
                      rf"|(?<![\w$])(?:assign|definePropert(?:y|ies)|setPrototypeOf)\s*\(\s*(?:{word})\s*,", code) is not None
 
 
+def _js_surely(code: str, start: int) -> bool:
+    """`start`의 `module.exports = …`가 파일을 읽을 때 반드시 실행되는 문장인지. 블록·조건·`&&` 안이거나 앞에 함수 밖의 `return`이 있으면 모른다."""
+    start -= len(re.search(r"(?:(?<![\w$.])exports\s*=\s*)?$", code[max(0, start - 200):start]).group())      # type: ignore[union-attr]
+    return (code[:_js_back(code, start)][-1:] in ("", ";", "}") and not any(_js_around(code, start))
+            and not any(all(not item.start <= match.start() <= item.end for item in _js_functions(code)) for match in re.finditer(r"(?<![\w$.])return(?![\w$])", code[:start])))
+
+
 def _js_exports_moved(text: str, code: str) -> set[str] | None:
     """CommonJS로 내보내는 값 가운데 따로 바꾼 이름들. 어느 이름을 바꿨는지 모르면 `None`이다.
 
@@ -1768,7 +1775,8 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
     whole = [match.end() for match in _JS_EXPORT_WHOLE.finditer(code) if not same]
     joined = [match.end() for match in re.finditer(r"(?<![\w$.])exports\s*=(?![=>])", code)]
     apart = whole and not joined                                 # `module.exports = …`가 있으면 `exports.app = …`은 내보내지 않는 객체에 담는다
-    fresh = apart and re.compile(r"\s*(?:[{\[]|(?:new|function|class)(?![\w$]))").match(code, whole[-1])      # 새로 만든 객체다. `exports.me`에서 꺼낸 값은 원래 객체일 수 있다
+    surely = whole and _js_surely(code, next(match.start() for match in _JS_EXPORT_WHOLE.finditer(code)))
+    fresh = apart and surely and re.compile(r"\s*(?:[{\[]|(?:new|function|class)(?![\w$]))").match(code, whole[-1])      # 새로 만든 객체다. `exports.me`에서 꺼낸 값은 원래 객체일 수 있다
     runs = _js_functions(code) if whole else []
     for match in _JS_EXPORT_NAME.finditer(code):
         short = code[match.start() - 1:match.start()] != "."
@@ -1779,6 +1787,8 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
         es_module = match.group(1) is not None
         if es_module:
             out |= {shown for local, name in _js_bound("{" + match.group(1) + "}") if local in web for shown in (name, "*." + name)}
+            continue
+        if not _js_whole(code, match.end()):                     # `module.exports = { app } && other`
             continue
         listed: dict[str, bool] = {}                             # 적힌 순서대로. 같은 이름은 뒤의 것이다
         for first, last in _js_parts(code, match.start(2), match.end(2)):
@@ -1795,7 +1805,7 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
     moved = _js_exports_moved(text, code)                        # CommonJS는 내보내는 값을 나중에 바꿀 수 있다
     lost |= moved or set()
     for match in _JS_EXPORT_KEY.finditer(code):
-        dropped = whole and match.start() < whole[-1] and not any(item.start <= match.start() <= item.end for item in runs)      # 통째로 바꾸기 전에 끝난 대입
+        dropped = surely and match.start() < whole[-1] and not any(item.start <= match.start() <= item.end for item in runs)      # 통째로 바꾸기 전에 끝난 대입
         if match.group("empty") is None and not dropped and not (fresh and match.group(1) is None) and match.start() + len(match.group(1) or "") not in named:
             lost.add(match.group(2))
     return {name for name in out if name.startswith("*.") or "*." + name in out or moved is not None and name not in lost}
