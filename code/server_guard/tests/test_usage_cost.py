@@ -1,0 +1,251 @@
+"""사용 구간 복원과 누적 비용. 기록은 모두 가상이고, 기대 금액은 단가표의 시드니 단가로 손으로 계산했다."""
+
+import itertools
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal as D
+
+import pytest
+
+from server_guard import usage_cost as uc
+from server_guard.usage_cost import Resource, ResourceKey, UsageEvent, rebuild, usage_cost
+
+SYDNEY = "ap-southeast-2"
+SCOPE = ("acct", SYDNEY)
+SERVER = ResourceKey(*SCOPE, uc.INSTANCE, "i-1")
+RESTORED = ResourceKey(*SCOPE, uc.INSTANCE, "i-2")
+DISK = ResourceKey(*SCOPE, uc.VOLUME, "vol-1")
+SNAP = ResourceKey(*SCOPE, uc.SNAPSHOT, "snap-1")
+MICRO = Resource(SYDNEY, instance_type="t3.micro", public_ip=False)
+DISK_8 = Resource(SYDNEY, size_gb=8)
+
+
+def at(hour, minute=0, second=0):
+    return datetime(2026, 12, 27, hour, minute, second, tzinfo=timezone.utc)
+
+
+def ev(kind, when, key=SERVER, source=uc.CLOUD_AUDIT):
+    return UsageEvent(key, kind, when, source)
+
+
+def cost(events, resources, now, until="now", **kw):
+    return usage_cost(events, resources, as_of=now, collected_until={SCOPE: now if until == "now" else until}, **kw)
+
+
+def spans(line):
+    return [(i.start.hour, i.end.hour if i.end else None) for i in line.intervals]
+
+
+RUN = [ev("created", at(9)), ev("started", at(9)), ev("stopped", at(10)), ev("started", at(11)), ev("deleted", at(12))]
+HOLD = [ev("created", at(9), DISK), ev("deleted", at(12), DISK)]
+
+
+def test_a_server_runs_two_hours_and_its_disk_is_held_for_three():
+    result = cost(RUN + HOLD, {SERVER: MICRO, DISK: DISK_8}, at(15))
+    disk, server = (next(r for r in result.resources if r.key == k) for k in (DISK, SERVER))
+    assert [i.seconds(at(15)) for i in server.intervals] == [3600, 3600]
+    assert [i.seconds(at(15)) for i in disk.intervals] == [10800]
+    assert (result.server, result.public_ipv4) == (D("0.0264"), D("0"))        # 0.0132 × 2
+    assert result.storage.quantize(D("0.000001")) == D("0.003156")             # 0.096 × 8 × 3 / 730
+    assert result.subtotal == sum(r.total for r in result.resources)
+    assert result.confirmed
+
+
+def test_input_order_and_duplicates_do_not_change_the_result():
+    expected = cost(RUN, {SERVER: MICRO}, at(15))
+    for order in itertools.permutations(RUN):
+        assert cost(list(order) + [order[0], order[3]], {SERVER: MICRO}, at(15)) == expected
+
+
+def test_a_public_address_costs_only_while_the_server_runs():
+    result = cost(RUN, {SERVER: Resource(SYDNEY, instance_type="t3.micro", public_ip=True)}, at(15))
+    assert (result.server, result.public_ipv4, result.confirmed) == (D("0.0264"), D("0.01"), True)      # 0.005 × 2
+
+
+def test_while_stopped_the_server_amount_stays_and_storage_keeps_growing():
+    events = RUN[:3] + HOLD[:1]
+    first, second = (cost(events, {SERVER: MICRO, DISK: DISK_8}, now) for now in (at(10, 30), at(10, 31)))
+    assert first.server == second.server == D("0.0132")
+    assert second.storage > first.storage
+    assert first.confirmed and second.confirmed
+
+
+def test_after_everything_is_deleted_the_amount_stays_the_same():
+    facts = {SERVER: MICRO, DISK: DISK_8}
+    assert cost(RUN + HOLD, facts, at(12)).subtotal == cost(RUN + HOLD, facts, at(20)).subtotal
+
+
+def test_a_restored_server_and_a_snapshot_have_their_own_intervals():
+    events = [ev("created", at(9)), ev("started", at(9)), ev("deleted", at(10)),
+              ev("created", at(11), RESTORED), ev("started", at(11), RESTORED), ev("deleted", at(12), RESTORED),
+              ev("created", at(10), SNAP), ev("deleted", at(13), SNAP)] + HOLD
+    result = cost(events, {SERVER: MICRO, RESTORED: MICRO, DISK: DISK_8, SNAP: DISK_8}, at(15))
+    seconds = {r.key: sum(i.seconds(at(15)) for i in r.intervals) for r in result.resources}
+    assert seconds == {SERVER: 3600, RESTORED: 3600, DISK: 10800, SNAP: 10800}
+    assert result.server == D("0.0264")
+
+
+def test_a_snapshot_without_a_price_is_left_out_of_the_amount_and_never_confirmed():
+    result = cost([ev("created", at(10), SNAP)], {SNAP: DISK_8}, at(12))
+    assert (result.subtotal, result.confirmed, result.resources[0].uncosted) == (D("0"), False, ("no_price",))
+
+
+def test_a_short_run_is_charged_for_at_least_one_minute():
+    events = [ev("created", at(9)), ev("started", at(9)), ev("stopped", at(9, 0, 10))]
+    assert cost(events, {SERVER: MICRO}, at(10)).server == D("0.0132") * 60 / 3600
+
+
+def test_a_created_server_that_was_never_seen_running_costs_nothing_and_is_not_confirmed():
+    result = cost([ev("created", at(9))], {SERVER: MICRO}, at(12))
+    assert (result.subtotal, result.resources[0].reasons) == (D("0"), (uc.START_MISSING,))
+
+
+@pytest.mark.parametrize("events,expected,reason", [
+    ([ev("stopped", at(10))], [], uc.START_MISSING),
+    ([ev("created", at(9)), ev("stopped", at(10))], [], uc.START_MISSING),
+    ([ev("started", at(9)), ev("started", at(11)), ev("stopped", at(12))], [(9, 11), (11, 12)], uc.STOP_MISSING),
+    ([ev("started", at(9)), ev("deleted", at(10)), ev("started", at(11)), ev("stopped", at(12))],
+     [(9, 10), (11, 12)], uc.CREATE_MISSING),
+])
+def test_a_gap_in_the_records_is_reported_as_not_confirmed(events, expected, reason):
+    line = rebuild(uc.INSTANCE, events, as_of=at(15))
+    assert spans(line) == expected
+    assert reason in cost(events, {SERVER: MICRO}, at(15)).resources[0].reasons
+
+
+def test_a_stop_seen_first_does_not_make_the_next_start_look_like_a_deleted_server():
+    line = rebuild(uc.INSTANCE, [ev("stopped", at(9)), ev("started", at(10)), ev("stopped", at(11))], as_of=at(12))
+    assert (spans(line), line.missing, line.intervals[0].confirmed) == ([(10, 11)], (uc.START_MISSING,), True)
+
+
+def test_a_same_named_resource_created_again_ends_the_earlier_one_there():
+    line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), ev("created", at(11), DISK), ev("deleted", at(12), DISK)], as_of=at(15))
+    assert spans(line) == [(9, 11), (11, 12)]
+    assert [i.confirmed for i in line.intervals] == [False, True]
+    assert line.missing == (uc.DELETE_MISSING,)
+
+
+def test_a_resource_deleted_and_created_again_at_the_same_second_is_two_resources():
+    events = [ev("created", at(9), DISK), ev("deleted", at(10), DISK), ev("created", at(10), DISK)]
+    for order in itertools.permutations(events):
+        line = rebuild(uc.VOLUME, order, as_of=at(12))
+        assert (spans(line), line.missing, line.alive) == ([(9, 10), (10, None)], (), True)
+
+
+def test_the_same_event_from_two_sources_within_five_minutes_is_one_event_at_the_audit_time():
+    events = [ev("started", at(9)), ev("started", at(9, 4), source=uc.RESOURCE_READ),
+              ev("stopped", at(10, 5)), ev("stopped", at(10), source=uc.CPC_RECORD)]
+    line = rebuild(uc.INSTANCE, events, as_of=at(12))
+    assert [(i.start, i.end, i.confirmed) for i in line.intervals] == [(at(9), at(10, 5), True)]
+
+
+@pytest.mark.parametrize("second", [
+    ev("started", at(9, 5, 1), source=uc.RESOURCE_READ),       # 5분을 넘음
+    ev("started", at(9, 3)),                                   # 같은 출처
+])
+def test_a_second_start_that_is_not_the_same_event_leaves_a_gap(second):
+    line = rebuild(uc.INSTANCE, [ev("started", at(9)), second], as_of=at(10))
+    assert line.intervals[0].reasons == (uc.STOP_MISSING,)
+
+
+def test_a_quick_restart_is_not_merged_into_one_start():
+    events = [ev("started", at(9)), ev("stopped", at(9, 1)), ev("started", at(9, 2), source=uc.RESOURCE_READ)]
+    line = rebuild(uc.INSTANCE, events, as_of=at(10))
+    assert [(i.start, i.end) for i in line.intervals] == [(at(9), at(9, 1)), (at(9, 2), None)]
+
+
+def test_one_audit_event_does_not_hide_two_starts_from_the_other_source():
+    events = [ev("started", at(9, 2)), ev("started", at(9, 1), source=uc.RESOURCE_READ), ev("started", at(9, 4), source=uc.RESOURCE_READ)]
+    line = rebuild(uc.INSTANCE, events, as_of=at(10))
+    assert [i.confirmed for i in line.intervals] == [False, True]
+
+
+def test_an_interval_known_only_from_cpc_records_is_not_confirmed():
+    line = rebuild(uc.INSTANCE, [ev("started", at(9), source=uc.CPC_RECORD), ev("stopped", at(10))], as_of=at(12))
+    assert line.intervals[0].reasons == (uc.WEAK_SOURCE,)
+
+
+@pytest.mark.parametrize("own_delete", [None, at(12, 1)])
+def test_a_disk_deleted_with_its_server_ends_when_the_server_is_deleted(own_delete):
+    events = RUN + HOLD[:1] + ([ev("deleted", own_delete, DISK)] if own_delete else [])
+    result = cost(events, {SERVER: MICRO, DISK: Resource(SYDNEY, size_gb=8, deleted_with=SERVER)}, at(15))
+    disk = next(r for r in result.resources if r.key == DISK)
+    assert [(i.start, i.end) for i in disk.intervals] == [(at(9), at(12))]
+    assert result.confirmed
+
+
+def test_a_disk_that_outlives_its_server_keeps_costing():
+    result = cost(RUN + HOLD[:1], {SERVER: MICRO, DISK: DISK_8}, at(15))
+    assert next(r for r in result.resources if r.key == DISK).intervals[0].end is None
+
+
+def test_records_that_could_not_be_read_are_not_taken_as_no_resources():
+    nothing = cost([], {}, at(12), until=None)
+    assert (nothing.subtotal, nothing.confirmed, nothing.not_collected) == (D("0"), False, (SCOPE,))
+    assert not usage_cost([], {}, as_of=at(12), collected_until={}).confirmed
+    assert cost([], {}, at(12)).confirmed                      # 읽었고 정말 없었다
+    result = cost(RUN, {SERVER: MICRO}, at(15), until=None)
+    assert result.server == D("0.0264") and uc.NOT_COLLECTED in result.resources[0].reasons
+
+
+def test_a_known_resource_without_any_record_is_shown_as_not_confirmed():
+    result = cost([], {DISK: DISK_8}, at(12))
+    assert (result.resources[0].reasons, result.confirmed) == ((uc.NO_EVENTS,), False)
+
+
+@pytest.mark.parametrize("lag,confirmed", [(timedelta(minutes=10), True), (timedelta(minutes=9), False)])
+def test_late_records_keep_the_amount_but_not_the_confirmation(lag, confirmed):
+    result = cost(RUN[:2], {SERVER: MICRO}, at(10), until=at(9, 50), allowed_lag=lag)
+    assert (result.server, result.confirmed) == (D("0.0132"), confirmed)
+
+
+def test_a_stopped_server_is_not_confirmed_when_records_are_late():
+    result = cost(RUN[:3], {SERVER: MICRO}, at(12), until=at(10, 30))
+    assert result.resources[0].reasons == (uc.RECORDS_STALE,)
+
+
+def test_events_after_the_asked_time_are_not_counted_yet():
+    assert cost(RUN, {SERVER: MICRO}, at(9, 30)).server == D("0.0066")
+    before = cost(RUN, {SERVER: MICRO}, at(8))
+    assert (before.subtotal, before.confirmed) == (D("0"), True)
+
+
+@pytest.mark.parametrize("key,facts,why", [
+    (SERVER, Resource(SYDNEY, public_ip=False), "no_price"),
+    (SERVER, Resource("eu-west-1", instance_type="t3.micro", public_ip=False), "no_price"),
+    (SERVER, Resource(SYDNEY, instance_type="t3.micro"), "public_ip_unknown"),
+    (DISK, Resource(SYDNEY), "bad_size"),
+    (DISK, Resource(SYDNEY, size_gb=0), "bad_size"),
+])
+def test_missing_facts_are_reported_instead_of_guessed(key, facts, why):
+    result = cost([ev("created", at(9), key)], {key: facts}, at(10))
+    assert why in result.resources[0].uncosted and not result.confirmed
+
+
+def test_a_resource_seen_only_in_records_is_kept_as_not_costed():
+    assert cost(RUN, {}, at(15)).resources[0].uncosted == ("unknown_resource",)
+
+
+def test_an_unchecked_price_gives_an_amount_without_confirmation():
+    key = ResourceKey("acct", SYDNEY, uc.INSTANCE, "vm")
+    facts = Resource("australia-southeast1", instance_type="e2-micro", public_ip=True)
+    result = cost([ev(e.event_type, e.occurred_at, key) for e in RUN], {key: facts}, at(15))
+    # (0.25 × 0.03095064 + 1 × 0.00414759) × 2, 0.005 × 2
+    assert (result.server, result.public_ipv4) == (D("0.0237705"), D("0.01"))
+    assert "public_ipv4" in result.resources[0].unverified and not result.confirmed
+
+
+def test_an_unreadable_price_table_gives_no_amount(monkeypatch):
+    def broken():
+        raise uc.PriceTableError("empty")
+    monkeypatch.setattr(uc, "load_prices", broken)
+    result = cost(RUN, {SERVER: MICRO}, at(15))
+    assert (result.subtotal, result.confirmed, result.resources[0].uncosted) == (D("0"), False, ("price_table_unreadable",))
+
+
+def test_bad_inputs_are_rejected():
+    for bad in (lambda: ev("started", datetime(2026, 12, 27, 9)), lambda: ev("started", at(9), DISK), lambda: ev("paused", at(9)),
+                lambda: ev("started", at(9), source="guess"), lambda: ResourceKey(*SCOPE, "database", "d"),
+                lambda: usage_cost([], {}, as_of=datetime(2026, 12, 27), collected_until={}),
+                lambda: cost([], {}, at(9), allowed_lag=timedelta(seconds=-1))):
+        with pytest.raises(ValueError):
+            bad()
