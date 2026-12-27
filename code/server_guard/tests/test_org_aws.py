@@ -29,7 +29,7 @@ from server_guard.org_aws import (
 ACCT = "111122223333"
 OTHER = "444455556666"
 EXT = "Ab3_dEf-ghIjk.LmNoPqRs"           # 22자, 템플릿 AllowedPattern 안
-TEMPLATE_PATTERN = re.compile(r"^[A-Za-z0-9+=,.@:/_-]{16,128}$")   # CFN템플릿-기관설정-v04.json의 ExternalId AllowedPattern
+TEMPLATE_PATTERN = re.compile(r"^[A-Za-z0-9+=,.@:/_-]{16,128}$")   # CFN템플릿-기관설정-v05.json의 ExternalId AllowedPattern
 
 
 def _account(**over) -> OrgCloudAccount:
@@ -41,7 +41,7 @@ def _account(**over) -> OrgCloudAccount:
         read_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-read",
         delete_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-delete",
         tag_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-tag",
-        template_version="org-setup-v04",
+        template_version="org-setup-v05",
     )
     fields.update(over)
     return OrgCloudAccount(**fields)
@@ -266,7 +266,7 @@ def test_shape_rules_match_the_org_setup_template():
     import json
     from pathlib import Path
     template = json.loads((Path(__file__).resolve().parents[3] / "docs" / "02_technical-design" / "policies"
-                           / "CFN템플릿-기관설정-v04.json").read_text(encoding="utf-8"))
+                           / "CFN템플릿-기관설정-v05.json").read_text(encoding="utf-8"))
     params = template["Parameters"]
     assert params["TagPrefix"]["AllowedPattern"] == "^" + org_aws._TAG_PREFIX.pattern + "$"
     assert params["ExternalId"]["AllowedPattern"] == "^" + org_aws._EXTERNAL_ID.pattern + "$"

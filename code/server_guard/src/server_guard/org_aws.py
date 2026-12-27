@@ -51,8 +51,8 @@ PURPOSES = ("read", "delete", "tag")                    # 템플릿의 역할 �
 TAGGED_PURPOSES = frozenset({"delete", "tag"})   # 세션 태그(계획·owner)를 붙여 맡는 역할(신뢰 정책에 `sts:TagSession`이 있는 쪽)
 REPO_ROOT = Path(__file__).resolve().parents[4]          # code/server_guard/src/server_guard/이 파일 → 저장소 루트
 ORG_TEMPLATE_FILES = {                                   # 이 코드가 아는 템플릿 버전 → 그 버전의 템플릿 원본(연결 점검이 권한 정책 본문을 여기서 만들어 대조한다)
-    "org-setup-v04": REPO_ROOT / "docs/02_technical-design/policies/CFN템플릿-기관설정-v04.json",
-}                                                        # 배포 전 초안인 v01(정책 조회 권한 없음)·v02(소스 신원 허용이 없어 인증서로 얻은 브로커 세션이 맡지 못한다)·v03(배포 부분을 점검할 권한 없음)은 받지 않는다
+    "org-setup-v05": REPO_ROOT / "docs/02_technical-design/policies/CFN템플릿-기관설정-v05.json",
+}                                                        # v01(정책 조회 권한 없음)·v02(소스 신원 허용이 없어 인증서로 얻은 브로커 세션이 맡지 못한다)·v03(배포 부분을 점검할 권한 없음)·v04(보안 그룹의 사용처를 볼 권한 없음 — 삭제 게이트가 늘 보류한다)는 받지 않는다
 TEMPLATE_VERSIONS = frozenset(ORG_TEMPLATE_FILES)       # 템플릿 출력 `TemplateVersion` — 새 버전은 정책 대조를 갖춘 뒤 더한다
 _ROLE_RESOURCES = {"read": "ReadRole", "delete": "DeleteRole", "tag": "TagRole", "deploy": "DeployRole", "server": "ServerRole"}   # 템플릿 안의 역할 자원 이름
 _DEPLOY_ROLES = ("deploy", "server")                    # 선택 항목(EnableDeploy) — 켰을 때만 있다. `server`는 브로커가 아니라 EC2가 맡는다
