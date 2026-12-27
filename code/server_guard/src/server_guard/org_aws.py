@@ -1,6 +1,6 @@
 """기관 AWS 계정 연결의 자격 층(WBS 1.1.2, D-137 — 기관 모드 먼저).
 
-기관(기관 모드) 또는 사용자 본인(개인·소규모 팀 모드)이 자기 AWS 계정에 기관 설정 템플릿 v04
+기관(기관 모드) 또는 사용자 본인(개인·소규모 팀 모드)이 자기 AWS 계정에 기관 설정 템플릿 v05
 (`docs/02_technical-design/기관-설정-템플릿-초안-20261219.md`)로 역할 셋을 만들면, 서비스는 그 역할을 **AssumeRole + External ID**로 맡아
 일한다. 액세스 키는 받지도 저장하지도 않는다(D-117 ①, D-137 ③).
 
@@ -10,11 +10,11 @@
 - `assume_org_role`: 연결 기록의 한 역할을 맡아 임시 자격 세션(`AwsSession`)을 만든다. 읽기 역할은 세션 태그 없이, 삭제·태그 역할은
   `provision-id`(계획 ID)와 `<접두어>owner`(서비스가 발급한 불투명 ID) **둘 다**를 붙여 맡는다 — 템플릿 신뢰 정책이 이 두 키만 받고,
   삭제 정책이 둘 중 하나라도 없으면 거부한다(D-117 ①·④). 어긋난 입력은 STS를 부르기 **전에** 막는다.
-- `check_connection`: **읽기 역할만** 맡아 세 역할을 조회하고 템플릿 v04 모양과 대조한다(역할 존재·ARN, `<접두어>template-version` 태그,
+- `check_connection`: **읽기 역할만** 맡아 세 역할을 조회하고 템플릿 v05 모양과 대조한다(역할 존재·ARN, `<접두어>template-version` 태그,
   신뢰 정책이 브로커 하나·External ID 조건·세션 태그 두 키로만 열려 있고 브로커의 소스 신원을 받는지). 결과는 화면에 보여 줄 수 있는 `ConnectionCheck`이고
   어긋남이 하나라도 있으면 `ok`가 거짓이다. 권한 정책은 인라인 정책이 템플릿의 그 하나뿐이고 본문이 같은지, 관리형 정책이 붙지 않았는지까지 본다
   (v02에서 읽기 역할에 세 역할의 정책 조회 권한을, v03에서 세 역할에 `sts:SetSourceIdentity` 허용을 더했다).
-  v04의 선택 항목(배포 역할·서버용 역할·인스턴스 프로파일)은 있으면 같은 방식으로 대조하고, 둘 다 없으면 꺼진 것으로 본다
+  v04부터 있는 선택 항목(배포 역할·서버용 역할·인스턴스 프로파일)은 있으면 같은 방식으로 대조하고, 둘 다 없으면 꺼진 것으로 본다
   (`ConnectionCheck.deploy_enabled`). 배포 역할은 이 버전에서 잠겨 있다 — 신뢰 정책이 모든 주체를 거부한다(후속이 연다).
 - `CloudAccountStore`: 연결 기록 저장의 약속. **한 기관의 요청은 그 기관에 연결된 계정으로만 풀리고**(`resolve`), **한 AWS 계정은 한
   기관에만 연결된다**(`put`). 공용 DB의 표·DDL은 `Moreumi` 님 담당(D-131 ①)이라 여기서는 메모리 구현만 두고, DB 쪽 구현이 같은 약속을 따른다.
@@ -665,7 +665,7 @@ def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn
                      iam_factory: Callable[[AwsSession], Any] | None = None,
                      tagging_factory: Callable[[AwsSession], Any] | None = None,
                      issued_owner_ids: frozenset[str] | set[str]) -> ConnectionCheck:
-    """연결 기록이 실제 계정의 템플릿(v04) 역할과 맞는지 **읽기 역할만** 맡아 점검한다(D-137 ①, 1.1.2).
+    """연결 기록이 실제 계정의 템플릿(v05) 역할과 맞는지 **읽기 역할만** 맡아 점검한다(D-137 ①, 1.1.2).
 
     ① 인자 검사(어긋나면 `OrgAwsError`, 아무것도 부르지 않는다) ② 읽기 역할을 External ID로 맡는다 — 기관 쪽이 거부하면 `assume_failed`
     하나만 내고 끝낸다(서비스 자격 만료·네트워크처럼 기관 탓이 아닌 실패는 `ServiceIdentityError`) ③ 그 세션의 IAM으로 세 역할을 `GetRole`해 ARN·`<접두어>template-version` 태그·신뢰 정책을 대조한다
