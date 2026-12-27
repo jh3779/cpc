@@ -960,7 +960,7 @@ def _js_bodies(code: str) -> frozenset[int]:
         around.append(opened)
         if code[opened] != "{" or opened in out:
             continue
-        ahead = code[max(0, opened - 300):_js_back(code, opened)]
+        ahead = _js_before(code, _js_back(code, opened), 300)
         if ahead.endswith(":") and (parent is None or code[parent] == "{" and parent not in out) and _js_labels(ahead):
             continue                                             # `case 1: {…}`는 블록이다
         if re.search(r"(?:[(,:\[?&|+\-*/%!~^<]|(?<![=!<>])=)$", ahead) or _js_keyword(code, opened, "return|default|throw|yield|typeof|await|in|of|void|delete|new|case|instanceof"):
@@ -987,7 +987,7 @@ def _js_parameters(code: str) -> dict[str, list[tuple[int, int]]]:
 
 def _js_owner(code: str, item: _JsFunction, fake: frozenset[str]) -> tuple[str | None, bool]:
     """(함수의 이름, 이름 없이도 불리는지). `promise.then(() => …)`처럼 받은 함수를 부르는 곳에 넘긴 함수와 `(() => …)()`다."""
-    pairs, before = _js_pairs(code), code[max(0, item.start - 200):item.start]
+    pairs, before = _js_pairs(code), _js_before(code, item.start, 200)
     if not item.arrow:
         if _JS_NOT_RUN.search(before):
             return None, False
@@ -1148,6 +1148,24 @@ def _js_back(code: str, end: int) -> int:
     return end
 
 
+def _js_before(code: str, end: int, size: int, first: int = 0) -> str:
+    """`end` 앞의 코드 `size`자(`first`보다 앞은 뺀다). 긴 공백은 한 칸으로 줄여, 긴 주석이 앞의 낱말을 밀어내지 않게 한다."""
+    near = code[max(first, end - size):end]
+    if end - size <= first or re.search(r"\s{16}", near) is None:
+        return near
+    parts, seen = [], 0
+    while end > first and seen < size:
+        start = max(first, _js_back(code, end))
+        blank = code[start:end]
+        parts.append((_JS_QUOTED if _JS_QUOTED in blank else "") + ("\n" if "\n" in blank else " " if blank else ""))
+        end = start
+        while start > first and end - start < size and not code[start - 1].isspace():
+            start -= 1
+        parts.append(code[start:end])
+        end, seen = start, seen + end - start + 1
+    return "".join(reversed(parts))
+
+
 def _js_keyword(code: str, end: int, words: str, ahead: str | None = None) -> bool:
     """`end` 바로 앞이 이 키워드인지. `ahead`를 주면 그 앞의 낱말도 본다. `config. default`나 `this.#return`처럼 속성 이름으로 쓴 것은 아니다."""
     end = _js_back(code, end)
@@ -1264,7 +1282,7 @@ def _js_global_kept(text: str, code: str, match: re.Match[str], name: str) -> bo
     """전역 객체를 쓴 이 자리가 타이머 `name`을 바꿀 수 없는 모양인지.
 
     다른 이름에 담기·함수에 넘기기(`Object`도 이 파일이 다시 정했을 수 있다)·계산한 속성처럼 따라가야 알 수 있는 쓰임은 따라가지 않고 False다."""
-    before = code[max(0, match.start() - 40):match.start()].rstrip()
+    before = _js_before(code, match.start(), 40).rstrip()
     after = code[match.end():match.end() + 200]
     if re.search(r"(?<![\w$.])typeof$", before) or (before.endswith(("{", ",")) and re.match(r"\s*:", after)):
         return True                                             # `typeof window`, 객체의 키 `{ window: 60 }`
@@ -1356,13 +1374,13 @@ def _js_place(code: str, item: _JsFunction, name: str) -> tuple[int, frozenset[s
     """점을 찍어 부르는 함수면 (담긴 클래스·객체를 여는 자리(없으면 -1), 담긴 곳의 이름들, 클래스면 `static`인지). `function boot() {…}`처럼 이름만으로 부르면 `None`."""
     body = _js_body(code, item.start)
     if body in _js_classes(code):
-        own = re.search(rf"(?<![\w$.#])static\s+(?:(?:async|get|set|override|public|private|protected)\s+)*\*?\s*#?{_JS_NAME}\s*(?:<[^<>()]*>)?\s*$", code[max(body, item.start - 400):item.start]) is not None
+        own = re.search(rf"(?<![\w$.#])static\s+(?:(?:async|get|set|override|public|private|protected)\s+)*\*?\s*#?{_JS_NAME}\s*(?:<[^<>()]*>)?\s*$", _js_before(code, item.start, 400, body)) is not None
         return body, _js_classes(code)[body][0], own
     if body is not None:
-        kept = re.search(rf"(?<![\w$.])({_JS_NAME})\s*(?::[^=;(){{}}]*)?=$", code[max(0, body - 200):_js_back(code, body)])
+        kept = re.search(rf"(?<![\w$.])({_JS_NAME})\s*(?::[^=;(){{}}]*)?=$", _js_before(code, _js_back(code, body), 200))
         kept = kept if _JS_VALUE_END.match(code, _js_pairs(code).get(body, len(code)) + 1) else None      # `{ go() {…} }.x`는 이 객체가 아니다
         return body, frozenset([kept.group(1)] if kept and _js_settled(code, kept.group(1)) else ()), None
-    ahead = code[max(0, item.start - 200):item.start]
+    ahead = _js_before(code, item.start, 200)
     kept = re.search(rf"(?:(?<![\w$.])({_JS_NAME})(?:\s*\.\s*prototype)?|[\w$)\]])\s*\.\s*{re.escape(name)}\s*=\s*(?:async\s*)?(?:function\b[^(){{}};]*)?$", ahead)
     if kept is None:
         return None
@@ -1614,7 +1632,11 @@ def _js_declaration_commas(code: str) -> frozenset[int]:
 
 def _js_whole(code: str, start: int) -> bool:
     """이름 바로 뒤 `start`에서 식이 끝나는지. `app ? worker : app`처럼 이어지면(다음 줄이어도) 값이 무엇인지 모른다."""
-    end = _js_chain(code, start)[1]
+    return _js_ends(code, _js_chain(code, start)[1])
+
+
+def _js_ends(code: str, end: int) -> bool:
+    """`end`에서 식이 끝나는지."""
     after = end + len(re.compile(r"\s*").match(code, end).group())      # type: ignore[union-attr]
     following = code[after:after + 1]
     return (following in ("", ";", "}") or following == "," and after in _js_declaration_commas(code)
@@ -1704,17 +1726,18 @@ def _js_rewired(code: str, web: set[str]) -> bool:
                      rf"|(?<![\w$])(?:assign|definePropert(?:y|ies)|setPrototypeOf)\s*\(\s*(?:{word})\s*,", code) is not None
 
 
-def _js_surely(code: str, start: int) -> bool:
+def _js_surely(text: str, code: str, start: int) -> bool:
     """`start`의 `module.exports… = …`이 파일을 읽을 때 반드시 실행되는 문장인지. 블록·조건·`&&` 안이거나 앞에 함수 밖의 `return`이 있으면 모른다."""
     start -= len(re.search(r"(?:(?<![\w$.])exports\s*=\s*)?$", code[max(0, start - 200):start]).group())      # type: ignore[union-attr]
     before = _js_back(code, start)
     ended = code[:before][-1:] in ("", ";", "}")
     if not ended and "\n" in code[before:start]:                 # 세미콜론 없이 줄로 끝난 문장
-        opened = next((first for first, last in _js_pairs(code).items() if last == before - 1), None)
         if _JS_QUOTED in code[before:start]:                     # 문자열로 끝난 줄
             ended = "\n" in code[before:start].rpartition(_JS_QUOTED)[2]
+        elif any(match.group(1) and "\n" in code[before + match.end():start] for match in re.finditer(r"//[^\n]*|/\*.*?\*/|(`(?:\\.|[^`\\])*`)", text[before:start], re.S)):
+            ended = True                                         # 백틱 문자열로 끝난 줄
         elif code[before - 1] == ")":
-            ended = opened is not None and re.search(r"(?<![\w$.])(?:if|while|for|for\s+await|with)\s*$", code[max(0, opened - 200):opened]) is None
+            ended = not _js_control(text, code, before - 1, {close: opened for opened, close in _js_pairs(code).items()})
         else:
             ended = re.search(r"[\w$\]]$", code[:before][-1:]) is not None and re.search(
                 r"(?<![\w$.])(?:else|do|typeof|void|delete|new|await|yield|throw|case|in|of|instanceof)$", code[max(0, before - 20):before]) is None
@@ -1743,7 +1766,7 @@ def _js_exports_moved(text: str, code: str) -> set[str] | None:
         wrapped = False                                          # `(exports.app)`처럼 감싼 괄호까지가 한 자리다
         while (closed := re.compile(r"\s*\)").match(code, last)) and opening.get(closed.end() - 1) == _js_back(code, first) - 1:
             first, last, wrapped = opening[closed.end() - 1], closed.end(), True
-        ahead = code[max(0, first - 200):_js_back(code, first)]
+        ahead = _js_before(code, _js_back(code, first), 200)
         if match.group(1) not in (None, "module.") or re.search(r"(?:(?<![\w$.])delete|\+\+|--|(?<![\w$.])for\s*(?:await\s*)?\()$", ahead) or any(
                 opened < match.start() < close and not _js_keyword(code, opened, "const|let|var") for opened, close, _ in _js_unpacked(code)):
             return None
@@ -1786,15 +1809,15 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
     whole = [match.end() for match in _JS_EXPORT_WHOLE.finditer(code) if not same]
     joined = [match.end() for match in re.finditer(r"(?<![\w$.])exports\s*=(?![=>])", code)]
     apart = whole and not joined                                 # `module.exports = …`가 있으면 `exports.app = …`은 내보내지 않는 객체에 담는다
-    surely = whole and _js_surely(code, next(match.start() for match in _JS_EXPORT_WHOLE.finditer(code)))
+    surely = whole and _js_surely(text, code, next(match.start() for match in _JS_EXPORT_WHOLE.finditer(code)))
     fresh = apart and surely and re.compile(r"\s*(?:[{\[]|(?:new|function|class)(?![\w$]))").match(code, whole[-1])      # 새로 만든 객체다. `exports.me`에서 꺼낸 값은 원래 객체일 수 있다
     runs = _js_functions(code) if whole else []
     first = re.compile(r"\s*(?=\{)").match(code, whole[-1]) if whole else None      # `{ app }`처럼 이름이 다 적힌 객체인지. 아니면 다른 `app`이 이미 들어 있을 수 있다
-    plain = first and "..." not in (body := code[first.end():_js_pairs(code).get(first.end(), first.end()) + 1]) and "[" not in body and _js_whole(code, first.end() + len(body))
+    plain = first and "..." not in (body := code[first.end():_js_pairs(code).get(first.end(), first.end()) + 1]) and "[" not in body and _js_ends(code, first.end() + len(body))
     for match in _JS_EXPORT_NAME.finditer(code):
         short = code[match.start() - 1:match.start()] != "."
         if is_web(match, match.group(2)) and not (short and apart) and match.start() > max(whole + (joined if short and whole else []), default=-1) and (      # 통째로 바꾸기 전에 담은 것은 버려진다
-                not whole or plain or _js_surely(code, match.start() if short else match.start() - len("module."))):
+                not whole or plain or _js_surely(text, code, match.start() if short else match.start() - len("module."))):
             out.add(match.group(1))
             named.add(match.start())
     for match in _JS_EXPORT_LIST.finditer(code):
@@ -1802,7 +1825,7 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
         if es_module:
             out |= {shown for local, name in _js_bound("{" + match.group(1) + "}") if local in web for shown in (name, "*." + name)}
             continue
-        if not _js_whole(code, match.end()):                     # `module.exports = { app } && other`
+        if not _js_ends(code, match.end()):                      # `module.exports = { app } && other`, `{ app }.saved`
             continue
         listed: dict[str, bool] = {}                             # 적힌 순서대로. 같은 이름은 뒤의 것이다
         for first, last in _js_parts(code, match.start(2), match.end(2)):
