@@ -42,7 +42,7 @@ class Budget:
         self.cost += 0 if usage is None else 0.01 * sum(usage.values())
 
     def summary(self):
-        return {"cost_usd": self.cost, "by_role": {name: {"cost_usd": self.cost} for name in self.roles}}
+        return {"cost_usd": self.cost + len(self.roles), "by_role": {name: {"cost_usd": self.cost} for name in self.roles}}
 
 
 @pytest.fixture
@@ -194,7 +194,7 @@ def test_the_case_folder_is_never_in_a_new_value(run):
 
 
 def test_a_path_the_tool_gave_is_kept(run):
-    value = START | {"argv": ["node", "/home/node/server.js"]}
+    value = START | {"argv": ["node", "/home/node/server.js", str(run.path / "case")]}
     tooled = {"start_command": field("candidate", candidates=[{**value, "evidence": [evidence("Dockerfile", 4)]}])}
     assert judge(run, "start_command", said("confirmed", value, [("Dockerfile", 4)]), tooled=tooled)["value"] == value
     assert judge(run, "start_command", said("confirmed", value, [("a.js", 1)]))["status"] == "unknown"         # 에이전트가 새로 낸 값
