@@ -23,7 +23,7 @@ _SELECT = ("SELECT c.*, i.tag_prefix FROM cloud_accounts c JOIN institutions i O
            "WHERE c.provider = 'aws' AND c.institution_id = ?")          # 같은 표에 다른 클라우드의 연결도 있다
 _WAITING = " AND c.account_ref IS NULL AND c.disconnected_at IS NULL"    # 계정이 묶인 적 없는 등록 대기
 
-_PASSED = "passed"                                                       # `check_result`의 「통과」. 이 모듈은 다른 값을 적지 않는다
+PASSED = "passed"                                                       # `check_result`의 「통과」. 이 모듈은 다른 값을 적지 않는다
 
 
 class SharedConnectionStore:
@@ -99,7 +99,7 @@ def _columns(connection: Connection) -> dict[str, Any]:
     return {"account_ref": connection.account_id, "external_id": connection.external_id, "template_version": connection.template_version,
             **{f"{p}_role_ref": None if account is None else account.role_arn(p) for p in PURPOSES},
             "region": connection.region, "checked_at": None if connection.checked_at is None else timestamp(connection.checked_at),
-            "check_result": None if account is None else _PASSED, "connection_version": connection.version,
+            "check_result": None if account is None else PASSED, "connection_version": connection.version,
             "disconnected_at": None if connection.disconnected_at is None else timestamp(connection.disconnected_at)}
 
 
@@ -111,7 +111,7 @@ def _connection(row: dict[str, Any]) -> Connection:
 
 
 def _account(row: dict[str, Any]) -> OrgCloudAccount | None:
-    if row["check_result"] != _PASSED or row["checked_at"] is None:
+    if row["check_result"] != PASSED or row["checked_at"] is None:
         return None
     try:
         return OrgCloudAccount(org_ref=row["institution_id"], account_id=row["account_ref"], tag_prefix=row["tag_prefix"],

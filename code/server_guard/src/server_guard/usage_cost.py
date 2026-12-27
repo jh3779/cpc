@@ -19,7 +19,7 @@ from .pricing import HOURS_PER_MONTH, Price, PriceTableError, instance_hourly, l
 INSTANCE, VOLUME, SNAPSHOT = "instance", "volume", "snapshot"
 CREATED, STARTED, STOPPED, DELETED = "created", "started", "stopped", "deleted"
 CLOUD_AUDIT, RESOURCE_READ, CPC_RECORD = "cloud_audit", "resource_read", "cpc_record"
-_RANK = {CLOUD_AUDIT: 0, RESOURCE_READ: 1, CPC_RECORD: 2}      # 같은 사건이면 앞의 출처가 적은 시각을 쓴다
+SOURCE_RANK = {CLOUD_AUDIT: 0, RESOURCE_READ: 1, CPC_RECORD: 2}      # 같은 사건이면 앞의 출처가 적은 시각을 쓴다
 _TYPES = {INSTANCE: frozenset({CREATED, STARTED, STOPPED, DELETED}), VOLUME: frozenset({CREATED, DELETED}),
           SNAPSHOT: frozenset({CREATED, DELETED})}
 _OPPOSITE = {CREATED: {DELETED}, STARTED: {STOPPED, DELETED}, STOPPED: {STARTED}, DELETED: {CREATED, STARTED}}
@@ -66,7 +66,7 @@ class UsageEvent:
     def __post_init__(self) -> None:
         if self.event_type not in _TYPES[self.key.kind]:
             raise ValueError("event_type")
-        if self.source not in _RANK:
+        if self.source not in SOURCE_RANK:
             raise ValueError("source")
         object.__setattr__(self, "occurred_at", _utc(self.occurred_at, "occurred_at"))
 
@@ -165,7 +165,7 @@ def _utc(value: object, label: str) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _combine(a: UsageEvent, b: UsageEvent) -> UsageEvent:
+def combine(a: UsageEvent, b: UsageEvent) -> UsageEvent:
     """한쪽만 아는 사양은 그 값을 쓴다. 한 번이라도 서로 달랐던 사양은 뒤에 어떤 기록이 와도 모르는 값이다."""
     disputed, known = set(a.disputed | b.disputed), {}
     for f in _SPEC:
@@ -187,8 +187,8 @@ def _merge(events: Iterable[UsageEvent], as_of: datetime, deletions: Iterable[da
     for e in events:
         if e.occurred_at <= as_of:                       # 아직 없는 기록이 있는 기록을 흡수하지 않게 먼저 거른다
             slot = (e.event_type, e.occurred_at, e.source)
-            same[slot] = _combine(same[slot], e) if slot in same else e
-    distinct = sorted(same.values(), key=lambda e: (_RANK[e.source], e.occurred_at, e.event_type))
+            same[slot] = combine(same[slot], e) if slot in same else e
+    distinct = sorted(same.values(), key=lambda e: (SOURCE_RANK[e.source], e.occurred_at, e.event_type))
     kept: list[UsageEvent] = []
     absorbed: set[tuple[int, str]] = set()
     gone_at = tuple(deletions)
@@ -206,7 +206,7 @@ def _merge(events: Iterable[UsageEvent], as_of: datetime, deletions: Iterable[da
         if near:
             i = min(near, key=lambda i: (abs(kept[i].occurred_at - event.occurred_at), kept[i].occurred_at))
             absorbed.add((i, event.source))
-            kept[i] = _combine(kept[i], event)
+            kept[i] = combine(kept[i], event)
         else:
             kept.append(event)
     return kept
@@ -269,7 +269,7 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
         if unordered:
             missing.add(ORDER_UNKNOWN)
         order = _tie_order(types, alive=alive, running=open_at is not None)
-        for event_type, source, event in sorted(group, key=lambda g: (order.index(g[0]), _RANK[g[1]])):
+        for event_type, source, event in sorted(group, key=lambda g: (order.index(g[0]), SOURCE_RANK[g[1]])):
             if event_type == CREATED:
                 if alive:                                # 삭제 기록 없이 또 생겼다. 앞 자원은 이때까지로 본다
                     close(at, source, DELETE_MISSING)
