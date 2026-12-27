@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from server_guard import analyzer_rules, db_env
+from server_guard import db_env
 from server_guard.db_env import TOOL, analyze_env_db
 
 def _project(tmp_path, files: dict[str, str]):
@@ -49,12 +49,45 @@ def test_a_linked_project_root_is_refused(tmp_path):
 
 def test_the_directory_limit_is_reported(tmp_path, monkeypatch):
     monkeypatch.setattr(db_env, "MAX_DIRS", 2)
-    monkeypatch.setattr(analyzer_rules, "MAX_DIRS", 2)
     root = _project(tmp_path, {"a/one.py": "", "b/two.py": 'import os\nA = os.getenv("NEVER_SEEN")\n'})
     response = analyze_env_db(root)
     assert response["run_status"] == "partial_failure"
     assert response["errors"] == [{"code": "explore_limit", "path": None}]
     assert (_env(response)["status"], _env(response)["reason"]) == ("unknown", "incomplete_scan")
+
+
+def test_files_the_tool_does_not_read_do_not_use_up_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(db_env, "MAX_READ_FILES", 2)
+    root = _project(tmp_path, {**{f"assets/{i}.png": "" for i in range(5)}, **{f"tests/test_{i}.py": "" for i in range(5)},
+                               "package.json": '{"dependencies": {"pg": "8"}}', "src/deep/app.js": "const a = process.env.DEEP;\n"})
+    response = analyze_env_db(root)
+    assert response["run_status"] == "success"                           # 상한과 딱 같으면 잘린 것이 아니다
+    assert (_env(response)["status"], _env(response)["value"]) == ("confirmed", ["DEEP"])
+    assert set(_dbs(response)) == {"postgres"}
+
+
+def test_the_file_limit_is_reported_and_names_stay_candidates(tmp_path, monkeypatch):
+    monkeypatch.setattr(db_env, "MAX_READ_FILES", 1)
+    root = _project(tmp_path, {"a.js": "const a = process.env.SEEN;\n", "b.js": "const b = process.env.NOT_SEEN;\n"})
+    response = analyze_env_db(root)
+    assert response["errors"] == [{"code": "explore_limit", "path": None}]
+    assert (_env(response)["status"], _env(response)["reason"]) == ("candidate", "incomplete_scan")
+    assert [c["value"] for c in _env(response)["candidates"]] == ["SEEN"]
+
+
+def test_more_than_200_source_files_are_read(tmp_path):
+    root = _project(tmp_path, {**{f"src/m{i:03d}.py": "" for i in range(250)}, "src/z/last.py": 'import os\nA = os.getenv("LAST")\n'})
+    assert _env(analyze_env_db(root))["value"] == ["LAST"]
+
+
+def test_linked_directories_are_not_followed(tmp_path):
+    outside = _project(tmp_path / "outside", {"x.py": 'import os\nA = os.getenv("OUTSIDE_NAME")\n'})
+    root = _project(tmp_path / "app", {"app.py": 'import os\nA = os.getenv("INSIDE_NAME")\n'})
+    try:
+        (root / "link").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("심볼릭 링크를 만들 수 없는 환경")
+    assert _env(analyze_env_db(root))["value"] == ["INSIDE_NAME"]
 
 
 def test_a_directory_that_cannot_be_opened_is_reported(tmp_path, monkeypatch):

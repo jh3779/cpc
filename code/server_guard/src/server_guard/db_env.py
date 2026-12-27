@@ -15,7 +15,7 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
 - 신호가 없으면 `unknown`이다. 못 찾은 것이지 없다고 확인한 것이 아니다.
 - 응답 모양은 `build_run_mock`(④)과 같고, 결과 기록 형식(docs/02_technical-design/PoC-결과기록-형식-20261224.md)을 따른다.
 - `test`·`build`·`dist`·`target` 같은 폴더는 서비스 실행에 쓰는 코드가 아니라고 보고 건너뛴다(②와 같은 목록).
-  다만 탐색 상한에는 이 폴더들도 들어가, 파일이 많으면 서비스 코드를 다 못 읽을 수 있다(`incomplete_scan`).
+- 탐색 상한은 이 도구가 읽는 파일 2,000개와 폴더 2,000개다. 이미지·문서와 건너뛰는 폴더는 세지 않는다.
 - 확정하지 않는 것: DB 엔진(선언만으로는 후보), `pydantic` 설정 클래스의 환경변수, JS 템플릿 문자열 안의 `process.env`.
 - 놓치는 모양: `import os as o`의 `o.getenv`, `"X" in os.environ`, `process?.env?.X`, `import.meta.env.X`, `globalThis.process.env.X`(앞에 점이 붙은 `process`는 자체 설정 객체일 수 있어 읽지 않는다).
 - Java에서는 `environment.getProperty("X")`와, 설정 파일에 없이 환경변수로만 주는 점 있는 키(`@Value("${a.b}")`)도 놓친다.
@@ -35,13 +35,15 @@ from typing import Any
 from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import (
     C_BLOCK_COMMENT, DB_ENGINE_MARKERS, IGNORED_DIR_NAMES, JAVA_DB_ENGINE_MARKERS, JAVA_DEP_FILES, JAVA_NOSQL_MARKERS,
-    MAVEN_NON_PROJECT_BLOCKS, MAX_DIRS, MAX_FILES, NODE_ONLY_DB_MARKERS, XML_COMMENT, blank_matches,
-    java_runtime_dependencies, list_files, mask_js_noncode, package_name, pep621_dependencies, rel,
+    MAVEN_NON_PROJECT_BLOCKS, MAX_DIRS, NODE_ONLY_DB_MARKERS, XML_COMMENT, blank_matches,
+    java_runtime_dependencies, mask_js_noncode, package_name, pep621_dependencies, rel,
 )
 
-# `list_files`가 이미 빼는 `.git`·`node_modules`·가상환경 밖에 더 건너뛰는 폴더. #462 `entry_port`의 목록에 맞췄다.
+MAX_READ_FILES = 2000                                                    # 읽을 파일 수 상한. ②의 `MAX_SOURCE_FILES`에 맞췄다
+# `IGNORED_DIR_NAMES`(`.git`·`node_modules`·가상환경) 밖에 더 건너뛰는 폴더. #462 `entry_port`의 목록에 맞췄다.
 _SKIPPED_DIRS = frozenset({"target", "build", "dist", ".gradle", ".idea", "test", "tests"})
 _JS_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
+_DB_FILES = ("requirements.txt", "pyproject.toml", "pipfile", "package.json", *JAVA_DEP_FILES)
 _JS_ENV = re.compile(r"""(?<![\w$])process\s*\.\s*env(?:\s*\.\s*([A-Za-z_]\w*)|\s*\[\s*(['"])([A-Za-z_]\w*)\2\s*\])""")
 _JS_ENV_DESTRUCTURE = re.compile(r"\{([^{}]*)\}\s*=\s*process\s*\.\s*env(?![\w$]|\s*[.\[])")
 _JS_ENV_INDEX = re.compile(r"(?<![\w$])process\s*\.\s*env\s*\[")
@@ -80,12 +82,10 @@ def analyze_env_db(project_root: str | Path) -> dict[str, Any]:
     root = Path(project_root).resolve()
 
     errors: list[dict[str, Any]] = []
-    paths = list_files(root)
-    truncated, unreadable = _scan_gaps(root)
-    if truncated or len(paths) >= MAX_FILES:
+    paths, truncated, unreadable = _collect(root)
+    if truncated:
         errors.append({"code": "explore_limit", "path": None})
     errors += [{"code": "unreadable", "path": path} for path in unreadable]
-    paths = [p for p in paths if not _SKIPPED_DIRS.intersection(p.relative_to(root).parts[:-1])]
     fields = {
         "env_names": _find_env_names(root, paths, errors),
         "db_candidates": _find_db_candidates(root, paths, errors),
@@ -103,24 +103,45 @@ def _is_plain_dir(path: Path) -> bool:
     return stat.S_ISDIR(info.st_mode) and not junction
 
 
-def _scan_gaps(root: Path) -> tuple[bool, list[str]]:
-    """`list_files`가 알려 주지 않는 빈틈: 폴더 수 상한에 걸렸는지, 열지 못한 폴더가 있는지 (같은 순회 규칙)."""
-    queue, seen, unreadable = [root], 0, []
-    while seen < len(queue) and seen < MAX_DIRS:
+def _is_wanted(name: str) -> bool:
+    """이 도구가 읽는 파일인가(소문자 파일 이름). 탐색 상한은 이 파일들만 센다."""
+    return name.endswith((".py", ".java", *_JS_SUFFIXES)) or name in _DB_FILES or _SPRING_CONFIG.match(name) is not None
+
+
+def _collect(root: Path) -> tuple[list[Path], bool, list[str]]:
+    """(읽을 파일, 상한에 걸렸는지, 열지 못한 폴더). 얕은 폴더부터 보고, 링크 폴더와 건너뛸 폴더에는 들어가지 않는다."""
+    found: list[Path] = []
+    unreadable: list[str] = []
+    queue, seen = [root], 0
+    while seen < len(queue):
+        if seen >= MAX_DIRS:
+            return found, True, unreadable
         current = queue[seen]
         seen += 1
         try:
             with os.scandir(current) as entries:
                 children = sorted(entries, key=lambda e: e.name.lower())
         except OSError:
-            if not _SKIPPED_DIRS.intersection(current.relative_to(root).parts):
-                unreadable.append(rel(root, current))
+            unreadable.append(rel(root, current))
             continue
         for entry in children:
             child = Path(entry.path)
-            if entry.name not in IGNORED_DIR_NAMES and _is_plain_dir(child):
-                queue.append(child)
-    return len(queue) > seen, unreadable
+            if _is_plain_dir(child):
+                if entry.name not in IGNORED_DIR_NAMES and entry.name not in _SKIPPED_DIRS:
+                    queue.append(child)
+            elif _is_wanted(entry.name.lower()) and _is_file(entry):
+                if len(found) >= MAX_READ_FILES:
+                    return found, True, unreadable
+                found.append(child)
+    return found, False, unreadable
+
+
+def _is_file(entry: os.DirEntry[str]) -> bool:
+    """파일인가. 링크된 파일도 넣는다(`read_safe_bytes`가 거절하고 이유를 남긴다)."""
+    try:
+        return entry.is_file()
+    except OSError:
+        return False
 
 
 def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]]) -> dict[str, Any]:
@@ -279,7 +300,7 @@ def _find_db_candidates(root: Path, paths: list[Path], errors: list[dict[str, An
     found: dict[str, list[dict[str, Any]]] = {}
     for path in paths:
         name = path.name.lower()
-        if name not in ("requirements.txt", "pyproject.toml", "pipfile", "package.json", *JAVA_DEP_FILES):
+        if name not in _DB_FILES:
             continue
         text = _read(path, root, errors)
         if not text:
