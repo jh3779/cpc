@@ -2,7 +2,7 @@
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -11,7 +11,7 @@ from server_guard.discord_notifications import (
     DeliveryState, Destination, ExpiryNotice, NotificationDelivery, resource_ref,
 )
 from server_guard.discord_responses import LinkedAccount
-from server_guard.discord_responses_shared import SharedResponseStore, resource_number
+from server_guard.discord_responses_shared import SharedResponseStore, end_of_day, expiry_day, resource_number
 from server_guard.permit import PermitState
 from server_guard.resource_registry import register_resource
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
@@ -136,7 +136,7 @@ def _state(database, number):
     return row["expires_at"], row["response_gen"], [tuple(a.values()) for a in answers]
 
 
-@pytest.mark.parametrize("choice,expires", [("extend:7", "2027-01-15T09:00:00+00:00"), ("keep", None)])
+@pytest.mark.parametrize("choice,expires", [("extend:7", "2027-01-15T15:00:00+00:00"), ("keep", None)])
 def test_an_approvers_extend_or_keep_moves_the_expiry_and_generation(seeded, choice, expires):
     number, button = _button(seeded, choice)
     result = _presser(seeded).press(button, APPROVER, _click())
@@ -250,7 +250,7 @@ def test_two_presses_at_the_same_moment_apply_only_once(seeded):
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(lambda n: store.press(button, APPROVER, _click(n)).status, (1, 2)))
     assert sorted(results) == ["applied", "response_changed"]
-    assert _state(seeded, number) == ("2027-01-15T09:00:00+00:00", 1, [("extend:7", 1, 0, None)])
+    assert _state(seeded, number) == ("2027-01-15T15:00:00+00:00", 1, [("extend:7", 1, 0, None)])
 
 
 def _down(*_):
@@ -267,8 +267,8 @@ def test_a_failed_identity_lookup_changes_nothing(seeded, lookup):
 
 
 @pytest.mark.parametrize("current,expires", [
-    ("2027-01-20T00:00:00+00:00", "2027-01-27T00:00:00+00:00"),     # 남은 만료일부터 더한다
-    ("2027-01-01T00:00:00+00:00", "2027-01-15T09:00:00+00:00"),     # 지난 만료일이면 누른 시각부터
+    ("2027-01-20T15:00:00+00:00", "2027-01-27T15:00:00+00:00"),     # 남은 만료일부터 더한다
+    ("2027-01-01T15:00:00+00:00", "2027-01-15T15:00:00+00:00"),     # 지난 만료일이면 누른 날부터
 ])
 def test_extend_counts_from_the_later_of_now_and_the_expiry(seeded, current, expires):
     number, button = _button(seeded, "extend:7")
@@ -283,14 +283,15 @@ APPROVERS, TEAM = Destination("133456789012345678"), Destination("14345678901234
 EXPIRES = NOW - timedelta(hours=1)      # 만료 당일. 알림은 NOW에 전달된다
 
 
-def _expiring(database, *, sent=True, destination=APPROVERS, response_gen=0, link_version=1, sent_at=NOW):
+def _expiring(database, *, sent=True, destination=APPROVERS, response_gen=0, link_version=1, sent_at=NOW,
+              expires=EXPIRES):
     number = _resource(database)
     with database.transaction() as tx:
         tx.execute("UPDATE users SET link_version = 1 WHERE github_id = 1")
         tx.insert("account_links", discord_user_id=APPROVER, github_id=1, verified_at=NOW.isoformat())
         tx.execute("UPDATE resources SET responsible_github_id = 1, expires_at = ? WHERE resource_no = ?",
-                   (EXPIRES.isoformat(), number))
-    notice = ExpiryNotice("due-1", resource_ref(number), "expiry_day", EXPIRES.date(), 1, "만료", "https://example.com")
+                   (expires.isoformat(), number))
+    notice = ExpiryNotice("due-1", resource_ref(number), "expiry_day", date(2027, 1, 8), 1, "만료", "https://example.com")
     store = SharedDeliveryStore(database)
     minute = timedelta(minutes=1)
     claim = store.claim(notice, destination, NOW, minute, minute, resource_no=number, response_gen=response_gen,
@@ -352,22 +353,58 @@ class _Channel:
         return 201, {"id": OTHER}
 
 
+def _remind(database, notice, at, times=1):
+    channel = _Channel()
+    delivery = NotificationDelivery(
+        SharedDeliveryStore(database), channel, lambda *_: None, lambda _: True, lambda: at,
+        lease=timedelta(seconds=5), confirmation_delay=timedelta(seconds=2), retry_delay=timedelta(seconds=1))
+    store = SharedResponseStore(database, now=lambda: at)
+    for _ in range(times):
+        store.deliver_team_reminder(notice, 0, approver_channel=APPROVERS, team_channel=TEAM, delivery=delivery)
+    return channel.calls
+
+
 @pytest.mark.parametrize("hours,sends", [(23, 0), (24, 1)])
 def test_the_team_reminder_goes_out_once_after_24_hours(seeded, hours, sends):
     number, notice = _expiring(seeded)
     at = NOW + timedelta(hours=hours)
-    channel = _Channel()
-    delivery = NotificationDelivery(
-        SharedDeliveryStore(seeded), channel, lambda *_: None, lambda _: True, lambda: at,
-        lease=timedelta(seconds=5), confirmation_delay=timedelta(seconds=2), retry_delay=timedelta(seconds=1))
-    store = SharedResponseStore(seeded, now=lambda: at)
-    for _ in range(2):
-        store.deliver_team_reminder(notice, 0, approver_channel=APPROVERS, team_channel=TEAM, delivery=delivery)
-    assert len(channel.calls) == sends
+    calls = _remind(seeded, notice, at, times=2)
+    assert len(calls) == sends
     if sends:
-        path, content = channel.calls[0]
-        assert path == f"/channels/{TEAM.channel_id}/messages" and "자동 삭제 마감:" in content
+        path, content = calls[0]
+        assert path == f"/channels/{TEAM.channel_id}/messages" and "자동 삭제 마감: 2027-01-11T17:00:00+09:00" in content
         assert _basis(seeded, number, at=at).alert_id == "due-1"      # 재알림은 근거를 바꾸지 않는다
+
+
+@pytest.mark.parametrize("change", [
+    "DELETE FROM account_links WHERE github_id = 1",
+    "UPDATE users SET link_version = 2 WHERE github_id = 1",
+    "UPDATE resources SET responsible_github_id = NULL",
+])
+def test_a_held_delete_still_reminds_the_team_without_a_deadline(seeded, change):
+    number, notice = _expiring(seeded)
+    with seeded.transaction() as tx:
+        tx.execute(change)
+    at = NOW + timedelta(hours=24)
+    assert _basis(seeded, number, at=at) is None
+    [(_, content)] = _remind(seeded, notice, at)
+    assert "자동 삭제 보류" in content and "마감" not in content
+
+
+def test_an_approvers_stop_ends_the_team_reminder(seeded):
+    _, notice = _expiring(seeded)
+    button = _presser(seeded).issue_button(notice.notice_id, "stop", expires=NOW + timedelta(days=1))
+    assert _presser(seeded).press(button, APPROVER, _click()).status == "applied"
+    assert _remind(seeded, notice, NOW + timedelta(hours=24)) == []
+
+
+@pytest.mark.parametrize("zone", [timezone.utc, timezone(timedelta(hours=9))])
+def test_a_tag_day_lasts_until_midnight_in_korea(seeded, zone):
+    midnight = datetime(2027, 1, 8, 15, tzinfo=timezone.utc)         # 태그 2027-01-08 → 1월 9일 0시 KST
+    number, notice = _expiring(seeded, expires=midnight)
+    assert notice.day == expiry_day(midnight) == date(2027, 1, 8) and end_of_day(notice.day) == midnight
+    basis = _basis(seeded, number, at=(midnight + timedelta(hours=1)).astimezone(zone))
+    assert (basis.expiry_day, basis.deadline) == (notice.day, midnight + timedelta(hours=72))
 
 
 def test_two_approvers_pressing_together_apply_only_once(seeded):
@@ -383,7 +420,7 @@ def test_two_approvers_pressing_together_apply_only_once(seeded):
         results = list(pool.map(lambda who: store.press(button, who[0], _click(who[1])).status,
                                 ((APPROVER, 1), (MEMBER, 2))))
     assert sorted(results) == ["applied", "response_changed"]
-    assert _state(seeded, number) == ("2027-01-15T09:00:00+00:00", 1, [("extend:7", 1, 0, None)])
+    assert _state(seeded, number) == ("2027-01-15T15:00:00+00:00", 1, [("extend:7", 1, 0, None)])
 
 
 def test_a_late_delivery_moves_the_deadline_to_48_hours_after_it(seeded):
