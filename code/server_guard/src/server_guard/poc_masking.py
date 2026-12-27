@@ -36,9 +36,10 @@ _VALUE = re.compile(rf"""(?ix)(?:
 _FALLBACK = re.compile(r"(?:\|\||\?\?|\bor)\s*$")              # `조회 or "값"`. 조회의 첫 인자 안이면 값이 아니라 이름을 고르는 것이다
 _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
 _CHECKED = re.compile(r"(?:\s*(?:\)|\.\s*\w+\s*\([^()]{0,80}\)))*\s*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b"
-                      r"(?!\s*(?:\[|\.(?!\s*(?:keys\b|copy\s*\(\s*\)(?!\s*[.\[])))))")   # `"AUTH_TOKEN" in os.environ`. `os.environ.values()`·`os.environ["X"]`는 이름이 아니라 값이다
+                      r"(?!\s*(?:\[|\.(?!\s*(?:keys\b|copy\s*\(\s*\)(?!\s*(?:\[|\.(?!\s*keys\b)))))))")   # `"AUTH_TOKEN" in os.environ`. `os.environ.values()`·`os.environ["X"]`는 이름이 아니라 값이다
 _CALLED = re.compile(r"(?<!\bor)(?<!\band)(?<!\bif)(?<!\belse)(?<!\bnot)(?<!\bin)(?<!\bstr)(?<!\bString)(?<!\bString\.valueOf)(?<=[\w)\]])\s*$")      # 묶음이 아니라 호출. `str("값")`은 값 그대로라 묶음과 같다
 _GROUP = re.compile(r"(?<![\w.)\]])(?:(?:str|String(?:\.valueOf)?)\s*)?\(\s*$")       # 묶음이나 `str(`을 여는 괄호 하나
+_ONE_TARGET = re.compile(r"\s*(?:(?:export|const|let|var|final)\s+)*[\w.]+\s*(?::[^=]*)?=\s*")
 _SECRET_CALL = re.compile(rf"(?i){_WORD}\w*\s*\(\s*$")
 # 문자열 앞이 이렇게 끝나면 그 문자열은 값이 아니라 이름이나 모듈이다
 _NAMED = re.compile(r"(?:getenv|environ|environ\.get|\benv|env\.get|getProperty|require|import|\bfrom)\s*[(\[]?\s*$")
@@ -135,6 +136,23 @@ def _closings(after: str) -> list[int]:
     return ends
 
 
+def _listed(before: str, rest: str, raw: str) -> bool:
+    """`SECRET_KEYS = "A_TOKEN", "B_TOKEN"`처럼 이름 하나에 문자열을 괄호 없이 나열했는지. `rest`는 문자열을 지운 뒷부분, `raw`는 그 원문이다."""
+    if not _ONE_TARGET.fullmatch(before):
+        return False
+    depth = 0
+    for at, char in enumerate(rest[:200]):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif depth <= 0 and char == ";":
+            return False
+        elif depth <= 0 and char == ",":
+            return re.match(r"[\s(]*[\"']", raw[at + 1:at + 40]) is not None
+    return False
+
+
 def _ternary(before: str) -> bool:
     """맨 뒤의 `:`가 `조건 ? customToken : "이름"`의 것인지. 그러면 값을 지정하는 `:`가 아니다. 중첩된 조건식은 `?`와 `:`의 짝을 맞춘다."""
     depth, pairs, at = 0, 0, len(before.rstrip()) - 1
@@ -207,7 +225,8 @@ def _line(line: str, code: bool) -> str:
             if not (group := _GROUP.search(shape[:end])):
                 break
             end = group.start()
-        given = (_VALUE.search(near) or _VALUE.search(near[:end])) and not (lookup == "name" and _ternary(shape[:end]))
+        given = ((_VALUE.search(near) or _VALUE.search(near[:end])) and not (lookup == "name" and _ternary(shape[:end]))
+                 and not (match.start() <= 200 and _listed(shape[:end], rest, after)))
         value = not _checked(shape, rest) and (given or lookup == "default" or lookup is None and _FALLBACK.search(near[:end]))
         keep = (not inside or _PLAIN.fullmatch(inside) or name and not value or _KEY.match(after)
                 or _NAMED.search(before) or re.fullmatch(r"\.{0,2}/[\w/.:-]{0,60}", inside) and before.rstrip().endswith("("))
