@@ -1,5 +1,5 @@
 -- CPC 공용 DB DDL (SQLite) — 초안, 운영에 실행하지 않음
--- 기준: docs/erd/cpc-db-erd.dbml (표 40개·외래 키 67개, D-144·D-145, 팀 합의 미확인). 빈 DB에 한 번 실행한다.
+-- 기준: docs/erd/cpc-db-erd.dbml (표 40개·외래 키 62개, D-144·D-145, 팀 합의 미확인). 빈 DB에 한 번 실행한다.
 -- 「소유자 리뷰 전」 표는 D-131 ⑥에 따라 확정하지 않았다. guard_* 4개는 지금 코드의 정의 그대로다.
 -- 시각은 UTC ISO 8601 글자다. 금액은 글자로 저장하고 합계는 접근 층에서 낸다. 연결마다 PRAGMA foreign_keys = ON 이 필요하다.
 
@@ -56,7 +56,6 @@ CREATE TABLE teams (
   institution_id TEXT NOT NULL,
   course_id TEXT,
   name TEXT,
-  group_tag TEXT,
   admin_enrollment_id TEXT,
   admin_generation INTEGER NOT NULL,
   approver_channel_id TEXT,
@@ -96,7 +95,6 @@ CREATE TABLE enrollments (
   member_id TEXT NOT NULL,
   team_id TEXT NOT NULL,
   team_role TEXT,
-  status TEXT,
   enrolled_at TEXT,
   active_member_id TEXT,
   link_notice_confirmed_at TEXT,
@@ -320,7 +318,6 @@ CREATE TABLE cleanup_requests (
   request_id TEXT NOT NULL PRIMARY KEY,
   plan_id TEXT NOT NULL,
   requester_github_id INTEGER NOT NULL,
-  action TEXT NOT NULL,
   policy_version TEXT NOT NULL,
   state TEXT NOT NULL,
   version INTEGER NOT NULL,
@@ -481,7 +478,6 @@ CREATE TABLE bot_heartbeat (
 CREATE TABLE bot_lease (
   lease_name TEXT NOT NULL PRIMARY KEY,
   holder_token TEXT,
-  renewed_at TEXT,
   lease_expires_at TEXT
 );
 
