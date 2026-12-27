@@ -195,6 +195,7 @@ MASKED = [
     ("a.js", 'process.env[c ? customToken : login({ password: "SOME_VALUE" })]', "SOME_VALUE", "customToken"),
     ("a.js", 'process.env[login({ password: c ? customToken : "SOME_VALUE" })]', "SOME_VALUE", "customToken"),
     ("a.py", 'password = str("SOME_VALUE")', "SOME_VALUE", "password"), ("a.py", 'x = os.getenv("A_TOKEN") or ("SOME_VALUE")', "SOME_VALUE", '"A_TOKEN"'),
+    ("a.java", 'env.getOrDefault("A_TOKEN", String.valueOf("SOME_VALUE"));', "SOME_VALUE", '"A_TOKEN"'), ("a.js", 'process.env[a ? b : pick({ x: c ? d : 1, password: "SOME_VALUE" })]', "SOME_VALUE", "pick"),
     ("a.java", 'env.getOrDefault("AUTH_TOKEN", "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'),
     ("a.py", 'set_password("HUNTER")', "HUNTER", "set_password"), ("Dockerfile", 'ENV AUTH_TOKEN "SOME_VALUE"', "SOME_VALUE", "AUTH_TOKEN"),
     ("Dockerfile", 'RUN tool --token "SOME_VALUE"', "SOME_VALUE", "--token"), ("a.json", '{"apiKey": "SOME_VALUE"}', "SOME_VALUE", "apiKey"),
@@ -226,6 +227,8 @@ def test_values_are_masked_and_names_stay(root, name, text, secret, kept):
     ("a.js", 'x = process.env[(name ?? (other || "AUTH_TOKEN"))];'), ("a.py", 'os.getenv(configured_name or "AUTH_TOKEN")'), ("a.py", 'os.environ[names.get(key) or "AUTH_TOKEN"]'), ("a.js", 'x = process.env[name || "AUTH_TOKEN"];'),
     ("a.js", 'process.env[useCustom ? customToken : "FALLBACK_TOKEN"]'), ("a.js", 'process.env[c ? "A_TOKEN" : (d ? customToken : "B_TOKEN")]'),
     ("a.py", 'ok = (name or "AUTH_TOKEN") in os.environ'), ("a.py", 'ok = (("AUTH_TOKEN")) in os.environ'),
+    ("a.js", 'process.env[useCustom ? config?.authToken : "FALLBACK_TOKEN"]'), ("a.js", 'process.env[a ? b ? "A_TOKEN" : c.token : d ?? authToken ? authToken : "B_TOKEN"]'),
+    ("a.java", 'env.getOrDefault("A_TOKEN", env.get(String.valueOf("B_TOKEN")));'),
     ("a.py", 'SECRET_KEYS = ("A_TOKEN", "B_TOKEN")'), ("a.js", 'process.env[c ? customToken : ("B_TOKEN")]'),
     ("a.js", 'x = process.env[name ?? "PORT"] + token;'), ("a.py", 'setToken(os.environ["AUTH_TOKEN"])'),
 ])
@@ -261,6 +264,14 @@ def test_many_lines_just_under_the_limit_are_masked_quickly(unit: str) -> None:
     mask_values(text, "a.yml")
     mask_values(text, "a.py")
     assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize("opened", ["( ", "(  ", "str( ", "String.valueOf( ", "(\t"])
+def test_nested_parentheses_in_a_short_line_are_masked_quickly(root, opened) -> None:
+    (root / "a.py").write_text("token = " + opened * 45 + 'x, "SOME_VALUE")', encoding="utf-8")
+    started = time.perf_counter()
+    assert read_file(root, "a.py")["ok"] and search_files(root, "x,", "a.py")["ok"]
+    assert time.perf_counter() - started < 1
 
 
 def test_long_line_inside_a_multi_line_string_keeps_the_state() -> None:

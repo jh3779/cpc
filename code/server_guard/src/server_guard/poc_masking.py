@@ -36,9 +36,8 @@ _VALUE = re.compile(rf"""(?ix)(?:
 _FALLBACK = re.compile(r"(?:\|\||\?\?|\bor)\s*$")              # `조회 or "값"`. 조회의 첫 인자 안이면 값이 아니라 이름을 고르는 것이다
 _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
 _CHECKED = re.compile(r"[\s)]*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b")      # `"AUTH_TOKEN" in os.environ`
-_TERNARY = re.compile(r"\?(?![.?])[^?:{}]*:\s*$")                # `조건 ? customToken : "이름"`의 `:`는 값 지정이 아니다
-_CALLED = re.compile(r"(?<!\bor)(?<!\band)(?<!\bif)(?<!\belse)(?<!\bnot)(?<!\bin)(?<!\bstr)(?<!\bString)(?<=[\w)\]])\s*$")      # 묶음이 아니라 호출. `str("값")`은 값 그대로라 묶음과 같다
-_GROUP = re.compile(r"(?:(?<![\w.)\]])(?:str|String)?\s*\(\s*)+$")       # 문자열 하나만 감싼 `(`·`str(`
+_CALLED = re.compile(r"(?<!\bor)(?<!\band)(?<!\bif)(?<!\belse)(?<!\bnot)(?<!\bin)(?<!\bstr)(?<!\bString)(?<!\bString\.valueOf)(?<=[\w)\]])\s*$")      # 묶음이 아니라 호출. `str("값")`은 값 그대로라 묶음과 같다
+_GROUP = re.compile(r"(?:(?<![\w.)\]])(?:str|String(?:\.valueOf)?)?\(\s*)+$")       # 문자열 하나만 감싼 `(`·`str(`
 _SECRET_CALL = re.compile(rf"(?i){_WORD}\w*\s*\(\s*$")
 # 문자열 앞이 이렇게 끝나면 그 문자열은 값이 아니라 이름이나 모듈이다
 _NAMED = re.compile(r"(?:getenv|environ|environ\.get|\benv|env\.get|getProperty|require|import|\bfrom)\s*[(\[]?\s*$")
@@ -107,6 +106,32 @@ def _checked(before: str, after: str) -> bool:
     return match is not None and not left
 
 
+def _ternary(before: str) -> bool:
+    """맨 뒤의 `:`가 `조건 ? customToken : "이름"`의 것인지. 그러면 값을 지정하는 `:`가 아니다. 중첩된 조건식은 `?`와 `:`의 짝을 맞춘다."""
+    depth, pairs, at = 0, 0, len(before.rstrip()) - 1
+    if at < 0 or before[at] != ":":
+        return False
+    while (at := at - 1) >= 0:
+        char = before[at]
+        if char in ")]}":
+            depth += 1
+        elif char in "([{":
+            if not depth:
+                return False
+            depth -= 1
+        elif depth:
+            continue
+        elif char == ":":
+            pairs += 1
+        elif char == "?" and before[at - 1:at] == "?":           # `??`
+            at -= 1
+        elif char == "?" and not re.match(r"\?\.(?!\d)", before[at:at + 3]):      # `config?.token`의 `?`는 조건식이 아니다
+            if not pairs:
+                return True
+            pairs -= 1
+    return False
+
+
 def _lookup(before: str) -> str | None:
     """이 자리를 품은 환경변수 조회에서 `name`(첫 인자나 대괄호 안)인지 `default`(그 뒤의 인자)인지. 조회 안이 아니면 None.
     첫 인자라도 다른 함수의 인자나 객체 안이면 `inside`다.
@@ -150,7 +175,7 @@ def _line(line: str, code: bool) -> str:
         lookup = _lookup(shape)
         group = _GROUP.search(shape) if re.match(r"\s*\)", after) else None
         end = group.start() if group else len(shape)             # `password=("값")`은 괄호를 벗기고도 본다
-        given = (_VALUE.search(near) or _VALUE.search(near[:end])) and not (lookup == "name" and _TERNARY.search(shape[:end]))
+        given = (_VALUE.search(near) or _VALUE.search(near[:end])) and not (lookup == "name" and _ternary(shape[:end]))
         value = not _checked(shape, after) and (given or lookup == "default" or lookup is None and _FALLBACK.search(near[:end]))
         keep = (not inside or _PLAIN.fullmatch(inside) or name and not value or _KEY.match(after)
                 or _NAMED.search(before) or re.fullmatch(r"\.{0,2}/[\w/.:-]{0,60}", inside) and before.rstrip().endswith("("))
