@@ -65,9 +65,11 @@ class SharedDeliveryStore:
     ) -> Claim:
         """team_id·resource_no·link_version·response_gen은 새 행을 만들 때만 적는다. 이미 있는 행은 바꾸지 않는다.
 
-        연결 버전은 담당자를 멘션한 알림에만 남긴다. 멘션 없이 다시 보내면 지운다. 무응답 삭제는 이 값으로 담당자에게 알렸는지 본다.
+        채널 알림의 연결 버전은 담당자를 멘션했을 때만 남긴다. 멘션 없이 다시 보내면 지운다. 무응답 삭제는 이 값으로
+        담당자에게 알렸는지 본다. DM은 받는 사람이 정해져 있어 그대로 적는다.
         """
-        if notice.creator_discord_id is None:
+        told = destination.is_dm or notice.creator_discord_id is not None
+        if not told:
             link_version = None
         key, token = self._key(notice, destination), uuid4().hex
         # 만료 알림은 앞선 실행기의 임대와 확인 대기가 지난 뒤에만 다시 잡는다
@@ -101,10 +103,10 @@ class SharedDeliveryStore:
             search_from = None
             if row["state"] in (DeliveryState.SENDING, DeliveryState.NEEDS_CHECK):
                 search_from = datetime.fromisoformat(row["first_claimed_at"])
-            told = None if notice.creator_discord_id is None else row["link_version"]
             tx.execute("UPDATE bot_deliveries SET state = ?, claim_owner = ?, claimed_at = ?, link_version = ?, "
                        "first_claimed_at = COALESCE(first_claimed_at, ?), available_at = ? WHERE alert_key = ?",
-                       (DeliveryState.SENDING, token, timestamp(now), told, timestamp(now), available_at, key))
+                       (DeliveryState.SENDING, token, timestamp(now), row["link_version"] if told else None,
+                        timestamp(now), available_at, key))
             return Claim(self._record(self._row(tx, "alert_key", key)), token, search_from)
 
     def start_send(self, token: str, now: datetime, lease: timedelta, confirmation_delay: timedelta) -> bool:
