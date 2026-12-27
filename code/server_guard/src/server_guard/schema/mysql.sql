@@ -37,7 +37,8 @@ CREATE TABLE cloud_accounts (
   disconnected_at VARCHAR(40),
   CONSTRAINT uq_cloud_accounts_external_id UNIQUE (external_id),
   CONSTRAINT uq_cloud_accounts_1 UNIQUE (provider, account_ref),
-  CONSTRAINT fk_cloud_accounts_institution_id FOREIGN KEY (institution_id) REFERENCES institutions (institution_id)
+  CONSTRAINT fk_cloud_accounts_institution_id FOREIGN KEY (institution_id) REFERENCES institutions (institution_id),
+  CONSTRAINT ck_cloud_accounts_external_id CHECK (provider <> 'aws' OR (external_id IS NOT NULL AND external_id <> ''))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE courses (

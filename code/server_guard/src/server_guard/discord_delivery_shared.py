@@ -27,6 +27,11 @@ def first_link_alert_key(github_id, link_version, kind, team_id, team_channel_id
     return json.dumps([github_id, link_version, kind, team_id, team_channel_id], ensure_ascii=True, separators=(",", ":"))
 
 
+def channel_alert_id(notice_id: str, channel_id: str) -> str:
+    """이전한 기록 가운데 채널만 다른 같은 알림 ID를 담는 값. 알림 ID는 한 줄이라 줄바꿈이 겹치지 않는다."""
+    return f"{notice_id}\n{channel_id}"
+
+
 def timestamp(value):
     """저장하는 시각 글자(UTC ISO 8601)."""
     return value.astimezone(timezone.utc).isoformat()
@@ -44,7 +49,7 @@ class SharedDeliveryStore:
     def _record(row) -> DeliveryRecord:
         sent_at = row["sent_at"]
         return DeliveryRecord(
-            row["alert_id"], row["channel_id"], DeliveryState(row["state"]), row["message_id"], row["response_code"],
+            row["alert_id"].split("\n")[0], row["channel_id"], DeliveryState(row["state"]), row["message_id"], row["response_code"],
             datetime.fromisoformat(sent_at) if sent_at else None,
         )
 
@@ -138,8 +143,9 @@ class SharedDeliveryStore:
 
     def operator_review_at(self, channel_id: str, notice_id: str) -> datetime | None:
         with self.database.transaction() as tx:
-            row = self._row(tx, "alert_id", notice_id)
-            if row is None or row["channel_id"] != channel_id or not row["escalated_at"]:
+            row = tx.one("SELECT * FROM bot_deliveries WHERE alert_id IN (?, ?) AND channel_id = ?",
+                         (notice_id, channel_alert_id(notice_id, channel_id), channel_id))
+            if row is None or not row["escalated_at"]:
                 return None
             return datetime.fromisoformat(row["escalated_at"])
 
