@@ -277,11 +277,12 @@ class SharedResponseStore:
             "SELECT discord_user_id FROM account_links WHERE github_id = ? AND verified_at IS NOT NULL", (github_id,)))
 
     def deliver_team_reminder(
-        self, due_notice: ExpiryNotice, generation: int, *, approver_channel: Destination,
+        self, due_notice: ExpiryNotice, generation: int, *, summary: str, approver_channel: Destination,
         team_channel: Destination, delivery: NotificationDelivery, schedule_review: bool = False,
     ) -> DeliveryRecord | None:
         """당일 알림이 전달되고 24시간 동안 응답이 없으면 팀 채널에도 알린다. 다시 불러도 알림 키가 같다.
 
+        글은 자원 설명(`summary`)과 지금 상태로 새로 만든다. 당일 알림의 글에는 그때의 삭제 예정 시각이 있어 옮기지 않는다.
         자동 삭제가 보류된 자원이면 마감 대신 보류라고 적는다.
         """
         if (approver_channel.is_dm or team_channel.is_dm or approver_channel.key == team_channel.key
@@ -293,6 +294,11 @@ class SharedResponseStore:
         now = self.now()
         with self.database.transaction() as tx:
             unanswered = self._unanswered(tx, number, due_notice.creator_seq, generation, approver_channel, now)
+            # 당일 알림이 부른 계정이 지금도 담당의 확인된 연결일 때만 다시 부른다
+            linked = tx.one("SELECT l.discord_user_id FROM account_links l JOIN resources r "
+                            "ON r.responsible_github_id = l.github_id WHERE r.resource_no = ? "
+                            "AND l.discord_user_id = ? AND l.verified_at IS NOT NULL",
+                            (number, due_notice.creator_discord_id))
         if unanswered is None:
             return None
         basis, held = unanswered
@@ -306,9 +312,9 @@ class SharedResponseStore:
             kind="expiry_team_reminder",
             day=basis.expiry_day,
             creator_seq=due_notice.creator_seq,
-            text=f"{due_notice.text}\n{plan}",
+            text=f"{summary}\n만료 안내에 24시간 동안 승인자의 응답이 없습니다.\n{plan}",
             dashboard_url=due_notice.dashboard_url,
-            creator_discord_id=due_notice.creator_discord_id,     # 팀 채널 재알림도 만든 사람을 부른다(D-120 ③)
+            creator_discord_id=linked and linked["discord_user_id"],     # 팀 채널 재알림도 만든 사람을 부른다(D-120 ③)
         )
         # 전송에 성공했는데 기록 조회가 늦을 수 있어, 못 찾아도 다시 보내지 않는다
         return delivery.deliver(

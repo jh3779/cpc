@@ -322,7 +322,8 @@ def _expiring(database, *, sent=True, destination=APPROVERS, response_gen=0, lin
         tx.insert("account_links", discord_user_id=APPROVER, github_id=1, verified_at=NOW.isoformat())
         tx.execute("UPDATE resources SET responsible_github_id = 1, expires_at = ? WHERE resource_no = ?",
                    (expires.isoformat(), number))
-    notice = ExpiryNotice("due-1", resource_ref(number), "expiry_day", date(2027, 1, 8), 1, "만료", "https://example.com")
+    notice = ExpiryNotice("due-1", resource_ref(number), "expiry_day", date(2027, 1, 8), 1,
+                          "만료. 삭제 예정: 2027-01-11 17:00", "https://example.com", APPROVER)
     store = SharedDeliveryStore(database)
     minute = timedelta(minutes=1)
     claim = store.claim(notice, destination, NOW, minute, minute, resource_no=number, response_gen=response_gen,
@@ -380,7 +381,7 @@ class _Channel:
         self.calls = []
 
     def request(self, method, path, *, body=None, query=None):
-        self.calls.append((path, body["content"]))
+        self.calls.append((path, body["content"], body["allowed_mentions"]))
         return 201, {"id": OTHER}
 
 
@@ -391,7 +392,8 @@ def _remind(database, notice, at, times=1):
         lease=timedelta(seconds=5), confirmation_delay=timedelta(seconds=2), retry_delay=timedelta(seconds=1))
     store = SharedResponseStore(database, now=lambda: at)
     for _ in range(times):
-        store.deliver_team_reminder(notice, 0, approver_channel=APPROVERS, team_channel=TEAM, delivery=delivery)
+        store.deliver_team_reminder(notice, 0, summary="hello 함수", approver_channel=APPROVERS, team_channel=TEAM,
+                                    delivery=delivery)
     return channel.calls
 
 
@@ -402,7 +404,8 @@ def test_the_team_reminder_goes_out_once_after_24_hours(seeded, hours, sends):
     calls = _remind(seeded, notice, at, times=2)
     assert len(calls) == sends
     if sends:
-        path, content = calls[0]
+        path, content, _ = calls[0]
+        assert "hello 함수" in content and "삭제 예정" not in content        # 당일 알림의 예정 시각은 옮기지 않는다
         assert path == f"/channels/{TEAM.channel_id}/messages" and "자동 삭제 마감: 2027-01-11T17:00:00+09:00" in content
         assert _basis(seeded, number, at=at).alert_id == "due-1"      # 재알림은 근거를 바꾸지 않는다
 
@@ -418,8 +421,27 @@ def test_a_held_delete_still_reminds_the_team_without_a_deadline(seeded, change)
         tx.execute(change)
     at = NOW + timedelta(hours=24)
     assert _basis(seeded, number, at=at) is None
-    [(_, content)] = _remind(seeded, notice, at)
-    assert "자동 삭제 보류" in content and "마감" not in content
+    [(_, content, _)] = _remind(seeded, notice, at)
+    assert "자동 삭제 보류" in content and "마감" not in content and "삭제 예정" not in content
+
+
+@pytest.mark.parametrize("change,mentioned", [
+    (None, True),
+    (f"INSERT INTO account_links (discord_user_id, github_id, verified_at) VALUES ('{MEMBER}', 1, '{NOW.isoformat()}')", True),
+    ("DELETE FROM account_links WHERE github_id = 1", False),
+    ("UPDATE account_links SET verified_at = NULL WHERE github_id = 1", False),
+    (f"UPDATE account_links SET discord_user_id = '{MEMBER}' WHERE github_id = 1", False),
+    ("UPDATE account_links SET github_id = 2 WHERE github_id = 1", False),
+    ("UPDATE resources SET responsible_github_id = NULL", False),
+])
+def test_the_team_reminder_mentions_only_a_still_linked_owner(seeded, change, mentioned):
+    _, notice = _expiring(seeded)
+    if change:
+        with seeded.transaction() as tx:
+            tx.execute(change)
+    [(_, content, mentions)] = _remind(seeded, notice, NOW + timedelta(hours=24))
+    assert mentions == ({"parse": [], "users": [APPROVER]} if mentioned else {"parse": []})
+    assert (f"<@{APPROVER}>" in content) is mentioned and MEMBER not in content
 
 
 @pytest.mark.parametrize("approved", [True, False])
@@ -436,7 +458,7 @@ def test_the_team_reminder_stops_only_for_a_readable_approval(seeded, approved):
     if approved:
         assert calls == []
     else:                                       # 승인 기록을 읽을 수 없으면 보류라고 알린다
-        [(_, content)] = calls
+        [(_, content, _)] = calls
         assert "자동 삭제 보류" in content and "마감" not in content
 
 
