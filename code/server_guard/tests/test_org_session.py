@@ -19,12 +19,13 @@ from moto import mock_aws
 from test_shared_claims import env as claim_env  # noqa: F401 — fixture
 
 from server_guard import shared_claims
+from server_guard.audit import AuditLog
 from server_guard.executor import execute_delete
 from server_guard.model import ResourceSpec
 from server_guard.org_aws import OrgCloudAccount, assume_org_role
 from server_guard.org_read_guard import ReadBinding
 from server_guard.org_session import READS, OrgCloud
-from server_guard.port import METHODS, AccessDenied, ClaimingDeletePort, CloudError, CloudTimeout, NotPermitted
+from server_guard.port import METHODS, AccessDenied, AlreadyExists, ClaimingDeletePort, CloudError, CloudTimeout, NotPermitted
 
 ACCT, OTHER_ACCT = "1" * 12, "2" * 12
 REGION = "ap-northeast-2"
@@ -87,6 +88,8 @@ class Org:
     def __init__(self, tags=None):
         self.w, self.sts, self.calls, self.hooks = World(), Sts(), [], {}
         self.active, self.owner, self.now = MINE, OWNER, None
+        self.on_lookup, self.lookups, self.lookups_before_delete = lambda: None, 0, 0
+        self.hooks["delete"] = lambda: setattr(self, "lookups_before_delete", self.lookups)
         self.rid = self.group(TAGS if tags is None else tags)
         self.cloud = self.connect()
 
@@ -94,6 +97,8 @@ class Org:
         return self.w.fake.create(ResourceSpec("security_group", name, dict(tags), {}))
 
     def resolve_plan(self, member, org, account_id, plan_id):
+        self.lookups += 1
+        self.on_lookup()
         if isinstance(self.active, Exception):
             raise self.active
         asked = (member, org, account_id, plan_id) == (MINE.member, MINE.org, ACCT, PLAN)
@@ -185,6 +190,31 @@ def test_a_connection_replaced_after_approval_deletes_nothing():
     o.active = replace(MINE, connection_version=2)
     assert o.execute(approval).status == "HELD"
     o.assert_nothing_deleted()
+
+
+def test_an_approval_does_not_outlive_the_connection_it_was_given_for():
+    """같은 계정을 끊고 다시 연결하면 자원과 태그는 그대로다. 새 연결로 만든 클라우드가 옛 승인을 쓰지 못해야 한다."""
+    o = Org()
+    old = o.w.approval(o.rid, policy_version=o.cloud.policy_version("v1"))
+    o.active = replace(MINE, connection_version=2, account=replace(MINE.account, external_id="link-value-alpha-0002"))
+    again = o.connect(o.active)
+    r = o.execute(old, cloud=again, policy_version=again.policy_version("v1"))
+    assert (r.status, r.decision.code) == ("DENIED", "policy_version_changed")
+    o.assert_nothing_deleted()
+    new = o.w.approval(o.rid, policy_version=again.policy_version("v1"))
+    assert o.execute(new, cloud=again, policy_version=again.policy_version("v1")).status == "EXECUTED"
+
+
+def test_the_policy_version_names_one_connection_without_exposing_it():
+    o = Org()
+    mine = o.cloud.policy_version("v1")
+    assert mine == o.connect().policy_version("v1") and mine.startswith("v1+") and len(mine) == len("v1+") + 32
+    assert mine != o.cloud.policy_version("v2")
+    others = [replace(MINE, connection_version=2), replace(MINE, account=replace(MINE.account, external_id="link-value-alpha-0002")), THEIRS]
+    assert len({mine, *(o.connect(b).policy_version("v1") for b in others)}) == 4
+    wide = replace(MINE, regions=frozenset({REGION, "us-east-1"}))
+    assert o.connect(wide).policy_version("v1") == mine != o.connect(wide, region="us-east-1").policy_version("v1")
+    assert o.connect(replace(MINE, member="member-2", membership_version=5)).policy_version("v1") == mine   # 같은 연결이면 사람과 무관하다
 
 
 def test_a_connection_cut_while_the_delete_role_is_issued_deletes_nothing():
@@ -373,6 +403,30 @@ def test_a_lost_delete_response_stays_unknown():
     assert o.deletes == [("delete", "delete")]
 
 
+@pytest.mark.parametrize("error,request_id", [
+    (ClientError({"Error": {"Code": "InternalError", "Message": ACCT}, "ResponseMetadata": {"RequestId": "aws-req-1"}}, "DeleteSecurityGroup"), "aws-req-1"),
+    (RuntimeError(ACCT), None), (AlreadyExists("x"), None),
+])
+def test_a_delete_error_the_executor_does_not_know_is_recorded_as_unknown(error, request_id):
+    o, audit = Org(), AuditLog(World().clock.now)
+
+    def fail():
+        raise error
+    o.hooks["delete"] = fail
+    assert o.execute(audit=audit).status == "UNKNOWN"
+    assert [e["event"] for e in audit.entries].count("unknown") == 1
+    assert o.w.intents.entry(f"req-{o.rid}").get("provider_request_id") == request_id
+    assert ACCT not in str(audit.entries)
+    assert len(o.deletes) == 1
+
+
+def test_a_resource_that_was_already_gone_counts_as_deleted():
+    o = Org()
+    o.hooks["delete"] = lambda: o.w.fake._resources.pop(o.rid)
+    assert o.execute().status == "EXECUTED"                      # 삭제 호출은 「없음」을 돌려줬고 다시 읽어도 없다
+    assert len(o.deletes) == 1
+
+
 @pytest.mark.parametrize("error,kind", [(CloudTimeout("x"), CloudTimeout), (RuntimeError(ACCT), AccessDenied)])
 def test_a_read_failure_is_a_cloud_error_the_gate_holds_on(error, kind):
     o = Org()
@@ -419,6 +473,25 @@ def test_a_freeze_while_the_delete_role_is_issued_stops_the_delete(claim_env):  
     assert o.execute(cloud=guarded).status != "EXECUTED"
     assert frozen == [True]
     o.assert_nothing_deleted(assumed=1)
+
+
+def test_a_freeze_during_the_last_connection_lookup_stops_the_delete(claim_env):  # noqa: F811
+    """어느 연결 조회 도중에 동결되든, 동결 뒤에는 삭제를 부르지 않는다."""
+    probe = Org()
+    lookups = []
+    probe.on_lookup = lambda: lookups.append(1)
+    assert probe.execute().status == "EXECUTED"
+    before_delete = probe.lookups_before_delete
+    claims = shared_claims.open_checked(claim_env)
+    o, seen, frozen = Org(), [], []
+
+    def lookup():
+        seen.append(1)
+        if len(seen) == before_delete:
+            frozen.append(claims.freeze_for_cutover(1, 0))
+    o.on_lookup = lookup
+    assert o.execute(cloud=shared_claims.guard_entry(o.cloud, claims, f"aws/{REGION}")).status != "EXECUTED"
+    assert frozen == [True] and o.deletes == []
 
 
 def test_the_shared_claim_lets_one_approved_delete_through(claim_env):  # noqa: F811

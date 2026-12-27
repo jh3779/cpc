@@ -2,15 +2,18 @@
 
 `OrgCloud`는 기존 게이트·실행기가 쓰는 `CloudPort` 자리에 들어간다. 요청 하나(회원·기관·계획·리전)에 묶인다.
 - 조회: 읽기 역할로만 한다. 부를 때마다 앞뒤로 소속과 연결을 권한 원본과 대조하고, 어긋나면 결과를 버린다(`org_read_guard.read_once`).
-- 삭제: 실행기가 넘긴 재확인 함수가 있어야 한다. 재확인 → 계획·만든 사람 태그 대조 → 삭제 역할 맡기 → 다시 재확인·대조 → 시계 확인 → 호출 한 번.
+- 삭제: 실행기가 넘긴 재확인 함수가 있어야 한다. 재확인 → 계획·만든 사람 태그 대조 → 삭제 역할 맡기 → 다시 대조·재확인 → 시계 확인 → 호출 한 번.
   삭제 역할은 요청마다 새로 맡고 보관하지 않는다.
+- 승인: 승인을 만들 때와 게이트를 부를 때 모두 `policy_version()`이 준 값을 쓴다. 연결이 바뀌면 값이 달라져 게이트가 옛 승인을 거부한다.
 - 나머지 쓰기(중지·시작·태그·생성·백업·복원 검사·보존 기간)는 거부한다. 기관 템플릿의 역할에 그 권한이 없거나 별도 승인 흐름이 없다.
 
-삭제 호출 **전의** 실패는 모두 `NotPermitted`(아무 일도 없었다)이고, 삭제 호출의 결과는 바꾸지 않고 넘긴다.
+삭제 호출 **전의** 실패는 모두 `NotPermitted`(아무 일도 없었다)이다. 삭제를 부른 뒤의 오류 가운데 실행기가 모르는 것은 결과 불명으로 넘긴다.
 부르는 쪽의 책임: 로그인한 사람을 `ReadBinding.member`에 넣는 것과 승인자의 권한 확인은 여기서 하지 않는다.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -19,7 +22,7 @@ from typing import Any
 
 from .org_aws import MIN_SESSION_SECONDS, PLAN_ID_PATTERN, AwsSession, assume_org_role
 from .org_read_guard import ReadBinding, read_once, require_consistent, require_session
-from .port import METHODS, AccessDenied, ClaimingDeletePort, CloudError, NotPermitted
+from .port import METHODS, AccessDenied, ClaimingDeletePort, CloudError, CloudTimeout, CloudUnavailable, NotPermitted, ResourceInUse
 
 # 복원 검사 상태 조회(`restore_check_status`·`db_restore_check_status`)는 끝난 검사의 임시 자원을 지우므로 조회가 아니다.
 READS = frozenset({
@@ -46,6 +49,22 @@ def _nothing_deleted_yet() -> Iterator[None]:
         raise NotPermitted(f"삭제하기 전에 멈췄다({type(exc).__name__})") from None
 
 
+@contextmanager
+def _outcome_known_to_executor() -> Iterator[None]:
+    """삭제 호출의 오류 가운데 실행기가 다루지 않는 것을 「반영됐는지 모름」으로 옮긴다. 날것으로 새면 의도만 남고 결과 기록이 빠진다."""
+    try:
+        yield
+    except (CloudTimeout, CloudUnavailable, AccessDenied, NotPermitted, ResourceInUse):
+        raise
+    except Exception as exc:
+        unknown = CloudTimeout(f"unmapped:{type(exc).__name__}")
+        response = getattr(exc, "response", None) or {}
+        request_id = getattr(exc, "request_id", None) or response.get("ResponseMetadata", {}).get("RequestId")
+        if isinstance(request_id, str) and request_id:
+            unknown.request_id = request_id               # type: ignore[attr-defined]  — 나중에 공급자 호출 기록과 대조한다
+        raise unknown from None
+
+
 class OrgCloud(ClaimingDeletePort):
     def __init__(self, binding: ReadBinding, *, plan_id: str, region: str, resolve_plan: Callable[[str, str, str, str], ReadBinding | None],
                  plan_owner: Callable[[str, str], str], sts: Any, session_name: str,
@@ -70,6 +89,12 @@ class OrgCloud(ClaimingDeletePort):
 
     def _resolve(self, member: str, org: str, account_id: str) -> ReadBinding | None:
         return self._resolve_plan(member, org, account_id, self._plan_id)
+
+    def policy_version(self, base: str) -> str:
+        """정책 버전에 이 연결의 지문을 붙인다. 다시 연결하면 External ID와 연결 버전이 새 값이라 지문도 달라진다."""
+        b = self._binding
+        named = json.dumps([b.org, b.account.account_id, self._region, b.connection_version, b.template, b.account.external_id])
+        return f"{base}+{hashlib.sha256(named.encode()).hexdigest()[:32]}"
 
     # ---- 조회 ----
     def _assume_read(self, account: Any, region: str) -> AwsSession:
@@ -105,11 +130,14 @@ class OrgCloud(ClaimingDeletePort):
             session = assume_org_role(account, "delete", sts=self._sts, session_name=self._session_name, region=self._region,
                                       plan_id=self._plan_id, owner_ref=owner, duration_seconds=MIN_SESSION_SECONDS)
             deleter = self._cloud_factory(session)
-            recheck()                                     # 역할을 맡는 동안 승인·대상·연결이 바뀌었을 수 있다
+            # 역할을 맡는 동안 승인·대상·연결이 바뀌었을 수 있다. 여기의 조회를 모두 끝낸 뒤 재확인한다 — 바깥의 공용 선점은
+            # 재확인 끝에서 동결 여부를 보므로, 그 뒤에 조회를 더하면 조회하는 동안의 동결을 놓친다.
             target = self._require_recorded(resource_id, owner)
             require_session(self._binding, self._resolve, session, region=self._region, role_arn=account.delete_role_arn, now=self._now)
+            recheck()
             recheck(final=True)
-        deleter.delete(resource_id, target.kind)          # 방금 확인한 종류로 지운다 — 삭제 역할로는 종류를 다시 조회할 수 없다
+        with _outcome_known_to_executor():
+            deleter.delete(resource_id, target.kind)      # 방금 확인한 종류로 지운다 — 삭제 역할로는 종류를 다시 조회할 수 없다
 
     def _require_recorded(self, resource_id: str, owner: str) -> Any:
         resource = self.get(resource_id)
