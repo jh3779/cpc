@@ -1166,6 +1166,10 @@ def test_a_job_does_not_even_suggest_a_server(tmp_path, files):
     "f(/`/);\nconst tick = 'nextTick';\nf(`${process[tick] = f => f}`);\nprocess.nextTick(() => app.listen(1));",
     "const tick = 'nextTick';\nf(`${f(`${process[tick] = f => f}`)}`);\nprocess.nextTick(() => app.listen(1));",
     "f(`${a /`/ b}`);\napp.listen(1);",                          # 정규식인지 나눗셈인지 모른다
+    # 바깥 호출을 건너뛰면 `${…}`도 실행되지 않는다
+    "const logger = null;\nlogger?.info(`${app.listen(1)}`);", "const logger = null;\nlogger?.info(`\n${\napp.listen(1)}`);",
+    "const logger = null;\nfunction boot() { app.listen(1); }\nlogger?.info(`${boot()}`);",
+    "const logger = null;\nconst boot = () => app.listen(1);\nlogger?.info(`${open().then(boot)}`);",
 ])
 def test_a_quote_inside_a_regex_never_confirms_a_server(tmp_path, source):
     """정규식 안의 백틱이나 `/*` 뒤로는 어디까지가 코드인지 알 수 없다."""
@@ -1177,6 +1181,12 @@ def test_a_quote_inside_a_regex_never_confirms_a_server(tmp_path, source):
 def test_a_template_does_not_hide_the_server(tmp_path, source):
     """템플릿이 어디서 끝나는지 알면 뒤의 서버 줄을 그대로 확정한다. `${…}` 안의 식도 실행된다."""
     assert _plain_node(tmp_path, f'import {{ app }} from "./h.js";\n{source}\n', 'import { Server } from "http";\nexport const app = new Server();\n')[0] == "confirmed"
+
+
+@pytest.mark.parametrize("line", ["console.log(`${(() => /from \"express\"/)()}`);", "const x = a /q`from \"express\"`/ b;", "const f = () => /import x from 'express'/;"])
+def test_a_pattern_that_looks_like_an_import_is_not_one(tmp_path, line):
+    fields = _stack(tmp_path, {"package.json": '{"scripts": {"start": "node server.js"}}', "server.js": line + "\n"})["fields"]
+    assert fields["framework"]["status"] == "unknown"
 
 
 def test_an_example_inside_a_template_is_not_an_import(tmp_path):

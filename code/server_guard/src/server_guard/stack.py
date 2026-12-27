@@ -702,7 +702,9 @@ def _root_name(node: ast.expr) -> str | None:
 
 def _js_imports(text: str) -> list[tuple[str, int]]:
     """(가져온 모듈, 줄). 주석·문자열 안의 문구는 뺀다."""
-    text, masked, _ = _js_code(text)
+    text, masked, sure = _js_code(text)
+    if not sure:                                                 # 문자열이나 정규식 속 문구일 수 있다
+        return []
     return [(match.group(1), text.count("\n", 0, match.start()) + 1) for match in _JS_IMPORT.finditer(text)
             if not masked[match.start()].isspace()]
 
@@ -911,6 +913,8 @@ def _js_starts_value(text: str, code: str, at: int, opened: dict[int, int]) -> b
         ahead = code[max(0, start - 200):start].rstrip()
         return (_js_control(text, code, max(0, start - 200) + len(ahead) - 1, opened, block=True) if ahead.endswith(")")
                 else re.search(r"(?<![\w$.])(?:else|do|try|finally|catch)$", ahead) is not None)
+    if before.endswith("=>"):
+        return True
     if last == "!":                                              # TypeScript의 `값! / 2`
         return re.search(r"[\w$)\]!]\s*!$", before) is None
     return last in "=(,:;&|?[{" or re.search(r"(?<![\w$.])(?:return|typeof|case|else|do|void|delete|throw)$", before) is not None
@@ -1051,6 +1055,8 @@ def _js_called(code: str, fake: frozenset[str]) -> frozenset[int]:
     calls: dict[str, list[list[int]]] = {}                       # 이름 → 부르는 자리마다, 그 자리를 품은 함수들
     for name in {name for name, called in owners.values() if name and not called}:
         for use in islice(re.finditer(rf"(?<![\w$]){re.escape(name)}\s*(?:(?:\?\.\s*)?(?:<[^<>()]*>\s*)?(\()|\.\s*(call|apply)\b|(?=[,)]))", code), 200):
+            if _js_in_template(code, use.start()):
+                continue
             if use.start(1) not in starts if use.group(1) else use.group(2) or _js_passed(code, use.start(), fake):
                 calls.setdefault(name, []).append(_js_holders(code, use.start()))
     called = {start for start, (_, always) in owners.items() if always}
@@ -1059,6 +1065,11 @@ def _js_called(code: str, fake: frozenset[str]) -> frozenset[int]:
         if not more:
             return frozenset(called)
         called |= more
+
+
+def _js_in_template(code: str, at: int) -> bool:
+    """`at`이 템플릿의 `${…}`(`_js_code`가 `+(…)`으로 적은 것) 안인지. `logger?.info(`${…}`)`처럼 건너뛸 수 있어 실행된다고 보지 않는다."""
+    return any(code[opened - 1:opened + 1] == "+(" for opened, _ in _js_around(code, at))
 
 
 def _js_holders(code: str, at: int) -> list[int]:
@@ -1292,7 +1303,7 @@ def _node_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
         if not own:                                              # `app && worker.listen()`은 다른 객체다
             continue
         line = text.count("\n", 0, match.start()) + 1
-        if _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()) and _js_reached(code, match.start(), fake):
+        if _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()) and _js_reached(code, match.start(), fake) and not _js_in_template(code, match.start()):
             return line, _js_code(files.text(path) or "")[2]      # 부르지 않는 함수 안의 줄은 아래에서 후보로 남는다
         if unsure is None and _js_maybe_web(files, base, text, code, head.group(1), after, maybe):
             unsure = line
