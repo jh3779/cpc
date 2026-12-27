@@ -11,6 +11,7 @@ write_report(out_dir, result) -> (scores.json 경로, report.md 경로)
 - 값은 결과 형식 문서의 자료형·모양만 본다. 길이 제한 같은 모델 답 검사는 하지 않는다(규칙이 낸 긴 값도 받는다).
   어긋난 파일은 채점하지 않고 `invalid_record`에 칸 이름을 적는다. 확정한 `db_candidates`는 `value`를 비워야 한다.
 - 비밀값 모양이 있는 값도 어긋난 것으로 본다. 원문이 보고서로 옮겨지지 않게 칸 이름과 경로만 알린다. 이름 없는 값(`-p <값>`)은 알아보지 못한다.
+  빌드 명령은 `npm run build:auth`처럼 정상 이름과 헷갈릴 수 있어, 의심스러우면 채점은 하고 보고서에서 값만 가린다(`value_hidden`).
 - 실행기를 불러오지 않는다(`fcntl`이 없는 Windows에서도 취합할 수 있게).
 - 전체 호출 상한(`llm_call_cap`)으로 멈췄거나 감사 기록이 빠지거나 깨진(`audit_failed`·`audit_bad_line`) 결과는 채점·변화표에서 빼고,
   시간·자원·비용에는 남긴다(`excluded`). 값의 모양이 어긋나도 이 표시와 사용량은 남긴다. 사례별 예산을 다 쓴 결과는 비교에 넣는다.
@@ -38,6 +39,7 @@ ARMS = (0, 1, 2, 3)
 PAIRS = ((0, 1), (1, 2), (2, 3))
 OUTCOMES = ("correct", "wrong_confirmed", "missed", "correct_abstain", "needs_review", "execution_error")
 NOT_COMPARED = ("llm_call_cap", "audit_failed", "audit_bad_line")
+HIDDEN = "(가림: 비밀값일 수 있음)"
 _NAME = re.compile(r"^(?P<case>[A-Za-z0-9][A-Za-z0-9_-]*?)_arm(?P<arm>[0-3])\.json$")
 _USAGE = ("calls", "input_tokens", "output_tokens", "cost_usd", "unmeasured_calls")
 _MEASURES = ("elapsed_ms", "cpu_ms", "max_memory_mb")
@@ -81,8 +83,6 @@ def _shape_ok(name: str, value: Any) -> bool:
                 and value["condition"] in ("docker", "package_script") and isinstance(value["argv"], list)
                 and bool(value["argv"]) and all(isinstance(part, str) for part in value["argv"])
                 and not has_secret_sign(value["argv"]))
-    if name == "build_command":
-        return _text(value) and not has_secret_sign(value.split())
     return _text(value)
 
 
@@ -174,10 +174,20 @@ def _check_conditions(records: dict[tuple[str, int], dict[str, Any]], problems: 
         problems.append(_problem("condition_mismatch", field="model_config"))
 
 
-def _shown(name: str, item: dict[str, Any] | None) -> str:
-    """변화표에 적는 `상태: 값`. 값이 없으면 후보를 적는다."""
+def _hidden(name: str, item: dict[str, Any] | None) -> bool:
+    """보고서에 원문을 적지 않을 빌드 명령인지. 작업 이름과 옵션 값을 구분하지 않아 정상 명령도 걸릴 수 있다."""
+    if name != "build_command" or item is None:
+        return False
+    values = (item["value"], *(option.get("value") for option in item["candidates"]))
+    return any(isinstance(value, str) and has_secret_sign(value.split()) for value in values)
+
+
+def _shown(name: str, item: dict[str, Any] | None, *, hide: bool = True) -> str:
+    """변화표에 적는 `상태: 값`. 값이 없으면 후보를 적는다. `hide=False`는 비교에만 쓰고 보고서에 적지 않는다."""
     if item is None:
         return "결과 없음"
+    if hide and _hidden(name, item):
+        return f"{item['status']}: {HIDDEN}"
     value = item["value"]
     if value is None and item["candidates"]:
         value = [_option_value(name, c) for c in item["candidates"]]
@@ -201,7 +211,7 @@ def _row(case: str, arm: int, record: dict[str, Any], scored: dict[str, Any]) ->
             **_resources(record)}
 
 
-def _changes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _changes(rows: list[dict[str, Any]], records: dict[tuple[str, int], dict[str, Any]]) -> list[dict[str, Any]]:
     by_key = {(row["case"], row["arm"]): row for row in rows}
     tables = []
     for before, after in PAIRS:
@@ -215,7 +225,8 @@ def _changes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if name not in old["fields"]:
                     continue
                 pair = (old["fields"][name]["outcome"], new["fields"][name]["outcome"])
-                if pair[0] == pair[1] and old["shown"][name] == new["shown"][name]:
+                raw = [_shown(name, records[case, arm]["fields"].get(name), hide=False) for arm in (before, after)]
+                if pair[0] == pair[1] and raw[0] == raw[1]:                 # 가린 값끼리도 다르면 달라진 칸이다
                     same += 1
                 else:
                     changed.append({"case": case, "field": name, "before": pair[0], "after": pair[1],
@@ -251,11 +262,13 @@ def collect(run_dirs: Iterable[str | Path], answers_dir: str | Path,
         try:
             scored = score_record(answers[case], record["fields"])
             rows.append(_row(case, arm, record, scored))
+            if _hidden("build_command", record["fields"].get("build_command")):
+                problems.append(_problem("value_hidden", case=case, arm=arm, field="build_command"))
         except (KeyError, TypeError, AttributeError):       # 칸 모양은 맞아도 값·후보 안쪽이 형식과 다른 경우
             problems.append(_problem("invalid_record", case=case, arm=arm))
     _check_conditions({(row["case"], row["arm"]): records[row["case"], row["arm"]] for row in rows}, problems)
     missing = [{"case": case, "arm": arm} for case in cases for arm in ARMS if (case, arm) not in seen]
-    return {"rows": rows, "excluded": excluded, "changes": _changes(rows), "missing": missing, "problems": problems}
+    return {"rows": rows, "excluded": excluded, "changes": _changes(rows, records), "missing": missing, "problems": problems}
 
 
 def _cell(value: Any) -> str:

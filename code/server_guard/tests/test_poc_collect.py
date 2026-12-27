@@ -117,7 +117,6 @@ _FAKE_KEY = "AKIA" + "ABCDEFGHIJKLMNOP"                       # 지어낸 값이
     ("start_command", field("confirmed", {"argv": ["node", "a.js", "--password", "fake-pass-123"], "condition": "docker"}), "fake-pass-123"),
     ("start_command", field("candidate", candidates=[{"argv": ["node", "--token=fake-pass-123"], "condition": "docker", "evidence": []}]),
      "fake-pass-123"),
-    ("build_command", field("confirmed", "npm run build --token=fake-pass-123"), "fake-pass-123"),
     ("entry", field("confirmed", _FAKE_KEY), _FAKE_KEY),
     ("env_names", field("confirmed", [_FAKE_KEY]), _FAKE_KEY),
     ("db_candidates", field("candidate", candidates=[{"value": _FAKE_KEY, "evidence": []}]), _FAKE_KEY),
@@ -129,6 +128,29 @@ def test_a_secret_in_a_result_never_reaches_the_report(tmp_path, name, item, sec
     assert _codes(result) == ["invalid_record"] and result["problems"][0]["fields"] == [name]
     for path in write_report(tmp_path / "out", result):
         assert secret not in path.read_text(encoding="utf-8")
+
+
+def test_a_build_command_with_a_sensitive_task_name_keeps_its_score_and_usage(tmp_path):
+    used = {"calls": 2, "input_tokens": 10, "output_tokens": 5, "cost_usd": 0.01, "unmeasured_calls": 0}
+    _save(tmp_path, _record("01", 0))
+    _save(tmp_path, _record("01", 1, {**_answer(), "build_command": field("confirmed", "npm run build:auth")}, usage=used))
+    result = collect([tmp_path], ANSWERS, ["01"])
+    assert _codes(result) == ["value_hidden"] and result["changes"][0]["cases"] == ["01"]
+    assert [(row["arm"], row["calls"], row["cost_usd"]) for row in result["rows"]] == [(0, 0, None), (1, 2, 0.01)]
+
+
+@pytest.mark.parametrize("item", [
+    lambda secret: field("confirmed", f"npm run build --token={secret}"),
+    lambda secret: field("candidate", candidates=[{"value": f"npm run build --password {secret}", "evidence": []}]),
+])
+def test_a_secret_in_a_build_command_is_hidden_but_a_change_is_still_seen(tmp_path, item):
+    for arm, secret in ((0, "fake-pass-123"), (1, "fake-pass-456")):
+        _save(tmp_path / "runs", _record("01", arm, {**_answer(), "build_command": item(secret)}))
+    result = collect([tmp_path / "runs"], ANSWERS, ["01"])
+    assert [change["field"] for change in result["changes"][0]["changed"]] == ["build_command"]
+    for path in write_report(tmp_path / "out", result):
+        text = path.read_text(encoding="utf-8")
+        assert "가림" in text and "fake-pass" not in text
 
 
 def test_secret_names_without_values_are_still_scored(tmp_path):
