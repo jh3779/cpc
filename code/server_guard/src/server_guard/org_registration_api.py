@@ -16,20 +16,23 @@ import threading
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, TypeVar
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import org_registration as reg
-from .org_aws import ORG_TEMPLATE_FILES, PURPOSES, TEMPLATE_VERSIONS, CloudAccountConflict, OrgAwsError, OrgCloudAccount, prepare_check
+from .org_aws import (ORG_TEMPLATE_FILES, PURPOSES, TEMPLATE_VERSIONS, CloudAccountConflict, OrgAwsError, OrgCloudAccount, ServiceIdentityError,
+                      prepare_check)
 from .org_connect import OwnerIdDirectory
 from .org_registration import Connection, ConnectionNotFound, ConnectionStateError, ConnectionStore, ConnectionStoreError
 from .web_auth import SESSION_COOKIE, AuthConfigError, WebAuth
 
 SESSION_NAME = "cpc-org-register"                          # 고객 계정의 CloudTrail에 남는 역할 세션 이름
 _log = logging.getLogger(__name__)
+T = TypeVar("T", bound=BaseModel)
 
 
 class IssueIn(BaseModel):
@@ -143,13 +146,13 @@ def build_router(*, auth: WebAuth, store: ConnectionStore, owners: OwnerIdDirect
         with _answers():
             return {"connections": [_view(c) for c in scope_of(request, org).connections(org)]}
 
-    @router.post("")
-    def issue(org: str, body: IssueIn, request: Request) -> dict[str, Any]:
+    @router.post("", openapi_extra=_body_schema(IssueIn))
+    def issue(org: str, request: Request, raw: bytes = Depends(_raw_body)) -> dict[str, Any]:
         """등록 대기 연결과 스택 매개변수. 기다리는 연결이 이미 있으면 그것을 그대로 준다."""
         with _answers():
             scoped = scope_of(request, org)
             scoped.connections(org)                        # 담당이 아니면 입력이 맞는지도 알려 주지 않는다
-            return detail(reg.issue(org, body.tag_prefix, store=scoped))
+            return detail(reg.issue(org, _parse(IssueIn, raw).tag_prefix, store=scoped))
 
     @router.get("/{connection_id}")
     def connection(org: str, connection_id: str, request: Request) -> dict[str, Any]:
@@ -166,18 +169,21 @@ def build_router(*, auth: WebAuth, store: ConnectionStore, owners: OwnerIdDirect
                 raise ConnectionStateError("이 연결의 템플릿 버전은 이제 쓰지 않는다 — 연결을 끊고 다시 연다")
             return FileResponse(path, media_type="application/json", filename=f"{version}.json")
 
-    @router.post("/{connection_id}/register")
-    def register(org: str, connection_id: str, body: RegisterIn, request: Request) -> dict[str, Any]:
+    @router.post("/{connection_id}/register", openapi_extra=_body_schema(RegisterIn))
+    def register(org: str, connection_id: str, request: Request, raw: bytes = Depends(_raw_body)) -> dict[str, Any]:
         """역할 셋을 점검하고 통과하면 쓸 수 있는 연결로 바꾼다. 어긋난 점이 있으면 200과 `ok: false`로 알리고 연결은 그대로 둔다."""
         with _answers():
             scoped = scope_of(request, org)
-            scoped.get(org, connection_id)                 # 담당이 아닌 사람이 남의 기관의 점검 자리를 차지하지 못하게 먼저 본다
+            scoped.get(org, connection_id)                 # 담당이 아닌 사람이 입력을 시험하거나 남의 기관의 점검 자리를 차지하지 못하게 먼저 본다
+            body = _parse(RegisterIn, raw)
             with one_check(org):
                 done = reg.register(org, connection_id, {p: getattr(body, f"{p}_role_arn") for p in PURPOSES}, region=body.region,
                                     store=scoped, owners=owners, sts=_LazySts(make_sts), broker_principal_arn=broker_principal_arn,
                                     session_name=SESSION_NAME, now=now(), iam_factory=iam_factory, tagging_factory=tagging_factory)
-            shown = detail(scoped.get(org, connection_id))  # 점검하는 사이 권한이 회수됐으면 결과도 내보내지 않는다
-            return {"ok": done.check.ok, "deploy_enabled": done.check.deploy_enabled, "connection": shown,
+            seen = scoped.get(org, connection_id)          # 점검하는 사이 권한이 회수됐으면 결과도 내보내지 않는다
+            if seen.version != done.connection.version:    # 끊고 다시 열었으면 이 결과는 지금 연결의 것이 아니다
+                raise ConnectionStateError("그사이 연결이 바뀌었다 — 다시 시도한다")
+            return {"ok": done.check.ok, "deploy_enabled": done.check.deploy_enabled, "connection": detail(seen),
                     "findings": [{"code": f.code, "purpose": f.purpose, "detail": f.detail} for f in done.check.findings]}
 
     @router.post("/{connection_id}/disconnect")
@@ -192,6 +198,22 @@ def build_router(*, auth: WebAuth, store: ConnectionStore, owners: OwnerIdDirect
             return detail(reg.reopen(org, connection_id, store=scope_of(request, org)))
 
     return router
+
+
+async def _raw_body(request: Request) -> bytes:
+    return await request.body()
+
+
+def _parse(model: type[T], raw: bytes) -> T:
+    """FastAPI에 맡기면 담당인지 보기 전에 422가 나가므로, 담당을 확인한 뒤 여기서 검사한다. 응답에서 입력값을 빼는 일은 앱의 422 처리가 한다."""
+    try:
+        return model.model_validate_json(raw)
+    except ValidationError as exc:
+        raise RequestValidationError([{**e, "loc": ("body", *e["loc"])} for e in exc.errors()]) from None
+
+
+def _body_schema(model: type[BaseModel]) -> dict[str, Any]:
+    return {"requestBody": {"required": True, "content": {"application/json": {"schema": model.model_json_schema()}}}}
 
 
 def _check_settings(broker_principal_arn: str) -> None:
@@ -214,12 +236,17 @@ def _answers():
     """흐름의 예외를 HTTP 응답으로 바꾼다. 분류하지 못한 예외의 문구에는 계정 정보가 섞일 수 있어 싣지도 기록하지도 않는다."""
     try:
         yield
+    except RequestValidationError:
+        raise
     except _Refused as exc:
         raise HTTPException(exc.status, str(exc)) from None
     except ConnectionNotFound:
         raise HTTPException(404, "그 연결을 찾을 수 없어요.") from None
     except (ConnectionStateError, CloudAccountConflict) as exc:
         raise HTTPException(409, str(exc)) from None
+    except ServiceIdentityError as exc:                    # 문구에는 AWS 오류 코드만 있다
+        _log.warning("서비스 신원으로 기관 역할을 맡지 못했다: %s", exc)
+        raise HTTPException(503, "지금은 처리할 수 없어요. 잠시 뒤 다시 시도해 주세요.") from None
     except ConnectionStoreError:
         raise HTTPException(503, "지금은 처리할 수 없어요. 잠시 뒤 다시 시도해 주세요.") from None
     except OrgAwsError as exc:

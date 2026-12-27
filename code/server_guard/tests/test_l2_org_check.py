@@ -265,6 +265,15 @@ def test_the_real_check_is_wired_to_the_broker_sts(tmp_path):
     assert "assume_failed" in text and not any(secret in text + "\n".join(lines) for secret in SECRETS)
 
 
+def test_an_expired_broker_identity_stops_the_check_instead_of_failing_the_organization(tmp_path):
+    with pytest.raises(OrgAwsError):
+        runner.run(config_path=_write(tmp_path, _config()), env=_env(SERVER_GUARD_APPROVED_BROKER_FILE=str(_pin(tmp_path))), approve=False,
+                   dry_run=False, out_dir=tmp_path / "results", session_factory=Sessions(FakeSts(assume_error="ExpiredToken")), now=NOW)
+    text = _reports(tmp_path)[0].read_text(encoding="utf-8")
+    assert "중단" in text and "ExpiredToken" in text and "불합격" not in text and not any(secret in text for secret in SECRETS)
+
+
+
 def test_an_earlier_report_is_not_overwritten(tmp_path):
     _run(tmp_path)
     first = _reports(tmp_path)[0].read_text(encoding="utf-8")

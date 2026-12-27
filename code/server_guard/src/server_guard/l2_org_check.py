@@ -37,7 +37,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .aws_session import APPROVED_REGIONS, ENV_ACCOUNT, RealCallNotApproved, SessionConfigError, resolve_region
-from .org_aws import REPO_ROOT, ConnectionCheck, OrgAwsError, OrgCloudAccount, check_connection, prepare_check
+from .org_aws import REPO_ROOT, ConnectionCheck, OrgAwsError, OrgCloudAccount, ServiceIdentityError, check_connection, prepare_check
 
 ENV_ALLOW_ORG_CHECK = "SERVER_GUARD_ALLOW_ORG_CHECK"   # 이 점검의 승인 표시 — 다른 시험의 승인 표시로는 열리지 않는다
 ENV_BROKER_PROFILE = "SERVER_GUARD_BROKER_PROFILE"     # 브로커 역할을 맡는 프로파일 — 비면 기본 자격으로 넘어가지 않고 멈춘다
@@ -213,7 +213,7 @@ def run(*, config_path: Path, env: Mapping[str, str], approve: bool, dry_run: bo
         result = checker(target.account, sts=sts, broker_principal_arn=target.broker_principal_arn, session_name=SESSION_NAME,
                          region=region, issued_owner_ids=target.issued_owner_ids)
     except Exception as exc:
-        reason = str(exc) if isinstance(exc, CheckConfigError) else type(exc).__name__   # 다른 예외의 문구에는 무엇이 들었는지 모른다
+        reason = str(exc) if isinstance(exc, (CheckConfigError, ServiceIdentityError)) else type(exc).__name__   # 다른 예외의 문구에는 무엇이 들었는지 모른다
         with contextlib.suppress(OSError):                                                # 기록에 실패해도 원래 오류를 올린다
             _finish(path, document("중단", [f"- 이유: {reason}"]))
         raise
