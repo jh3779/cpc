@@ -10,7 +10,7 @@ import pytest
 from server_guard.build_run_mock import TOOL as BUILD_TOOL
 from server_guard.poc_runner import STACK_FIELDS, run_arm0
 from server_guard.poc_scoring import score_field
-from server_guard.stack import TOOL, analyze_stack
+from server_guard.stack import MAX_THEN_FILES, TOOL, analyze_stack
 
 POC = Path(__file__).parent / "data" / "poc"
 FASTAPI = "from fastapi import FastAPI\n\napp = FastAPI()\n"
@@ -638,7 +638,12 @@ def test_another_object_with_the_same_name_is_not_the_server(tmp_path, shape, st
     ("class Audit { finally(f) { return f; } }\nnew Audit().finally(() => app.listen(1));", "candidate"),
     ("const audit = {};\naudit.then = f => f;\naudit.then(() => app.listen(1));", "candidate"),
     ("const process = { nextTick: f => f };\nprocess.nextTick(() => app.listen(1));", "candidate"),
-    ("const process = require('process');\nprocess.nextTick(() => app.listen(1));", "confirmed"),
+    ("const process = require('process');\nprocess.nextTick(() => app.listen(1));", "candidate"),
+    ("const setImmediate = require('node:timers/promises').setImmediate;\nsetImmediate(() => app.listen(1));", "candidate"),
+    ("import { setTimeout as wait, setImmediate } from 'node:timers/promises';\nsetImmediate(() => app.listen(1));", "candidate"),
+    ("import { later as setImmediate } from './h.js';\nsetImmediate(() => app.listen(1));", "candidate"),
+    ("const audit = { 'then': f => f };\naudit.then(() => app.listen(1));", "candidate"),
+    ("const audit = {};\naudit['then'] = f => f;\naudit.then(() => app.listen(1));", "candidate"),
     ("try { f(); } finally { g(); }\ndb.connect().then(() => app.listen(1)).finally(() => g());", "confirmed"),
     ("db.connect().then(function () { app.listen(1); });", "confirmed"), ("db.connect().then(async function ready() { app.listen(1); });", "confirmed"),
     ("setTimeout(() => app.listen(1), 10);", "confirmed"), ("const start = () => app.listen(1);\nprocess.nextTick(start);", "confirmed"),
@@ -662,6 +667,12 @@ def test_a_function_that_nobody_calls_does_not_start_a_server(tmp_path, source, 
     ("import threading\ndef main():\n    app.run()\n\nworker = threading.Thread(target=main)\nworker.start()\n", "confirmed"), ("import threading\ndef main():\n    app.run()\n\nworker: threading.Thread = threading.Thread(target=main)\nworker.start()\n", "confirmed"),
     ("import threading\ndef main():\n    app.run()\n\nworker = threading.Thread(target=main)\nworker = other()\nworker.start()\n", "candidate"),
     ("import threading\ndef main():\n    app.run()\n\nworker = threading.Thread(target=main)\nworker.join()\n", "candidate"),
+    ("import threading\ndef main():\n    app.run()\n\ndef prepare():\n    worker = threading.Thread(target=main)\n\nfrom jobs import worker\nworker.start()\n", "candidate"),
+    ("import threading\ndef main():\n    app.run()\n\ndef prepare():\n    worker = threading.Thread(target=main)\n\nworker.start()\n", "candidate"),
+    ("import threading\ndef main():\n    app.run()\n\ndef prepare():\n    worker = threading.Thread(target=main)\n    worker.start()\n\nprepare()\n", "confirmed"),
+    ("import threading\ndef main():\n    app.run()\n\ndef prepare():\n    worker = threading.Thread(target=main)\n    worker.start()\n", "candidate"),
+    ("import threading\ndef main():\n    app.run()\n\nworker.start()\nworker = threading.Thread(target=main)\n", "candidate"),
+    ("import threading\ndef main():\n    app.run()\n\nfrom jobs import threading\nthreading.Thread(target=main).start()\n", "candidate"),
     ("from multiprocessing import Process as P\ndef main():\n    app.run()\n\nP(target=main).start()\n", "confirmed"),
     ("class Thread:\n    def __init__(self, target):\n        self.target = target\n    def start(self):\n        return self.target\n\n"
      "def main():\n    app.run()\n\nThread(target=main).start()\n", "candidate"),
@@ -673,6 +684,25 @@ def test_a_function_that_nobody_calls_does_not_start_a_server(tmp_path, source, 
 def test_a_python_function_that_nobody_calls_does_not_start_a_server(tmp_path, source, status):
     files = {"requirements.txt": "flask\n", "job.py": f"from flask import Flask\napp = Flask('x')\n{source}", **_docker("python", "job.py")}
     assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+@pytest.mark.parametrize("helper, status", [
+    ("export const audit = { then: f => f };\n", "candidate"), ("export const audit = { 'then': f => f };\n", "candidate"),
+    ("export { audit } from './deep/x';\n", "candidate"), ("export const audit = open();\n", "confirmed")])
+def test_a_then_that_the_repository_defines_is_not_a_promise(tmp_path, helper, status):
+    """`.then()`이 받은 함수를 부르는 것은 Promise의 약속이다. 저장소가 `then`을 직접 만들었으면 알 수 없다."""
+    files = {"package.json": json.dumps({"type": "module", "scripts": {"start": "node server.js"}}), "a.js": helper,
+             "server.js": 'import { Server } from "http";\nimport { audit } from "./a.js";\nconst app = new Server();\naudit.then(() => app.listen(1));\n',
+             "deep/x.ts": "export class Audit { then(f) { return f; } }\n"}
+    result = _stack(tmp_path, files)
+    assert (result["fields"]["is_server"]["status"], result["errors"]) == (status, [])
+
+
+def test_too_many_imported_files_leave_the_server_a_candidate(tmp_path):
+    files = {f"m{n}.js": f'import "./m{n + 1}.js";\n' for n in range(MAX_THEN_FILES + 5)}
+    files |= {"package.json": json.dumps({"type": "module", "scripts": {"start": "node server.js"}}),
+              "server.js": 'import { Server } from "http";\nimport "./m0.js";\nconst app = new Server();\nopen().then(() => app.listen(1));\n'}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == "candidate"
 
 
 def test_many_server_lines_in_one_python_file_are_quick(tmp_path):

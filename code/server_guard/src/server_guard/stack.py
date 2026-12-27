@@ -22,7 +22,7 @@ import json
 import os
 import re
 import tomllib
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -52,6 +52,7 @@ TOOL: dict[str, Any] = {
 }
 
 MAX_WALKED_FILES = 5000
+MAX_THEN_FILES = 50                                              # `then`을 직접 정의했는지 살피는 파일 수
 MAX_FOLLOWED_FILES = 10                                          # 가져온 파일을 이어서 따라가는 깊이
 _MANIFESTS = {"package.json": "node", "requirements.txt": "python", "pyproject.toml": "python", "setup.py": "python",
               "Pipfile": "python", "pom.xml": "java", "build.gradle": "java", "build.gradle.kts": "java",
@@ -85,6 +86,9 @@ _JS_UNPACKED = re.compile(r"\b(?:const|let|var)\s+([{\[][^=;]*[}\]])\s*(?:=(?!\s
 _JS_PARAMETERS_END = re.compile(r"\s*(?::[\w$\s.<>\[\]|,]*)?(?:=>\s*)?")
 # 첫 인자로 받은 함수를 부른다고 언어나 Node가 정해 둔 것
 _JS_RUNNER = re.compile(r"(?:\.\s*(then|finally)|(?<![\w$.])(setTimeout|setImmediate|queueMicrotask)|(?<![\w$.])(process)\s*\.\s*nextTick)\s*(?:<[^<>()]*>\s*)?$")
+# `then`·`finally`를 직접 정의한 것: `then(f) {`, `then: f`, `x.then = f`, `{ then }`, `"then"`(원문에서 찾는다)
+_JS_OWN_THEN = re.compile(r"(?<![\w$.])(?:then|finally)\s*[(:=]|\.\s*(?:then|finally)\s*=(?![=>])|[{,]\s*(?:then|finally)\s*[,}]")
+_JS_QUOTED_THEN = re.compile(r"""(["'`])(?:then|finally)\1""")
 _JS_ONE_PARAMETER = re.compile(rf"(?<![\w$.])({_JS_NAME})\s*=>\s*")
 _JS_REQUIRED = re.compile(r"""\s*\(\s*["']([^"'\n]+)["']\s*\)""")
 _JS_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
@@ -103,6 +107,7 @@ _JS_WEB_MEMBERS = frozenset({"createServer", "createSecureServer", "Server", "de
 _JS_WEB_CALLS = _JS_WEB_MEMBERS | {"server", "create", "use", "enable", "disable", "engine", "all", "route", "register", "addHook", "withTypeProvider",
                                    "basePath", "onError", "notFound", "listen", "on", "once"}
 _JS_ROUTES = frozenset({"set", "get", "post", "put", "patch", "delete", "options", "head"})      # 인자가 하나면 저장한 값을 꺼낼 수 있다
+_JS_ENDS = (".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx", ".mts", ".cts")
 _PY_THREADS = frozenset({"threading", "multiprocessing"})
 _PY_WEB_MEMBERS = frozenset({"web", "app", "applications", "application", "httpserver", "default_app", "create_app", "get_app"})
 _IMAGES = {"python": "python", "node": "node", "eclipse-temurin": "java", "amazoncorretto": "java", "openjdk": "java"}
@@ -593,11 +598,19 @@ def _python_reached(nodes: list[Any]) -> Callable[[ast.AST], bool]:
 
 
 def _python_threads(nodes: list[Any]) -> Callable[[ast.expr], ast.expr | None]:
-    """`.start()` 앞의 식이 표준 라이브러리의 `Thread`·`Process`면 거기 넘긴 `target`을 답하는 함수. 한 번만 대입한 변수도 따라간다."""
+    """`.start()` 앞의 식이 표준 라이브러리의 `Thread`·`Process`면 거기 넘긴 `target`을 답하는 함수.
+
+    변수는 같은 함수 안(또는 파일 바깥쪽)에서 `.start()`보다 앞서 대입했고, 그 이름이 파일에서 한 번만 정해질 때 따라간다."""
     modules, makers = set(), set()
     names = Counter(node.arg if isinstance(node, ast.arg) else node.id if isinstance(node, ast.Name) else node.name for node in nodes
                     if isinstance(node, (ast.arg, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
                     or isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load))
+    names.update(item.asname or item.name.split(".")[0] for node in nodes if isinstance(node, (ast.Import, ast.ImportFrom)) for item in node.names
+                 if not (item.name in _PY_THREADS if isinstance(node, ast.Import) else node.module in _PY_THREADS and not node.level))
+    scopes: dict[int, list[int]] = {}
+    for node in nodes:
+        for inner in ast.walk(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)) else ():
+            scopes.setdefault(id(inner), []).append(id(node))
     for node in nodes:
         if isinstance(node, ast.Import):
             modules |= {item.asname or item.name for item in node.names if item.name in _PY_THREADS and not names[item.asname or item.name]}
@@ -618,8 +631,15 @@ def _python_threads(nodes: list[Any]) -> Callable[[ast.expr], ast.expr | None]:
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             place = node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else getattr(node, "target", None)
             if isinstance(place, ast.Name) and names[place.id] == 1:
-                held[place.id] = made(node.value)
-    return lambda value: held.get(value.id) if isinstance(value, ast.Name) else made(value)
+                held[place.id] = (node.lineno, scopes.get(id(place)), made(node.value))
+
+    def target(value: ast.expr) -> ast.expr | None:
+        if not isinstance(value, ast.Name):
+            return made(value)
+        line, scope, given = held.get(value.id, (0, None, None))
+        return given if line < value.lineno and scope == scopes.get(id(value)) else None
+
+    return target
 
 
 def _python_called(call: ast.Call, thread: Callable[[ast.expr], ast.expr | None]) -> str | None:
@@ -748,7 +768,7 @@ def _js_parameters(code: str) -> dict[str, list[tuple[int, int]]]:
     return out
 
 
-def _js_owner(code: str, item: _JsFunction) -> tuple[str | None, bool]:
+def _js_owner(code: str, item: _JsFunction, own_then: bool) -> tuple[str | None, bool]:
     """(함수의 이름, 이름 없이도 불리는지). `promise.then(() => …)`처럼 받은 함수를 부르는 곳에 넘긴 함수와 `(() => …)()`다."""
     pairs, before = _js_pairs(code), code[max(0, item.start - 200):item.start]
     if not item.arrow:
@@ -775,20 +795,44 @@ def _js_owner(code: str, item: _JsFunction) -> tuple[str | None, bool]:
     if around is None or max(opened for opened, _ in _js_around(code, start)) != around:
         return None, False                                       # `[() => …]`, `{…}` 안
     if re.search(r"[\w$)\]>]\s*$", code[max(0, around - 20):around]) and not re.search(r"\b(?:return|await|void|typeof)\s*$", code[max(0, around - 20):around]):
-        return None, _js_runs(code, around) and re.fullmatch(r"\s*(?:async\s*)?(?:function\b.*)?", code[around + 1:item.start], re.S) is not None
+        return None, _js_runs(code, around, own_then) and re.fullmatch(r"\s*(?:async\s*)?(?:function\b.*)?", code[around + 1:item.start], re.S) is not None
     return None, re.compile(r"\s*(?:\(|\.\s*(?:call|apply)\b)").match(code, pairs[around] + 1) is not None
 
 
-def _js_runs(code: str, opened: int) -> bool:
+def _js_own_then(files: _Files, path: str) -> bool:
+    """이 파일이나 여기서 이어지는 저장소 안의 파일이 `then`·`finally`를 직접 정의하는지. 그러면 `x.then(f)`가 `f`를 부르는지 알 수 없다.
+
+    다 살피지 못해도 True다. 외부 패키지가 돌려준 객체는 Promise의 약속(받은 함수를 부른다)을 지킨다고 본다."""
+    waiting, seen = deque([path]), {path}
+    while waiting:
+        current = waiting.popleft()
+        text, problem = read_service_text(files.root, current)   # 서버 판정에 쓰는 파일이 아니라서 못 읽어도 오류로 적지 않는다
+        if problem or len(seen) > MAX_THEN_FILES:
+            return True
+        text = text or ""
+        if _JS_QUOTED_THEN.search(text) or _JS_OWN_THEN.search(mask_js_noncode(text)):
+            return True
+        for module, _ in _js_imports(text):
+            stem = os.path.normpath(os.path.join(Path(current).parent.as_posix(), module))
+            if module.startswith(".") and not stem.startswith("..") and not stem.endswith(".json"):
+                found = files.first(stem, *(stem + end for end in _JS_ENDS), *(f"{stem}/index{end}" for end in _JS_ENDS),
+                                    *(re.sub(r"js$", "ts", stem) for _ in range(stem.endswith("js"))))
+                if found and Path(found).as_posix() not in seen:
+                    seen.add(Path(found).as_posix())
+                    waiting.append(Path(found).as_posix())
+    return False
+
+
+def _js_runs(code: str, opened: int, own_then: bool) -> bool:
     """`opened` 자리의 호출이 첫 인자로 받은 함수를 부르는지. 다른 함수나 이벤트 등록(`db.on("open", …)`)은 부르는지 알 수 없다."""
     match = _JS_RUNNER.search(code[max(0, opened - 60):opened])
     if match is None:
         return False
-    if match.group(1):                                           # `then`·`finally`를 이 파일이 직접 정의했으면 Promise의 것인지 알 수 없다
-        name = match.group(1)
-        return re.search(rf"(?<![\w$.]){name}\s*[(:=]|\.\s*{name}\s*=(?![=>])|[{{,]\s*{name}\s*[,}}]", code) is None
+    if match.group(1):
+        return not own_then
+    # 이 파일이 정하거나 가져온 이름이면 내장 함수가 아닐 수 있다(`node:timers/promises`의 `setImmediate`는 받은 함수를 부르지 않는다)
     name = match.group(2) or match.group(3)
-    return re.search(rf"\b(?:function|const|let|var|class)\s+{name}\b(?!\s*=\s*require\b)|[{{,]\s*{name}\s*[,}}]", code) is None
+    return re.search(rf"\b(?:function|const|let|var|class|import|as)\s+{name}\b|[{{,:]\s*{name}\s*[,}}=]|(?<![\w$.]){name}\s*=(?!=)", code) is None
 
 
 def _js_around(code: str, at: int) -> list[tuple[int, int]]:
@@ -797,14 +841,14 @@ def _js_around(code: str, at: int) -> list[tuple[int, int]]:
 
 
 @lru_cache(maxsize=16)
-def _js_called(code: str) -> frozenset[int]:
+def _js_called(code: str, own_then: bool) -> frozenset[int]:
     """이 파일에서 불리는 함수의 자리. 불리는 코드에서 부르는 함수를 더 늘지 않을 때까지 넓힌다."""
     functions = _js_functions(code)
-    starts, owners = {item.start for item in functions}, {item.start: _js_owner(code, item) for item in functions}
+    starts, owners = {item.start for item in functions}, {item.start: _js_owner(code, item, own_then) for item in functions}
     calls: dict[str, list[list[int]]] = {}                       # 이름 → 부르는 자리마다, 그 자리를 품은 함수들
     for name in {name for name, called in owners.values() if name and not called}:
         for use in islice(re.finditer(rf"(?<![\w$]){re.escape(name)}\s*(?:(?:\?\.\s*)?(?:<[^<>()]*>\s*)?(\()|\.\s*(call|apply)\b|(?=[,)]))", code), 200):
-            if use.start(1) not in starts if use.group(1) else use.group(2) or _js_passed(code, use.start()):
+            if use.start(1) not in starts if use.group(1) else use.group(2) or _js_passed(code, use.start(), own_then):
                 calls.setdefault(name, []).append(_js_holders(code, use.start()))
     called = {start for start, (_, always) in owners.items() if always}
     while True:
@@ -818,15 +862,15 @@ def _js_holders(code: str, at: int) -> list[int]:
     return [item.start for item in _js_functions(code) if item.start <= at <= item.end]
 
 
-def _js_reached(code: str, at: int) -> bool:
+def _js_reached(code: str, at: int, own_then: bool) -> bool:
     """`at`을 품은 함수가 모두 이 파일에서 불리는지. 만들거나 내보내기만 한 함수 안의 코드는 실행된다고 볼 수 없다."""
-    return _js_called(code).issuperset(_js_holders(code, at))
+    return _js_called(code, own_then).issuperset(_js_holders(code, at))
 
 
-def _js_passed(code: str, at: int) -> bool:
+def _js_passed(code: str, at: int, own_then: bool) -> bool:
     """`at`의 이름을 `promise.then(이름)`처럼 받은 함수를 부르는 곳에 넘기는지."""
     around = max(_js_around(code, at), default=None)
-    return (around is not None and code[around[0]] == "(" and _js_runs(code, around[0]) and re.fullmatch(r"[\w$.\s]*", code[around[0] + 1:at]) is not None
+    return (around is not None and code[around[0]] == "(" and _js_runs(code, around[0], own_then) and re.fullmatch(r"[\w$.\s]*", code[around[0] + 1:at]) is not None
             and all(item.start != around[0] for item in _js_functions(code)))
 
 
@@ -1029,7 +1073,7 @@ def _node_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
 
     `server.setTimeout(1).listen(1)`처럼 그런 객체에서 시작했지만 값을 확인하지 못한 줄은 후보의 근거로 돌려준다."""
     text, code, web, maybe = _js_web(files, path)
-    unsure = None
+    unsure, own_then = None, re.search(r"\.\s*(?:then|finally)\b", code) is not None and _js_own_then(files, path)
     base, opening = Path(path).parent.as_posix(), {close: start for start, close in _js_pairs(code).items()}
     for match in NODE_WEB_ENTRY_CODE.finditer(code):
         start = match.start()
@@ -1043,7 +1087,7 @@ def _node_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
         if not own:                                              # `app && worker.listen()`은 다른 객체다
             continue
         line = text.count("\n", 0, match.start()) + 1
-        if _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()) and _js_reached(code, match.start()):
+        if _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()) and _js_reached(code, match.start(), own_then):
             return line, True                                    # 부르지 않는 함수 안의 줄은 아래에서 후보로 남는다
         if unsure is None and _js_maybe_web(files, base, text, code, head.group(1), after, maybe):
             unsure = line
