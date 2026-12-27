@@ -1,14 +1,18 @@
 """`SharedDeliveryStore`가 SQLite 저장소의 시험을 그대로 통과하는지와, 옛 기록 이전(D-131 ④의 (가)(나))."""
 import json
 import sqlite3
+import sys
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from server_guard import web_auth, web_history
+from server_guard import db_migrate, web_auth, web_history
 from server_guard.db import Database
-from server_guard.db_migrate import migrate
+from server_guard.db_migrate import ALERT_ID_MAX, main, migrate
 from server_guard.discord_delivery_shared import SharedDeliveryStore, alert_key, first_link_alert_key
 from server_guard.discord_notifications import DeliveryState, DeliveryStore, Destination, ExpiryNotice, NotificationDelivery
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
@@ -147,15 +151,128 @@ def test_a_failed_copy_unblocks_the_old_database(db, tmp_path):
     clock, now = _clock()
     fake = FakeDiscord(now)
     path, notices, _ = _old_history(tmp_path, fake, now)
-    other = Destination("323456789012345678")
-    _build(DeliveryStore(path), fake, now).deliver(notices["sent"], other)    # 같은 알림 ID, 다른 채널
     clock[0] += 60 * SECOND
-    with pytest.raises(Exception, match="(?i)unique|duplicate"):
+    with db.transaction() as tx:
+        tx.insert("institutions", institution_id="already")
+    with pytest.raises(RuntimeError, match="already has data"):
         migrate(db, _web(tmp_path), delivery_path=path, now=now())
     with db.transaction() as tx:
         assert tx.all("SELECT * FROM bot_deliveries") == []
     again = _build(DeliveryStore(path), fake, now)
     assert again.deliver(notices["failed"], Destination(CHANNEL_ID)).state == DeliveryState.DELIVERED
+
+
+def test_a_later_failed_move_keeps_the_block_of_the_first(db, tmp_path):
+    clock, now = _clock()
+    fake = FakeDiscord(now)
+    path, notices, destination = _old_history(tmp_path, fake, now)
+    clock[0] += 60 * SECOND
+    web = _web(tmp_path)
+    migrate(db, web, delivery_path=path, now=now())
+    with pytest.raises(RuntimeError, match="already blocked"):
+        migrate(db, web, delivery_path=path, now=now())
+    with pytest.raises(sqlite3.IntegrityError, match="moved to shared database"):
+        _build(DeliveryStore(path), fake, now).deliver(notices["failed"], destination)
+
+
+def test_one_alert_id_in_two_channels_moves_both_rows(db, tmp_path):
+    clock, now = _clock()
+    fake = FakeDiscord(now)
+    path, notices, destination = _old_history(tmp_path, fake, now)
+    other = Destination("923456789012345678")    # 채널 순서가 뒤라 이쪽 행의 내부 ID가 바뀐다
+    fake.crash_after_post = True
+    with pytest.raises(SimulatedCrash):
+        _build(DeliveryStore(path), fake, now).deliver(notices["sent"], other)    # 보낸 뒤 기록 전 중단
+    fake.crash_after_post = False
+    clock[0] += 60 * SECOND
+    report = migrate(db, _web(tmp_path), delivery_path=path, now=now())
+    assert report["copied"]["bot_deliveries"] == 5
+    store = SharedDeliveryStore(db)
+    posts = sum(call[0] == "POST" for call in fake.calls)
+    for channel in (destination, other):    # 두 행 모두 원래 알림 ID로 읽히고, 보낸 메시지를 찾아 다시 보내지 않는다
+        record = _build(store, fake, now).deliver(notices["sent"], channel)
+        assert (record.notice_id, record.channel_id, record.state) == ("sent", channel.channel_id, DeliveryState.DELIVERED)
+    assert sum(call[0] == "POST" for call in fake.calls) == posts
+    assert (other.channel_id, "sent") in [look[:2] for look in fake.lookups]
+
+
+def test_an_error_after_the_commit_keeps_the_old_database_blocked(db, tmp_path, monkeypatch):
+    clock, now = _clock()
+    fake = FakeDiscord(now)
+    path, notices, destination = _old_history(tmp_path, fake, now)
+    clock[0] += 60 * SECOND
+    real = db.transaction
+
+    @contextmanager
+    def lost_answer():
+        with real() as tx:
+            yield tx
+        raise ConnectionError("lost")    # 저장은 됐는데 답을 받지 못한 경우
+
+    monkeypatch.setattr(db, "transaction", lost_answer)
+    with pytest.raises(RuntimeError, match="알림 원본은 막힌 채"):
+        migrate(db, _web(tmp_path), delivery_path=path, now=now())
+    with pytest.raises(sqlite3.IntegrityError, match="moved to shared database"):
+        _build(DeliveryStore(path), fake, now).deliver(notices["failed"], destination)
+
+
+def test_a_long_alert_id_in_two_channels_still_fits(db, tmp_path):
+    clock, now = _clock()
+    fake = FakeDiscord(now)
+    path = tmp_path / "delivery.db"
+    notice = ExpiryNotice("n" * 200, "r", "expiry_day", now().date(), 1, "만료", "https://example.invalid/r")
+    old = _build(DeliveryStore(path), fake, now)
+    channels = (Destination(CHANNEL_ID), Destination("923456789012345678"))
+    for channel in channels:
+        old.deliver(notice, channel)
+    clock[0] += 60 * SECOND
+    migrate(db, _web(tmp_path), delivery_path=path, now=now())
+    for channel in channels:
+        assert SharedDeliveryStore(db).get(notice, channel).notice_id == notice.notice_id
+
+
+@pytest.mark.parametrize("length, fits", [(236, True), (237, False)])    # 줄바꿈 1자와 채널 번호 18자가 붙는다
+def test_an_alert_id_over_the_column_stops_before_anything_changes(db, tmp_path, length, fits):
+    clock, now = _clock()
+    fake = FakeDiscord(now)
+    path = tmp_path / "delivery.db"
+    notice = ExpiryNotice("n" * length, "r", "expiry_day", now().date(), 1, "만료", "https://example.invalid/r")
+    old = _build(DeliveryStore(path), fake, now)
+    for channel in (CHANNEL_ID, "923456789012345678"):
+        old.deliver(notice, Destination(channel))
+    clock[0] += 60 * SECOND
+    web = _web(tmp_path)
+    if fits or not db.mysql:    # SQLite 칸에는 길이 제한이 없다
+        assert migrate(db, web, delivery_path=path, now=now())["copied"]["bot_deliveries"] == 2
+        return
+    with pytest.raises(RuntimeError, match="필요한 길이 256자"):
+        migrate(db, web, delivery_path=path, now=now())
+    old.deliver(replace(notice, notice_id="next", resource_id="next"), Destination(CHANNEL_ID))    # 옛 DB는 막히지 않았다
+
+
+def test_the_command_checks_alert_ids_before_it_connects_to_mysql(tmp_path, capsys, monkeypatch):
+    connects = []    # 드라이버가 없는 환경(GitHub CI)에서도 돌도록 가짜를 쓴다
+    monkeypatch.setitem(sys.modules, "pymysql", SimpleNamespace(connect=lambda **values: connects.append(values)))
+    _, now = _clock()
+    path = tmp_path / "delivery.db"
+    notice = ExpiryNotice("n" * 256, "r", "expiry_day", now().date(), 1, "만료", "https://example.invalid/r")
+    _build(DeliveryStore(path), FakeDiscord(now), now).deliver(notice, Destination(CHANNEL_ID))
+    url = "mysql://u:p@127.0.0.1:1/none?ssl=disabled"
+    assert main(["--web", str(_web(tmp_path)), "--delivery", str(path)], {"SERVER_GUARD_DB": url}) == 1
+    assert "필요한 길이 256자" in capsys.readouterr().err
+    assert connects == []
+
+
+def test_a_target_with_only_history_counts_as_already_moved(db, tmp_path):
+    with db.transaction() as tx:
+        tx.insert("history", id=1, at="2026-12-27T00:00:00+00:00", kind="design", mode="mock", status="done", detail="{}")
+    with pytest.raises(RuntimeError, match="already has data"):
+        migrate(db, _web(tmp_path))
+
+
+def test_the_length_check_matches_the_mysql_column():
+    schema = (Path(db_migrate.__file__).parent / "schema" / "mysql.sql").read_text(encoding="utf-8")
+    assert f"alert_id VARCHAR({ALERT_ID_MAX}) NOT NULL PRIMARY KEY" in schema
 
 
 def test_claim_records_team_and_resource_number_only_when_the_row_is_made(tmp_path):

@@ -37,7 +37,8 @@ CREATE TABLE cloud_accounts (
   disconnected_at VARCHAR(40),
   CONSTRAINT uq_cloud_accounts_external_id UNIQUE (external_id),
   CONSTRAINT uq_cloud_accounts_1 UNIQUE (provider, account_ref),
-  CONSTRAINT fk_cloud_accounts_institution_id FOREIGN KEY (institution_id) REFERENCES institutions (institution_id)
+  CONSTRAINT fk_cloud_accounts_institution_id FOREIGN KEY (institution_id) REFERENCES institutions (institution_id),
+  CONSTRAINT ck_cloud_accounts_external_id CHECK (provider <> 'aws' OR (external_id IS NOT NULL AND external_id <> ''))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE courses (
@@ -340,7 +341,7 @@ CREATE TABLE cleanup_request_resources (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE bot_deliveries (
-  alert_id VARCHAR(191) NOT NULL PRIMARY KEY,
+  alert_id VARCHAR(255) NOT NULL PRIMARY KEY,
   alert_key VARCHAR(512) NOT NULL,
   team_id VARCHAR(191),
   resource_no BIGINT,
@@ -373,7 +374,7 @@ CREATE TABLE bot_buttons (
   token VARCHAR(191) NOT NULL PRIMARY KEY,
   request_id VARCHAR(191),
   request_version BIGINT,
-  alert_id VARCHAR(191),
+  alert_id VARCHAR(255),
   link_attempt_id VARCHAR(191),
   choice VARCHAR(191) NOT NULL,
   expires_at VARCHAR(40) NOT NULL,
@@ -387,7 +388,7 @@ CREATE TABLE responses (
   response_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
   interaction_id VARCHAR(191),
   channel VARCHAR(191),
-  alert_id VARCHAR(191),
+  alert_id VARCHAR(255),
   token VARCHAR(191),
   discord_user_id VARCHAR(191),
   choice VARCHAR(191) NOT NULL,
@@ -440,7 +441,7 @@ CREATE TABLE permits (
   retry_mark BIGINT NOT NULL,
   intent_log VARCHAR(191),
   decision_id VARCHAR(191),
-  expiry_alert_id VARCHAR(191),
+  expiry_alert_id VARCHAR(255),
   expiry_response_gen BIGINT,
   CONSTRAINT fk_permits_decision_id FOREIGN KEY (decision_id) REFERENCES decisions (decision_id),
   CONSTRAINT fk_permits_requester_github_id FOREIGN KEY (requester_github_id) REFERENCES users (github_id),

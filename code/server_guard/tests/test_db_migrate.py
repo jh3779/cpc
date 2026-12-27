@@ -120,3 +120,46 @@ def test_command_creates_the_tables_and_leaves_the_source_unchanged(tmp_path, ca
     assert main(["--web", str(web)], {"SERVER_GUARD_DB": f"sqlite:///{tmp_path / 'new.db'}"}) == 0
     assert '"plan_owners": 1' in capsys.readouterr().out
     assert web.read_bytes() == before
+
+
+@pytest.mark.parametrize("role", ["web", "org"])
+def test_an_unrelated_file_is_refused_before_the_target_is_touched(tmp_path, capsys, role):
+    wrong = _sqlite(tmp_path / "wrong.db", "CREATE TABLE other(x)", [])
+    args = ["--web", str(wrong)] if role == "web" else ["--web", str(_web(tmp_path, [])), "--org", str(wrong)]
+    target = tmp_path / "new.db"
+    assert main(args, {"SERVER_GUARD_DB": f"sqlite:///{target}"}) == 1
+    assert f"--{role} file wrong.db has no table" in capsys.readouterr().err
+    assert not target.exists()
+
+
+def test_a_server_without_login_has_only_history(db, tmp_path):
+    web_history.HistoryStore(tmp_path / "web.db")
+    assert migrate(db, tmp_path / "web.db")["copied"] == {}
+
+
+def test_a_database_error_does_not_print_the_values(tmp_path, capsys, monkeypatch):
+    def fail(*args, **kwargs):
+        raise ValueError("Duplicate entry 'secret-external-id' for key 'cloud_accounts.uq_cloud_accounts_external_id'")
+
+    monkeypatch.setattr("server_guard.db_migrate.migrate", fail)
+    assert main(["--web", str(_web(tmp_path, []))], {"SERVER_GUARD_DB": f"sqlite:///{tmp_path / 'new.db'}"}) == 1
+    err = capsys.readouterr().err
+    assert "secret-external-id" not in err and "cloud_accounts.uq_cloud_accounts_external_id" in err
+
+
+@pytest.mark.parametrize("external_id", [None, ""])
+def test_an_aws_connection_needs_an_external_id(db, external_id):
+    with db.transaction() as tx:
+        tx.insert("institutions", institution_id="i1")
+    with pytest.raises(Exception, match="(?i)constraint|check"):
+        with db.transaction() as tx:
+            tx.insert("cloud_accounts", cloud_account_id="c1", institution_id="i1", provider="aws", account_ref="1",
+                      external_id=external_id, connection_version=1)
+
+
+def test_an_empty_table_with_the_same_name_is_refused(tmp_path, capsys):
+    wrong = _sqlite(tmp_path / "wrong.db", "CREATE TABLE history(x)", [])
+    target = tmp_path / "new.db"
+    assert main(["--web", str(wrong)], {"SERVER_GUARD_DB": f"sqlite:///{target}"}) == 1
+    assert "has no column in history" in capsys.readouterr().err
+    assert not target.exists()
