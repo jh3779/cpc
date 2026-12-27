@@ -1271,13 +1271,23 @@ def test_spaces_and_comments_do_not_hide_what_comes_before(tmp_path, line):
     ("class A { go() { app.listen(1); } }\nclass B extends C { boot() { this.go(); } }\nnew B().boot();", "candidate"),
     ("const a = { go() { app.listen(1); } };\na.go();", "confirmed"), ("const a = { go: () => app.listen(1) };\nb.go();", "candidate"),
     ("function go() { app.listen(1); }\ndb.go();", "candidate"), ("const a = {};\na.go = () => app.listen(1);\na.go();", "confirmed"),
-    ("const a = {};\na.go = () => app.listen(1);\ndb.go();", "candidate"), ("class A { go() { app.listen(1); } }\nconst b = { go() {} };\nnew A().go();", "confirmed"),
+    ("const a = {};\na.go = () => app.listen(1);\ndb.go();", "candidate"), ("class A { go() { app.listen(1); } }\nconst b = { go() {} };\nnew A().go();", "candidate"),
     *[(f"class A {{ constructor() {{ app.listen(1); }} }}\nclass B extends A {{ {own}() {{ return {{}}; }} }}\nnew B();", "candidate")
       for own in ("'constructor'", '"constructor"', "a = 1\n'constructor'", "go() {} 'constructor'")],
     ("const A = class A { constructor() { app.listen(1); } };\nnew A();", "confirmed"),
     ("class A { constructor() { app.listen(1); } }\nclass B extends A {}\nfunction f(B) { new A(); }\nf(1);", "confirmed"),
     ("switch (2) { case x ? 2 : 3: { if (x) { app.listen(1); } } }", "confirmed"), ("switch (2) { case 1: x ? 2 : { if() { app.listen(1); } }; }", "candidate"),
     ("class A { go() { app.listen(1); } }\nopen().then(A.go);", "candidate"), ("class A { static async go() { app.listen(1); } }\nopen().then(A.go);", "confirmed"),
+    ("class A { go() { app.listen(1); } }\nclass B extends A { go() {} }\nnew B().go();", "candidate"),
+    ("class A { static go() { app.listen(1); } }\nclass B extends A { static go() {} }\nB.go();", "candidate"),
+    ("class A { go() { app.listen(1); } static go() {} static boot() { this.go(); } }\nA.boot();", "candidate"),
+    ("class A { go() { app.listen(1); } boot() { f(function () { this.go(); }); } }\nnew A().boot();", "candidate"),
+    ("class A { go() { app.listen(1); } boot() { try { this.go(); } catch (e) { } } }\nnew A().boot();", "confirmed"),
+    *[(f"class A {{ go() {{ app.listen(1); }} }}\nclass B {{ }}\nfunction boot(A) {{ {use} }}\nboot(B);", "candidate")
+      for use in ("new A().go();", "(new A()).go();", "const s = new A(); s.go();")],
+    *[(f"class A {{ go() {{ app.listen(1); }} }}\nconst a = new A();\n{change}\na.go();", "candidate")
+      for change in ("a.go = () => {};", "Object.assign(a, db);", "A.prototype.go = f;", "A.prototype[k] = f;", "a[k] = f;", "a['go'] = f;", "class B { 'go'() {} }", "class B { [k]() {} }")],
+    ("const a = { go() { app.listen(1); }, ...db };\na.go();", "candidate"), ("class A { go() { app.listen(1); } boot() { this.go(); } }\nnew A().boot.call(db);", "candidate"),
     ("const a = !{ b: { if() { app.listen(1); } } };", "candidate"),
     ("class A extends f(Object) { constructor() { super(); app.listen(1); } }\nnew A();", "confirmed"),
     ("for (const q of [1]) { f({ for() { app.listen(1); } }); }", "candidate"), ("if (x) { class A { static if() { app.listen(1); } } }", "candidate"),
@@ -1305,6 +1315,13 @@ def test_an_example_inside_a_template_is_not_an_import(tmp_path):
     source = "const http = require('http');\nf(`${f(`\nconst app = require('express')();\n`)}`);\nhttp.createServer().listen(1);\n"
     fields = _stack(tmp_path, {"package.json": '{"scripts": {"start": "node server.js"}}', "server.js": source})["fields"]
     assert fields["framework"]["status"] != "confirmed" and fields["is_server"]["status"] == "confirmed"
+
+
+def test_many_methods_do_not_slow_the_call_check(tmp_path):
+    source = "class A { go() { app.listen(1); } " + "".join(f"m{n}() {{ this.m{n + 1}(); }} " for n in range(400)) + "}\nnew A().go();"
+    started = time.perf_counter()
+    found, _ = _plain_node(tmp_path, f'import {{ app }} from "./h.js";\n{source}\n', 'import { Server } from "http";\nexport const app = new Server();\n')
+    assert found == "confirmed" and time.perf_counter() - started < 5
 
 
 def test_a_long_comment_does_not_slow_the_timer_check(tmp_path):

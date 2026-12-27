@@ -826,7 +826,8 @@ def _js_declared(code: str, name: str) -> list[int]:
     """`name`을 선언하거나 대입하는 자리들. `const name = …`은 한 번이다."""
     name = re.escape(name)
     return [found.start() for found in re.finditer(
-        rf"\b(?:class|function|const|let|var)\s+{name}(?![\w$])|(?<![\w$.]){name}\s*(?::[^=;(){{}}]*)?=(?![=>])", code)]
+        rf"\b(?:class|function|const|let|var)\s+{name}(?![\w$])|(?<![\w$.]){name}\s*(?::[^=;(){{}}]*)?=(?![=>])", code)] + [
+        found.start() for found in _JS_UNPACKED.finditer(code) if re.search(rf"(?<![\w$.]){name}(?![\w$])", found.group(1))]
 
 
 def _js_own_constructor(code: str, body: int) -> bool:
@@ -879,6 +880,7 @@ def _js_bodies(code: str) -> frozenset[int]:
     return frozenset(out)
 
 
+@lru_cache(maxsize=8192)
 def _js_body(code: str, at: int) -> int | None:
     """`at`을 바로 둘러싼 것이 클래스 본문이나 객체 값이면 그것을 여는 자리, 아니면 `None`. 여기서 `이름 (…) {…}`는 메서드다."""
     opened = max((start for start, _ in _js_around(code, at - 1)), default=None)
@@ -1205,34 +1207,71 @@ def _js_place(code: str, item: _JsFunction, name: str) -> tuple[int, frozenset[s
     return (-1, frozenset([kept.group(1)] if kept.group(1) else ()), None) if kept else None
 
 
-def _js_receives(code: str, at: int, place: tuple[int, frozenset[str], bool | None] | None) -> bool:
-    """`at`의 이름이 `place`에 담긴 함수를 가리키는지. 점 앞이 그 클래스·객체이거나, 그것을 `new`로 만들어 한 번만 담은 이름이어야 한다."""
+@lru_cache(maxsize=16)
+def _js_fixed_members(code: str) -> bool:
+    """메서드를 이름으로 찾아도 되는지. 이름을 읽을 수 없는 메서드(`"go"() {…}`, `[key]() {…}`)나 속성을 바꾸는 코드가 있으면 아니다."""
+    if re.search(r"(?<![\w$])(?:assign|definePropert(?:y|ies)|setPrototypeOf|Reflect|Proxy|__proto__|with)\b|(?<![\w$.])(?:this|super)\s*\[|\bprototype\s*(?:\[|=)|[\w$)\]]\s*\[[^\[\]]*\]\s*=(?![=>])", code):
+        return False
+    for item in _js_functions(code):
+        if item.arrow or _js_body(code, item.start) is None:
+            continue
+        name = re.search(rf"({_JS_NAME})\s*(?:<[^<>()]*>\s*)?$", code[max(0, item.start - 200):item.start])
+        if name is None or name.group(1) in ("static", "async", "get", "set") or len(name.group()) >= 2 * len(name.group(1)) + 2 and "<" not in name.group():
+            return False                                         # 가린 문자열은 공백이라, 넓은 자리에는 이름이 적혀 있었을 수 있다
+    return True
+
+
+@lru_cache(maxsize=1024)
+def _js_only_member(code: str, name: str) -> bool:
+    """점을 찍어 부르는 이름 `name`이 이 파일에서 한 번만 정의됐는지."""
+    word = re.escape(name)
+    if not _js_fixed_members(code):
+        return False
+    return len(re.findall(rf"(?<![\w$]){word}\s*(?:=(?![=>])|:|[-+*/|&?]+=)", code)) + sum(
+        not item.arrow and _js_body(code, item.start) is not None
+        and re.search(rf"(?<![\w$]){word}\s*(?:<[^<>()]*>\s*)?$", code[max(0, item.start - 200):item.start]) is not None
+        for item in _js_functions(code)) == 1
+
+
+def _js_receives(code: str, at: int, name: str, place: tuple[int, frozenset[str], bool | None] | None) -> bool:
+    """`at`의 `name`이 `place`에 담긴 함수를 가리키는지. 점 앞이 그 클래스·객체이거나
+    그것을 `new`로 만들어 한 번만 담은 이름이어야 한다. 그 밖에는 어느 함수인지 모른다."""
     dot = _js_back(code, at)
     if code[dot - 1:dot] != ".":
         return place is None
     if place is None:
         return False
     body, names, own = place
+    def made(text: str, start: int, ending: str) -> bool:
+        """`start`에서 시작하는 `text`가 이 클래스를 만드는 `new 이름`인지."""
+        found = re.search(rf"(?<![\w$.])new\s+({_JS_NAME})(?![\w$])(?!\s*[.\[]){ending}", text)
+        return found is not None and not own and found.group(1) in names and not _js_shadowed(code, found.group(1), start + found.start())
+
     end = _js_back(code, dot - 1 - (code[dot - 2:dot - 1] in ("?", "!")))
-    opening = {close: start for start, close in _js_pairs(code).items()}
-    made = "|".join(map(re.escape, sorted(names)))
     if code[end - 1:end] == ")":                                 # `new A(…).go()`, `(new A()).go()`
-        start = opening.get(end - 1, 0)
-        inner = code[start + 1:end - 1].strip()
-        return bool(names) and not own and (re.search(rf"(?<![\w$.])new\s+(?:{made})$", code[:_js_back(code, start)][-200:]) is not None
-                                            or re.fullmatch(rf"new\s+(?:{made})(?:\s*\([^()]*\))?", inner) is not None and re.search(r"[\w$)\]]$", code[:_js_back(code, start)][-1:]) is None)
+        start = next((opened for opened, close in _js_pairs(code).items() if close == end - 1), 0)
+        before = _js_back(code, start)
+        if made(code[max(0, before - 200):before], max(0, before - 200), "$"):
+            return True
+        return re.search(r"[\w$)\]]", code[before - 1:before]) is None and made(code[start + 1:end - 1], start + 1, r"\s*(?:\([^()]*\)\s*)?$") \
+            and re.match(r"\s*new\b", code[start + 1:end - 1]) is not None
     found = re.search(rf"(?<![\w$#])({_JS_NAME})$", code[max(0, end - 100):end])
     if found is None or code[_js_back(code, end - len(found.group())) - 1:][:1] == ".":
         return False
-    name = found.group(1)
-    if name == "this":                                           # 같은 클래스·객체 안에서만
-        return 0 <= body <= at <= _js_pairs(code).get(body, -1) and max((start for start in _js_bodies(code) if start <= at <= _js_pairs(code)[start]), default=-1) == body
-    if _js_shadowed(code, name, at):
+    held = found.group(1)
+    if held == "this":                                           # `this`를 정하는 가장 안쪽 함수가 같은 클래스·객체의 같은 쪽 메서드일 때만
+        around = [item for item in _js_functions(code) if not item.arrow and item.start <= at <= item.end
+                  and not (_js_body(code, item.start) is None and _js_keyword(code, item.start, "catch"))]
+        inner = max(around, key=lambda item: item.start, default=None)
+        return inner is not None and body >= 0 and _js_body(code, inner.start) == body and _js_place(code, inner, "")[2] == own
+    if _js_shadowed(code, held, at):
         return False
-    if name in names:
+    if held in names:
         return own is not False                                  # `static`이 아니면 `A.go`에는 없다
-    return bool(names) and not own and len(_js_declared(code, name)) == 1 and re.search(
-        rf"(?<![\w$.]){re.escape(name)}\s*(?::[^=;(){{}}]*)?=\s*new\s+(?:{made})(?![\w$])(?!\s*[.\[])(?:\s*<[^<>()]*>)?\s*(?:\([^()]*\)\s*)?(?=[;,\n]|$)", code) is not None
+    if len(_js_declared(code, held)) != 1:
+        return False
+    kept = re.search(rf"(?<![\w$.]){re.escape(held)}\s*(?::[^=;(){{}}]*)?=\s*(new\s[^;\n]*)", code)
+    return kept is not None and re.match(rf"new\s+{_JS_NAME}\s*(?:<[^<>()]*>\s*)?(?:\([^()]*\)\s*)?$", kept.group(1)) is not None and made(kept.group(1), kept.start(1), "")
 
 
 @lru_cache(maxsize=16)
@@ -1247,15 +1286,18 @@ def _js_called(code: str, fake: frozenset[str]) -> frozenset[int]:
         name, always = owners[start]
         if always or not name.startswith("new ") and kinds.count((name, place)) > 1:      # 같은 곳에 이름이 같은 것이 둘이면 어느 쪽을 부르는지 모른다
             continue
+        if place is not None and not name.startswith("new ") and (
+                not _js_only_member(code, name) or place[2] is None and "..." in code[place[0]:_js_pairs(code).get(place[0], 0)]):
+            continue                                             # 어느 것을 부르는지 모른다. `{ go() {…}, ...다른것 }`도 같다
         if name.startswith("new "):
             for use in islice(re.finditer(rf"(?<![\w$.])new\s+({'|'.join(map(re.escape, name[4:].split('|')))})(?![\w$])(?!\s*[.\[])", code), 200):
                 if not _js_in_template(code, use.start()) and not _js_shadowed(code, use.group(1), use.start()):
                     calls.setdefault(start, []).append(_js_holders(code, use.start()))
             continue
         for use in islice(re.finditer(rf"(?<![\w$]){re.escape(name)}\s*(?:(?:\?\.\s*)?(?:<[^<>()]*>\s*)?(\()|\.\s*(call|apply)\b|(?=[,)]))", code), 200):
-            if _js_in_template(code, use.start()) or not _js_receives(code, use.start(), place):
+            if _js_in_template(code, use.start()) or not _js_receives(code, use.start(), name, place):
                 continue
-            if place is not None and "?." in use.group():        # `a.boot?.()`는 없으면 건너뛴다
+            if place is not None and ("?." in use.group() or use.group(2)):      # `a.boot?.()`는 없으면 건너뛰고, `a.boot.call(b)`는 `this`를 바꾼다
                 continue
             if use.start(1) not in starts if use.group(1) else use.group(2) or _js_passed(code, use.start(), fake):
                 calls.setdefault(start, []).append(_js_holders(code, use.start()))
