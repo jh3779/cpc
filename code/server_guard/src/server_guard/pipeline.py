@@ -264,6 +264,9 @@ class Pipeline:
     approvers: frozenset[str] = frozenset({"owner"})
     policy_version: str = "v1"
     max_backup_age: timedelta = timedelta(hours=24)
+    # 오래된 백업을 승인을 묻기 전에 새로 만들지. 사람이 백업을 보고 **먼저 승인한 뒤** 돌리는 경로(웹)는 끈다 — 승인 뒤에 백업을 바꾸면
+    # 그 사이 달라진 원본까지 이전 승인으로 지울 수 있다. 끄면 게이트가 보류하고, 사람이 백업을 다시 만들어 새로 승인한다
+    refresh_stale_backup: bool = True
     required_restore_depth: str = "content"       # 삭제가 요구하는 복원 검사 깊이(D-067 ②). 낮추려면 새 결정이 필요하다
     profile: ProviderProfile = AWS                # 클라우드별 규칙 묶음. 사전 보류와 최종 게이트가 같은 묶음을 본다(`volume_safety_nets`가 꺼진 클라우드는 Recycle Bin·붙임 기록을 묻지 않는다)
     approval_ttl: timedelta = timedelta(hours=3)
@@ -415,6 +418,7 @@ class Pipeline:
     def _prepare_backup(self, item: Item) -> str | None:
         """삭제 전: 백업이 없으면 만들고, 복원 검사를 요청해 끝날 때까지 기다린다(조건 대기). 서버 삭제는 **멈춘 뒤의 백업**이 필요하다(D-099 ④) —
         지금은 증명할 수 없으면(실행 중·기록 없음) 아무것도 만들지 않고 그 이유를 돌려주고, 증명 태그가 없는 백업만 있으면 새로 뜬다.
+        게이트가 받지 않을 만큼 오래된 백업(`max_backup_age` 초과)만 있어도 새로 뜬다 — 그대로 두면 승인을 받아도 매번 `backup_stale`로 보류된다.
         보호를 켠 서버·DB는 아무것도 만들지 않고 보존한다(D-099 3번)."""
         if (code := self._protection_hold(item)) is not None:
             return code
@@ -428,15 +432,20 @@ class Pipeline:
             return code
         for vid in self._volumes_of(item.resource_id, item.kind):
             st = self.verifier.status(vid)
-            if st is None or (server is not None and backup_after_stop_hold(self.cloud, server, {vid: st.snapshot_id}) == "backup_not_after_stop"):
+            stale = self.refresh_stale_backup and st is not None and st.age > self.max_backup_age
+            if st is None or stale or (server is not None and backup_after_stop_hold(self.cloud, server, {vid: st.snapshot_id}) == "backup_not_after_stop"):
                 self.request_seq += 1
                 rid = f"bk{self.request_prefix[3:]}-{self.request_seq}"
                 if server is not None:      # 서버 백업은 기동 시각까지 넣는다 — 지난 실행의 같은 번호를 「이미 만든 스냅샷」으로 집지 않게
                     rid += f"-s{int(server.last_started_at.timestamp())}"
+                if stale:                   # 대신할 백업 ID를 넣는다 — 요청 번호가 처음부터 다시 시작해도 그 오래된 스냅샷을 「이미 만든 스냅샷」으로 집지 않게
+                    rid += f"-r{st.snapshot_id}"
                 self.audit.append(INTENT_EVENT, request_id=rid, resource_id=vid, code=BACKUP_SNAPSHOT_CODE)   # 호출 전 기록(D-123 ④) — 저장하지 못하면 예외로 멈춰 만들지 않는다
                 sid = ensure_snapshot(self.cloud, vid, rid, extra_tags=stop_proof_tags(server) if server is not None else None)
-                self._await(lambda: (x := self.verifier.status(vid)) is not None and (server is None or x.snapshot_id == sid),
-                            self.backup_max_wait)                                                  # 스냅샷 완료
+                self._await(lambda: (x := self.verifier.status(vid)) is not None
+                            and (x.snapshot_id == sid or (server is None and x.age <= self.max_backup_age)), self.backup_max_wait)   # 스냅샷 완료
+                if stale and ((now_st := self.verifier.status(vid)) is None or now_st.age > self.max_backup_age):
+                    return "backup_stale"   # 새 백업이 제때 끝나지 않았다 — 오래된 백업으로 복원 검사를 하거나 승인을 묻지 않는다
             if (pre := self.verifier.status(vid)) is not None:
                 if pre.check is None:                                                                # 아직 검사하지 않은 스냅샷 → 아래 요청이 임시 볼륨을 만드는 호출이다
                     self.audit.append(INTENT_EVENT, request_id=f"rc-{pre.snapshot_id}", resource_id=pre.snapshot_id,

@@ -166,6 +166,9 @@ def _tool_prepare_backup(session: GuardSession, resource_id: str) -> dict[str, A
     passed, ok, bad, unv = session.pl._verify(it)
     if not passed:
         return {"status": "REFUSED", "code": "evidence_mismatch"}
+    now = session.clock.now()
+    session.pl.refresh_stale_backup = not any(                                      # 사람이 보고 있거나 승인한 요청이 살아 있으면 그 백업을 바꾸지 않는다
+        r.req.resource_id == resource_id and r.status in ("pending", "approved") and now < r.req.expires_at for r in session.requests.values())
     try:
         unready = session.pl._prepare_backup(it)
     except AccessDenied:                                                            # 범위 밖은 권한이 백업조차 막는다
