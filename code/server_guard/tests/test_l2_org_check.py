@@ -17,7 +17,7 @@ from botocore.exceptions import ClientError, ProfileNotFound
 from server_guard import l2_org_check as runner
 from server_guard import org_aws
 from server_guard.aws_session import RealCallNotApproved
-from server_guard.org_aws import CheckFinding, ConnectionCheck, OrgAwsError
+from server_guard.org_aws import CheckFinding, ConnectionCheck, OrgAwsError, ServiceIdentityError
 
 ACCT = "111122223333"
 BROKER_ACCT = "999988887777"
@@ -204,10 +204,9 @@ def test_without_a_broker_profile_the_default_credentials_are_not_used(tmp_path)
 def test_a_caller_that_is_not_the_broker_role_stops_the_check(tmp_path, caller):
     sessions = Sessions(FakeSts(caller))
     checker = Checker()
-    with pytest.raises(runner.CheckConfigError) as caught:
-        _run(tmp_path, sessions=sessions, checker=checker)
-    assert checker.calls == [] and sessions.sts.assumed == []
-    assert not any(secret in str(caught.value) for secret in SECRETS)
+    code, lines, *_ = _run(tmp_path, sessions=sessions, checker=checker)
+    assert code == 2 and checker.calls == [] and sessions.sts.assumed == []
+    assert "브로커 역할이 아니다" in lines and not any(secret in lines for secret in SECRETS)
 
 
 def test_a_broker_role_with_a_path_matches_its_assumed_session(tmp_path):
@@ -220,10 +219,10 @@ def test_a_broker_role_with_a_path_matches_its_assumed_session(tmp_path):
     Sessions(FakeSts(identity_error="ExpiredToken")),
     Sessions(error=ProfileNotFound(profile="cpc-broker")),
 ])
-def test_an_unreadable_broker_identity_is_a_config_error(tmp_path, sessions):
-    with pytest.raises(runner.CheckConfigError) as caught:
-        _run(tmp_path, sessions=sessions)
-    assert not any(secret in str(caught.value) for secret in SECRETS)
+def test_an_unreadable_broker_identity_stops_the_check(tmp_path, sessions):
+    code, lines, _, checker = _run(tmp_path, sessions=sessions)
+    assert code == 2 and checker.calls == []
+    assert "브로커 신원을 확인하지 못했다" in lines and not any(secret in lines for secret in SECRETS)
 
 
 def test_the_check_gets_the_recorded_values(tmp_path):
@@ -266,9 +265,9 @@ def test_the_real_check_is_wired_to_the_broker_sts(tmp_path):
 
 
 def test_an_expired_broker_identity_stops_the_check_instead_of_failing_the_organization(tmp_path):
-    with pytest.raises(OrgAwsError):
-        runner.run(config_path=_write(tmp_path, _config()), env=_env(SERVER_GUARD_APPROVED_BROKER_FILE=str(_pin(tmp_path))), approve=False,
-                   dry_run=False, out_dir=tmp_path / "results", session_factory=Sessions(FakeSts(assume_error="ExpiredToken")), now=NOW)
+    code = runner.run(config_path=_write(tmp_path, _config()), env=_env(SERVER_GUARD_APPROVED_BROKER_FILE=str(_pin(tmp_path))), approve=False,
+                      dry_run=False, out_dir=tmp_path / "results", session_factory=Sessions(FakeSts(assume_error="ExpiredToken")), now=NOW)
+    assert code == 2
     text = _reports(tmp_path)[0].read_text(encoding="utf-8")
     assert "중단" in text and "ExpiredToken" in text and "불합격" not in text and not any(secret in text for secret in SECRETS)
 
@@ -348,19 +347,17 @@ def test_the_start_record_exists_before_the_first_aws_call(tmp_path):
 
 def test_a_stopped_identity_check_is_recorded(tmp_path):
     sessions = Sessions(FakeSts(f"arn:aws:iam::{BROKER_ACCT}:user/admin"))
-    with pytest.raises(runner.CheckConfigError):
-        _run(tmp_path, sessions=sessions)
+    assert _run(tmp_path, sessions=sessions)[0] == 2
     (report,) = _reports(tmp_path)
     text = report.read_text(encoding="utf-8")
     assert "결과: 중단" in text and not any(secret in text for secret in SECRETS)
 
 
-def test_an_unexpected_failure_is_recorded_and_still_raised(tmp_path):
+def test_an_unexpected_failure_is_recorded_without_its_message(tmp_path):
     def boom(account, **_):
         raise RuntimeError(f"{ACCT} {EXT}")
 
-    with pytest.raises(RuntimeError):
-        _run(tmp_path, checker=boom)
+    assert _run(tmp_path, checker=boom)[0] == 2
     (report,) = _reports(tmp_path)
     text = report.read_text(encoding="utf-8")
     assert "결과: 중단" in text and "RuntimeError" in text and not any(secret in text for secret in SECRETS)
@@ -429,3 +426,31 @@ def test_the_report_does_not_call_an_open_deploy_role_locked(tmp_path):
     code, *_ = _run(tmp_path, checker=Checker(ConnectionCheck((opened,), ("read", "delete", "tag"), True, True)))
     report = _reports(tmp_path)[0].read_text(encoding="utf-8")
     assert code == 1 and "trust_deploy_open" in report and "잠겨" not in report
+
+
+@pytest.mark.parametrize("failure, shown", [
+    (ClientError({"Error": {"Code": "ExpiredToken", "Message": ACCT}}, "GetCallerIdentity"), "ExpiredToken"),
+    (ServiceIdentityError("기관 역할 맡기 실패: ExpiredToken"), "ExpiredToken"),
+    (OrgAwsError(f"예상하지 못한 문구 {ACCT}"), "OrgAwsError"),
+    (RuntimeError(ACCT), "RuntimeError")])
+@pytest.mark.parametrize("recordable", [True, False])
+def test_the_screen_says_stopped_once_aws_may_have_been_called(tmp_path, monkeypatch, capsys, failure, shown, recordable):
+    """「점검하지 않았다」는 AWS를 부르기 전에만 쓴다. 시작 기록을 만든 뒤에는 무엇으로 멈춰도 중단과 결과 파일을 알린다."""
+    def fail(*args, **kwargs):
+        raise failure
+    sts = FakeSts()
+    if isinstance(failure, ClientError):
+        sts.get_caller_identity = fail
+    for name, value in _env(SERVER_GUARD_APPROVED_BROKER_FILE=str(_pin(tmp_path))).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.chdir(tmp_path)
+    real = runner.run
+    monkeypatch.setattr(runner, "run", lambda **kw: real(**kw, session_factory=Sessions(sts), checker=fail))
+    if not recordable:
+        monkeypatch.setattr(runner, "_finish", lambda *a: (_ for _ in ()).throw(OSError()))
+    assert runner.main(["--config", str(_write(tmp_path, _config())), "--approve"]) == 2
+    out = "".join(capsys.readouterr())
+    (report,) = _reports(tmp_path)
+    assert "중단" in out and shown in out and report.name in out and "점검하지 않았다" not in out
+    assert ("시작 기록만" in out) is not recordable
+    assert not any(secret in out for secret in SECRETS)
