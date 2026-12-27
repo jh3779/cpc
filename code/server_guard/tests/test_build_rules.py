@@ -470,6 +470,30 @@ def test_a_quote_that_shells_read_differently_is_only_unclear(tmp_path, head, ru
         (status, ["npx tsc"] if status == "candidate" else "npx tsc" if status == "confirmed" else None)
 
 
+BROKEN = "RUN echo 'a\n"
+
+
+@pytest.mark.parametrize("docker, offered", [
+    ("FROM a AS debug\n" + BROKEN + "FROM a AS production\nRUN npx tsc\n", True),                       # 최종 이미지가 `debug`를 쓰지 않는다
+    ('FROM a AS debug\nSHELL ["/bin/bash", "-c"]\nRUN echo $\'it\\\' && node -v\nFROM a\nRUN npx tsc\n', True),
+    ("FROM a AS Debug\n" + BROKEN + "FROM debug\nRUN npx tsc\n", False), ("FROM a AS debug\n" + BROKEN + "FROM a\nCOPY --from=debug /x /x\nRUN npx tsc\n", False),
+    ("FROM a\n" + BROKEN + "FROM a\nCOPY --chown=node --from=0 /x /x\nRUN npx tsc\n", False), ("FROM a\n" + BROKEN + "FROM a\nFROM a\nCOPY --from=1 /x /x\nRUN npx tsc\n", True),
+    ("FROM a AS debug\n" + BROKEN + "FROM a\nRUN --mount=type=bind,from=debug,target=/x npx tsc\n", False),
+    ("FROM a AS x\n" + BROKEN + "FROM a AS y\nCOPY --from=x /x /x\nFROM y\nRUN npx tsc\n", False),                 # 한 단계 건너 쓴다
+    ("ARG BASE=debug\nFROM a AS debug\n" + BROKEN + "FROM ${BASE}\nRUN npx tsc\n", False),                       # 어느 단계인지 모르면 쓰는 것으로 본다
+    ("FROM a AS debug\nRUN npx tsc\nFROM a\n" + BROKEN, False),
+])
+def test_only_a_broken_run_that_the_image_needs_hides_the_build(tmp_path, docker, offered):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": docker, "package.json": _pkg()})
+    assert (command["status"], _values(command)) == (("candidate", ["npx tsc"]) if offered else ("unknown", []))
+
+
+def test_a_build_in_a_stage_that_cannot_be_built_is_not_offered(tmp_path):
+    docker = "FROM a AS debug\nRUN npx vite build\n" + BROKEN + "FROM debug AS more\nRUN npx webpack\nFROM a\nRUN npx tsc\n"
+    _, command, _ = _detect(tmp_path, {"Dockerfile": docker, "package.json": _pkg()})
+    assert (command["status"], _values(command)) == ("candidate", ["npx tsc"])
+
+
 @pytest.mark.parametrize("run", ['echo "$(printf "%s" "it\'s ready")"', 'echo "`printf "%s" "it\'s"`"',
                                  "echo $'it\\'s'", 'echo "${NAME:-"it\'s"}"',
                                  """echo "`printf '%s' '\"'`\"""", """echo "$(echo "${NAME:-it's}" '(')\""""])

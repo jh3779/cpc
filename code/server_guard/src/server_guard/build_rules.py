@@ -506,11 +506,64 @@ def _classify(argv: list[str]) -> tuple[str | None, str]:
     return None, "harmless" if program in _HARMLESS else "unknown"
 
 
+_FROM_STAGE = re.compile(r"(?i)(?<![\w.])from=[\"']?([^\s,\"']+)")   # `COPY --from=단계`, `RUN --mount=type=bind,from=단계`
+
+
+class _Stages:
+    """Dockerfile의 단계들과, 단계마다 쓰는 앞 단계."""
+
+    def __init__(self) -> None:
+        self.names: dict[str, int] = {}
+        self.uses: list[set[int]] = [set()]                      # 맨 앞은 첫 `FROM` 전이다
+        self.at: dict[int, int] = {}                             # 명령의 줄 → 단계
+
+    def add(self, name: str, args: str, start: int) -> None:
+        now = len(self.uses) - 1
+        if name == "FROM":
+            words = [word.lower() for word in args.split() if not word.startswith("--")]
+            base = words[0] if words else ""
+            self.uses.append(set(range(now + 1)) if "$" in base else {self.names[base]} if base in self.names else set())
+            now += 1
+            if len(words) > 2 and words[1] == "as":
+                self.names[words[2]] = now
+        else:
+            for used in _FROM_STAGE.findall(args.lower()):
+                if "$" in used:                                  # 어느 단계인지 모르면 모두 쓰는 것으로 본다
+                    self.uses[now] |= set(range(now))
+                elif used in self.names:
+                    self.uses[now].add(self.names[used])
+                elif used.isdecimal() and int(used) + 1 < now:   # `--from=0`은 첫 단계다
+                    self.uses[now].add(int(used) + 1)
+        self.at[start] = now
+
+    def needed(self, stage: int) -> set[int]:
+        seen, waiting = {stage}, [stage]
+        while waiting:
+            more = self.uses[waiting.pop()] - seen
+            seen |= more
+            waiting += more
+        return seen
+
+
+def _forgive_unused(run: _Run, stages: _Stages) -> None:
+    """최종 이미지가 쓰지 않는 단계의 깨진 줄은 다른 단계의 빌드 명령을 숨기지 않는다. 그 단계에서는 이미지를 만들 수 없으니 그 안의 빌드 명령은 뺀다."""
+    if not run.broken:
+        return
+    broken, last = {stages.at[line["line_start"]] for line in run.broken}, stages.needed(len(stages.uses) - 1)
+    if broken & last:
+        run.broken = [line for line in run.broken if stages.at[line["line_start"]] in last]
+        return
+    run.unclear += run.broken                                    # 셸을 어림으로 읽으므로 확정까지는 하지 않는다
+    run.broken = []
+    run.builds = [(argv, line) for argv, line in run.builds if not broken & stages.needed(stages.at[line["line_start"]])]
+
+
 def _read_runs(text: str) -> _Run:
-    run = _Run()
+    run, order = _Run(), _Stages()
     folder, moved_stage = None, False
     shell, stage, stages = "sh", None, {}                       # 이 단계의 셸(모르면 빈 문자열), 앞 단계의 이름별 값
     for name, args, start, end in _instructions(text):
+        order.add(name, args, start)
         if name == "FROM":
             folder, moved_stage = None, False
             words = [word.lower() for word in args.split() if not word.startswith("--")]
@@ -557,6 +610,7 @@ def _read_runs(text: str) -> _Run:
                 run.builds.append((argv, line))
             elif kind == "unknown":
                 run.unknown.append(line)
+    _forgive_unused(run, order)
     return run
 
 
