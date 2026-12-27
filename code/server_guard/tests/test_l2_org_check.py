@@ -227,6 +227,7 @@ def test_an_unreadable_broker_identity_stops_the_check(tmp_path, sessions):
 
 MFA_REFUSED = "MultiFactorAuthentication failed with invalid MFA one time pass code. "
 NOT_AUTHORIZED = f"User: arn:aws:iam::{BROKER_ACCT}:user/tester is not authorized to perform: sts:AssumeRole on resource: {BROKER}"
+CALLER_NOT_ALLOWED = f"{NOT_AUTHORIZED} because no identity-based policy allows the sts:AssumeRole action"
 
 
 @pytest.mark.parametrize("code, message, operation, shown, hidden", [
@@ -244,6 +245,16 @@ def test_a_refused_broker_role_says_which_side_to_look_at(tmp_path, code, messag
     text = lines + _reports(tmp_path)[0].read_text(encoding="utf-8")
     assert exit_code == 2 and checker.calls == []
     assert code in text and shown in text and hidden not in text
+    assert not any(secret in text for secret in (*SECRETS, BROKER_ACCT, "arn:aws", "tester"))
+
+
+@pytest.mark.parametrize("message", [NOT_AUTHORIZED, CALLER_NOT_ALLOWED])
+def test_a_permission_refusal_names_both_the_caller_policy_and_the_role_trust(tmp_path, message):
+    """같은 거부 문구가 호출자 정책 때문에도, 역할 신뢰 정책 때문에도 나온다 — 한쪽만 안내하지 않는다."""
+    refused = Sessions(error=ClientError({"Error": {"Code": "AccessDenied", "Message": message}}, "AssumeRole"))
+    _, lines, *_ = _run(tmp_path, sessions=refused)
+    text = lines + _reports(tmp_path)[0].read_text(encoding="utf-8")
+    assert "sts:AssumeRole을 허용하는지" in text and "신뢰 정책" in text
     assert not any(secret in text for secret in (*SECRETS, BROKER_ACCT, "arn:aws", "tester"))
 
 

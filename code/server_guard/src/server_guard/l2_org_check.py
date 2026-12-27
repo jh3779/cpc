@@ -110,7 +110,8 @@ def require_pinned_broker(target: CheckTarget, env: Mapping[str, str]) -> None:
 
 
 def _refusal_hint(exc: ClientError) -> str:
-    """프로파일이 브로커 역할을 맡다 거부됐을 때 어디를 볼지. AWS 문구에는 계정 번호·ARN이 있어 싣지 않고, 아는 문구일 때만 정해 둔 말로 바꾼다."""
+    """프로파일이 브로커 역할을 맡다 거부됐을 때 어디를 볼지. AWS 문구에는 계정 번호·ARN이 있어 싣지 않고, 아는 문구일 때만 정해 둔 말로 바꾼다.
+    권한 거부 문구만으로는 호출자 정책과 역할 신뢰 정책 중 어느 쪽인지 정하지 못하므로 둘 다 안내한다."""
     error = exc.response.get("Error", {})
     message = str(error.get("Message") or "")
     if exc.operation_name != "AssumeRole" or error.get("Code") != "AccessDenied":
@@ -118,7 +119,7 @@ def _refusal_hint(exc: ClientError) -> str:
     if "MultiFactorAuthentication failed" in message:
         return " — AWS가 MFA를 받지 않았다. 새로 바뀐 코드로 다시 실행하고, 되풀이되면 프로파일의 mfa_serial을 확인한다"
     if "is not authorized to perform" in message:
-        return " — 브로커 역할이 있는지, 그 신뢰 정책이 이 사용자를 허용하는지 확인한다"
+        return " — 이 사용자의 정책이 sts:AssumeRole을 허용하는지, 브로커 역할이 있고 그 신뢰 정책이 이 사용자를 허용하는지 모두 확인한다"
     return ""
 
 
