@@ -1,0 +1,38 @@
+스택 상태: CREATE_COMPLETE (2026-12-27 13:25:45 KST)
+DeleteRole	AWS::IAM::Role	CREATE_COMPLETE
+DeployRole	AWS::IAM::Role	CREATE_COMPLETE
+ReadRole	AWS::IAM::Role	CREATE_COMPLETE
+ServerInstanceProfile	AWS::IAM::InstanceProfile	CREATE_COMPLETE
+ServerRole	AWS::IAM::Role	CREATE_COMPLETE
+StudentPolicy	AWS::IAM::ManagedPolicy	CREATE_COMPLETE
+TagRole	AWS::IAM::Role	CREATE_COMPLETE
+출력: DeployRoleArn	TagRoleArn	DeleteRoleArn	ReadRoleArn	TemplateVersion
+배포 역할 신뢰 정책:
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "NobodyUntilTheDeployPathExists",
+            "Effect": "Deny",
+            "Principal": {
+                "AWS": "*"
+            },
+            "Action": "sts:AssumeRole"
+        }
+    ]
+}
+서버 역할 신뢰 정책:
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "Ec2Only",
+            "Effect": "Allow",
+            "Principal": {
+                "Service": "ec2.amazonaws.com"
+            },
+            "Action": "sts:AssumeRole"
+        }
+    ]
+}
+인스턴스 프로필의 역할: cpc-server	cpc-server
