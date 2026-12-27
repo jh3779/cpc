@@ -22,7 +22,7 @@ class FakeChat:
         self.prompts: list[str] = []
         self.reply, self.error, self.record = reply or {"fields": {}}, error, []
 
-    def json_call(self, prompt: str):
+    def json_call(self, prompt: str, *, strict: bool = False):
         self.prompts.append(prompt)
         if self.error:
             raise self.error
@@ -682,16 +682,26 @@ def test_a_finished_request_whose_last_line_was_not_written_is_an_audit_failure(
 
 
 @pytest.mark.parametrize("cut", [False, True], ids=["not_written", "cut_off"])
+def test_a_retryable_error_is_not_retried_when_its_line_cannot_be_written(tmp_path, monkeypatch, cut):
+    chat = _real_chat(tmp_path, monkeypatch, 429)
+    _tamper(monkeypatch, _lose({"error"}, cut=cut))
+    _, record = _arm1(tmp_path, chat)
+    assert len(chat.call_ids) == 1 and [call["status"] for call in record["llm_calls"]] == ["unknown"]
+    assert [e["code"] for e in record["errors"]] == ["audit_bad_line"] * cut + ["audit_failed"]
+    assert (record["run_status"], record["stop_reason"]) == ("partial_failure", "error")
+
+
 @pytest.mark.parametrize("max_calls,stop,codes,sent", [
     (10, "error", ["audit_failed"], ["unknown", "ok"]),             # 재시도의 답이 앞 요청의 빠진 기록을 가리지 않는다
     (1, "calls", ["audit_failed", "llm_call_cap"], ["unknown"]),    # 상한에 닿은 사실도 남긴다 — 소유자 승인 뒤에만 다시 실행한다
 ], ids=["retry_succeeds", "cap_reached"])
-def test_a_lost_audit_line_is_reported_next_to_what_else_happened(tmp_path, monkeypatch, cut, max_calls, stop, codes, sent):
+def test_a_broken_audit_line_is_reported_next_to_what_else_happened(tmp_path, monkeypatch, max_calls, stop, codes, sent):
+    """오류 줄이 오류 없이 깨진 채 남았다. 예약 줄은 있으므로 재시도하고 상한도 맞게 센다."""
     chat = _real_chat(tmp_path, monkeypatch, 429, max_calls=max_calls)
-    _tamper(monkeypatch, _lose({"error"}, cut=cut))
+    _tamper(monkeypatch, lambda f, entry, write: _raw(f, b"{broken\n") if entry["status"] == "error" else write(f, entry))
     _, record = _arm1(tmp_path, chat)
     assert [call["status"] for call in record["llm_calls"]] == sent
-    assert [e["code"] for e in record["errors"]] == ["audit_bad_line"] * cut + codes
+    assert [e["code"] for e in record["errors"]] == ["audit_bad_line", *codes]
     assert (record["run_status"], record["stop_reason"]) == ("partial_failure", stop)
 
 
@@ -723,12 +733,12 @@ def test_a_start_position_that_could_not_be_read_does_not_blame_this_run(tmp_pat
     assert not {"audit_bad_line", "audit_failed"} & {e["code"] for e in record["errors"]}
 
 
-def test_a_request_whose_lines_are_all_lost_is_still_counted_when_the_start_is_unknown(tmp_path, monkeypatch):
+def test_a_request_whose_lines_are_all_lost_makes_the_count_unknown_even_without_a_start(tmp_path, monkeypatch):
     chat = _real_chat(tmp_path, monkeypatch)
     monkeypatch.setattr(poc_runner, "_audit_end", lambda chat: None)
     _tamper(monkeypatch, lambda f, entry, write: _raw(f, b"{broken\n"))
     _, record = _arm1(tmp_path, chat)
-    assert (record["usage"]["calls"], record["usage"]["unmeasured_calls"]) == (1, 1)
+    assert record["usage"] == _UNCOUNTED and [call["status"] for call in record["llm_calls"]] == ["unknown"]
     assert record["errors"][-1]["code"] == "audit_failed"
 
 
@@ -931,6 +941,18 @@ def test_a_confirmed_db_list_loses_only_the_wrong_names(tmp_path):
     assert (record["fields"]["db_candidates"]["status"], _values(record, "db_candidates")) == ("confirmed", ["redis"])
 
 
+def test_a_confirmed_db_answer_may_list_candidates_like_the_other_arms(tmp_path):
+    """2안·3안의 지시문은 확정한 DB도 `candidates`에 담게 한다. 1안도 그 모양으로 묻고, `value` 목록도 받는다."""
+    options = [{"value": "redis", "evidence": _PROOF}, {"value": "mysql", "evidence": _BAD_PROOF}]
+    chat = FakeChat({"fields": {"db_candidates": {"status": "confirmed", "value": None, "candidates": options}}})
+    _, record = _arm1(tmp_path, chat)
+    assert record["fields"]["db_candidates"] == field("confirmed", candidates=[{"value": "redis", "evidence": _PROOF}], evidence=_PROOF, reason="llm")
+    assert "db_candidates는 confirmed여도 value를 비우고 candidates에 하나씩" in chat.prompts[0]
+    chat.reply["fields"]["db_candidates"]["value"] = ["postgres"]             # 둘 다 있으면 근거를 따로 적을 수 있는 `candidates`를 쓴다
+    record = poc_runner.run_arm1(poc_runner.run_arm0(tmp_path / "case", case_id="01", commit="0000000"), tmp_path / "case", chat, synthetic_case=True)
+    assert _values(record, "db_candidates") == ["redis"]
+
+
 def test_a_candidate_with_its_own_evidence_is_judged_by_it(tmp_path):
     """후보마다 근거를 적어 답하면 그 근거로 본다. 답 전체의 근거가 없어도 받고, 후보의 근거가 틀렸으면 그 후보만 뺀다."""
     options = [{"value": "3.12", "evidence": _PROOF}, {"value": "3.11", "evidence": _BAD_PROOF}]
@@ -952,6 +974,9 @@ def test_a_new_value_may_not_name_the_case_folder(tmp_path, link):
     reply = _reply("start_command", {"status": "candidate", "candidates": [*options, _COMMAND]})
     record = poc_runner.run_arm1(base, given, FakeChat(reply), synthetic_case=True)
     assert _values(record, "start_command") == [_COMMAND["argv"]]
+    near = {"argv": ["node", f"{root.resolve()}-data/boot.js"], "condition": "docker"}      # 이름 앞부분만 같은 다른 폴더다
+    record = poc_runner.run_arm1(base, given, FakeChat(_reply("start_command", {"status": "candidate", "candidates": [near]})), synthetic_case=True)
+    assert _values(record, "start_command") == [near["argv"]]
     base["fields"]["start_command"] = field("candidate", candidates=[{**options[0], "evidence": []}], reason="x")
     record = poc_runner.run_arm1(base, given, FakeChat(_reply("start_command", {"status": "confirmed", "value": options[0]})), synthetic_case=True)
     assert record["fields"]["start_command"]["value"] == options[0]          # 규칙이 낸 후보는 경로를 보지 않는다
@@ -973,17 +998,14 @@ def _lose_first_request(monkeypatch):
     _tamper(monkeypatch, change)
 
 
-@pytest.mark.parametrize("codes,max_calls,left,stop,errors", [
-    ((), 10, [], "error", ["audit_failed"]),
-    ((429,), 10, ["ok"], "error", ["audit_failed"]),                          # 재시도의 답이 앞 요청의 사라진 기록을 가리지 않는다
-    ((429, 429), 1, ["error"], "calls", ["audit_failed", "llm_call_cap"]),
-], ids=["only_request", "retry_succeeds", "cap_reached"])
-def test_a_request_that_left_no_audit_line_makes_the_count_unknown(tmp_path, monkeypatch, codes, max_calls, left, stop, errors):
+@pytest.mark.parametrize("codes,max_calls", [((), 10), ((429,), 10), ((429,), 1)], ids=["answered", "retryable", "retryable_at_the_cap"])
+def test_a_request_that_left_no_audit_line_stops_the_run_with_an_unknown_count(tmp_path, monkeypatch, codes, max_calls):
+    """재시도할 수 있는 오류여도 앞 요청의 예약 줄이 없으면 더 보내지 않는다. 파일로 세는 승인 상한을 넘길 수 있다."""
     chat = _real_chat(tmp_path, monkeypatch, *codes, max_calls=max_calls)
     _lose_first_request(monkeypatch)
     base, record = _arm1(tmp_path, chat)
-    assert record["usage"] == _UNCOUNTED and [call["status"] for call in record["llm_calls"]] == left
-    assert ([e["code"] for e in record["errors"]], record["stop_reason"], record["run_status"]) == (errors, stop, "partial_failure")
+    assert len(chat.call_ids) == 1 and record["usage"] == _UNCOUNTED and record["llm_calls"] == []
+    assert ([e["code"] for e in record["errors"]], record["stop_reason"], record["run_status"]) == (["audit_failed"], "error", "partial_failure")
     assert record["fields"] == base["fields"]
 
 
@@ -998,8 +1020,8 @@ def test_an_audit_file_that_cannot_be_read_afterwards_is_an_audit_failure(tmp_pa
     chat = _real_chat(tmp_path, monkeypatch)
     send = chat.json_call
 
-    def then_remove(prompt):
-        reply = send(prompt)
+    def then_remove(prompt, **options):
+        reply = send(prompt, **options)
         Path(chat.audit_path).unlink()
         return reply
     monkeypatch.setattr(chat, "json_call", then_remove)
@@ -1022,3 +1044,11 @@ def test_requests_of_an_earlier_run_are_not_counted_as_lost(tmp_path, monkeypatc
     _, record = _arm1(tmp_path, chat, root)
     assert len(chat.call_ids) == 2 and record["usage"]["calls"] == 1
     assert (record["errors"], record["run_status"]) == ([], "success")
+
+
+def test_a_reservation_that_cannot_be_written_sends_nothing_and_is_an_audit_failure(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch)
+    _tamper(monkeypatch, _lose({"reserved"}))
+    _, record = _arm1(tmp_path, chat)
+    assert (chat.call_ids, record["llm_calls"], record["usage"]["calls"]) == ([], [], 0)
+    assert ([e["code"] for e in record["errors"]], record["stop_reason"]) == (["audit_failed"], "error")

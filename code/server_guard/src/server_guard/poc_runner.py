@@ -29,7 +29,7 @@ from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import analyze_rules, is_link_or_reparse_point
 from .build_run import BUILD_FIELDS, VERSION_PATH, has_local_path, run_part
 from .entry_port import analyze_entry_port
-from .llm_arm import CallCapReached
+from .llm_arm import AuditFailed, CallCapReached
 from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, field
 from .poc_measure import measure
 from .secret_values import SECRET_VALUE, redact_secrets
@@ -245,8 +245,9 @@ def _prompt(targets: list[str], sent: dict[str, str]) -> str:
         '응답 모양: {"fields": {"<이름>": {"status": "confirmed|candidate|not_applicable|unknown", "value": ..., '
         '"candidates": [{"value": ...}], "evidence": [{"path": "...", "line_start": 1, "line_end": 1}]}}}\n'
         f"근거 줄이 없으면 unknown으로 답한다. not_applicable은 {', '.join(sorted(NOT_APPLICABLE_FIELDS))}에만 쓴다. "
-        "value 모양: is_server=true/false, port=정수, env_names·db_candidates=문자열 목록, "
-        'start_command={"argv": ["..."], "condition": "docker|package_script"}, 그 밖=문자열.\n'
+        "value 모양: is_server=true/false, port=정수, env_names=문자열 목록, "
+        'start_command={"argv": ["..."], "condition": "docker|package_script"}, 그 밖=문자열. '
+        'db_candidates는 confirmed여도 value를 비우고 candidates에 하나씩 담는다.\n'
         "새로 찾은 값에 절대 경로를 적지 않는다. start_command에는 컨테이너 안의 경로를 적어도 된다.\n\n" + files)
 
 
@@ -293,7 +294,7 @@ def _usable(name: str, values: list, known: list) -> bool:
 def _names_case_folder(value: Any, case_paths: set[str]) -> bool:
     """실행한 컴퓨터의 사례 폴더가 값에 들어 있는지. `value`는 `valid_value`를 통과한 것이다."""
     texts = value["argv"] if isinstance(value, dict) else [value] if isinstance(value, str) else []
-    return any(path in text for text in texts for path in case_paths)
+    return any(re.search(re.escape(path) + r"(?![\w.-])", text) for text in texts for path in case_paths)   # `사례-data`는 다른 폴더다
 
 
 def _proof(given: Any, sent: dict[str, str]) -> list[dict[str, Any]]:
@@ -327,8 +328,8 @@ def _accept(name: str, item: Any, sent: dict[str, str], ruled: dict[str, Any], c
     if status == "confirmed" and name != "db_candidates":
         taken = proof and valid_value(name, value) and all(map(fits, value if name in SET_FIELDS else [value]))
         return field(status, value, proof, reason="llm") if taken else None
-    if status == "confirmed":                # 결과 기록 형식(#459): DB는 확정이어도 `candidates`에 두고 `value`는 비운다
-        options = [{"value": found} for found in value] if isinstance(value, list) else None
+    if status == "confirmed" and not options and isinstance(value, list):    # DB는 확정이어도 `candidates`에 둔다(#459). `value`에 적은 답도 옮긴다
+        options = [{"value": found} for found in value]
     kept = []
     for option in options if isinstance(options, list) else ():
         if not isinstance(option, dict):
@@ -417,7 +418,7 @@ def _entry(call_id: str | None, status: str, billed: bool | None) -> dict[str, A
 
 def _usage(entries: list[dict[str, Any]], bad_lines: int | None) -> dict[str, Any]:
     """측정하지 못한 값은 null이다. 토큰을 모르는 요청이나 읽을 수 없는 감사 줄이 하나라도 있으면 토큰 합계도 null이다."""
-    if bad_lines is None:
+    if bad_lines is None or any(e["call_id"] and e["ts"] is None for e in entries):   # 파일에 줄이 하나도 없던 요청(`_attempts`가 채운 것)
         return {"calls": None, "input_tokens": None, "output_tokens": None, "cost_usd": None, "unmeasured_calls": None, **_NO_TOOLS}
     tokens = [((e["usage"] or {}).get("prompt_tokens"), (e["usage"] or {}).get("completion_tokens")) for e in entries]
     unmeasured = bad_lines + sum(not (type(sent) is int and type(got) is int) for sent, got in tokens)
@@ -458,9 +459,11 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     def call() -> Any:
         nonlocal failure, stop, unreadable
         try:
-            return chat.json_call(prompt)
+            return chat.json_call(prompt, strict=True)
         except CallCapReached:
             failure, stop = "llm_call_cap", "calls"
+        except AuditFailed:
+            failure = "audit_failed"
         except (Exception, SystemExit) as exc:               # `Chat`은 API 오류를 SystemExit으로 알린다. 문구는 남기지 않는다
             failure, unreadable = "llm_call_failed", isinstance(exc, (ValueError, LookupError, TypeError, RecursionError))
         return None
