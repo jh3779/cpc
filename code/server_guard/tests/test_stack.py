@@ -1156,10 +1156,33 @@ def test_a_job_does_not_even_suggest_a_server(tmp_path, files):
     "f(/a\\/*/);\naudit = require('./a.cjs'); /* x */\naudit.then(() => app.listen(1));",
     "f(/'/);\n/`/.test('x'); f(`\napp.listen(1);\n`);",
     "s.replace(/[\"']/g, '');\n/`/.test('x');\nf(`\napp.listen(1);\n`);",
+    # `${…}` 안에 또 문자열이 있어도 글자는 글자다
+    "f(/`/);\nf(`a ${f(`\napp.listen(1);\n`)} b`);",
+    "f(`a ${f(`\napp.listen(1);\n`)} b`);",
+    "f(`a ${{ b: '}' }.b}\napp.listen(1);\n`);",
+    "const boot = () => `${app.listen(1)}`;",                    # 부르지 않는 함수
+    "f(`${() => app.listen(1)}${f}`);",
+    # `${…}` 안에서 바꾼 타이머
+    "f(/`/);\nconst tick = 'nextTick';\nf(`${process[tick] = f => f}`);\nprocess.nextTick(() => app.listen(1));",
+    "const tick = 'nextTick';\nf(`${f(`${process[tick] = f => f}`)}`);\nprocess.nextTick(() => app.listen(1));",
+    "f(`${a /`/ b}`);\napp.listen(1);",                          # 정규식인지 나눗셈인지 모른다
 ])
 def test_a_quote_inside_a_regex_never_confirms_a_server(tmp_path, source):
     """정규식 안의 백틱이나 `/*` 뒤로는 어디까지가 코드인지 알 수 없다."""
     assert _plain_node(tmp_path, f'import {{ app }} from "./h.js";\n{source}\n', 'import { Server } from "http";\nexport const app = new Server();\n')[0] != "confirmed"
+
+
+@pytest.mark.parametrize("source", ["f(`port ${f(`${1}`)}`);\napp.listen(1);", "f(`${{ a: 1 }.a}`);\napp.listen(1);", "f(/[`'}]/, `}`);\napp.listen(1);",
+                                    "f(`${/`}/.test('x')}`);\napp.listen(1);"])
+def test_a_template_does_not_hide_the_server(tmp_path, source):
+    """템플릿이 어디서 끝나는지 알면 뒤의 서버 줄을 그대로 확정한다. `${…}` 안의 식도 실행된다."""
+    assert _plain_node(tmp_path, f'import {{ app }} from "./h.js";\n{source}\n', 'import { Server } from "http";\nexport const app = new Server();\n')[0] == "confirmed"
+
+
+def test_an_example_inside_a_template_is_not_an_import(tmp_path):
+    source = "const http = require('http');\nf(`${f(`\nconst app = require('express')();\n`)}`);\nhttp.createServer().listen(1);\n"
+    fields = _stack(tmp_path, {"package.json": '{"scripts": {"start": "node server.js"}}', "server.js": source})["fields"]
+    assert fields["framework"]["status"] != "confirmed" and fields["is_server"]["status"] == "confirmed"
 
 
 def test_a_long_comment_does_not_slow_the_timer_check(tmp_path):
