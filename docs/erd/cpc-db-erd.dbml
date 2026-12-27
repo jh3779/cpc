@@ -31,8 +31,8 @@ Table cloud_accounts {
   tag_role_ref text
   template_version text
   checked_at text
-  check_result text [note: '통과 또는 미검증(D-117 ②). 다시 연결하면 checked_at과 함께 비움']
-  connection_version integer [not null, note: '다시 연결할 때마다 오름']
+  check_result text [note: '통과 또는 미검증(D-117 ②), 등록할 때는 통과만 저장. 다시 연결하면 checked_at과 함께 비움']
+  connection_version integer [not null, note: '연결이 바뀔 때마다 오름(등록, 끊기, 다시 열기)']
   region text [note: '이 연결로 조회하는 리전 하나, 허용 리전 목록은 미정']
   disconnected_at text [note: '연결을 끊은 시각. 비어 있으면 연결 중. 값이 있으면 조회·삭제에 쓰지 않음. 다시 연결하면 비우고 connection_version을 올림']
 
