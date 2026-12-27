@@ -1705,9 +1705,20 @@ def _js_rewired(code: str, web: set[str]) -> bool:
 
 
 def _js_surely(code: str, start: int) -> bool:
-    """`start`의 `module.exports = …`가 파일을 읽을 때 반드시 실행되는 문장인지. 블록·조건·`&&` 안이거나 앞에 함수 밖의 `return`이 있으면 모른다."""
+    """`start`의 `module.exports… = …`이 파일을 읽을 때 반드시 실행되는 문장인지. 블록·조건·`&&` 안이거나 앞에 함수 밖의 `return`이 있으면 모른다."""
     start -= len(re.search(r"(?:(?<![\w$.])exports\s*=\s*)?$", code[max(0, start - 200):start]).group())      # type: ignore[union-attr]
-    return (code[:_js_back(code, start)][-1:] in ("", ";", "}") and not any(_js_around(code, start))
+    before = _js_back(code, start)
+    ended = code[:before][-1:] in ("", ";", "}")
+    if not ended and "\n" in code[before:start]:                 # 세미콜론 없이 줄로 끝난 문장
+        opened = next((first for first, last in _js_pairs(code).items() if last == before - 1), None)
+        if _JS_QUOTED in code[before:start]:                     # 문자열로 끝난 줄
+            ended = "\n" in code[before:start].rpartition(_JS_QUOTED)[2]
+        elif code[before - 1] == ")":
+            ended = opened is not None and re.search(r"(?<![\w$.])(?:if|while|for|for\s+await|with)\s*$", code[max(0, opened - 200):opened]) is None
+        else:
+            ended = re.search(r"[\w$\]]$", code[:before][-1:]) is not None and re.search(
+                r"(?<![\w$.])(?:else|do|typeof|void|delete|new|await|yield|throw|case|in|of|instanceof)$", code[max(0, before - 20):before]) is None
+    return (ended and not any(_js_around(code, start))
             and not any(all(not item.start <= match.start() <= item.end for item in _js_functions(code)) for match in re.finditer(r"(?<![\w$.])return(?![\w$])", code[:start])))
 
 
@@ -1778,9 +1789,12 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
     surely = whole and _js_surely(code, next(match.start() for match in _JS_EXPORT_WHOLE.finditer(code)))
     fresh = apart and surely and re.compile(r"\s*(?:[{\[]|(?:new|function|class)(?![\w$]))").match(code, whole[-1])      # 새로 만든 객체다. `exports.me`에서 꺼낸 값은 원래 객체일 수 있다
     runs = _js_functions(code) if whole else []
+    first = re.compile(r"\s*(?=\{)").match(code, whole[-1]) if whole else None      # `{ app }`처럼 이름이 다 적힌 객체인지. 아니면 다른 `app`이 이미 들어 있을 수 있다
+    plain = first and "..." not in (body := code[first.end():_js_pairs(code).get(first.end(), first.end()) + 1]) and "[" not in body and _js_whole(code, first.end() + len(body))
     for match in _JS_EXPORT_NAME.finditer(code):
         short = code[match.start() - 1:match.start()] != "."
-        if is_web(match, match.group(2)) and not (short and apart) and match.start() > max(whole + (joined if short and whole else []), default=-1):      # 통째로 바꾸기 전에 담은 것은 버려진다
+        if is_web(match, match.group(2)) and not (short and apart) and match.start() > max(whole + (joined if short and whole else []), default=-1) and (      # 통째로 바꾸기 전에 담은 것은 버려진다
+                not whole or plain or _js_surely(code, match.start() if short else match.start() - len("module."))):
             out.add(match.group(1))
             named.add(match.start())
     for match in _JS_EXPORT_LIST.finditer(code):
