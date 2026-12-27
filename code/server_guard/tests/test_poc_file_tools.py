@@ -194,6 +194,7 @@ MASKED = [
     ("a.py", 'ok = (derive(password=("SOME_VALUE"))) in os.environ', "SOME_VALUE", "in os.environ"),
     ("a.js", 'process.env[c ? customToken : login({ password: "SOME_VALUE" })]', "SOME_VALUE", "customToken"),
     ("a.js", 'process.env[login({ password: c ? customToken : "SOME_VALUE" })]', "SOME_VALUE", "customToken"),
+    ("a.py", 'ok = os.getenv("TOKEN_NAME", login(password="SOME_VALUE")) in os.environ', "SOME_VALUE", '"TOKEN_NAME"'), ("a.py", 'password = (("SOME_VALUE"))', "SOME_VALUE", "password"),
     ("a.py", 'password = str("SOME_VALUE")', "SOME_VALUE", "password"), ("a.py", 'x = os.getenv("A_TOKEN") or ("SOME_VALUE")', "SOME_VALUE", '"A_TOKEN"'),
     ("a.java", 'env.getOrDefault("A_TOKEN", String.valueOf("SOME_VALUE"));', "SOME_VALUE", '"A_TOKEN"'), ("a.js", 'process.env[a ? b : pick({ x: c ? d : 1, password: "SOME_VALUE" })]', "SOME_VALUE", "pick"),
     ("a.java", 'env.getOrDefault("AUTH_TOKEN", "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'),
@@ -229,6 +230,8 @@ def test_values_are_masked_and_names_stay(root, name, text, secret, kept):
     ("a.py", 'ok = (name or "AUTH_TOKEN") in os.environ'), ("a.py", 'ok = (("AUTH_TOKEN")) in os.environ'),
     ("a.js", 'process.env[useCustom ? config?.authToken : "FALLBACK_TOKEN"]'), ("a.js", 'process.env[a ? b ? "A_TOKEN" : c.token : d ?? authToken ? authToken : "B_TOKEN"]'),
     ("a.java", 'env.getOrDefault("A_TOKEN", env.get(String.valueOf("B_TOKEN")));'),
+    ("a.py", 'ok = os.getenv("TOKEN_NAME", "AUTH_TOKEN") in os.environ'), ("a.py", 'ok = os.getenv("TOKEN_NAME", str("AUTH_TOKEN")) in os.environ'),
+    ("a.py", 'SECRET_KEYS = (("AUTH_TOKEN"),)'), ("a.py", 'SECRET_KEYS = ((("AUTH_TOKEN")), "B_TOKEN")'),
     ("a.py", 'SECRET_KEYS = ("A_TOKEN", "B_TOKEN")'), ("a.js", 'process.env[c ? customToken : ("B_TOKEN")]'),
     ("a.js", 'x = process.env[name ?? "PORT"] + token;'), ("a.py", 'setToken(os.environ["AUTH_TOKEN"])'),
 ])
