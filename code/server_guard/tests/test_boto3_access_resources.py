@@ -310,6 +310,18 @@ def test_in_real_deploy_mode_the_server_turns_itself_off_and_terminates(moto_wor
     assert "shutdown -h +50" in base64.b64decode(data).decode()
 
 
+def test_without_that_option_a_server_that_turns_off_is_kept(moto_world):
+    """기본값이면 운영체제가 꺼져도 서버가 남는다 — 승인 없이 지워지지 않는다(기관 계정에 만들 때 쓸 값)."""
+    from server_guard.boto3_cloud import Boto3Cloud
+    moto_world.iam = IamWithManagedPolicies(moto_world.iam)
+    plain = Boto3Cloud(moto_world.region, session=moto_world._session)
+    plain.iam = moto_world.iam
+    make_access(plain)
+    iid = plain.create(spec("instance", "", instance_type="t3.micro", imds="required", security_group=SG, instance_profile=PROFILE))
+    beh = plain.ec2.describe_instance_attribute(InstanceId=iid, Attribute="instanceInitiatedShutdownBehavior")
+    assert beh["InstanceInitiatedShutdownBehavior"]["Value"] == "stop"
+
+
 @pytest.mark.parametrize("minutes", [0, 4, 241, "50", True])
 def test_a_wrong_self_terminate_time_is_refused(moto_world, minutes):
     from server_guard.boto3_cloud import Boto3Cloud
