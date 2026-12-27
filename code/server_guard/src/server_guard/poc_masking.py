@@ -36,6 +36,7 @@ _VALUE = re.compile(rf"""(?ix)(?:
   | (?:\bENV\s+[\w.-]*|--?[\w-]*) {_WORD}[\w-]* \s+ )$""")
 _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
 _CHECKED = re.compile(r"\s*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b")      # `"AUTH_TOKEN" in os.environ`
+_CALLED = re.compile(r"(?<!\bor)(?<!\band)(?<!\bif)(?<!\belse)(?<!\bnot)(?<!\bin)(?<=[\w)\]])\s*$")      # 괄호 앞이 이러면 묶음이 아니라 호출이다
 _SECRET_CALL = re.compile(rf"(?i){_WORD}\w*\s*\(\s*$")
 # 문자열 앞이 이렇게 끝나면 그 문자열은 값이 아니라 이름이나 모듈이다
 _NAMED = re.compile(r"(?:getenv|environ|environ\.get|\benv|env\.get|getProperty|require|import|\bfrom)\s*[(\[]?\s*$")
@@ -88,8 +89,9 @@ def _lookup(before: str) -> str | None:
     """이 자리를 품은 환경변수 조회에서 `name`(첫 인자나 대괄호 안)인지 `default`(그 뒤의 인자)인지. 조회 안이 아니면 None.
 
     `getenv((name or "AUTH_TOKEN"), other or "값")`처럼 괄호가 겹쳐도 바깥쪽으로 나가며 찾는다.
-    `getenv(default="값", key="AUTH_TOKEN")`처럼 인자 이름을 붙였으면 순서가 아니라 그 이름을 따른다."""
-    depth, comma = 0, None                                       # comma: 이 자리와 같은 깊이의 가장 가까운 쉼표
+    `getenv(default="값", key="AUTH_TOKEN")`처럼 인자 이름을 붙였으면 순서가 아니라 그 이름을 따른다.
+    기본값은 그 자리에 바로 적힌 것만이다. `getenv("A_TOKEN", get_secret("B_TOKEN"))`의 안쪽 문자열은 다른 함수의 인자라 None이다."""
+    depth, comma, inner = 0, None, False                         # comma: 이 자리와 같은 깊이의 가장 가까운 쉼표
     for at in range(len(before) - 1, -1, -1):
         char = before[at]
         if char in ")]}":
@@ -99,8 +101,10 @@ def _lookup(before: str) -> str | None:
         elif char in "([{":
             if char != "{" and _LOOKUP.search(before[max(0, at - 40):at]):
                 given = re.match(r"\s*(key|default)\s*=(?!=)", before[at + 1 if comma is None else comma + 1:])
-                return "name" if given and given.group(1) == "key" else "default" if given or comma is not None else "name"
-            comma = None
+                if given.group(1) == "key" if given else comma is None:
+                    return "name"
+                return None if inner else "default"
+            inner, comma = inner or _CALLED.search(before[max(0, at - 40):at]) is not None, None
         elif char == "," and not depth and comma is None:
             comma = at
     return None
