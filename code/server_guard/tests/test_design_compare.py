@@ -1,0 +1,148 @@
+"""설계 비용 비교 API. 기대 금액은 시드니 단가로 따로 계산한 값이다(30일 = 720시간).
+서버 0.0132×720 = 9.504, 디스크 8GB 0.096×8×720/730 = 0.7575, 20GB 1.8937, 공인 IPv4 0.005×720 = 3.6."""
+from __future__ import annotations
+
+import json
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from server_guard import api, design_compare, pricing  # noqa: E402
+
+PROFILE = {"project": "shop", "kind": "web_app", "needs": {}}
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setattr(api, "BACKEND", SimpleNamespace(mode="mock"))       # 계획을 기억하려 들면 속성이 없어 실패한다
+    return TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://localhost:5173"})
+
+
+def design(access="ssm", *, extra=(), top=None, **params):
+    return json.dumps({"project": "shop", "access": access, "resources": [{"kind": "instance", "params": params}, *extra], **(top or {})})
+
+
+PLAIN, WITH_IP, BIG = design("none"), design(), design(data_volume_gb=20)
+
+
+def post(client, texts, **body):
+    return client.post("/api/design/compare", json={"profile": PROFILE, "design_texts": texts, **body})
+
+
+def ok(res):
+    assert res.status_code == 200, res.text
+    assert res.json()["ok"] is True, res.text
+    return res.json()
+
+
+def usd(text):
+    assert "E" not in text
+    return str(Decimal(text).quantize(Decimal("0.0001")))
+
+
+def test_compares_against_the_first_design(client):
+    body = ok(post(client, [PLAIN, WITH_IP, BIG]))
+    assert body["days"] == 30 and body["budget_note"] is None
+    assert [usd(o["estimate"]["subtotal_usd"]) for o in body["options"]] == ["11.0190", "14.6190", "15.7552"]
+    assert [usd(o["difference_usd"]) for o in body["options"]] == ["0.0000", "3.6000", "4.7362"]
+    assert all(o["difference_confirmed"] and o["budget"] is None for o in body["options"])
+    assert usd(ok(post(client, [WITH_IP, PLAIN]))["options"][1]["difference_usd"]) == "-3.6000"
+
+
+@pytest.mark.parametrize("existing,expected", [
+    ("86", [("within", "97.0190", "2.9810", None), ("exceeded", "100.6190", None, "0.6190")]),
+    ("90", [("exceeded", "101.0190", None, "1.0190"), ("exceeded", "104.6190", None, "4.6190")]),
+])
+def test_judges_the_typed_budget_and_says_it_is_not_verified(client, existing, expected):
+    body = ok(post(client, [PLAIN, WITH_IP], budget={"limit_usd": "100", "existing_usd": existing}))
+    shown = [tuple(b[k] if k == "status" or b[k] is None else usd(b[k]) for k in ("status", "total_usd", "remaining_usd", "over_by_usd"))
+             for b in (o["budget"] for o in body["options"])]
+    assert shown == expected
+    assert body["budget_note"] == design_compare.BUDGET_NOTE
+
+
+def test_budget_without_the_existing_amount_is_unconfirmed(client):
+    body = ok(post(client, [PLAIN, WITH_IP], budget={"limit_usd": "100"}))
+    assert [o["budget"]["status"] for o in body["options"]] == ["unconfirmed"] * 2
+    assert body["options"][0]["budget"]["total_usd"] is None
+
+
+def test_days_come_from_the_designs_or_the_request(client):
+    five, ten = design(top={"ttl_days": 5}), design(top={"ttl_days": 10})
+    assert ok(post(client, [five, five]))["days"] == 5
+    mixed = post(client, [five, ten]).json()
+    assert (mixed["ok"], mixed["code"], mixed["options"]) == (False, "days_differ", [])
+    assert post(client, [WITH_IP, ten]).json()["code"] == "days_differ"     # 안 적은 설계서는 30일이다
+    body = ok(post(client, [five, ten], days=30))
+    assert body["days"] == 30 and [o["design_days"] for o in body["options"]] == [5, 10]
+    assert [usd(o["estimate"]["subtotal_usd"]) for o in body["options"]] == ["14.6190"] * 2
+
+
+def test_uncosted_items_leave_the_difference_unconfirmed(client):
+    logs = design(extra=[{"kind": "log_group"}])
+    body = ok(post(client, [WITH_IP, logs], budget={"limit_usd": "100", "existing_usd": "0"}))
+    assert [o["difference_confirmed"] for o in body["options"]] == [True, False]
+    assert body["options"][1]["estimate"]["uncosted"] and body["options"][1]["difference_usd"] is not None
+    assert [o["budget"]["status"] for o in body["options"]] == ["within", "unconfirmed"]
+
+
+def test_no_known_amount_means_no_difference(client):
+    only_logs = json.dumps({"project": "shop", "resources": [{"kind": "log_group"}]})
+    for texts in ([WITH_IP, only_logs], [only_logs, WITH_IP]):
+        assert ok(post(client, texts))["options"][1]["difference_usd"] is None
+
+
+def test_an_unreadable_price_table_is_not_shown_as_zero_difference(client, monkeypatch):
+    def broken(*args, **kwargs):
+        raise pricing.PriceTableError("x")
+    monkeypatch.setattr(pricing, "load_prices", broken)
+    body = ok(post(client, [PLAIN, WITH_IP], budget={"limit_usd": "100", "existing_usd": "0"}))
+    assert [o["difference_usd"] for o in body["options"]] == [None, None]
+    assert [o["budget"]["status"] for o in body["options"]] == ["unconfirmed"] * 2
+
+
+def test_a_rejected_design_is_named_by_its_position(client):
+    body = post(client, [WITH_IP, design(data_volume_gb=31)]).json()
+    assert (body["ok"], body["code"], body["design_index"], body["options"]) == (False, "disk_too_large", 1, [])
+    res = post(client, [WITH_IP, "not json"])
+    assert res.status_code == 400 and res.json()["detail"].startswith("2번째")
+    assert post(client, [WITH_IP, "[" * 60_000]).status_code == 400
+
+
+def test_real_deploy_mode_rejects_kinds_it_cannot_create(client, monkeypatch):
+    texts = [WITH_IP, design(extra=[{"kind": "log_group"}])]
+    assert ok(post(client, texts))
+    monkeypatch.setattr(api, "BACKEND", SimpleNamespace(mode="aws-start"))
+    body = post(client, texts).json()
+    assert (body["code"], body["design_index"]) == ("kind_not_deployable", 1)
+    assert ok(post(client, [PLAIN, WITH_IP]))
+
+
+@pytest.mark.parametrize("body", [
+    {"design_texts": [WITH_IP]}, {"design_texts": [WITH_IP] * 5}, {"design_texts": [WITH_IP, "x" * 65_537]},
+    {"days": 0}, {"days": 181}, {"days": True}, {"days": "30"}, {"region": "ap-northeast-2"},
+    {"budget": {"limit_usd": 100}}, {"budget": {"limit_usd": "100", "approved": True}}, {"budget": {}},
+])
+def test_requests_outside_the_contract_are_422(client, body):
+    assert client.post("/api/design/compare", json={"profile": PROFILE, "design_texts": [PLAIN, WITH_IP], **body}).status_code == 422
+
+
+@pytest.mark.parametrize("budget", [
+    {"limit_usd": "0"}, {"limit_usd": "0.009"}, {"limit_usd": "-1"}, {"limit_usd": "NaN"}, {"limit_usd": "1e3"},
+    {"limit_usd": "100", "existing_usd": "-1"}, {"limit_usd": "100", "existing_usd": ""},
+])
+def test_bad_amounts_are_400(client, budget):
+    assert post(client, [PLAIN, WITH_IP], budget=budget).status_code == 400
+    assert ok(post(client, [PLAIN, WITH_IP], budget={"limit_usd": "0.01", "existing_usd": "0"}))
+
+
+def test_comparing_records_nothing(client, monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("비교는 기록을 남기지 않는다")
+    monkeypatch.setattr(api, "HISTORY", SimpleNamespace(record=fail))
+    assert ok(post(client, [PLAIN, WITH_IP]))
