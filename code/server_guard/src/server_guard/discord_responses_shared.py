@@ -61,7 +61,7 @@ def _approval_of(targets: str | None, number: int) -> str | None:
     return "unknown" if not numbers or None in numbers else None
 
 
-def expiry_day(expires_at: datetime) -> date:
+def tag_day_of(expires_at: datetime) -> date:
     """만료 시각이 가리키는 `expires` 태그의 날짜. 태그는 한국 시간으로 그날 끝까지 유효하다(봇 설계 4절)."""
     return (expires_at - timedelta(microseconds=1)).astimezone(_KST).date()
 
@@ -199,7 +199,7 @@ class SharedResponseStore:
             if choice != "keep":
                 day = now.astimezone(_KST).date()
                 if row["expires_at"]:
-                    day = max(day, expiry_day(datetime.fromisoformat(row["expires_at"])))
+                    day = max(day, tag_day_of(datetime.fromisoformat(row["expires_at"])))
                 expires = timestamp(end_of_day(day + timedelta(days=int(choice.partition(":")[2]))))
             tx.execute("UPDATE resources SET expires_at = ?, response_gen = ? WHERE resource_no = ?",
                        (expires, generation + 1, number))
@@ -245,7 +245,7 @@ class SharedResponseStore:
         if approval == "approved":                    # 사람이 승인한 삭제는 무응답이 아니다
             return None
         expired_at = datetime.fromisoformat(row["expires_at"])
-        day = expiry_day(expired_at)
+        day = tag_day_of(expired_at)
         # 응답 세대가 빈 기록(옮긴 기록)은 아래 조건에서 빠진다
         evidence = tx.all(
             "SELECT alert_id, alert_key, sent_at, message_id, link_version FROM bot_deliveries WHERE resource_no = ? "

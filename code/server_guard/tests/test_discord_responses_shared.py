@@ -11,7 +11,7 @@ from server_guard.discord_notifications import (
     DeliveryState, Destination, ExpiryNotice, NotificationDelivery, resource_ref,
 )
 from server_guard.discord_responses import LinkedAccount
-from server_guard.discord_responses_shared import SharedResponseStore, end_of_day, expiry_day, resource_number
+from server_guard.discord_responses_shared import SharedResponseStore, end_of_day, resource_number, tag_day_of
 from server_guard.permit import PermitState
 from server_guard.resource_registry import register_resource
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
@@ -278,6 +278,16 @@ def test_extend_counts_from_the_later_of_now_and_the_expiry(seeded, current, exp
     assert _state(seeded, number)[0] == expires
 
 
+@pytest.mark.parametrize("pressed,expires", [
+    (datetime(2027, 1, 8, 14, 59, tzinfo=timezone.utc), "2027-01-15T15:00:00+00:00"),     # 1월 8일 23:59 KST
+    (datetime(2027, 1, 8, 15, tzinfo=timezone.utc), "2027-01-16T15:00:00+00:00"),         # 1월 9일 0시 KST, UTC로는 8일
+])
+def test_extend_counts_from_the_korean_day_of_the_press(seeded, pressed, expires):
+    number, button = _button(seeded, "extend:7")
+    assert _presser(seeded, pressed).press(button, APPROVER, _click(at=pressed)).status == "applied"
+    assert _state(seeded, number)[0] == expires
+
+
 # ---------- 무응답 근거와 팀 채널 재알림 ----------
 APPROVERS, TEAM = Destination("133456789012345678"), Destination("143456789012345678")
 EXPIRES = NOW - timedelta(hours=1)      # 만료 당일. 알림은 NOW에 전달된다
@@ -391,6 +401,24 @@ def test_a_held_delete_still_reminds_the_team_without_a_deadline(seeded, change)
     assert "자동 삭제 보류" in content and "마감" not in content
 
 
+@pytest.mark.parametrize("approved", [True, False])
+def test_the_team_reminder_stops_only_for_a_readable_approval(seeded, approved):
+    number, notice = _expiring(seeded)
+    targets = json.dumps([{"resource_no": number}]) if approved else "not json"
+    with seeded.transaction() as tx:
+        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1, action="delete",
+                  policy_version="1", state="active", version=1, requested_at=NOW.isoformat())
+        tx.insert("cleanup_request_resources", request_id="q1", resource_no=number, active_resource_no=number)
+        tx.insert("decisions", decision_id="d1", request_id="q1", round=1, decision="approve",
+                  decider_github_id=1, decided_at=NOW.isoformat(), source="discord", targets=targets)
+    calls = _remind(seeded, notice, NOW + timedelta(hours=24))
+    if approved:
+        assert calls == []
+    else:                                       # 승인 기록을 읽을 수 없으면 보류라고 알린다
+        [(_, content)] = calls
+        assert "자동 삭제 보류" in content and "마감" not in content
+
+
 def test_an_approvers_stop_ends_the_team_reminder(seeded):
     _, notice = _expiring(seeded)
     button = _presser(seeded).issue_button(notice.notice_id, "stop", expires=NOW + timedelta(days=1))
@@ -402,7 +430,7 @@ def test_an_approvers_stop_ends_the_team_reminder(seeded):
 def test_a_tag_day_lasts_until_midnight_in_korea(seeded, zone):
     midnight = datetime(2027, 1, 8, 15, tzinfo=timezone.utc)         # 태그 2027-01-08 → 1월 9일 0시 KST
     number, notice = _expiring(seeded, expires=midnight)
-    assert notice.day == expiry_day(midnight) == date(2027, 1, 8) and end_of_day(notice.day) == midnight
+    assert notice.day == tag_day_of(midnight) == date(2027, 1, 8) and end_of_day(notice.day) == midnight
     basis = _basis(seeded, number, at=(midnight + timedelta(hours=1)).astimezone(zone))
     assert (basis.expiry_day, basis.deadline) == (notice.day, midnight + timedelta(hours=72))
 
