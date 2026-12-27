@@ -1724,7 +1724,7 @@ class CompareRequest(BaseModel):
 
 class CompareBudgetOut(BaseModel):
     status: Literal["within", "reached", "exceeded", "unconfirmed"]
-    total_usd: str | None
+    total_usd: str | None                          # 기존 금액 + 이 설계의 아는 금액. 아는 금액이 전혀 없으면 null
     remaining_usd: str | None
     over_by_usd: str | None
     over_by_is_minimum: bool                       # 참이면 실제 초과액은 이보다 클 수 있다

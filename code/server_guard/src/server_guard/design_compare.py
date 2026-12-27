@@ -7,14 +7,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
 from .cost_compare import MAX_ESTIMATES, MIN_ESTIMATES, BudgetCheck, Comparison, check_budget, compare
 from .designer import design_to_plan
-from .pricing import Estimate, estimate
+from .pricing import Estimate, estimate_all
 from .provision_plan import DEFAULT_TTL_DAYS
 
 BUDGET_NOTE = "요청에 입력한 한도와 기존 금액으로 계산했어요. 서버가 확인한 과정 예산이 아니에요."
@@ -49,6 +49,14 @@ def _priced(result: Estimate) -> bool:
     return bool(result.items) or not result.uncosted
 
 
+def _judge(limit: Decimal | None, existing: Decimal | None, result: Estimate) -> BudgetCheck | None:
+    """아는 금액이 전혀 없으면 합계를 비운다. 기존 금액만 담긴 합계가 이 설계의 비용이 0인 것처럼 읽히지 않게 한다."""
+    if limit is None:
+        return None
+    budget = check_budget(limit, existing, result)
+    return budget if _priced(result) else replace(budget, total=None)
+
+
 def compare_designs(profile: dict[str, Any], design_texts: Sequence[str], *, region: str, now: datetime, days: int | None = None,
                     kinds: Sequence[str] | None = None, limit: Decimal | None = None, existing: Decimal | None = None) -> CompareResult:
     """첫 설계서를 기준으로 견준다. `days`를 주지 않으면 설계서들의 운영 기간을 쓰고, 서로 다르면 `days_differ`로 돌려준다.
@@ -74,8 +82,8 @@ def compare_designs(profile: dict[str, Any], design_texts: Sequence[str], *, reg
         if len(set(periods)) > 1:
             return CompareResult("days_differ")
         days = periods[0]
-    estimates = [estimate(plan.specs, region=region, days=days) for plan in plans]
+    estimates = estimate_all([plan.specs for plan in plans], region=region, days=days)
     return CompareResult("ok", None, days, tuple(
         Option(period, est, comparison, _priced(estimates[0]) and _priced(est),
-               check_budget(limit, existing, est) if limit is not None else None)
+               _judge(limit, existing, est))
         for period, est, comparison in zip(periods, estimates, compare(estimates), strict=True)))

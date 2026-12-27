@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -104,6 +105,45 @@ def test_an_unreadable_price_table_is_not_shown_as_zero_difference(client, monke
     body = ok(post(client, [PLAIN, WITH_IP], budget={"limit_usd": "100", "existing_usd": "0"}))
     assert [o["difference_usd"] for o in body["options"]] == [None, None]
     assert [o["budget"]["status"] for o in body["options"]] == ["unconfirmed"] * 2
+
+
+def test_a_price_change_during_the_request_does_not_become_a_difference(client, monkeypatch):
+    real, reads = pricing.load_prices, []
+
+    def dearer_each_time():
+        reads.append(1)
+        return {k: replace(p, unit_price=p.unit_price * len(reads)) for k, p in real().items()}
+    monkeypatch.setattr(pricing, "load_prices", dearer_each_time)
+    body = ok(post(client, [PLAIN, PLAIN, PLAIN]))
+    assert [usd(o["difference_usd"]) for o in body["options"]] == ["0.0000"] * 3 and len(reads) == 1
+
+
+def test_a_price_table_that_recovers_during_the_request_is_unreadable_for_every_design(client, monkeypatch):
+    real, reads = pricing.load_prices, []
+
+    def fails_once():
+        reads.append(1)
+        if len(reads) == 1:
+            raise pricing.PriceTableError("x")
+        return real()
+    monkeypatch.setattr(pricing, "load_prices", fails_once)
+    shown = [o["estimate"] for o in ok(post(client, [PLAIN, WITH_IP]))["options"]]
+    assert all(not e["items"] and {u["reason"] for u in e["uncosted"]} == {"price_table_unreadable"} for e in shown)
+
+
+@pytest.mark.parametrize("existing,status,over", [("0", "unconfirmed", None), ("90", "unconfirmed", None), ("120", "exceeded", "20.0000")])
+def test_an_unknown_cost_is_not_added_up_as_zero(client, existing, status, over):
+    only_logs = json.dumps({"project": "shop", "resources": [{"kind": "log_group"}]})
+    known, unknown = (o["budget"] for o in ok(post(client, [PLAIN, only_logs], budget={"limit_usd": "100", "existing_usd": existing}))["options"])
+    assert known["total_usd"] is not None and unknown["total_usd"] is None and unknown["remaining_usd"] is None
+    assert unknown["status"] == status and (unknown["over_by_usd"] and usd(unknown["over_by_usd"])) == over
+    assert unknown["over_by_is_minimum"] is (over is not None)
+
+
+def test_a_partly_known_cost_is_added_to_the_total(client):
+    logs = design(extra=[{"kind": "log_group"}])
+    budget = ok(post(client, [WITH_IP, logs], budget={"limit_usd": "100", "existing_usd": "10"}))["options"][1]["budget"]
+    assert (budget["status"], usd(budget["total_usd"])) == ("unconfirmed", "24.6190")
 
 
 def test_a_rejected_design_is_named_by_its_position(client):
