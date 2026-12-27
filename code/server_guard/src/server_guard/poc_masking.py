@@ -36,10 +36,9 @@ _VALUE = re.compile(rf"""(?ix)(?:
 _FALLBACK = re.compile(r"(?:\|\||\?\?|\bor)\s*$")              # `조회 or "값"`. 조회의 첫 인자 안이면 값이 아니라 이름을 고르는 것이다
 _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
 _CHECKED = re.compile(r"[\s)]*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b"
-                      r"(?!\s*(?:\[|\.(?!\s*(?:keys|copy)\b)))")   # `"AUTH_TOKEN" in os.environ`. `os.environ.values()`·`os.environ["X"]`는 이름이 아니라 값이다
+                      r"(?!\s*(?:\[|\.(?!\s*(?:keys\b|copy\s*\(\s*\)(?!\s*[.\[])))))")   # `"AUTH_TOKEN" in os.environ`. `os.environ.values()`·`os.environ["X"]`는 이름이 아니라 값이다
 _CALLED = re.compile(r"(?<!\bor)(?<!\band)(?<!\bif)(?<!\belse)(?<!\bnot)(?<!\bin)(?<!\bstr)(?<!\bString)(?<!\bString\.valueOf)(?<=[\w)\]])\s*$")      # 묶음이 아니라 호출. `str("값")`은 값 그대로라 묶음과 같다
 _GROUP = re.compile(r"(?<![\w.)\]])(?:(?:str|String(?:\.valueOf)?)\s*)?\(\s*$")       # 묶음이나 `str(`을 여는 괄호 하나
-_CLOSED = re.compile(r"(?:\s*\))*")
 _SECRET_CALL = re.compile(rf"(?i){_WORD}\w*\s*\(\s*$")
 # 문자열 앞이 이렇게 끝나면 그 문자열은 값이 아니라 이름이나 모듈이다
 _NAMED = re.compile(r"(?:getenv|environ|environ\.get|\benv|env\.get|getProperty|require|import|\bfrom)\s*[(\[]?\s*$")
@@ -110,6 +109,21 @@ def _checked(before: str, after: str) -> bool:
     return match is not None and not left
 
 
+def _wraps(after: str) -> int:
+    """문자열을 품은 묶음 가운데 쉼표로 항목을 나열하지 않은 것의 수. `(("이름"),)`은 1, `("값".strip())`은 1이다."""
+    depth, count = 0, 0
+    for char in after:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}" and depth:
+            depth -= 1
+        elif char == ")":
+            count += 1
+        elif char in ",;]}" and not depth:
+            break
+    return count
+
+
 def _ternary(before: str) -> bool:
     """맨 뒤의 `:`가 `조건 ? customToken : "이름"`의 것인지. 그러면 값을 지정하는 `:`가 아니다. 중첩된 조건식은 `?`와 `:`의 짝을 맞춘다."""
     depth, pairs, at = 0, 0, len(before.rstrip()) - 1
@@ -178,7 +192,7 @@ def _line(line: str, code: bool) -> str:
         shape = blank[:match.start()][-200:]
         lookup = _lookup(shape)
         end = len(shape)                                         # `password=("값")`은 괄호를 벗기고도 본다. `(("이름"),)`의 바깥 괄호는 남긴다
-        for _ in range(_CLOSED.match(after).group().count(")")):
+        for _ in range(_wraps(blank[match.end():][:200])):
             if not (group := _GROUP.search(shape[:end])):
                 break
             end = group.start()
