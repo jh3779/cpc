@@ -139,16 +139,21 @@ def _close(out: list[tuple[str, str, int, int]], logical: str, start: int, end: 
         return []
     name, args = parts[0].upper(), parts[1].strip() if len(parts) > 1 else ""
     out.append((name, args, start, end))
-    if name not in ("RUN", "COPY", "ADD") or _exec_form(_without_flags(args)) is not None:     # 배열 안의 `<<`는 문자열이다
+    if name not in ("RUN", "COPY", "ADD") or _exec_form(_split_flags(args)[1]) is not None:     # 배열 안의 `<<`는 문자열이다
         return []
     return [(match.group(1) == "-", match.group(3)) for match in _HEREDOC.finditer(args)]
 
 
-def _without_flags(args: str) -> str:
-    """`--mount=…` 같은 명령 옵션을 뺀 인자."""
-    while args.startswith("--"):
-        args = args.partition(" ")[2].lstrip()
-    return args
+_FLAG = re.compile(r"""(--(?:"[^"]*"|'[^']*'|[^\s"'])*)(?:\s+|$)""")
+
+
+def _split_flags(args: str) -> tuple[list[str], str]:
+    """(맨 앞의 `--mount=…` 같은 명령 옵션들, 나머지 인자)."""
+    flags = []
+    while match := _FLAG.match(args):
+        flags.append(match.group(1))
+        args = args[match.end():]
+    return flags, args
 
 
 def _exec_form(args: str) -> list[str] | None:
@@ -506,7 +511,16 @@ def _classify(argv: list[str]) -> tuple[str | None, str]:
     return None, "harmless" if program in _HARMLESS else "unknown"
 
 
-_FROM_STAGE = re.compile(r"(?i)(?<![\w.])from=[\"']?([^\s,\"']+)")   # `COPY --from=단계`, `RUN --mount=type=bind,from=단계`
+def _stage_references(name: str, args: str) -> list[str]:
+    """명령이 가리키는 다른 단계나 이미지: `COPY --from=단계`, `RUN --mount=type=bind,from=단계`. 라벨 값이나 `RUN` 본문의 같은 글자는 아니다."""
+    if name == "ONBUILD":
+        name, _, args = args.partition(" ")
+        name, args = name.upper(), args.lstrip()
+    option = {"COPY": "--from", "RUN": "--mount"}.get(name)
+    values = [value for key, _, value in (re.sub(r"[\"']", "", flag.lower()).partition("=") for flag in _split_flags(args)[0]) if key == option]
+    if name == "COPY":
+        return values
+    return [item.strip()[5:] for value in values for item in value.split(",") if item.strip().startswith("from=")]
 
 
 class _Stages:
@@ -527,13 +541,14 @@ class _Stages:
             if len(words) > 2 and words[1] == "as":
                 self.names[words[2]] = now
         else:
-            for used in _FROM_STAGE.findall(args.lower()):
+            numbers = {str(i): i + 1 for i in range(now - 1)}    # `--from=0`은 첫 단계다. 긴 숫자를 정수로 바꾸지 않는다
+            for used in _stage_references(name, args):
                 if "$" in used:                                  # 어느 단계인지 모르면 모두 쓰는 것으로 본다
                     self.uses[now] |= set(range(now))
                 elif used in self.names:
                     self.uses[now].add(self.names[used])
-                elif used.isdecimal() and int(used) + 1 < now:   # `--from=0`은 첫 단계다
-                    self.uses[now].add(int(used) + 1)
+                elif (number := used.lstrip("0") or used[:1]) in numbers:
+                    self.uses[now].add(numbers[number])
         self.at[start] = now
 
     def needed(self, stage: int) -> set[int]:
@@ -546,7 +561,7 @@ class _Stages:
 
 
 def _forgive_unused(run: _Run, stages: _Stages) -> None:
-    """최종 이미지가 쓰지 않는 단계의 깨진 줄은 다른 단계의 빌드 명령을 숨기지 않는다. 그 단계에서는 이미지를 만들 수 없으니 그 안의 빌드 명령은 뺀다."""
+    """최종 이미지가 쓰지 않는 단계의 깨진 줄은 다른 단계의 빌드 명령을 숨기지 않는다. 그 단계에서는 이미지를 만들 수 없으니 그 안의 빌드 명령과 모르는 명령은 뺀다."""
     if not run.broken:
         return
     broken, last = {stages.at[line["line_start"]] for line in run.broken}, stages.needed(len(stages.uses) - 1)
@@ -555,7 +570,9 @@ def _forgive_unused(run: _Run, stages: _Stages) -> None:
         return
     run.unclear += run.broken                                    # 셸을 어림으로 읽으므로 확정까지는 하지 않는다
     run.broken = []
-    run.builds = [(argv, line) for argv, line in run.builds if not broken & stages.needed(stages.at[line["line_start"]])]
+    works = [not broken & stages.needed(stage) for stage in range(len(stages.uses))]
+    run.builds = [(argv, line) for argv, line in run.builds if works[stages.at[line["line_start"]]]]
+    run.unknown = [line for line in run.unknown if works[stages.at[line["line_start"]]]]
 
 
 def _read_runs(text: str) -> _Run:
@@ -580,7 +597,7 @@ def _read_runs(text: str) -> _Run:
         if name != "RUN":
             continue
         line = evidence("Dockerfile", start, end)
-        args = _without_flags(args)
+        args = _split_flags(args)[1]
         exec_form = _exec_form(args)
         try:
             commands = [exec_form] if exec_form else None if args.startswith("[") or "<<" in args else _segments(args, shell)

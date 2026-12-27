@@ -482,6 +482,17 @@ BROKEN = "RUN echo 'a\n"
     ("FROM a AS x\n" + BROKEN + "FROM a AS y\nCOPY --from=x /x /x\nFROM y\nRUN npx tsc\n", False),                 # 한 단계 건너 쓴다
     ("ARG BASE=debug\nFROM a AS debug\n" + BROKEN + "FROM ${BASE}\nRUN npx tsc\n", False),                       # 어느 단계인지 모르면 쓰는 것으로 본다
     ("FROM a AS debug\nRUN npx tsc\nFROM a\n" + BROKEN, False),
+    # 단계를 가리키는 것은 `COPY --from`과 `RUN --mount`의 `from`뿐이다
+    *[("FROM a AS debug\n" + BROKEN + f"FROM a\n{line}\nRUN npx tsc\n", True) for line in (
+        "LABEL note=from=debug", "LABEL note=from=$X", "ENV X=from=debug", "RUN echo from=debug", "RUN echo --mount=from=debug", "COPY a --from=debug /x",
+        "LABEL note=from=" + "9" * 4500, "COPY --from=" + "9" * 4500 + " /x /x", "COPY --from=\u0660 /x /x", "RUN --mount=type=bind,source=from=debug,target=/x echo a")],
+    *[("FROM a AS debug\n" + BROKEN + f"FROM a\n{line}\nRUN npx tsc\n", False) for line in (
+        "COPY --chown=a --from=$X /x /x", "COPY --from=000 /x /x", 'RUN --mount="type=bind,from=debug,target=/x y" echo a',
+        "RUN --network=none --mount=type=cache,target=/c,from=debug echo a", "ONBUILD COPY --from=debug /x /x")],
+    # 만들 수 없는 단계의 모르는 명령은 최종 빌드와 무관하다. 다른 단계의 것은 그대로 보수적으로 본다
+    ("FROM a AS debug\nRUN curl --version\n" + BROKEN + "FROM a\nRUN npx tsc\n", True),
+    ("FROM a AS debug\n" + BROKEN + "FROM debug AS more\nRUN curl --version\nFROM a\nRUN npx tsc\n", True),
+    ("FROM a AS debug\n" + BROKEN + "FROM a\nRUN curl --version\nRUN npx tsc\n", False),
 ])
 def test_only_a_broken_run_that_the_image_needs_hides_the_build(tmp_path, docker, offered):
     _, command, _ = _detect(tmp_path, {"Dockerfile": docker, "package.json": _pkg()})
