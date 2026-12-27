@@ -14,6 +14,7 @@ from .secret_values import REDACTED, redact_secrets
 __all__ = ["mask_values"]
 
 _MAX_LINE = 1000                                                 # 이보다 긴 줄은 정규식이 느려진다
+_BARE_LIST = (".py", ".rb")                                  # 괄호 없이 `"A", "B"`로 목록을 만들고 `#`로 주석을 다는 언어. 자바스크립트의 쉼표 뒤는 별도의 식이다
 _CODE = (".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".java", ".kt", ".kts", ".gradle", ".go", ".rb", ".php", ".rs")
 _WORD = r"(?:pass(?:word|wd|phrase|code)|pwd|secret|token|credential|(?:api|access|private|signing|encryption)[_.-]?key|auth)"
 _SECRET = re.compile(rf"(?i){_WORD}")
@@ -35,12 +36,18 @@ _VALUE = re.compile(rf"""(?ix)(?:
   | (?:\bENV\s+[\w.-]*|--?[\w-]*) {_WORD}[\w-]* \s+ )$""")
 _FALLBACK = re.compile(r"(?:\|\||\?\?|\bor)\s*$")              # `조회 or "값"`. 조회의 첫 인자 안이면 값이 아니라 이름을 고르는 것이다
 _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
-_CHECKED = re.compile(r"(?:\s*(?:\)|\.\s*\w+\s*\([^()]{0,80}\)))*\s*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b"
+# 문자열 자신을 가공해 돌려주는 함수. `"_".join(…)`의 문자열은 이름이 아니라 구분자다
+_SAME = (r"(?:[lr]?strip|upper|lower|casefold|title|capitalize|swapcase|[lr]just|center|zfill|expandtabs|translate|format(?:_map)?|remove(?:prefix|suffix)"
+         r"|trim(?:Start|End|Left|Right)?|to(?:Locale)?(?:Upper|Lower)Case|toString|valueOf|normalize|concat|pad(?:Start|End)|slice|substr(?:ing)?|repeat"
+         r"|replace(?:All)?)")
+_OTHER = re.compile(rf"(?:\s*\.\s*{_SAME}\b)*\s*\.\s*(?!{_SAME}\b)\w")   # 괄호를 지운 뒤, 문자열에 바로 이어 부른 것 가운데 그 밖의 함수
+_CHECKED = re.compile(rf"(?:\s*(?:\)|\.\s*{_SAME}\s*\([^()]{{0,80}}\)))*"
+                      r"\s*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b"
                       r"(?!\s*(?:\[|\.(?!\s*(?:keys\b|copy\s*\(\s*\)(?!\s*(?:\[|\.(?!\s*keys\b)))))))")   # `"AUTH_TOKEN" in os.environ`. `os.environ.values()`·`os.environ["X"]`는 이름이 아니라 값이다
 _CALLED = re.compile(r"(?<!\bor)(?<!\band)(?<!\bif)(?<!\belse)(?<!\bnot)(?<!\bin)(?<!\bstr)(?<!\bString)(?<!\bString\.valueOf)(?<=[\w)\]])\s*$")      # 묶음이 아니라 호출. `str("값")`은 값 그대로라 묶음과 같다
 _GROUP = re.compile(r"(?<![\w.)\]])(?:(?:str|String(?:\.valueOf)?)\s*)?\(\s*$")       # 묶음이나 `str(`을 여는 괄호 하나
 _INNER = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
-_CHOICE = re.compile(r"\b(?:if|else|in|is|and)\b|&&|[=!]=|[<>:]|\?(?!\.)")
+_CHOICE = re.compile(r"\b(?:if|else|in|is|and)\b|&&|[=!]=|[<>:]|(?<!\?)\?(?![.?])")
 _ONE_TARGET = re.compile(r"\s*(?:(?:export|const|let|var|final)\s+)*[\w.]+\s*(?::[^=]*)?=\s*")
 _SECRET_CALL = re.compile(rf"(?i){_WORD}\w*\s*\(\s*$")
 # 문자열 앞이 이렇게 끝나면 그 문자열은 값이 아니라 이름이나 모듈이다
@@ -55,7 +62,7 @@ _CHILD = re.compile(r"^(\s*(?:-\s+)?[\"']?[\w.-]+[\"']?\s*:\s+)\S.*$")
 
 def mask_values(text: str, name: str) -> str:
     text = _KEY_BLOCK.sub(lambda match: REDACTED + "\n" * match.group().count("\n"), text)
-    code = name.lower().endswith(_CODE)
+    code, bare = name.lower().endswith(_CODE), name.lower().endswith(_BARE_LIST)
     out: list[str] = []
     named, block, quote = False, None, ""                        # 앞줄이 비밀 이름인지, 값이 들어 있는 블록의 들여쓰기, 닫히지 않은 따옴표
     for line in text.split("\n"):
@@ -67,7 +74,7 @@ def mask_values(text: str, name: str) -> str:
         line = redact_secrets(line)[0]
         if quote:                                                # 여러 줄 문자열의 안쪽
             _, mark, rest = line.partition(quote)
-            out.append(REDACTED + mark + _line(rest, code) if mark else REDACTED)
+            out.append(REDACTED + mark + _line(rest, code, bare) if mark else REDACTED)
             quote = "" if mark else quote
             continue
         indent = len(line) - len(line.lstrip())
@@ -81,7 +88,7 @@ def mask_values(text: str, name: str) -> str:
         named = _NAME_ROW.search(line) is not None or named and not line.strip()
         if block is None and not code and _PARENT.match(line):
             block = indent
-        masked = _line(line, code)
+        masked = _line(line, code, bare)
         if code and _SECRET.search(line):
             quote = next((mark for mark in ('"""', "'''", "`") if line.count(mark) % 2), "")
             if quote:
@@ -105,9 +112,12 @@ def _checked(before: str, after: str) -> bool:
 
 
 def _selected(part: str) -> bool:
-    """묶음 안에서 문자열 뒤의 `part`까지 지나도 그 문자열이 묶음의 값이 될 수 있는지. 조건으로만 쓰였으면(`… if "값" == x else …`) 거짓이다."""
+    """묶음 안에서 문자열 뒤의 `part`까지 지나도 그 문자열이 묶음의 값이 될 수 있는지. 조건으로만 쓰였거나(`… if "값" == x else …`)
+    다른 문자열을 만드는 데 쓰였으면(`"값".join(…)`) 거짓이다."""
     while part != (part := _INNER.sub("", part)):
         pass
+    if _OTHER.match(part):
+        return False
     first = _CHOICE.search(part)
     return first is None or first.group() in ("if", ":")
 
@@ -221,7 +231,7 @@ def _lookup(before: str) -> str | None:
     return None
 
 
-def _line(line: str, code: bool) -> str:
+def _line(line: str, code: bool, bare: bool) -> str:
     line = _SCHEME.sub(rf"\1\2{REDACTED}", _USERINFO.sub(rf"\1{REDACTED}\2", line))
     if not _SECRET.search(line):
         return line
@@ -234,6 +244,8 @@ def _line(line: str, code: bool) -> str:
         near = before[-200:]
         name = _NAME.fullmatch(inside) or _WORD_NAME.fullmatch(inside) and not _SECRET_CALL.search(near)
         shape, rest = blank[:match.start()][-200:], blank[match.end():]
+        if bare and "#" not in blank[:match.start()]:
+            rest = rest.partition("#")[0]                        # 주석 속 쉼표와 괄호는 세지 않는다
         lookup = _lookup(shape)
         end = len(shape)                                         # `password=("값")`은 괄호를 벗기고도 본다. `(("이름"),)`의 바깥 괄호는 남긴다
         for _ in _closings(rest):
@@ -241,7 +253,7 @@ def _line(line: str, code: bool) -> str:
                 break
             end = group.start()
         given = ((_VALUE.search(near) or _VALUE.search(near[:end])) and not (lookup == "name" and _ternary(shape[:end]))
-                 and not (match.start() <= 200 and _listed(shape[:end], rest, after)))
+                 and not (bare and match.start() <= 200 and _listed(shape[:end], rest, after)))
         value = not _checked(shape, rest) and (given or lookup == "default" or lookup is None and _FALLBACK.search(near[:end]))
         keep = (not inside or _PLAIN.fullmatch(inside) or name and not value or _KEY.match(after)
                 or _NAMED.search(before) or re.fullmatch(r"\.{0,2}/[\w/.:-]{0,60}", inside) and before.rstrip().endswith("("))
