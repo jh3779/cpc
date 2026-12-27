@@ -1755,5 +1755,14 @@ OPS_CONNECT = OpsConnect.from_env()                                        # 저
 OPS_WATCH = ops_watch_api.store_from_env()                                 # 운영 변경 알림(`ops_watch_api`)
 app.include_router(ops_watch_api.router(lambda: OPS_WATCH, lambda r, p: _own(r, p), lambda r: _approver(r)[0],
                                     _check_repo_now, lambda: OPS_CONNECT.analysis))
+
+
+def _close_lost_watches() -> None:
+    """engine의 서버는 메모리에만 있어 서버를 다시 켜면 모두 사라진다 — 이전 실행이 남긴 감시를 멈춘다. 같은 DB를 쓰는 실제 배포(aws-start)는 둔다."""
+    if BACKEND.mode == "engine" and OPS_WATCH is not None:
+        OPS_WATCH.close_all(keep_prefix=f"plan-{START_PLAN_PREFIX}")
+
+
+_close_lost_watches()
 if BACKEND.deploy is not None:
     BACKEND.deploy.follow_removals(_close_watch)                           # 배포를 되돌리면 그 저장소를 더 확인하지 않는다

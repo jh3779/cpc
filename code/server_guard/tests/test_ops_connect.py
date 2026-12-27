@@ -140,9 +140,10 @@ def test_a_failed_result_is_analysed_again_even_if_the_commit_is_the_same(store,
     source.head = B
     press(connect, store, source)
     assert "unverified" in [n["kind"] for n in store.view("plan-1")["notices"]]
+    assert row(store)["last_seen_sha"] == A                   # 분석에 성공해야 본 커밋을 옮긴다
     analyzer.table[B] = port(9000)
-    assert press(connect, store, source) == {"kind": "unchanged", "head_sha": B, "analyzed": True}
-    assert [n["kind"] for n in store.view("plan-1")["notices"]] == ["check_config"]
+    assert press(connect, store, source) == {"kind": "code_changed", "head_sha": B, "analyzed": True}
+    assert [n["kind"] for n in store.view("plan-1")["notices"]] == ["check_config"] and row(store)["last_seen_sha"] == B
 
 
 def test_the_first_deployed_commit_stays_after_the_baseline_moves(store, source):
@@ -215,6 +216,31 @@ def test_a_repo_is_not_back_until_its_new_commit_is_analysed(store, source):
     assert row(store)["state"] == "unreachable" and store.public_active() == []
 
 
+@pytest.mark.parametrize("status", ["failure", "partial_failure"])
+def test_a_repo_is_not_back_while_the_analysis_returns_a_failure(store, source, status):
+    connect, analyzer = connected(store, source, {B: port(9000, run_status=status)})
+    source.error = wg.RepoError(404, "x")
+    press(connect, store, source)
+    source.error, source.head = None, B
+    press(connect, store, source)
+    assert row(store)["state"] == "unreachable" and store.public_active() == [] and row(store)["last_seen_sha"] == A
+    assert "unverified" in [n["kind"] for n in store.view("plan-1")["notices"]]                # 실패는 기록한다
+    analyzer.table[B] = port(9000)
+    press(connect, store, source)
+    assert len(store.public_active()) == 1 and row(store)["last_seen_sha"] == B
+
+
+def test_a_waiting_commit_stays_when_its_analysis_failed(store, source):
+    from datetime import datetime, timezone
+
+    connect, _ = connected(store, source, {B: port(9000, run_status="failure")})
+    watch, source.head = row(store)["watch_id"], B
+    assert store.report_head(watch, B, datetime.now(timezone.utc)) == "accepted"
+    press(connect, store, source)
+    assert row(store)["pending_sha"] == B
+    assert store.report_head(watch, B, datetime.now(timezone.utc)) == "duplicate"              # 봇이 같은 커밋을 다시 접수시키지 않는다
+
+
 def test_a_repo_that_turned_private_is_hidden_even_if_the_check_fails(store, source):
     connect, _ = connected(store, source, {B: RuntimeError("x")})
     source.private, source.head = True, B
@@ -272,9 +298,39 @@ def test_a_baseline_that_cannot_be_read_again_does_not_block_new_commits(store, 
     assert err.value.status == 502                                    # 코드가 그대로면 실패를 「변화 없음」으로 답하지 않는다
     source.head = B
     assert press(connect, store, source)["analyzed"] is True
-    base = row(store)["baseline_result"]
-    store.refill_baseline(row(store)["watch_id"], A, record())        # 비교할 분석을 반영한 뒤에는 기준을 바꾸지 않는다
-    assert row(store)["baseline_result"] == base
+    assert press(connect, store, source) == {"kind": "unchanged", "head_sha": B, "analyzed": False}
+
+
+@pytest.mark.parametrize("sent", [False, True])
+def test_a_baseline_filled_later_takes_back_the_wrong_notice(store, source, sent):
+    connect, analyzer = connected(store, source, {A: PARTIAL, B: record()})
+    analyzer.table[A], source.head = RuntimeError("x"), B
+    press(connect, store, source)
+    wrong = store.view("plan-1")
+    assert [(n["kind"], n["fields"]) for n in wrong["notices"]] == [("check_config", ["port"])]
+    if sent:
+        store.mark_delivered(wrong["notices"][0]["notice_id"])
+    analyzer.table[A] = record()
+    assert press(connect, store, source)["analyzed"] is True and analyzer.seen == [A, A, B, A]
+    after = store.view("plan-1")
+    assert [n["kind"] for n in after["notices"]] == (["cleared"] if sent else []) and after["changes"] == []
+    assert after["watch"]["baseline_sha"] == A
+    with pytest.raises(ow.Conflict):                                  # 고치기 전 화면에서 누른 「확인」
+        store.acknowledge(wrong["watch"]["watch_id"], B, wrong["watch"]["revision"])
+    press(connect, store, source)
+    assert analyzer.seen == [A, A, B, A]                              # 채운 뒤에는 다시 하지 않는다
+
+
+def test_a_baseline_the_user_moved_is_not_filled(store, source):
+    connect, analyzer = connected(store, source, {A: PARTIAL})
+    analyzer.table[A], source.head = RuntimeError("x"), B
+    press(connect, store, source)
+    watch = store.view("plan-1")["watch"]
+    store.acknowledge(watch["watch_id"], B, watch["revision"])
+    before, seen = row(store)["baseline_result"], list(analyzer.seen)
+    store.refill_baseline(watch["watch_id"], A, record())             # 분석하는 사이에 「확인」을 눌렀다
+    press(connect, store, source)
+    assert row(store)["baseline_result"] == before and analyzer.seen == seen
 
 
 # --- 등록하지 못한 경우 ---
@@ -606,3 +662,25 @@ def test_a_registration_later_than_the_removal_is_also_retried(web, store, monke
     broken[0] = False
     waiting.pop()()
     assert row(store, plan)["state"] == "closed"
+
+
+def test_restarting_the_virtual_server_stops_the_watches_of_its_lost_servers(web, store, source, monkeypatch):
+    from server_guard import api, web_backend as wb
+
+    removed, alive, real = deploy(web), deploy(web), "plan-start-check-shop-202612270000"
+    connected(store, source, plan=real)
+
+    def broken(_plan_id):
+        raise RuntimeError("저장소 고장")
+
+    monkeypatch.setattr(api.BACKEND.deploy, "_schedule", lambda *_a: None)
+    api.BACKEND.deploy.follow_removals(broken)
+    teardown(web, removed)
+    assert row(store, removed)["state"] == "active"
+    monkeypatch.setattr(api, "BACKEND", wb.WebBackend("mock"))
+    api._close_lost_watches()
+    assert row(store, alive)["state"] == "active"             # 가상 환경이 아니면 건드리지 않는다
+    monkeypatch.setattr(api, "BACKEND", wb.make_backend({wb.ENV_WEB_BACKEND: "engine"}))
+    api._close_lost_watches()
+    assert [row(store, p)["state"] for p in (removed, alive, real)] == ["closed", "closed", "active"]
+    assert web.post("/api/ops/changes/check", json={"plan_id": alive}).status_code == 409

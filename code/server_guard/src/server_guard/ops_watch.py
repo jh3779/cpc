@@ -40,7 +40,7 @@ _ADDED_COLUMNS = (("ops_watches", "state", "TEXT NOT NULL DEFAULT 'active'"), ("
                   ("ops_notices", "superseded_at", "TEXT"))
 ACTIVE = "active"
 UNREACHABLE = "unreachable"                 # 404: 비공개 전환과 삭제를 가를 수 없다
-CLOSED = "closed"                           # 배포를 되돌려 서버가 없다 — 다시 열지 않는다. 알림과 기록은 남긴다
+CLOSED = "closed"                           # 배포를 되돌렸거나 가상 환경이 꺼져 서버가 없다 — 다시 열지 않는다. 알림과 기록은 남긴다
 REPLACED_FOR = timedelta(hours=24)          # 대체된 알림의 보고를 기다리는 시간(대체된 때부터, 근거를 잰 값은 아니다)
 
 
@@ -123,39 +123,45 @@ class OpsWatchStore:
     def apply_analysis(self, watch_id: str, sha: str, result: Mapping[str, Any]) -> None:
         """지금 커밋의 분석을 반영한다. 내용이 같으면 알림을 그대로 두고, 달라지면 새 알림으로 바꾼다.
 
-        기다리던 커밋(`pending_sha`)은 비운다. 남겨 두면 브랜치가 그 커밋으로 되돌아갔을 때 봇의 보고가 중복으로 걸러진다."""
+        분석이 실패(일부 실패 포함)했으면 「확인하지 못함」 알림까지만 만들고 본 커밋(`last_seen_sha`)과 기다리던 커밋은 그대로 둔다.
+        성공했으면 기다리던 커밋(`pending_sha`)을 비운다. 남겨 두면 브랜치가 그 커밋으로 되돌아갔을 때 봇의 보고가 중복으로 걸러진다."""
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             watch = self._watch(db, watch_id)
             base, stored, now = watch["baseline_sha"], _slim(result), _now()
+            db.execute("UPDATE ops_watches SET last_checked_at=? WHERE watch_id=?", (now, watch_id))
+            if result.get("run_status") == "success":
+                db.execute("UPDATE ops_watches SET last_seen_sha=?, pending_sha=NULL, pending_since=NULL WHERE watch_id=?", (sha, watch_id))
             if (sha, stored) == (watch["latest_sha"], watch["latest_result"]):     # 같은 분석을 다시 저장하면 알림 상태를 그대로 둔다
-                db.execute("UPDATE ops_watches SET last_seen_sha=?, last_checked_at=?, pending_sha=NULL, pending_since=NULL"
-                           " WHERE watch_id=?", (sha, now, watch_id))
                 return
-            report = oc.compare(json.loads(watch["baseline_result"]), json.loads(stored))
-            db.execute("UPDATE ops_watches SET latest_sha=?, latest_result=?, last_seen_sha=?, last_checked_at=?, revision=revision+1,"
-                       " pending_sha=NULL, pending_since=NULL WHERE watch_id=?", (sha, stored, sha, now, watch_id))           # 같은 커밋도 결과가 다르면 새 판
-            wanted = {n.change_key: n for n in oc.notices(report, watch_id, base)}
-            rows = db.execute("SELECT notice_id, kind, change_key FROM ops_notices WHERE watch_id=? AND status='open'",
-                              (watch_id,)).fetchall()
-            for row in rows:
-                if row["change_key"] not in wanted and not (row["kind"] == CLEARED and not wanted):
-                    db.execute("UPDATE ops_notices SET status='superseded', superseded_at=? WHERE notice_id=?", (now, row["notice_id"]))
-            have = {row["change_key"] for row in rows}
-            new = [(n.kind, n.change_key, list(n.fields)) for key, n in wanted.items() if key not in have]
-            if not wanted and not any(row["kind"] == CLEARED for row in rows) and self._delivered(db, watch_id, base):
-                new.append((CLEARED, uuid.uuid4().hex, []))
-            for kind, key, fields in new:
-                db.execute("INSERT INTO ops_notices (notice_id, watch_id, kind, change_key, fields, baseline_sha, created_at, status)"
-                           " VALUES (?,?,?,?,?,?,?,'open')",
-                           (uuid.uuid4().hex, watch_id, kind, key, json.dumps(fields), base, now))
-            changes = json.dumps(_changes(report), ensure_ascii=False, sort_keys=True)
-            last = db.execute("SELECT changes FROM ops_history WHERE watch_id=? AND baseline_sha=? ORDER BY seq DESC LIMIT 1",
-                              (watch_id, base)).fetchone()
-            empty = json.dumps({"changes": [], "unverified": []}, sort_keys=True)
-            if changes != (last["changes"] if last else empty):
-                db.execute("INSERT INTO ops_history (watch_id, baseline_sha, sha, observed_at, changes) VALUES (?,?,?,?,?)",
-                           (watch_id, base, sha, now, changes))
+            db.execute("UPDATE ops_watches SET latest_sha=?, latest_result=?, revision=revision+1 WHERE watch_id=?",
+                       (sha, stored, watch_id))                                    # 같은 커밋도 결과가 다르면 새 판
+            self._compare(db, watch_id, base, watch["baseline_result"], sha, stored, now)
+
+    def _compare(self, db: sqlite3.Connection, watch_id: str, base: str, base_result: str, sha: str, stored: str, now: str) -> None:
+        """기준과 지금 분석을 비교해 열린 알림과 변화 기록을 맞춘다."""
+        report = oc.compare(json.loads(base_result), json.loads(stored))
+        wanted = {n.change_key: n for n in oc.notices(report, watch_id, base)}
+        rows = db.execute("SELECT notice_id, kind, change_key FROM ops_notices WHERE watch_id=? AND status='open'",
+                          (watch_id,)).fetchall()
+        for row in rows:
+            if row["change_key"] not in wanted and not (row["kind"] == CLEARED and not wanted):
+                db.execute("UPDATE ops_notices SET status='superseded', superseded_at=? WHERE notice_id=?", (now, row["notice_id"]))
+        have = {row["change_key"] for row in rows}
+        new = [(n.kind, n.change_key, list(n.fields)) for key, n in wanted.items() if key not in have]
+        if not wanted and not any(row["kind"] == CLEARED for row in rows) and self._delivered(db, watch_id, base):
+            new.append((CLEARED, uuid.uuid4().hex, []))
+        for kind, key, fields in new:
+            db.execute("INSERT INTO ops_notices (notice_id, watch_id, kind, change_key, fields, baseline_sha, created_at, status)"
+                       " VALUES (?,?,?,?,?,?,?,'open')",
+                       (uuid.uuid4().hex, watch_id, kind, key, json.dumps(fields), base, now))
+        changes = json.dumps(_changes(report), ensure_ascii=False, sort_keys=True)
+        last = db.execute("SELECT changes FROM ops_history WHERE watch_id=? AND baseline_sha=? ORDER BY seq DESC LIMIT 1",
+                          (watch_id, base)).fetchone()
+        empty = json.dumps({"changes": [], "unverified": []}, sort_keys=True)
+        if changes != (last["changes"] if last else empty):
+            db.execute("INSERT INTO ops_history (watch_id, baseline_sha, sha, observed_at, changes) VALUES (?,?,?,?,?)",
+                       (watch_id, base, sha, now, changes))
 
     def _delivered(self, db: sqlite3.Connection, watch_id: str, base: str) -> bool:
         """이 기준에서 `cleared`가 아닌 알림이 마지막 `cleared` 뒤에 전달된 적이 있는가. 「확인」 앞의 알림은 세지 않는다."""
@@ -198,22 +204,32 @@ class OpsWatchStore:
 
     def target(self, plan_id: str) -> dict[str, Any] | None:
         """확인할 저장소. `retry`는 마지막 분석이 실패로 끝나 커밋이 그대로여도 다시 분석할지다.
-        `refill`은 비교 기준(배포한 커밋)의 분석이 일부 실패로 남았고 그 뒤 반영한 분석이 없어, 기준부터 다시 분석할지다."""
+        `refill`은 비교 기준이 아직 배포한 커밋이고 그 분석이 일부 실패로 남아, 기준부터 다시 분석할지다.
+        `compared`는 기준과 비교한 분석이 이미 있는지다."""
         with closing(self._connect()) as db:
-            row = db.execute("SELECT watch_id, repo, branch, state, last_seen_sha, baseline_sha, baseline_result, latest_result"
+            row = db.execute("SELECT watch_id, repo, branch, state, last_seen_sha, baseline_sha, baseline_result, latest_result, deployed_sha"
                              " FROM ops_watches WHERE plan_id=?", (plan_id,)).fetchone()
         if row is None:
             return None
         latest = json.loads(row["latest_result"]) if row["latest_result"] is not None else {}
         return {**{k: row[k] for k in ("watch_id", "repo", "branch", "state", "last_seen_sha", "baseline_sha")},
                 "retry": latest.get("run_status") in ("failure", "partial_failure"),
-                "refill": row["latest_result"] is None and json.loads(row["baseline_result"]).get("run_status") != "success"}
+                "refill": row["baseline_sha"] == row["deployed_sha"] and json.loads(row["baseline_result"]).get("run_status") != "success",
+                "compared": row["latest_result"] is not None}
 
     def refill_baseline(self, watch_id: str, sha: str, result: Mapping[str, Any]) -> None:
-        """일부 실패로 남은 기준을 **같은 커밋**의 성공한 분석으로 바꾼다. 비교할 분석을 이미 반영했거나 기준이 옮겨졌으면 그대로 둔다."""
+        """일부 실패로 남은 기준을 **같은 커밋**의 성공한 분석으로 바꾸고, 비교해 둔 분석이 있으면 알림을 다시 맞춘다.
+
+        그사이 사용자가 「확인」해 기준이 옮겨졌으면 그대로 둔다. 비교 결과가 달라지므로 판(`revision`)을 올려 옛 화면의 「확인」을 거부한다."""
         with closing(self._connect()) as db, db:
-            db.execute("UPDATE ops_watches SET baseline_result=? WHERE watch_id=? AND baseline_sha=? AND latest_result IS NULL",
-                       (_slim(result), watch_id, sha))
+            db.execute("BEGIN IMMEDIATE")
+            watch, stored = self._watch(db, watch_id), _slim(result)
+            if watch["baseline_sha"] != sha or json.loads(watch["baseline_result"]).get("run_status") == "success":
+                return
+            db.execute("UPDATE ops_watches SET baseline_result=? WHERE watch_id=?", (stored, watch_id))
+            if watch["latest_result"] is not None:
+                db.execute("UPDATE ops_watches SET revision=revision+1 WHERE watch_id=?", (watch_id,))
+                self._compare(db, watch_id, sha, stored, watch["latest_sha"], watch["latest_result"], _now())
 
     def hide(self, watch_id: str) -> None:
         """비공개로 바뀐 저장소: 뒤의 확인이 실패하더라도 이름이 봇에 나가지 않게 바로 뺀다."""
@@ -234,6 +250,11 @@ class OpsWatchStore:
         """배포를 되돌려 서버가 없어졌다: 봇의 확인 목록과 보낼 알림에서 뺀다. 감시 대상이 없는 계획이면 아무것도 하지 않는다."""
         with closing(self._connect()) as db, db:
             db.execute("UPDATE ops_watches SET state=? WHERE plan_id=?", (CLOSED, plan_id))
+
+    def close_all(self, *, keep_prefix: str) -> None:
+        """이전 실행의 서버가 모두 사라졌다(메모리 안의 가상 환경): 계획 ID가 `keep_prefix`로 시작하는 실제 배포만 빼고 멈춘다."""
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE ops_watches SET state=? WHERE substr(plan_id, 1, ?)<>?", (CLOSED, len(keep_prefix), keep_prefix))
 
     def record_head(self, watch_id: str, *, seen: str | None = None) -> None:
         """커밋을 읽은 시각. `seen`을 주면(분석할 변화가 없는 커밋) 그 커밋까지 본 것으로 하고 기다리던 커밋을 비운다."""
