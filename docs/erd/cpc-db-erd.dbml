@@ -30,11 +30,11 @@ Table cloud_accounts {
   delete_role_ref text
   tag_role_ref text
   template_version text
-  checked_at text
+  checked_at text [note: '마지막 점검 시각. 등록 점검을 통과할 때 처음 적음, 비어 있으면 등록 대기. 다시 열면 비움']
   check_result text [note: '통과 또는 미검증(D-117 ②), 등록할 때는 통과만 저장. 다시 연결하면 checked_at과 함께 비움']
   connection_version integer [not null, note: '연결이 바뀔 때마다 오름(등록, 끊기, 다시 열기)']
   region text [note: '이 연결로 조회하는 리전 하나, 허용 리전 목록은 미정']
-  disconnected_at text [note: '연결을 끊은 시각. 비어 있으면 연결 중. 값이 있으면 조회·삭제에 쓰지 않음. 다시 연결하면 비우고 connection_version을 올림']
+  disconnected_at text [note: '연결을 끊은 시각. 값이 있으면 조회·삭제에 쓰지 않음. 비어 있어도 checked_at이 비어 있으면 등록 대기라 쓰지 않음. 다시 열면 비우고 connection_version을 올림']
 
   indexes {
     (provider, account_ref) [unique]
@@ -418,7 +418,7 @@ Table access_revocations {
   github_id integer [not null, note: '권한을 회수할 옛 관리자']
   cloud_account_id text [not null]
   state text [not null, note: '회수 중, 완료, 취소']
-  attempts integer [not null]
+  attempts integer [not null, note: 'state가 회수 중일 때만 올리고, 저장한 뒤 호출. 0이면 호출한 적 없음. 재지정은 이 값이 읽은 그대로일 때만 확정']
   created_at text [not null]
   verified_at text [note: '제공자에서 권한이 없어진 것을 확인한 시각']
 }

@@ -23,6 +23,7 @@ from enum import Enum
 from typing import Any
 
 from .detectors import find_idle_instances
+from .expiry_day import expiry_day
 from .model import DbInstance, LogGroup
 from .port import CloudError
 from .tag_keys import responsible_of
@@ -269,7 +270,7 @@ def collect_ops_status(
             elif expires is None:
                 flags.append("no_expiry_tag")
             else:
-                days_left = (expires - now.date()).days
+                days_left = (expires - expiry_day(now)).days
                 if days_left < 0:
                     flags.append("expired")
                 elif timedelta(days=days_left) <= expiring_within:
@@ -378,7 +379,7 @@ def build_demo_world() -> tuple[Any, datetime]:
             t["expires"] = expires.isoformat()
         t.update(extra)
         return t
-    today = now.date()
+    today = expiry_day(now)
     cloud.add_instance(tags=tags("alice", today + D(days=1)), age=D(days=3), last_activity_ago=D(hours=30))     # 방치 후보 + 만료 임박
     cloud.add_instance(tags=tags("bob", today + D(days=9)), age=D(days=2), last_activity_ago=D(hours=1))        # 이상 없음
     cloud.add_instance(tags=tags("carol", today + D(days=5)), age=D(days=1), last_activity_ago=None)            # 활동 알 수 없음
