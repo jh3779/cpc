@@ -145,6 +145,16 @@ def test_a_failed_result_is_analysed_again_even_if_the_commit_is_the_same(store,
     assert [n["kind"] for n in store.view("plan-1")["notices"]] == ["check_config"]
 
 
+def test_the_first_deployed_commit_stays_after_the_baseline_moves(store, source):
+    connect, _ = connected(store, source)
+    source.head = B
+    press(connect, store, source)
+    watch = store.view("plan-1")["watch"]
+    store.acknowledge(watch["watch_id"], watch["latest_sha"], watch["revision"])
+    connect.register_deployed(store, source, "plan-1", "u1", {**APP, "commit": C}, None)
+    assert (row(store)["baseline_sha"], row(store)["deployed_sha"]) == (B, A)
+
+
 # --- 공개 여부 ---
 
 def test_a_repo_that_comes_back_returns_to_the_bots_list(store, source):

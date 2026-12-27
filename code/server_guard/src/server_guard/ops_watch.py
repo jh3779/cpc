@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS ops_watches (watch_id TEXT PRIMARY KEY, plan_id TEXT 
     repo TEXT NOT NULL, branch TEXT NOT NULL, last_seen_sha TEXT NOT NULL, last_checked_at TEXT,
     baseline_sha TEXT NOT NULL, baseline_result TEXT NOT NULL, latest_sha TEXT, latest_result TEXT,
     revision INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'active', pending_sha TEXT, pending_since TEXT,
-    is_public INTEGER NOT NULL DEFAULT 0, head_observed_at TEXT);
+    is_public INTEGER NOT NULL DEFAULT 0, head_observed_at TEXT, deployed_sha TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ops_notices (notice_id TEXT PRIMARY KEY, watch_id TEXT NOT NULL, kind TEXT NOT NULL,
     change_key TEXT NOT NULL, fields TEXT NOT NULL, baseline_sha TEXT NOT NULL, created_at TEXT NOT NULL,
     status TEXT NOT NULL, delivered_at TEXT, response TEXT, reason TEXT, responded_by TEXT, responded_at TEXT,
@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS ops_history (seq INTEGER PRIMARY KEY AUTOINCREMENT, w
 # #510으로 만든 파일에는 없는 칸. 공용 DB(MySQL)로 옮기면 DDL이 대신한다(임시 SQLite 코드).
 _ADDED_COLUMNS = (("ops_watches", "state", "TEXT NOT NULL DEFAULT 'active'"), ("ops_watches", "pending_sha", "TEXT"),
                   ("ops_watches", "pending_since", "TEXT"), ("ops_watches", "is_public", "INTEGER NOT NULL DEFAULT 0"),
-                  ("ops_watches", "head_observed_at", "TEXT"), ("ops_notices", "superseded_at", "TEXT"))
+                  ("ops_watches", "head_observed_at", "TEXT"), ("ops_watches", "deployed_sha", "TEXT"),
+                  ("ops_notices", "superseded_at", "TEXT"))
 ACTIVE = "active"
 UNREACHABLE = "unreachable"                 # 404: 비공개 전환과 삭제를 가를 수 없다
 CLOSED = "closed"                           # 배포를 되돌려 서버가 없다 — 다시 열지 않는다. 알림과 기록은 남긴다
@@ -101,6 +102,7 @@ class OpsWatchStore:
                  result: Mapping[str, Any], public: bool = False) -> str:
         """계획 하나에 감시 대상 하나. 승인은 계획마다 한 번만 실행되므로 같은 계획의 등록이 또 오면 반복 요청으로 본다:
         저장소와 브랜치가 같으면 있던 감시 번호와 기록을 그대로 두고, 다르면 지우지 않고 `Conflict`로 거절한다.
+        `deployed_sha`는 처음 배포한 커밋이라 여기서 한 번만 적는다(`baseline_sha`는 「확인」하면 옮겨진다).
 
         `public`이 참인 저장소만 봇의 확인 목록에 나간다. 모르면 거짓이다(비공개 저장소 이름이 봇에 나가지 않게)."""
         watch_id = uuid.uuid4().hex
@@ -112,10 +114,10 @@ class OpsWatchStore:
                     raise Conflict("other_repo")
                 return old["watch_id"]
             db.execute("INSERT INTO ops_watches (watch_id, plan_id, user_id, repo, branch, last_seen_sha, last_checked_at,"
-                       " baseline_sha, baseline_result, latest_sha, latest_result, revision, state, is_public)"
-                       " VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,0,?,?)",
+                       " baseline_sha, baseline_result, latest_sha, latest_result, revision, state, is_public, deployed_sha)"
+                       " VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,0,?,?,?)",
                        (watch_id, plan_id, user_id, repo, branch, baseline_sha, None, baseline_sha, _slim(result),
-                        ACTIVE, int(public)))
+                        ACTIVE, int(public), baseline_sha))
         return watch_id
 
     def apply_analysis(self, watch_id: str, sha: str, result: Mapping[str, Any]) -> None:
