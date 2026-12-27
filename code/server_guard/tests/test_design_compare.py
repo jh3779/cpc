@@ -153,6 +153,30 @@ def test_a_design_with_nothing_to_charge_adds_zero(client, monkeypatch, readable
     assert second["difference_confirmed"] is True and first["budget"] == second["budget"]
 
 
+ONLY_LOGS, ONLY_ROLE = (json.dumps({"project": "shop", "resources": [{"kind": k}]}) for k in ("log_group", "role"))
+SOME_UNKNOWN = design(extra=[{"kind": "log_group"}])
+
+
+@pytest.mark.parametrize("text,verified,existing,status,total,remaining,over", [      # API 명세 「설계 비용 비교」의 예산 표. 한도 100, 설계 14.6190
+    (WITH_IP, True, "0", "within", "14.6190", "85.3810", None), (WITH_IP, True, "85.381041", "reached", "100.0000", "0.0000", None),
+    (WITH_IP, True, "90", "exceeded", "104.6190", None, "4.6190"),
+    (ONLY_ROLE, True, "90", "within", "90.0000", "10.0000", None), (ONLY_ROLE, True, "100", "reached", "100.0000", "0.0000", None),
+    (ONLY_ROLE, True, "120", "exceeded", "120.0000", None, "20.0000"),
+    (SOME_UNKNOWN, True, "0", "unconfirmed", "14.6190", None, None), (SOME_UNKNOWN, True, "90", "exceeded", "104.6190", None, "4.6190"),
+    (WITH_IP, False, "90", "unconfirmed", "104.6190", None, None), (WITH_IP, False, "120", "exceeded", "134.6190", None, "20.0000"),
+    (ONLY_LOGS, True, "90", "unconfirmed", None, None, None), (ONLY_LOGS, True, "120", "exceeded", None, None, "20.0000"),
+    *((text, verified, None, "unconfirmed", None, None, None)
+      for text, verified in ((WITH_IP, True), (ONLY_ROLE, True), (SOME_UNKNOWN, True), (WITH_IP, False), (ONLY_LOGS, True))),
+])
+def test_budget_table_in_the_api_spec(client, monkeypatch, text, verified, existing, status, total, remaining, over):
+    prices = {k: replace(p, verified=verified) for k, p in pricing.load_prices().items()}
+    monkeypatch.setattr(pricing, "load_prices", lambda: prices)
+    option = ok(post(client, [text, text], budget={"limit_usd": "100", "existing_usd": existing}))["options"][1]
+    shown = option["budget"]
+    assert (shown["status"], *(shown[k] and usd(shown[k]) for k in ("total_usd", "remaining_usd", "over_by_usd"))) == (status, total, remaining, over)
+    assert shown["over_by_is_minimum"] is (status == "exceeded" and not option["estimate"]["complete"])
+
+
 def test_a_partly_known_cost_is_added_to_the_total(client):
     logs = design(extra=[{"kind": "log_group"}])
     budget = ok(post(client, [WITH_IP, logs], budget={"limit_usd": "100", "existing_usd": "10"}))["options"][1]["budget"]
