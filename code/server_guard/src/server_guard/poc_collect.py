@@ -1,17 +1,19 @@
 """#417 PoC 결과 취합(C-10): 결과 파일을 모아 검사·채점하고 비교표와 변화표를 만든다.
 
-collect(run_dirs, answers_dir, cases=CASES) -> {"rows", "capped", "changes", "missing", "problems"}
+collect(run_dirs, answers_dir, cases=CASES) -> {"rows", "excluded", "changes", "missing", "problems"}
 write_report(out_dir, result) -> (scores.json 경로, report.md 경로)
 
 - 결과 파일 이름은 `<사례>_arm<0~3>.json`이다(`poc_runner.write_record`). 다른 이름의 JSON은 읽지 않고 문제로 알린다.
 - 같은 사례·방식이 두 번 나오면 어느 것도 고르지 않고 표에서 뺀다. 어느 실행을 쓸지는 사람이 정한다.
 - 「빠진 결과」는 파일이 아예 없는 것이다. 겹치거나 형식이 어긋난 것은 문제 목록에만 적는다.
 - 비교 조건(사례 안의 `commit`·`service_root`, 전체의 `rule_version`, 1~3안의 `model_config`)이 다르면 알리되 표에는 남긴다.
+  실제로 채점한 결과끼리만 본다. 채점에서 뺀 파일은 이 비교에 넣지 않는다.
 - 값은 결과 형식 문서의 자료형·모양만 본다. 길이 제한 같은 모델 답 검사는 하지 않는다(규칙이 낸 긴 값도 받는다).
   어긋난 파일은 채점하지 않고 `invalid_record`에 칸 이름을 적는다. 확정한 `db_candidates`는 `value`를 비워야 한다.
+- 비밀값 모양이 있는 값도 어긋난 것으로 본다. 원문이 보고서로 옮겨지지 않게 칸 이름과 경로만 알린다. 이름 없는 값(`-p <값>`)은 알아보지 못한다.
 - 실행기를 불러오지 않는다(`fcntl`이 없는 Windows에서도 취합할 수 있게).
-- 전체 호출 상한(`llm_call_cap`)으로 멈춘 결과는 방식의 성능이 아니라 실험이 멈춘 것이라 채점·변화표에서 빼고, 시간·자원·비용에는 남긴다.
-  값의 모양이 어긋나도 상한 표시와 사용량은 남긴다. 사례별 예산을 다 쓴 결과는 비교에 넣는다.
+- 전체 호출 상한(`llm_call_cap`)으로 멈췄거나 감사 기록이 빠지거나 깨진(`audit_failed`·`audit_bad_line`) 결과는 채점·변화표에서 빼고,
+  시간·자원·비용에는 남긴다(`excluded`). 값의 모양이 어긋나도 이 표시와 사용량은 남긴다. 사례별 예산을 다 쓴 결과는 비교에 넣는다.
 - 원본 결과 파일은 읽기만 한다. 채점 결과는 결과 폴더가 아닌 곳에 새로 쓰고, 있는 파일은 덮어쓰지 않는다.
 - `version`은 따로 진단하므로 방식별 합계에 넣지 않고 칸을 나눈다. 필드별 표와 변화표에는 다른 필드와 같이 들어간다.
 - 모르는 값(`null`)은 `-`로, 0은 0으로 적는다. 방식 사이의 비용·시간은 더하지 않는다(0안의 규칙 단계를 1안이 다시 쓴다).
@@ -28,11 +30,14 @@ from typing import Any
 
 from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES
 from .poc_scoring import score_record
+from .secret_values import SECRET_VALUE
+from .start_command import has_secret_sign
 
 CASES = ("01", "02", "03", "04", "05", "06")
 ARMS = (0, 1, 2, 3)
 PAIRS = ((0, 1), (1, 2), (2, 3))
 OUTCOMES = ("correct", "wrong_confirmed", "missed", "correct_abstain", "needs_review", "execution_error")
+NOT_COMPARED = ("llm_call_cap", "audit_failed", "audit_bad_line")
 _NAME = re.compile(r"^(?P<case>[A-Za-z0-9][A-Za-z0-9_-]*?)_arm(?P<arm>[0-3])\.json$")
 _USAGE = ("calls", "input_tokens", "output_tokens", "cost_usd", "unmeasured_calls")
 _MEASURES = ("elapsed_ms", "cpu_ms", "max_memory_mb")
@@ -62,11 +67,11 @@ def _option_value(name: str, option: dict[str, Any]) -> Any:
 
 
 def _text(value: Any) -> bool:
-    return isinstance(value, str) and bool(value.strip())
+    return isinstance(value, str) and bool(value.strip()) and not SECRET_VALUE.search(value)
 
 
 def _shape_ok(name: str, value: Any) -> bool:
-    """값 하나의 자료형·모양. `env_names`·`db_candidates`는 이름 하나를 받는다."""
+    """값 하나의 자료형·모양과 비밀값 흔적. `env_names`·`db_candidates`는 이름 하나를 받는다."""
     if name == "is_server":
         return isinstance(value, bool)
     if name == "port":
@@ -74,7 +79,10 @@ def _shape_ok(name: str, value: Any) -> bool:
     if name == "start_command":
         return (isinstance(value, dict) and set(value) == {"argv", "condition"}
                 and value["condition"] in ("docker", "package_script") and isinstance(value["argv"], list)
-                and bool(value["argv"]) and all(isinstance(part, str) for part in value["argv"]))
+                and bool(value["argv"]) and all(isinstance(part, str) for part in value["argv"])
+                and not has_secret_sign(value["argv"]))
+    if name == "build_command":
+        return _text(value) and not has_secret_sign(value.split())
     return _text(value)
 
 
@@ -100,8 +108,10 @@ def _bad_fields(fields: dict[str, Any]) -> list[str]:
             if not _field_ok(item) or (name in FIELD_NAMES and not _values_ok(name, item))]
 
 
-def _capped(record: dict[str, Any]) -> bool:
-    return any(error.get("code") == "llm_call_cap" for error in record.get("errors") or [])
+def _not_compared(record: dict[str, Any]) -> list[str]:
+    """비교에 쓰지 않는 이유. 없으면 빈 목록이다."""
+    codes = [error.get("code") for error in record.get("errors") or []]
+    return [code for code in NOT_COMPARED if code in codes]
 
 
 def _head_ok(record: Any, case: str, arm: int) -> bool:
@@ -218,16 +228,15 @@ def collect(run_dirs: Iterable[str | Path], answers_dir: str | Path,
             cases: Sequence[str] = CASES) -> dict[str, Any]:
     problems: list[dict[str, Any]] = []
     records, broken, seen = _load(run_dirs, problems)
-    _check_conditions(records, problems)
     answers: dict[str, dict[str, Any] | None] = {}
-    rows, capped = [], []
+    rows, excluded = [], []
     for (case, arm), record in sorted(records.items()):
         if case not in cases:
             problems.append(_problem("unexpected_case", case=case, arm=arm))
             continue
-        if _capped(record):
-            problems.append(_problem("llm_call_cap", case=case, arm=arm))
-            capped.append({"case": case, "arm": arm, **_resources(record)})
+        if reasons := _not_compared(record):
+            problems.extend(_problem(code, case=case, arm=arm) for code in reasons)
+            excluded.append({"case": case, "arm": arm, "reasons": reasons, **_resources(record)})
             continue
         if (case, arm) in broken:
             continue
@@ -244,8 +253,9 @@ def collect(run_dirs: Iterable[str | Path], answers_dir: str | Path,
             rows.append(_row(case, arm, record, scored))
         except (KeyError, TypeError, AttributeError):       # 칸 모양은 맞아도 값·후보 안쪽이 형식과 다른 경우
             problems.append(_problem("invalid_record", case=case, arm=arm))
+    _check_conditions({(row["case"], row["arm"]): records[row["case"], row["arm"]] for row in rows}, problems)
     missing = [{"case": case, "arm": arm} for case in cases for arm in ARMS if (case, arm) not in seen]
-    return {"rows": rows, "capped": capped, "changes": _changes(rows), "missing": missing, "problems": problems}
+    return {"rows": rows, "excluded": excluded, "changes": _changes(rows), "missing": missing, "problems": problems}
 
 
 def _cell(value: Any) -> str:
@@ -269,7 +279,7 @@ def _markdown(result: dict[str, Any]) -> str:
     lines += ["## 시간·자원·비용", ""]
     lines += _table(("사례", "안", *_MEASURES, *_USAGE),
                     ([r["case"], r["arm"], *(r[key] for key in (*_MEASURES, *_USAGE))]
-                     for r in sorted([*rows, *result["capped"]], key=lambda r: (r["case"], r["arm"]))))
+                     for r in sorted([*rows, *result["excluded"]], key=lambda r: (r["case"], r["arm"]))))
     lines += ["## 필드별", ""]
     by_field = []
     for name in FIELD_NAMES:

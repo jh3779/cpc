@@ -101,6 +101,41 @@ def test_different_conditions_are_reported_but_kept(tmp_path, key):
     assert [p["field"] for p in result["problems"]] == [key] and len(result["rows"]) == 2
 
 
+def test_a_record_that_is_not_scored_does_not_raise_a_condition_warning(tmp_path):
+    _save(tmp_path, _record("01", 0))
+    _save(tmp_path, _record("01", 1))
+    _save(tmp_path, _record("01", 2, {**_answer(), "port": field("confirmed", "8000")}, commit="other", rule_version="other"))
+    _save(tmp_path, _record("01", 3, commit="other", model_config="other", errors=[{"code": "audit_failed", "path": None}]))
+    result = collect([tmp_path], ANSWERS, ["01"])
+    assert sorted(_codes(result)) == ["audit_failed", "invalid_record"] and len(result["rows"]) == 2
+
+
+_FAKE_KEY = "AKIA" + "ABCDEFGHIJKLMNOP"                       # 지어낸 값이다. 비밀값 검사에 걸리지 않게 나눠 적는다
+
+
+@pytest.mark.parametrize("name, item, secret", [
+    ("start_command", field("confirmed", {"argv": ["node", "a.js", "--password", "fake-pass-123"], "condition": "docker"}), "fake-pass-123"),
+    ("start_command", field("candidate", candidates=[{"argv": ["node", "--token=fake-pass-123"], "condition": "docker", "evidence": []}]),
+     "fake-pass-123"),
+    ("build_command", field("confirmed", "npm run build --token=fake-pass-123"), "fake-pass-123"),
+    ("entry", field("confirmed", _FAKE_KEY), _FAKE_KEY),
+    ("env_names", field("confirmed", [_FAKE_KEY]), _FAKE_KEY),
+    ("db_candidates", field("candidate", candidates=[{"value": _FAKE_KEY, "evidence": []}]), _FAKE_KEY),
+])
+def test_a_secret_in_a_result_never_reaches_the_report(tmp_path, name, item, secret):
+    _save(tmp_path / "runs", _record("01", 0))
+    _save(tmp_path / "runs", _record("01", 1, {**_answer(), name: item}))
+    result = collect([tmp_path / "runs"], ANSWERS, ["01"])
+    assert _codes(result) == ["invalid_record"] and result["problems"][0]["fields"] == [name]
+    for path in write_report(tmp_path / "out", result):
+        assert secret not in path.read_text(encoding="utf-8")
+
+
+def test_secret_names_without_values_are_still_scored(tmp_path):
+    _save(tmp_path, _record("01", 0, {**_answer(), "env_names": field("confirmed", ["DB_PASSWORD", "API_TOKEN"])}))
+    assert collect([tmp_path], ANSWERS, ["01"])["problems"] == []
+
+
 def test_a_case_without_an_answer_is_not_scored(tmp_path):
     _save(tmp_path, _record("03", 0, _answer()))
     result = collect([tmp_path], ANSWERS, ["03"])
@@ -126,14 +161,14 @@ def test_out_folder_must_differ_from_the_run_folder(tmp_path):
     assert not (tmp_path / "scores.json").exists()
 
 
-def test_a_run_stopped_by_the_total_call_cap_is_not_compared(tmp_path):
+@pytest.mark.parametrize("code", ["llm_call_cap", "audit_failed", "audit_bad_line"])
+def test_a_run_whose_record_cannot_be_compared_is_left_out(tmp_path, code):
     _save(tmp_path, _record("01", 0))
-    _save(tmp_path, _record("01", 1, run_status="partial_failure", stop_reason="calls",
-                            errors=[{"code": "llm_call_cap", "path": None}]))
+    _save(tmp_path, _record("01", 1, errors=[{"code": "not_found", "path": "a.py"}, {"code": code, "path": None}]))
     result = collect([tmp_path], ANSWERS, ["01"])
-    assert _codes(result) == ["llm_call_cap"]
+    assert _codes(result) == [code] and result["excluded"][0]["reasons"] == [code]
     assert [row["arm"] for row in result["rows"]] == [0] and result["changes"][0]["cases"] == []
-    assert [(row["arm"], row["elapsed_ms"]) for row in result["capped"]] == [(1, 5)]
+    assert [(row["arm"], row["elapsed_ms"]) for row in result["excluded"]] == [(1, 5)]
     assert {"case": "01", "arm": 1} not in result["missing"]
     _, report = write_report(tmp_path / "out", result)
     assert "| 01 | 1 | 5 | - | - | 0 | 0 | 0 | - | 0 |" in report.read_text(encoding="utf-8")
@@ -142,7 +177,7 @@ def test_a_run_stopped_by_the_total_call_cap_is_not_compared(tmp_path):
 def test_a_run_that_used_up_its_case_budget_is_compared(tmp_path):
     _save(tmp_path, _record("01", 1, run_status="partial_failure", stop_reason="calls"))
     result = collect([tmp_path], ANSWERS, ["01"])
-    assert [row["arm"] for row in result["rows"]] == [1] and result["capped"] == []
+    assert [row["arm"] for row in result["rows"]] == [1] and result["excluded"] == []
 
 
 def test_a_candidate_start_command_that_only_changes_its_condition_is_listed(tmp_path):
@@ -183,7 +218,7 @@ def test_a_capped_run_with_a_broken_field_keeps_its_usage(tmp_path):
                             errors=[{"code": "llm_call_cap", "path": None}]))
     result = collect([tmp_path], ANSWERS, ["01"])
     assert sorted(_codes(result)) == ["invalid_record", "llm_call_cap"] and result["rows"] == []
-    assert [(row["calls"], row["cost_usd"]) for row in result["capped"]] == [(2, 0.01)]
+    assert [(row["calls"], row["cost_usd"]) for row in result["excluded"]] == [(2, 0.01)]
 
 
 def test_a_long_entry_point_from_the_rules_is_accepted(tmp_path):
