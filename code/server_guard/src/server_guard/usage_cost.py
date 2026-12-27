@@ -61,6 +61,7 @@ class UsageEvent:
     instance_type: str | None = None
     public_ip: bool | None = None
     disputed: frozenset[str] = frozenset()    # 합친 기록끼리 값이 달랐던 사양. 다른 값으로 채우지 않는다
+    kept_until: datetime | None = None        # 지운 디스크·스냅샷이 휴지통에서 영구 삭제되는 시각. 지운 시각과 같으면 보관하지 않았다. None은 모름
     first_seen: datetime | None = None        # 합친 기록 가운데 가장 이른 시각. 합치지 않았으면 None(`occurred_at`과 같다)
 
     def __post_init__(self) -> None:
@@ -69,6 +70,10 @@ class UsageEvent:
         if self.source not in SOURCE_RANK:
             raise ValueError("source")
         object.__setattr__(self, "occurred_at", _utc(self.occurred_at, "occurred_at"))
+        if self.kept_until is not None:
+            if self.event_type != DELETED or self.key.kind == INSTANCE:
+                raise ValueError("kept_until")
+            object.__setattr__(self, "kept_until", _utc(self.kept_until, "kept_until"))
 
 
 @dataclass(frozen=True)
@@ -96,6 +101,7 @@ class Interval:
     instance_type: str | None = None
     public_ip: bool | None = None
     disputed: frozenset[str] = frozenset()    # 출처끼리 값이 달라 모르는 사양
+    in_bin: bool = False                      # 지운 뒤 휴지통에 남아 있던 구간. 요금은 지우기 전과 같다
 
     @property
     def confirmed(self) -> bool:
@@ -112,7 +118,9 @@ class Timeline:
     missing: tuple[str, ...]                  # 구간으로 만들 수 없는 빈 곳의 이유
     alive: bool                               # 마지막 기록까지 지워지지 않았는가
     last_life: int = 0                        # 마지막으로 만든 자원의 번호(`Interval.life`)
-    last_made: datetime | None = None         # 그 자원의 가장 이른 생성 기록 시각. 삭제 뒤 시작만 보았으면 그 삭제 시각. 둘 다 없으면 None
+    # 그 자원의 (가장 이른 생성 기록 시각, CREATED). 삭제 뒤 시작만 보았으면 (그 삭제 시각, DELETED). 둘 다 없으면 None
+    last_made: tuple[datetime, str] | None = None
+    bin_unknown: bool = False                 # 지운 디스크·스냅샷이 휴지통에 남았는지 모르는 삭제가 있다
 
 
 @dataclass(frozen=True)
@@ -125,6 +133,8 @@ class ResourceCost:
     reasons: tuple[str, ...]                  # 사용 시간이 미확정인 이유
     uncosted: tuple[str, ...]                 # 「계산 못 함」의 이유. 금액에서 빠져 있다
     unverified: tuple[str, ...]               # 확인이 끝나지 않은 단가를 쓴 항목
+    recycle_bin: Decimal = Decimal(0)         # `storage` 가운데 휴지통에 있던 동안의 금액
+    bin_unknown: bool = False                 # 참이면 휴지통 요금이 빠졌을 수 있다. 휴지통이 있는 클라우드면 부르는 쪽이 「미확정」으로 둔다
 
     @property
     def total(self) -> Decimal:
@@ -174,7 +184,8 @@ def combine(a: UsageEvent, b: UsageEvent) -> UsageEvent:
             disputed.add(f)
         known[f] = None if f in disputed else y if x is None else x
     first = min(e.first_seen or e.occurred_at for e in (a, b))
-    return replace(a, disputed=frozenset(disputed), first_seen=first, **known)
+    kept = max((e.kept_until for e in (a, b) if e.kept_until is not None), default=None)
+    return replace(a, disputed=frozenset(disputed), first_seen=first, kept_until=kept, **known)
 
 
 def _merge(events: Iterable[UsageEvent], as_of: datetime, deletions: Iterable[datetime] = ()) -> list[UsageEvent]:
@@ -246,8 +257,11 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
     spec: dict[str, object] = {}
     opened: dict[str, object] = {}
     unordered = False                                    # 지금 시각의 시작·중지가 어느 자원의 것인지 모르는가
-    last_made: datetime | None = None
+    last_made: tuple[datetime, str] | None = None
     gone_at: datetime | None = None                      # 마지막 삭제 시각
+    ended: tuple[datetime, dict[str, object]] | None = None   # 아직 휴지통 구간을 만들지 않은 삭제(시각, 사양). 디스크·스냅샷만
+    kept_until: datetime | None = None
+    bin_unknown = False
 
     def open_(at: datetime, source: str, *reasons: str) -> None:
         nonlocal open_at, notes, opened
@@ -261,6 +275,17 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
             intervals.append(Interval(open_at, at, tuple(sorted(notes | weak | set(reasons))), **opened))
             open_at = None
 
+    def settle_bin(until: datetime | None = None) -> None:
+        """지운 자원이 휴지통에 있던 구간. 다시 나타났으면(되살림) 그때까지다."""
+        nonlocal ended, kept_until, bin_unknown
+        if ended is not None and kept_until is None:
+            bin_unknown = True
+        elif ended is not None:
+            last = kept_until if until is None else min(kept_until, until)
+            if last > ended[0]:
+                intervals.append(Interval(ended[0], last if last <= as_of else None, **ended[1], in_bin=True))
+        ended = kept_until = None
+
     for at in sorted(by_time):
         group = by_time[at]
         types = {g[0] for g in group}
@@ -271,11 +296,12 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
         order = _tie_order(types, alive=alive, running=open_at is not None)
         for event_type, source, event in sorted(group, key=lambda g: (order.index(g[0]), SOURCE_RANK[g[1]])):
             if event_type == CREATED:
+                settle_bin(at)
                 if alive:                                # 삭제 기록 없이 또 생겼다. 앞 자원은 이때까지로 본다
                     close(at, source, DELETE_MISSING)
                     missing.add(DELETE_MISSING)
                 life, spec = life + used, {f: getattr(event, f) for f in (*_SPEC, "disputed")}
-                last_made = event.first_seen or at
+                last_made = (event.first_seen or at, CREATED)
                 alive, gone, started_once = True, False, kind != INSTANCE
                 if kind != INSTANCE:
                     open_(at, source)
@@ -283,7 +309,7 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
                 if open_at is not None:
                     close(at, source, STOP_MISSING)
                 if gone:                                 # 만든 기록을 못 본 새 자원이라 사양을 모른다
-                    life, spec, last_made = life + 1, {}, gone_at   # 시작 시각은 뒤에 온 기록과 합쳐지면 바뀐다
+                    life, spec, last_made = life + 1, {}, (gone_at, DELETED)   # 시작 시각은 뒤에 온 기록과 합쳐지면 바뀐다
                 open_(at, source, *((CREATE_MISSING,) if gone else ()))   # 지운 뒤에 만든 기록 없이 켜졌다
                 alive, gone, started_once = True, False, True
             elif event_type == STOPPED:
@@ -294,9 +320,13 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
                 alive, started_once = not gone, True
             elif event_type == _WITH_SERVER:
                 if alive:
+                    ended = (at, dict(opened)) if open_at is not None else None
                     close(at, source)
                     alive, gone, closed_with_server = False, True, at
             else:                                        # DELETED
+                if kind != INSTANCE and open_at is not None:
+                    ended = (at, dict(opened))
+                kept_until = event.kept_until or kept_until
                 if alive or open_at is not None:
                     if not started_once:
                         missing.add(START_MISSING)
@@ -309,9 +339,10 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
             seen = used = True
     if open_at is not None:
         intervals.append(Interval(open_at, None, tuple(sorted(notes)), **opened))
+    settle_bin()
     if alive and not started_once:
         missing.add(START_MISSING)
-    return Timeline(tuple(intervals), tuple(sorted(missing)), alive or not seen, life, last_made)
+    return Timeline(tuple(intervals), tuple(sorted(missing)), alive or not seen, life, last_made, bin_unknown)
 
 
 def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Resource], *, as_of: datetime,
@@ -368,7 +399,7 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
             reasons.add(NOT_COLLECTED)
         elif line.alive and stale(seen_until):           # 꺼진 서버도 수집이 늦으면 그 사이 켜졌을 수 있다
             reasons.add(RECORDS_STALE)
-        return _cost(key, facts, tuple(intervals), line.last_life, tuple(sorted(reasons)), as_of, prices, unreadable, made_later)
+        return _cost(key, facts, tuple(intervals), line.last_life, tuple(sorted(reasons)), as_of, prices, unreadable, made_later, line.bin_unknown)
 
     costs = tuple(one(key) for key in sorted(grouped))
     behind = tuple(sorted(scope for scope, at in until.items() if stale(at)))
@@ -377,8 +408,8 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
 
 def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, ...], last_life: int,
           reasons: tuple[str, ...], as_of: datetime, prices: Mapping[tuple[str, str], Price], unreadable: bool,
-          made_later: bool) -> ResourceCost:
-    server = address = storage = Decimal(0)
+          made_later: bool, bin_unknown: bool) -> ResourceCost:
+    server = address = storage = in_bin = Decimal(0)
     uncosted: set[str] = set()
     unverified: set[str] = set()
     region = facts.region if facts is not None else None
@@ -434,5 +465,24 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
             elif monthly is None:
                 uncosted.add("no_price")                 # 스냅샷 단가는 아직 단가표에 없다
             else:
-                storage += monthly * size * seconds / (HOURS_PER_MONTH * 3600)
-    return ResourceCost(key, intervals, server, address, storage, reasons, tuple(sorted(uncosted)), tuple(sorted(unverified)))
+                amount = monthly * size * seconds / (HOURS_PER_MONTH * 3600)
+                storage += amount
+                in_bin += amount if item.in_bin else 0
+    return ResourceCost(key, intervals, server, address, storage, reasons, tuple(sorted(uncosted)), tuple(sorted(unverified)), in_bin, bin_unknown)
+
+
+def source_gaps(events: Iterable[UsageEvent], *, within: timedelta = timedelta(hours=1)) -> list[tuple[str, str, timedelta]]:
+    """같은 일을 자원 조회와 감사 로그가 적은 시각의 차이(종류, 사건, 차이). `SAME_EVENT_WINDOW`가 실제 기록에 맞는지 재는 데 쓴다(K-85).
+
+    자원 조회의 기록마다 가장 가까운 감사 로그 하나와 견준다. `within`보다 멀면 같은 일이 아니라고 보고 뺀다.
+    """
+    groups: dict[tuple[ResourceKey, str], dict[str, set[datetime]]] = {}
+    for event in events:
+        groups.setdefault((event.key, event.event_type), {}).setdefault(event.source, set()).add(event.occurred_at)
+    out = []
+    for (key, event_type), times in sorted(groups.items()):
+        for seen in sorted(times.get(RESOURCE_READ, ())):
+            gap = min((abs(seen - audit) for audit in times.get(CLOUD_AUDIT, ())), default=None)
+            if gap is not None and gap <= within:
+                out.append((key.kind, event_type, gap))
+    return out

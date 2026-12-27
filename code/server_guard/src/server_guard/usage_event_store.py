@@ -9,7 +9,7 @@
 - 점검을 통과했고 끊기지 않은 연결의 계정만 저장한다. 이미 저장한 기록은 연결을 끊은 뒤에도 읽는다.
 
 `details`는 JSON 글자다: `v`(형식 번호), 서버 생성은 `instance_type`·`public_ip`·`volumes`, 디스크·스냅샷 생성은 `size_gb`,
-필요할 때만 `disputed`·`other_sources`. 부르는 쪽의 책임: 요청한 사람이 그 계정의 기록을 볼 수 있는지는 여기서 확인하지 않는다.
+디스크·스냅샷 삭제는 휴지통에서 영구 삭제되는 시각을 알 때만 `kept_until`, 필요할 때만 `disputed`·`other_sources`. 부르는 쪽의 책임: 요청한 사람이 그 계정의 기록을 볼 수 있는지는 여기서 확인하지 않는다.
 """
 
 from __future__ import annotations
@@ -24,12 +24,12 @@ from uuid import uuid4
 from .db import Database, Transaction
 from .discord_delivery_shared import timestamp
 from .org_connection_store import PASSED
-from .usage_cost import CREATED, INSTANCE, SOURCE_RANK, VOLUME, ResourceKey, UsageEvent, combine
+from .usage_cost import CREATED, DELETED, INSTANCE, SOURCE_RANK, VOLUME, ResourceKey, UsageEvent, combine
 
 _VERSION = 1
 _TIME = "%Y-%m-%dT%H:%M:%S.%fZ"                          # D-141 ①: 소수 여섯 자리까지 늘 적는다
 _SERVER_SPEC, _STORAGE_SPEC = ("instance_type", "public_ip"), ("size_gb",)
-_VOLUMES = "volumes"
+_VOLUMES, _KEPT = "volumes", "kept_until"
 _ROW = ("cloud_account_id = ? AND location = ? AND resource_kind = ? AND resource_id = ? AND event_type = ? AND occurred_at = ?")
 
 
@@ -59,6 +59,8 @@ class Record:
 class StoredUsage:
     events: tuple[UsageEvent, ...]
     deleted_with: dict[ResourceKey, ResourceKey]         # 디스크 → 지울 때 그 디스크도 함께 지워지는 서버(`Resource.deleted_with`)
+    created_with: dict[ResourceKey, ResourceKey]         # 디스크 → 함께 생긴 서버
+    disks_unknown: frozenset[ResourceKey]                # 함께 생긴 디스크를 모르는 서버
 
 
 def created_server(key: ResourceKey, at: datetime, source: str, *, instance_type: str | None, public_ip: bool | None,
@@ -81,6 +83,11 @@ def changed(key: ResourceKey, event_type: str, at: datetime, source: str) -> Rec
     if event_type == CREATED:
         raise ValueError("생성은 사양과 함께 적습니다")
     return Record(UsageEvent(_checked(key), event_type, at, source))
+
+
+def deleted_storage(key: ResourceKey, at: datetime, source: str, *, kept_until: datetime) -> Record:
+    """휴지통에 남았는지 아는 삭제. 보관하지 않았으면 `kept_until`에 지운 시각을 적는다. 모르는 삭제는 `changed`로 만든다."""
+    return _valid(Record(UsageEvent(_checked(key), DELETED, at, source, kept_until=kept_until)))
 
 
 class UsageEventStore:
@@ -107,13 +114,19 @@ class UsageEventStore:
             rows = tx.all("SELECT * FROM usage_events WHERE cloud_account_id = ? ORDER BY occurred_at, usage_event_id", (cloud_account_id,))
         events: list[UsageEvent] = []
         deleted_with: dict[ResourceKey, ResourceKey] = {}
+        created_with: dict[ResourceKey, ResourceKey] = {}
+        disks_unknown: set[ResourceKey] = set()
         for record in map(_decode, rows):
             event = replace(record.event, disputed=record.event.disputed - {_VOLUMES})
             events += (replace(event, source=s) for s in sorted({event.source, *record.other_sources}, key=SOURCE_RANK.__getitem__))
+            if event.event_type == CREATED and event.key.kind == INSTANCE and record.volumes is None:
+                disks_unknown.add(event.key)
             for volume in record.volumes or ():
-                if volume.deleted_with_server:           # 이름을 다시 쓴 디스크면 나중에 만든 서버의 것이다
-                    deleted_with[replace(event.key, kind=VOLUME, resource_id=volume.volume_id)] = event.key
-        return StoredUsage(tuple(events), deleted_with)
+                disk = replace(event.key, kind=VOLUME, resource_id=volume.volume_id)
+                created_with[disk] = event.key           # 이름을 다시 쓴 디스크면 나중에 만든 서버의 것이다
+                if volume.deleted_with_server:
+                    deleted_with[disk] = event.key
+        return StoredUsage(tuple(events), deleted_with, created_with, frozenset(disks_unknown))
 
 
 def _require_connected(tx: Transaction, account: str) -> None:
@@ -168,6 +181,8 @@ def _encode(record: Record) -> str | None:
     if event.event_type == CREATED and event.key.kind == INSTANCE:
         body[_VOLUMES] = None if record.volumes is None else [
             {"id": v.volume_id, "deleted_with_server": v.deleted_with_server} for v in record.volumes]
+    if event.kept_until is not None:
+        body[_KEPT] = event.kept_until.strftime(_TIME)
     if event.disputed:
         body["disputed"] = sorted(event.disputed)
     if record.other_sources:
@@ -185,6 +200,8 @@ def _decode(row: dict[str, Any]) -> Record:
             raise ValueError("v")
         disputed, others = (frozenset(body.pop(name, ())) for name in ("disputed", "other_sources"))
         spec = {name: body.pop(name) for name in _spec_names(event)}     # 없으면 KeyError — 「모름」으로 읽지 않는다
+        if event.event_type == DELETED and key.kind != INSTANCE and _KEPT in body:
+            spec[_KEPT] = datetime.strptime(body.pop(_KEPT), _TIME).replace(tzinfo=timezone.utc)
         volumes = None
         if event.event_type == CREATED and key.kind == INSTANCE:
             items = body.pop(_VOLUMES)
@@ -212,6 +229,8 @@ def _valid(record: Record) -> Record:
         raise ValueError("이 사건에 적을 수 없는 사양입니다")
     if given & event.disputed:
         raise ValueError("출처끼리 달랐던 사양에는 값을 적지 않습니다")
+    if event.kept_until is not None and event.kept_until < event.occurred_at:
+        raise ValueError("kept_until: 지운 시각보다 앞설 수 없습니다")
     if size is not None and (type(size) is not int or size < 1):
         raise ValueError("size_gb: 1 이상의 정수여야 합니다")
     if kind is not None and (not isinstance(kind, str) or not kind or kind != kind.strip()):
