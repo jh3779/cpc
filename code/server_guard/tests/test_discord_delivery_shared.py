@@ -230,7 +230,7 @@ def test_a_long_alert_id_in_two_channels_still_fits(db, tmp_path):
 
 
 @pytest.mark.parametrize("length, fits", [(236, True), (237, False)])    # 줄바꿈 1자와 채널 번호 18자가 붙는다
-def test_an_alert_id_over_the_column_stops_before_anything_changes(db, tmp_path, capsys, length, fits):
+def test_an_alert_id_over_the_column_stops_before_anything_changes(db, tmp_path, length, fits):
     clock, now = _clock()
     fake = FakeDiscord(now)
     path = tmp_path / "delivery.db"
@@ -240,16 +240,29 @@ def test_an_alert_id_over_the_column_stops_before_anything_changes(db, tmp_path,
         old.deliver(notice, Destination(channel))
     clock[0] += 60 * SECOND
     web = _web(tmp_path)
-    if fits:
+    if fits or not db.mysql:    # SQLite 칸에는 길이 제한이 없다
         assert migrate(db, web, delivery_path=path, now=now())["copied"]["bot_deliveries"] == 2
         return
     with pytest.raises(RuntimeError, match="필요한 길이 256자"):
         migrate(db, web, delivery_path=path, now=now())
-    target = tmp_path / "target.db"
-    assert main(["--web", str(web), "--delivery", str(path)], {"SERVER_GUARD_DB": f"sqlite:///{target}"}) == 1
-    assert "필요한 길이 256자" in capsys.readouterr().err
-    assert not target.exists()    # 새 DB에 표도 만들지 않는다
     old.deliver(replace(notice, notice_id="next", resource_id="next"), Destination(CHANNEL_ID))    # 옛 DB는 막히지 않았다
+
+
+def test_the_command_checks_alert_ids_before_it_connects_to_mysql(tmp_path, capsys):
+    _, now = _clock()
+    path = tmp_path / "delivery.db"
+    notice = ExpiryNotice("n" * 256, "r", "expiry_day", now().date(), 1, "만료", "https://example.invalid/r")
+    _build(DeliveryStore(path), FakeDiscord(now), now).deliver(notice, Destination(CHANNEL_ID))
+    url = "mysql://u:p@127.0.0.1:1/none?ssl=disabled"    # 연결하면 다른 오류가 난다
+    assert main(["--web", str(_web(tmp_path)), "--delivery", str(path)], {"SERVER_GUARD_DB": url}) == 1
+    assert "필요한 길이 256자" in capsys.readouterr().err
+
+
+def test_a_target_with_only_history_counts_as_already_moved(db, tmp_path):
+    with db.transaction() as tx:
+        tx.insert("history", id=1, at="2026-12-27T00:00:00+00:00", kind="design", mode="mock", status="done", detail="{}")
+    with pytest.raises(RuntimeError, match="already has data"):
+        migrate(db, _web(tmp_path))
 
 
 def test_the_length_check_matches_the_mysql_column():

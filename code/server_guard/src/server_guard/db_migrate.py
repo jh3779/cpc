@@ -23,7 +23,10 @@ from .discord_delivery_shared import alert_key, channel_alert_id, timestamp
 ENV_DB = "SERVER_GUARD_DB"
 _WEB_COPIED = ("users", "oauth_states", "plan_owners", "history")
 _ORG_COPIED = ("orgs", "members", "plans")
-ALERT_ID_MAX = 255    # schema/mysql.sql의 bot_deliveries.alert_id 길이
+# 이 명령이 행을 넣는 새 표. 옮겨졌는지는 이 표를 모두 봐야 안다(history만 있는 원본도 있다)
+_TARGET_TABLES = ("users", "oauth_states", "institutions", "cloud_accounts", "members", "plan_owners", "history",
+                  "bot_deliveries")
+ALERT_ID_MAX = 255    # schema/mysql.sql의 bot_deliveries.alert_id 길이. SQLite 칸에는 제한이 없다
 
 
 # 원본 표에 있어야 하는 열. history.github_id는 로그인 전에 만든 파일에 없어 넣지 않는다
@@ -73,8 +76,8 @@ _BLOCKS = [(f"moved_{table}_{action.lower()}", table, action)
            for table in ("notification_delivery", "notification_review") for action in ("INSERT", "UPDATE", "DELETE")]
 
 
-def _delivery_rows(db):
-    """옛 알림 행에 새 표의 alert_id를 붙여 돌려준다. 칸에 들어가지 않는 ID가 있으면 옮기기 전에 멈춘다."""
+def _delivery_rows(db, target):
+    """옛 알림 행에 새 표의 alert_id를 붙여 돌려준다. MySQL 칸에 들어가지 않는 ID가 있으면 옮기기 전에 멈춘다."""
     db.row_factory = sqlite3.Row
     rows = [dict(r) for r in db.execute(
         "SELECT d.*, r.started_at, r.operator_at FROM notification_delivery d "
@@ -85,20 +88,20 @@ def _delivery_rows(db):
         row["alert_id"] = channel_alert_id(notice_id, row["channel_id"]) if notice_id in seen else notice_id
         seen.add(notice_id)
     longest = max((len(row["alert_id"]) for row in rows), default=0)
-    if longest > ALERT_ID_MAX:
+    if target.mysql and longest > ALERT_ID_MAX:
         raise RuntimeError(f"알림 ID가 너무 길어 옮길 수 없습니다(필요한 길이 {longest}자, 칸 길이 {ALERT_ID_MAX}자). "
                            "README의 db_migrate.py 설명을 따르세요")
     return rows
 
 
-def _check_delivery(path):
+def _check_delivery(path, target):
     if path is not None:
         uri = Path(path).resolve(strict=True).as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as db:
-            _delivery_rows(db)
+            _delivery_rows(db, target)
 
 
-def _freeze_delivery(path, now):
+def _freeze_delivery(path, now, target):
     """옛 알림 DB의 쓰기를 막고 행을 돌려준다. 한 쓰기 트랜잭션이라 확인과 차단 사이에 새 선점이 끼지 않는다.
 
     이미 막힌 원본은 거절한다. 다른 이전이 돌고 있거나 끝난 원본이라, 이쪽의 실패가 그 차단을 풀면 안 된다.
@@ -109,7 +112,7 @@ def _freeze_delivery(path, now):
         triggers = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
         if any(name in triggers for name, _, _ in _BLOCKS):
             raise RuntimeError("delivery source is already blocked by another move (see README before unblocking)")
-        rows = _delivery_rows(db)
+        rows = _delivery_rows(db, target)
         busy = [r for r in rows
                 if r["state"] in ("sending", "needs_check") and r["available_at"] > now.timestamp()]
         if busy:
@@ -149,7 +152,7 @@ def migrate(target, web_path, org_path=None, delivery_path=None, *, now=None):
     org, org_left = _read(org_path, _ORG_COPIED)
     if delivery_path is None:
         return _copy(target, web, web_left, org, org_left, [])
-    deliveries = _freeze_delivery(delivery_path, now or datetime.now(timezone.utc))
+    deliveries = _freeze_delivery(delivery_path, now or datetime.now(timezone.utc), target)
     committing = []
     try:
         return _copy(target, web, web_left, org, org_left, deliveries, committing)
@@ -168,7 +171,7 @@ def _copy(target, web, web_left, org, org_left, deliveries, committing=None):
               "disconnected_orgs": [], "plans_without_owner_row": []}
     migrated_at = datetime.now(timezone.utc).isoformat()
     with target.transaction() as tx:
-        if any(tx.all(f"SELECT 1 FROM {t} LIMIT 1") for t in ("users", "institutions", "bot_deliveries")):
+        if any(tx.all(f"SELECT 1 FROM {t} LIMIT 1") for t in _TARGET_TABLES):
             raise RuntimeError("target already has data")
 
         def add(table, **values):
@@ -247,8 +250,8 @@ def main(argv=None, env=None):
     try:
         _read(args.web, _WEB_COPIED)    # 잘못 지정한 원본은 대상에 표를 만들기 전에 알린다
         _read(args.org, _ORG_COPIED)
-        _check_delivery(args.delivery)
         target = Database(url)
+        _check_delivery(args.delivery, target)
         target.initialize_schema()
         report = migrate(target, args.web, args.org, args.delivery)
     except Exception as error:
