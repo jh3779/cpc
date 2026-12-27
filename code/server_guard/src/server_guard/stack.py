@@ -711,7 +711,8 @@ def _js_imports(text: str) -> tuple[list[tuple[str, int]], list[tuple[str, int]]
     end = len(text) if doubt is None else doubt
     return ([(match.group(1), text.count("\n", 0, match.start()) + 1) for match in _JS_IMPORT.finditer(raw)
              if match.start() < end and not masked[match.start()].isspace()],
-            [(match.group(1), text.count("\n", 0, match.start()) + 1) for match in _JS_IMPORT.finditer(text, end)])
+            [(match.group(1), text.count("\n", 0, match.start()) + 1) for match in _JS_IMPORT.finditer(text, end)
+             if not re.match(r"\s*(?://|\*)", text[text.rfind("\n", 0, match.start()) + 1:match.start()])])      # 줄 전체가 주석이면 뺀다
 
 
 def _js_bound(names: str) -> list[tuple[str, str]]:
@@ -918,20 +919,32 @@ def _js_starts_value(text: str, code: str, at: int, opened: dict[int, int]) -> b
         start = opened.get(end - 1, 0)
         ahead = code[max(0, start - 200):start].rstrip()
         return (_js_control(text, code, max(0, start - 200) + len(ahead) - 1, opened, block=True) if ahead.endswith(")")
-                else re.search(r"(?<![\w$.])(?:else|do|try|finally|catch)$", ahead) is not None)
+                else _js_keyword(ahead, len(ahead), "else|do|try|finally|catch"))
     if before.endswith("=>"):
         return True
     if last == "!":                                              # TypeScript의 `값! / 2`
         return re.search(r"[\w$)\]!]\s*!$", before) is None
-    return last in "=(,:;&|?[{" or re.search(r"(?<![\w$.])(?:return|typeof|case|else|do|void|delete|throw|default)$", before) is not None
+    return last in "=(,:;&|?[{" or _js_keyword(code, end, r"return|typeof|case|else|do|void|delete|throw|export\s+default")
+
+
+def _js_keyword(code: str, end: int, words: str) -> bool:
+    """`end` 바로 앞(공백은 건너뜀)이 이 키워드인지. `config. default`나 `this.#return`처럼 속성 이름으로 쓴 것은 아니다."""
+    while end and code[end - 1].isspace():
+        end -= 1
+    match = re.search(rf"(?<![\w$#])(?:{words})$", code[max(0, end - 40):end])
+    if match is None:
+        return False
+    start = end - len(match.group())
+    while start and code[start - 1].isspace():                   # 가린 주석도 공백이다
+        start -= 1
+    return code[start - 1:start] != "."
 
 
 def _js_control(text: str, code: str, close: int, opened: dict[int, int], block: bool = False) -> bool:
     """`close`에서 닫힌 괄호가 `if (…)` 같은 제어문의 것인지. `block`이면 뒤에 블록이 오는 선언도 본다."""
     start = opened.get(close, 0)
-    ahead = code[max(0, start - 100):start]
-    return (re.search(r"(?<![\w$.])(?:if|while|for|with)\s*$", ahead) is not None
-            or block and re.search(r"(?<![\w$.])(?:switch|catch|for\s+await)\s*$", ahead) is not None
+    return (_js_keyword(code, start, "if|while|for|with")
+            or block and _js_keyword(code, start, r"switch|catch|for\s+await")
             or block and _js_declares(text, code, start))
 
 

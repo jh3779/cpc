@@ -1195,6 +1195,8 @@ def test_a_pattern_that_looks_like_an_import_is_not_one(tmp_path, line):
     ("await /[\"']/;\nf(`${1}`);", "confirmed"),
     ("await /[\"']/;\nimport { NestFactory } from '@nestjs/core';", "candidate"),
     ("await /[\"']/;\nimport express from 'express';", "candidate"),
+    ("await /[\"']/;\n// Previously: import express from 'express';", "confirmed"),
+    ("await /[\"']/;\n/*\n * import express from 'express';\n */", "confirmed"),
 ])
 def test_an_unclear_regex_keeps_the_imports_before_it(tmp_path, after, status):
     package = '{"scripts": {"start": "node server.js"}, "dependencies": {"express": "4"}, "optionalDependencies": {"fastify": "5"}}'
@@ -1210,6 +1212,20 @@ def test_an_unclear_regex_keeps_the_imports_before_it(tmp_path, after, status):
 def test_an_import_after_an_unclear_regex_is_weighed_against_the_declaration(tmp_path, declared, line, status):
     files = {"package.json": f'{{"scripts": {{"start": "node server.js"}}, "dependencies": {{"{declared}": "4"}}}}', "server.js": f"await /[\"']/;\n{line}\n"}
     assert _stack(tmp_path, files)["fields"]["framework"]["status"] == status
+
+
+@pytest.mark.parametrize("word", ["default", "return", "typeof", "case", "else", "do", "void", "delete", "throw"])
+@pytest.mark.parametrize("dot", [". ", "./* fallback */", ".\n", "./* a long comment that is wider than the window */", "?. "])
+def test_a_division_after_a_property_named_like_a_keyword_is_not_a_regex(tmp_path, dot, word):
+    source = f'import {{ app }} from "./h.js";\nconst half = config{dot}{word} / 2; // Start only in web mode; app.listen(1);\n'
+    assert _plain_node(tmp_path, source, 'import { Server } from "http";\nexport const app = new Server();\n')[0] != "confirmed"
+
+
+@pytest.mark.parametrize("line", ["config. if (x) / 2; // later; app.listen(1);", "config./* c */while (x) / 2; // later; app.listen(1);",
+                                  "class A { #return = 4; half() { return this.#return / 2; // later; app.listen(1);\n} }"])
+def test_a_division_after_a_call_named_like_a_keyword_is_not_a_regex(tmp_path, line):
+    source = f'import {{ app }} from "./h.js";\n{line}\n'
+    assert _plain_node(tmp_path, source, 'import { Server } from "http";\nexport const app = new Server();\n')[0] != "confirmed"
 
 
 @pytest.mark.parametrize("call, status", [("const n = +(boot());", "confirmed"), ("const n = 1 +(boot());", "confirmed"), ("const n = + (boot());", "confirmed"),
