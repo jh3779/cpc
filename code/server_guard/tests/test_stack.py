@@ -1198,6 +1198,8 @@ def test_a_pattern_that_looks_like_an_import_is_not_one(tmp_path, line):
     ("await /[\"']/;\n// Previously: import express from 'express';", "confirmed"),
     ("await /[\"']/;\n/*\n * import express from 'express';\n */", "confirmed"),
     ("await /[\"']/;\n/* Previously: import express from 'express'; */", "confirmed"),
+    *[(f"await /[\"']/;\nconst s = 'a \\{mark}/*';{mark}import express from 'express';\n/* */", "candidate") for mark in ("\n", "\r\n", "\u2028")],
+    ("await /[\"']/;\n// a\u2028import express from 'express';", "candidate"),
     ("await /[\"']/;\nf(`\n/*`);\nimport express from 'express';\n/* */", "candidate"),     # `/*`가 글자일 수 있다
     ("await /[\"']/;\nimport\n* as express from 'express';", "candidate"),         # `*`로 시작해도 주석이 아닐 수 있다
 ])
@@ -1243,6 +1245,22 @@ def test_spaces_and_comments_do_not_hide_what_comes_before(tmp_path, line):
     ("class A { constructor() { app.listen(1); } }", "candidate"), ("class A { constructor() { app.listen(1); } }\nnew A();", "confirmed"),
     ("class A extends B { constructor() { app.listen(1); } }\nconst a = new A(1);", "confirmed"),
     ("switch /* a comment that is longer than the window */ (x) { default: f(); app.listen(1); }", "confirmed"),
+    *[(f"{head} {{ static switch() {{ app.listen(1); }} }}", "candidate") for head in (
+        "class A extends f({ a: 1 }).Base", "class A extends B<{ a: 1 }>", "class A<T extends { a: 1 }> extends f(class { b() {} })", "const A = class")],
+    ("switch (x) { case true: { if (x) { app.listen(1); } } }", "confirmed"), ("switch (x) { default: { if (x) { app.listen(1); } } }", "confirmed"),
+    ("run: { if (x) { app.listen(1); } }", "confirmed"), ("const a = { b: { if() { app.listen(1); } } };", "candidate"),
+    ("const a = x ? y : { if() { app.listen(1); } };", "candidate"),
+    *[(f"const A = class {name}{{ constructor() {{ app.listen(1); }} }};\n{use}", status) for name in ("", "Named ")
+      for use, status in (("new A();", "confirmed"), ("new A;", "confirmed"), ("f(A);", "candidate"), ("const boot = () => new A();", "candidate"))],
+    ("class A { constructor() { app.listen(1); } }\nclass B extends A {}\nnew B();", "confirmed"),
+    ("class A { constructor() { app.listen(1); } }\nclass B extends A {}", "candidate"),
+    ("class A extends f(Object) { constructor() { super(); app.listen(1); } }\nnew A();", "confirmed"),
+    ("for (const q of [1]) { f({ for() { app.listen(1); } }); }", "candidate"), ("if (x) { class A { static if() { app.listen(1); } } }", "candidate"),
+    ("class A { static if() { app.listen(1); } }\nA.if();", "confirmed"), ("class A { go() { app.listen(1); } }\nA.go?.();", "candidate"),
+    ("class A { go() { app.listen(1); } }\nconst b = { go() {} };\nb.go();", "candidate"),
+    ("new (class { constructor() { app.listen(1); } })();", "confirmed"), ("new class { constructor() { app.listen(1); } }();", "confirmed"),
+    *[(f"i{mark}++/prefix; app.listen(1)/.lastIndex;", "candidate") for mark in ("\u2028", "\u2029", "\r", "/*\u2028*/")],
+    ("const s = 'a\u2028b';\napp.listen(1);", "confirmed"), ("i++;\r\napp.listen(1);", "confirmed"),
     ("if (x) { app.listen(1); }", "confirmed"), ("try { f(); } catch (e) { app.listen(1); }", "confirmed"),
     ("const n = i++ / 2 / 3;\napp.listen(1);", "confirmed"), ("const n = a[0]-- / 2 / 3;\napp.listen(1);", "confirmed"),
     ("i\n++/prefix; app.listen(1)/.lastIndex;", "candidate"), ("if (x) ++/prefix; app.listen(1)/.lastIndex;", "candidate"),
