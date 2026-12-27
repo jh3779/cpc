@@ -206,6 +206,7 @@ MASKED = [
     ("a.py", 'ok = os.getenv("A_TOKEN", "SOME_VALUE").join(parts) in os.environ', "SOME_VALUE", '"A_TOKEN"'),
     ("a.py", 'ok = (os.getenv("A_TOKEN", "SOME_VALUE").join(parts)) in os.environ', "SOME_VALUE", '"A_TOKEN"'),
     ("a.py", 'ok = ((os.getenv("A_TOKEN", "SOME_VALUE")).strip().join(f(parts))).strip() in os.environ', "SOME_VALUE", '"A_TOKEN"'),
+    ("a.py", 'ok = (os.getenv("A_TOKEN", "SOME_VALUE").split(x)[0].join(parts)) in os.environ', "SOME_VALUE", '"A_TOKEN"'),
     ("a.js", 'ok = ((getenv("MODE_TOKEN", "SOME_VALUE") ?? x) ? "AUTH_TOKEN" : "OLD_TOKEN") in process.env', "SOME_VALUE", '? "AUTH_TOKEN" : "OLD_TOKEN"'),
     ("a.py", 'ok = ("AUTH_TOKEN" if os.getenv("MODE_TOKEN", "SOME_VALUE") else "OLD_TOKEN") in os.environ', "SOME_VALUE", '"OLD_TOKEN") in'),
     ("a.py", 'ok = ("AUTH_TOKEN" if os.getenv("MODE_TOKEN", "SOME_VALUE") == x else "OLD_TOKEN") in os.environ', "SOME_VALUE", 'if os.getenv("MODE_TOKEN"'),
@@ -263,9 +264,10 @@ def test_values_are_masked_and_names_stay(root, name, text, secret, kept):
     ("a.js", 'ok = (getenv("MODE_TOKEN", "AUTH_TOKEN") ?? fallbackName) in process.env'), ("a.js", 'ok = (getenv("A_TOKEN", "AUTH_TOKEN") ?? "OLD_TOKEN") in process.env'),
     ("a.py", 'SECRET_KEYS = "A_TOKEN", "B_TOKEN"  # 이름, "C_TOKEN"'),
     ("a.js", 'ok = "AUTH_TOKEN".toUpperCase().trim() in process.env'),
-    *[("a.js", f'ok = {shape} in process.env') for call in ("normalize()", "concat(suffix)", "padEnd(20)", "slice(0, 4)", "toLocaleUpperCase()", "valueOf()")
+    *[("a.js", f'ok = {shape} in process.env') for call in ("normalize()", "concat(suffix)", "padEnd(20)", "slice(0, 4)", "toLocaleUpperCase()", "valueOf()",
+                                                                                       "toWellFormed()", "split(sep)[0]", "split(sep)[0].trim()", "split(/,/).at(0)")
       for shape in (f'getenv("TOKEN_NAME", "AUTH_TOKEN").{call}', f'(getenv("TOKEN_NAME", "AUTH_TOKEN").{call})')],
-    *[("a.py", f'ok = {shape} in os.environ') for call in ("title()", "format(env)", "translate(table)", "replace(f(a), b).strip()")
+    *[("a.py", f'ok = {shape} in os.environ') for call in ("title()", "format(env)", "translate(table)", "replace(f(a), b).strip()", "split(sep)[0]", "partition(sep)[0].strip()")
       for shape in (f'(os.getenv("TOKEN_NAME", "AUTH_TOKEN").{call})',)],
     ("a.py", 'SECRET_KEYS = (("AUTH_TOKEN"),)'), ("a.py", 'SECRET_KEYS = ((("AUTH_TOKEN")), "B_TOKEN")'),
     ("a.py", 'SECRET_KEYS = ("A_TOKEN", "B_TOKEN")'), ("a.js", 'process.env[c ? customToken : ("B_TOKEN")]'),
@@ -275,6 +277,15 @@ def test_lines_without_a_value_are_left_alone(root, name, line):
     (root / name).write_text(line, encoding="utf-8")
     assert read_file(root, name)["data"]["content"] == "1: " + line
     assert search_files(root, line, name)["data"]["matches"] == [{"path": name, "line": 1, "text": line}]
+
+
+@pytest.mark.parametrize("name, line", [("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").split(",")[0]) in os.environ'),
+                                        ("a.js", 'ok = getenv("TOKEN_NAME", "AUTH_TOKEN").split(",")[0] in process.env')])
+def test_a_name_picked_from_a_split_is_kept(root, name, line):
+    """구분자는 이름이 아니라서 가려질 수 있다. 이름은 읽기와 검색에 남는다."""
+    (root / name).write_text(line, encoding="utf-8")
+    assert '"TOKEN_NAME", "AUTH_TOKEN"' in read_file(root, name)["data"]["content"]
+    assert len(search_files(root, "AUTH_TOKEN", name)["data"]["matches"]) == 1
 
 
 def test_a_name_that_is_not_text_does_not_break_the_answer(root):

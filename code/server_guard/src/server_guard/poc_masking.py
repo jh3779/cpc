@@ -36,12 +36,10 @@ _VALUE = re.compile(rf"""(?ix)(?:
   | (?:\bENV\s+[\w.-]*|--?[\w-]*) {_WORD}[\w-]* \s+ )$""")
 _FALLBACK = re.compile(r"(?:\|\||\?\?|\bor)\s*$")              # `조회 or "값"`. 조회의 첫 인자 안이면 값이 아니라 이름을 고르는 것이다
 _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
-# 문자열 자신을 가공해 돌려주는 함수. `"_".join(…)`의 문자열은 이름이 아니라 구분자다
-_SAME = (r"(?:[lr]?strip|upper|lower|casefold|title|capitalize|swapcase|[lr]just|center|zfill|expandtabs|translate|format(?:_map)?|remove(?:prefix|suffix)"
-         r"|trim(?:Start|End|Left|Right)?|to(?:Locale)?(?:Upper|Lower)Case|toString|valueOf|normalize|concat|pad(?:Start|End)|slice|substr(?:ing)?|repeat"
-         r"|replace(?:All)?)")
-_OTHER = re.compile(rf"(?:\s*\.\s*{_SAME}\b)*\s*\.\s*(?!{_SAME}\b)\w")   # 괄호를 지운 뒤, 문자열에 바로 이어 부른 것 가운데 그 밖의 함수
-_CHECKED = re.compile(rf"(?:\s*(?:\)|\.\s*{_SAME}\s*\([^()]{{0,80}}\)))*"
+# 이름을 가공하는 것: `.strip()`, `.split(",")[0]`. `"_".join(…)`만 뺀다 — 그 문자열은 이름이 아니라 구분자다
+_STEP = r"(?:\.\s*(?!join\b)\w+\s*\([^()]{0,80}\)|\[[^\[\]]{0,20}\])"
+_JOINS = re.compile(r"(?:\s*\.\s*(?!join\b)\w+)*\s*\.\s*join\b")         # 괄호와 대괄호를 지운 뒤, 문자열에 이어 부른 것 가운데 `.join`
+_CHECKED = re.compile(rf"(?:\s*(?:\)|{_STEP}))*"
                       r"\s*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b"
                       r"(?!\s*(?:\[|\.(?!\s*(?:keys\b|copy\s*\(\s*\)(?!\s*(?:\[|\.(?!\s*keys\b)))))))")   # `"AUTH_TOKEN" in os.environ`. `os.environ.values()`·`os.environ["X"]`는 이름이 아니라 값이다
 _CALLED = re.compile(r"(?<!\bor)(?<!\band)(?<!\bif)(?<!\belse)(?<!\bnot)(?<!\bin)(?<!\bstr)(?<!\bString)(?<!\bString\.valueOf)(?<=[\w)\]])\s*$")      # 묶음이 아니라 호출. `str("값")`은 값 그대로라 묶음과 같다
@@ -116,7 +114,7 @@ def _selected(part: str) -> bool:
     다른 문자열을 만드는 데 쓰였으면(`"값".join(…)`) 거짓이다."""
     while part != (part := _INNER.sub("", part)):
         pass
-    if _OTHER.match(part):
+    if _JOINS.match(part):
         return False
     first = _CHOICE.search(part)
     return first is None or first.group() in ("if", ":")
