@@ -35,7 +35,7 @@ _VALUE = re.compile(rf"""(?ix)(?:
   | (?:\bENV\s+[\w.-]*|--?[\w-]*) {_WORD}[\w-]* \s+ )$""")
 _FALLBACK = re.compile(r"(?:\|\||\?\?|\bor)\s*$")              # `조회 or "값"`. 조회의 첫 인자 안이면 값이 아니라 이름을 고르는 것이다
 _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
-_CHECKED = re.compile(r"[\s)]*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b"
+_CHECKED = re.compile(r"(?:\s*(?:\)|\.\s*\w+\s*\([^()]{0,80}\)))*\s*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b"
                       r"(?!\s*(?:\[|\.(?!\s*(?:keys\b|copy\s*\(\s*\)(?!\s*[.\[])))))")   # `"AUTH_TOKEN" in os.environ`. `os.environ.values()`·`os.environ["X"]`는 이름이 아니라 값이다
 _CALLED = re.compile(r"(?<!\bor)(?<!\band)(?<!\bif)(?<!\belse)(?<!\bnot)(?<!\bin)(?<!\bstr)(?<!\bString)(?<!\bString\.valueOf)(?<=[\w)\]])\s*$")      # 묶음이 아니라 호출. `str("값")`은 값 그대로라 묶음과 같다
 _GROUP = re.compile(r"(?<![\w.)\]])(?:(?:str|String(?:\.valueOf)?)\s*)?\(\s*$")       # 묶음이나 `str(`을 여는 괄호 하나
@@ -92,8 +92,19 @@ def _checked(before: str, after: str) -> bool:
 
     `derive(password="값") in os.environ`은 함수가 돌려준 이름을 확인하는 것이라 안쪽 문자열은 이름이 아니다.
     `getenv("TOKEN_NAME", "AUTH_TOKEN") in os.environ`의 기본값은 조회가 그대로 돌려주므로 이름이다."""
-    match = _CHECKED.match(after)
-    left, depth = match.group().count(")") if match else 0, 0
+    ends = [0, *_closings(after)]                                # 묶음 안에서 가공했으면(`("이름" + x) in …`) 묶음을 닫은 뒤를 본다
+    return any(_CHECKED.match(after, end) is not None and _grouped(before, closed + _extra(after, end)) for closed, end in enumerate(ends))
+
+
+def _extra(after: str, end: int) -> int:
+    """`end`부터 `in os.environ`까지 더 닫힌 괄호 수. `.strip()`의 괄호는 빼고 센다."""
+    checked = _CHECKED.match(after, end).group()
+    return checked.count(")") - checked.count("(")
+
+
+def _grouped(before: str, left: int) -> bool:
+    """문자열을 품은 괄호 `left`개가 모두 묶음이나 환경변수 조회인지. 다른 함수의 호출이면 거짓이다."""
+    depth = 0
     for at in range(len(before) - 1, -1, -1):
         if not left:
             break
@@ -106,22 +117,22 @@ def _checked(before: str, after: str) -> bool:
             if _CALLED.search(ahead) and not _LOOKUP.search(ahead):
                 return False
             left -= 1
-    return match is not None and not left
+    return not left
 
 
-def _wraps(after: str) -> int:
-    """문자열을 품은 묶음 가운데 쉼표로 항목을 나열하지 않은 것의 수. `(("이름"),)`은 1, `("값".strip())`은 1이다."""
-    depth, count = 0, 0
-    for char in after:
+def _closings(after: str) -> list[int]:
+    """문자열을 품은 묶음 가운데 쉼표로 항목을 나열하지 않은 것이 닫힌 뒤의 자리들. `(("이름"),)`도 `("값".strip())`도 하나다."""
+    depth, ends = 0, []
+    for at, char in enumerate(after[:200]):
         if char in "([{":
             depth += 1
         elif char in ")]}" and depth:
             depth -= 1
         elif char == ")":
-            count += 1
+            ends.append(at + 1)
         elif char in ",;]}" and not depth:
             break
-    return count
+    return ends
 
 
 def _ternary(before: str) -> bool:
@@ -189,15 +200,15 @@ def _line(line: str, code: bool) -> str:
         inside, before, after = match.group()[1:-1], line[:match.start()], line[match.end():]
         near = before[-200:]
         name = _NAME.fullmatch(inside) or _WORD_NAME.fullmatch(inside) and not _SECRET_CALL.search(near)
-        shape = blank[:match.start()][-200:]
+        shape, rest = blank[:match.start()][-200:], blank[match.end():]
         lookup = _lookup(shape)
         end = len(shape)                                         # `password=("값")`은 괄호를 벗기고도 본다. `(("이름"),)`의 바깥 괄호는 남긴다
-        for _ in range(_wraps(blank[match.end():][:200])):
+        for _ in _closings(rest):
             if not (group := _GROUP.search(shape[:end])):
                 break
             end = group.start()
         given = (_VALUE.search(near) or _VALUE.search(near[:end])) and not (lookup == "name" and _ternary(shape[:end]))
-        value = not _checked(shape, after) and (given or lookup == "default" or lookup is None and _FALLBACK.search(near[:end]))
+        value = not _checked(shape, rest) and (given or lookup == "default" or lookup is None and _FALLBACK.search(near[:end]))
         keep = (not inside or _PLAIN.fullmatch(inside) or name and not value or _KEY.match(after)
                 or _NAMED.search(before) or re.fullmatch(r"\.{0,2}/[\w/.:-]{0,60}", inside) and before.rstrip().endswith("("))
         return match.group() if keep else match.group()[0] + REDACTED + match.group()[-1]
