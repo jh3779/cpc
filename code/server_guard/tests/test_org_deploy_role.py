@@ -1,4 +1,4 @@
-"""기관 설정 템플릿 v04의 선택 항목 — 배포 역할과 서버용 역할 — 시험. AWS를 호출하지 않는다.
+"""기관 설정 템플릿의 선택 항목(v04부터) — 배포 역할과 서버용 역할 — 시험. AWS를 호출하지 않는다.
 
 지키는 것:
 - 기본은 꺼짐이다. 끄면 배포용 자원·출력이 하나도 만들어지지 않는다.
@@ -351,10 +351,10 @@ def test_the_read_role_can_inspect_the_deploy_part_but_nothing_else_of_the_accou
     assert not allowed(read, "iam:GetInstanceProfile", "arn:aws:iam::ACCOUNT:instance-profile/other", {})
 
 
-def test_v04_without_the_deploy_part_differs_from_v03_only_in_what_the_check_may_read(gen, template):  # noqa: F811
-    """v03은 기록으로 두고 고치지 않는다 — 배포 부분과 읽기 역할의 점검용 조회를 빼면 자원·매개변수·출력이 v03과 같아야 한다."""
+def test_v04_without_the_deploy_part_differs_from_v03_only_in_what_the_check_may_read(gen):  # noqa: F811
+    """둘 다 기록이라 고치지 않는다 — 배포 부분과 읽기 역할의 점검용 조회를 빼면 자원·매개변수·출력이 v03과 같아야 한다."""
     old = json.loads((gen.POLICY_DIR / "CFN템플릿-기관설정-v03.json").read_text(encoding="utf-8"))
-    back = copy.deepcopy(template)
+    back = json.loads((gen.POLICY_DIR / "CFN템플릿-기관설정-v04.json").read_text(encoding="utf-8"))
     del back["Conditions"], back["Parameters"]["EnableDeploy"], back["Outputs"]["DeployRoleArn"]
     for rid in DEPLOY_RESOURCES:
         del back["Resources"][rid]
