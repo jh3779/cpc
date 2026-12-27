@@ -326,18 +326,43 @@ def test_a_registered_resource_must_be_named_by_its_number(db, setup_delivery): 
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("mention_first,mention_again,kept", [
-    (True, True, 2), (True, False, None), (False, True, None), (False, False, None)])
-def test_claiming_again_keeps_the_first_link_version_only_while_the_owner_is_mentioned(
-        setup_delivery, db, mention_first, mention_again, kept):  # noqa: F811
-    _, _, notice, destination, _ = setup_delivery
+def _deliver_twice(setup, first_response, mention_first, mention_again, *, crash=False):
+    """연결 버전 2로 보내다 실패한 뒤 버전 3으로 다시 부른다."""
+    build, fake, notice, destination, clock = setup
     first, second = (replace(notice, creator_discord_id="123456789012345678" if mention else None)
                      for mention in (mention_first, mention_again))
-    store = SharedDeliveryStore(db)
-    now, minute = datetime(2026, 12, 23, tzinfo=timezone.utc), timedelta(minutes=1)
-    store.claim(first, destination, now, minute, minute, link_version=2, response_gen=0)
-    again = store.claim(second, destination, now + 3 * minute, minute, minute, link_version=3, response_gen=1)
-    assert again.token is not None                       # 실제로 다시 잡은 경우여야 한다
+    fake.response, fake.crash_after_post = first_response, crash
+    if crash:
+        with pytest.raises(SimulatedCrash):
+            build().deliver(first, destination, link_version=2, response_gen=0)
+    else:
+        assert build().deliver(first, destination, link_version=2, response_gen=0).state != DeliveryState.DELIVERED
+    clock[0] += 7 * SECOND
+    fake.response, fake.crash_after_post = (201, {"id": MESSAGE_ID}), False
+    assert build().deliver(second, destination, link_version=3, response_gen=1).state == DeliveryState.DELIVERED
+    return fake
+
+
+def _versions(db):
     with db.transaction() as tx:
-        row = tx.one("SELECT link_version, response_gen FROM bot_deliveries WHERE alert_id = ?", (notice.notice_id,))
-    assert (row["link_version"], row["response_gen"]) == (kept, 0)
+        row = tx.one("SELECT link_version, response_gen FROM bot_deliveries WHERE alert_id = 'notice-1'")
+    return row["link_version"], row["response_gen"]
+
+
+@pytest.mark.parametrize("refused", [(403, {}), (500, {})])          # 분명한 거절, 결과를 몰라 기록에서 찾았지만 없음
+@pytest.mark.parametrize("mention_first,mention_again,kept", [
+    (True, True, 3), (True, False, None), (False, True, 3), (False, False, None)])
+def test_a_new_message_records_the_link_version_it_was_sent_with(
+        setup_delivery, db, refused, mention_first, mention_again, kept):  # noqa: F811
+    fake = _deliver_twice(setup_delivery, refused, mention_first, mention_again)
+    assert len(fake.calls) == 2
+    assert _versions(db) == (kept, 0)                     # 응답 세대는 처음 값 그대로다
+
+
+@pytest.mark.parametrize("mention_first,mention_again,kept", [
+    (True, True, 2), (True, False, 2), (False, True, None), (False, False, None)])
+def test_a_recovered_message_keeps_the_link_version_it_was_sent_with(
+        setup_delivery, db, mention_first, mention_again, kept):  # noqa: F811
+    fake = _deliver_twice(setup_delivery, (201, {"id": MESSAGE_ID}), mention_first, mention_again, crash=True)
+    assert len(fake.calls) == 1                           # 새로 보내지 않고 앞선 메시지를 찾았다
+    assert _versions(db) == (kept, 0)

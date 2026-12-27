@@ -76,6 +76,11 @@ class Destination:
         return f"dm:{self.recipient_id}" if self.is_dm else f"channel:{self.channel_id}"
 
 
+def told_link_version(notice: ExpiryNotice, destination: Destination, link_version: int | None) -> int | None:
+    """전달 기록에 남길 연결 버전. 채널 알림은 담당자를 멘션할 때만 남긴다. DM은 받는 사람이 정해져 있어 그대로 남긴다."""
+    return link_version if destination.is_dm or notice.creator_discord_id is not None else None
+
+
 @dataclass(frozen=True)
 class DeliveryRecord:
     notice_id: str
@@ -403,7 +408,9 @@ class NotificationDelivery:
             content = notice.render(claim.record.notice_id)
         except ValueError:
             return self._finish(notice, destination, token, DeliveryState.FAILED)
-        if not self.store.start_send(token, self.now(), self.lease, self.confirmation_delay):
+        sent_version = told_link_version(notice, destination, link_version)
+        if not self.store.start_send(token, self.now(), self.lease, self.confirmation_delay,
+                                     **({} if sent_version is None else {"link_version": sent_version})):
             return self.store.get(notice, destination) or claim.record
 
         try:
