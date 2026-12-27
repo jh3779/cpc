@@ -158,10 +158,25 @@ def test_other_organizations_and_missing_connections_look_the_same(web, checks):
     assert checks.seen == [] and web.store.get(ORG_A, waiting["connection_id"]) == before
 
 
-def test_an_outsiders_wrong_input_gets_the_same_answer(web):
-    client = web.signed_in(B)
-    assert client.post(_url(ORG_A), json={"tag_prefix": "NOPE"}).json() == GONE
-    assert web.signed_in(A).post(_url(ORG_A), json={"tag_prefix": "NOPE"}).status_code == 422
+@pytest.mark.parametrize("step", ["issue", "register"])
+@pytest.mark.parametrize("content", [b"", b"{", b"[]", b"{}", b'{"tag_prefix": 7}', b'{"tag_prefix": "NOPE"}', b'{"extra": 1}',
+                                     b'{"region": "' + b"r" * 40 + b'"}', b"\xff"])
+def test_an_outsiders_wrong_input_gets_the_same_answer(web, checks, step, content):
+    waiting = _issue(web.signed_in(A))
+    url = _url(ORG_A) if step == "issue" else _url(ORG_A, waiting["connection_id"], "register")
+    headers = {"Content-Type": "application/json"}
+    refused = web.signed_in(B).post(url, content=content, headers=headers)
+    assert (refused.status_code, refused.json()) == (404, GONE)
+    if not (step == "issue" and content == b"{}"):                      # 발급은 빈 객체면 기본 접두어를 쓴다
+        assert web.signed_in(A).post(url, content=content, headers=headers).status_code == 422
+    assert checks.seen == []
+
+
+def test_a_wrong_body_is_named_by_its_field_without_its_value(web):
+    client = web.signed_in(A)
+    response = client.post(_url(ORG_A, _issue(client)["connection_id"], "register"), json=_body(region=ACCT * 4))
+    assert response.status_code == 422 and ACCT not in response.text
+    assert [(e["loc"], set(e)) for e in response.json()["detail"]] == [(["body", "region"], {"type", "loc", "msg"})]
 
 
 @pytest.mark.parametrize("answer", [RuntimeError("members table is down"), 1, "yes", None])
@@ -266,6 +281,35 @@ def test_an_account_connected_elsewhere_is_a_conflict_only_after_the_check(web, 
     checks.answer = PASSED
     response = client.post(register, json=_body())
     assert response.status_code == 409 and ACCT not in response.text and ORG_B not in response.text
+
+
+@pytest.mark.parametrize("answer", [PASSED, FAILED])
+def test_a_result_is_not_shown_next_to_a_connection_it_did_not_check(web, checks, monkeypatch, answer):
+    """점검하는 사이(또는 등록한 직후) 끊고 다시 열면 External ID가 바뀐다. 옛 점검 결과를 새 연결의 결과로 보여 주지 않는다."""
+    client = web.signed_in(A)
+    waiting = _issue(client)
+    real, checks.answer = reg.register, answer
+
+    def then_changed(*args, **kwargs):
+        done = real(*args, **kwargs)
+        for step in ("disconnect", "reopen"):
+            assert web.signed_in(A).post(_url(ORG_A, waiting["connection_id"], step)).status_code == 200
+        return done
+    monkeypatch.setattr(reg, "register", then_changed)
+    response = client.post(_url(ORG_A, waiting["connection_id"], "register"), json=_body())
+    assert response.status_code == 409 and set(response.json()) == {"detail"}
+
+
+def test_an_expired_service_identity_is_our_failure_not_the_organizations(web, monkeypatch, caplog):
+    web.install(monkeypatch, make_sts=lambda: aws.FakeSts(error="ExpiredToken"))
+    client = web.signed_in(A)
+    waiting = _issue(client)
+    register = _url(ORG_A, waiting["connection_id"], "register")
+    assert client.post(register, json=_body(aws.ACCT)).status_code == 503
+    assert "ExpiredToken" in caplog.text and not any(secret in caplog.text for secret in (aws.ACCT, waiting["stack_parameters"]["ExternalId"]))
+    web.install(monkeypatch, make_sts=lambda: aws.FakeSts(error="AccessDenied"))
+    refused = client.post(register, json=_body(aws.ACCT))
+    assert refused.status_code == 200 and [f["code"] for f in refused.json()["findings"]] == ["assume_failed"]
 
 
 @pytest.mark.parametrize("broken", ["broker", "owners", "check"])

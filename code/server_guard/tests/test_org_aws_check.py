@@ -1003,3 +1003,21 @@ def test_the_record_still_holds_three_roles_and_the_deploy_role_cannot_be_assume
         org_aws.assume_org_role(_account(), "deploy", sts=sts, session_name="cpc-deploy", region="ap-northeast-2",
                                 plan_id="plan-web-1", owner_ref="student-0001")
     assert sts.calls == []
+
+
+@pytest.mark.parametrize("error", ["AccessDenied", "AccessDeniedException", "RegionDisabled", "RegionDisabledException"])
+def test_a_refusal_by_the_organizations_account_is_a_finding(error):
+    result, _ = _check(FakeIam(_template_roles()), sts=FakeSts(error=error))
+    assert _codes(result) == {("assume_failed", "read")} and not result.ok
+
+
+@pytest.mark.parametrize("error", ["ExpiredToken", "ExpiredTokenException", "InvalidClientTokenId", "SignatureDoesNotMatch", "Throttling", "ServiceUnavailable", "SomethingNew",
+                                   EndpointConnectionError(endpoint_url="https://sts.amazonaws.com")])
+def test_a_failure_of_our_own_identity_is_not_reported_as_the_organizations_fault(error):
+    """접근 거부가 아니면 기관의 역할이 틀렸다는 근거가 없다 — 관리자가 멀쩡한 스택을 고치지 않게 점검 결과로 내지 않는다."""
+    class Down(FakeSts):
+        def assume_role(self, **kwargs):
+            raise error
+    with pytest.raises(org_aws.ServiceIdentityError) as raised:
+        _check(FakeIam(_template_roles()), sts=FakeSts(error=error) if isinstance(error, str) else Down())
+    assert not any(secret in str(raised.value) for secret in (ACCT, EXT)) and raised.value.__cause__ is None
