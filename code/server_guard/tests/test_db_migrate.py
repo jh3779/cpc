@@ -155,3 +155,11 @@ def test_an_aws_connection_needs_an_external_id(db, external_id):
         with db.transaction() as tx:
             tx.insert("cloud_accounts", cloud_account_id="c1", institution_id="i1", provider="aws", account_ref="1",
                       external_id=external_id, connection_version=1)
+
+
+def test_an_empty_table_with_the_same_name_is_refused(tmp_path, capsys):
+    wrong = _sqlite(tmp_path / "wrong.db", "CREATE TABLE history(x)", [])
+    target = tmp_path / "new.db"
+    assert main(["--web", str(wrong)], {"SERVER_GUARD_DB": f"sqlite:///{target}"}) == 1
+    assert "has no column in history" in capsys.readouterr().err
+    assert not target.exists()

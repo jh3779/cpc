@@ -1,6 +1,7 @@
 """`SharedDeliveryStore`가 SQLite 저장소의 시험을 그대로 통과하는지와, 옛 기록 이전(D-131 ④의 (가)(나))."""
 import json
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 
@@ -165,7 +166,7 @@ def test_a_later_failed_move_keeps_the_block_of_the_first(db, tmp_path):
     clock[0] += 60 * SECOND
     web = _web(tmp_path)
     migrate(db, web, delivery_path=path, now=now())
-    with pytest.raises(RuntimeError, match="already has data"):
+    with pytest.raises(RuntimeError, match="already blocked"):
         migrate(db, web, delivery_path=path, now=now())
     with pytest.raises(sqlite3.IntegrityError, match="moved to shared database"):
         _build(DeliveryStore(path), fake, now).deliver(notices["failed"], destination)
@@ -190,6 +191,41 @@ def test_one_alert_id_in_two_channels_moves_both_rows(db, tmp_path):
         assert (record.notice_id, record.channel_id, record.state) == ("sent", channel.channel_id, DeliveryState.DELIVERED)
     assert sum(call[0] == "POST" for call in fake.calls) == posts
     assert (other.channel_id, "sent") in [look[:2] for look in fake.lookups]
+
+
+def test_an_error_after_the_commit_keeps_the_old_database_blocked(db, tmp_path, monkeypatch):
+    clock, now = _clock()
+    fake = FakeDiscord(now)
+    path, notices, destination = _old_history(tmp_path, fake, now)
+    clock[0] += 60 * SECOND
+    real = db.transaction
+
+    @contextmanager
+    def lost_answer():
+        with real() as tx:
+            yield tx
+        raise ConnectionError("lost")    # 저장은 됐는데 답을 받지 못한 경우
+
+    monkeypatch.setattr(db, "transaction", lost_answer)
+    with pytest.raises(RuntimeError, match="알림 원본은 막힌 채"):
+        migrate(db, _web(tmp_path), delivery_path=path, now=now())
+    with pytest.raises(sqlite3.IntegrityError, match="moved to shared database"):
+        _build(DeliveryStore(path), fake, now).deliver(notices["failed"], destination)
+
+
+def test_a_long_alert_id_in_two_channels_still_fits(db, tmp_path):
+    clock, now = _clock()
+    fake = FakeDiscord(now)
+    path = tmp_path / "delivery.db"
+    notice = ExpiryNotice("n" * 200, "r", "expiry_day", now().date(), 1, "만료", "https://example.invalid/r")
+    old = _build(DeliveryStore(path), fake, now)
+    channels = (Destination(CHANNEL_ID), Destination("923456789012345678"))
+    for channel in channels:
+        old.deliver(notice, channel)
+    clock[0] += 60 * SECOND
+    migrate(db, _web(tmp_path), delivery_path=path, now=now())
+    for channel in channels:
+        assert SharedDeliveryStore(db).get(notice, channel).notice_id == notice.notice_id
 
 
 def test_claim_records_team_and_resource_number_only_when_the_row_is_made(tmp_path):
