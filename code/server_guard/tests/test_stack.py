@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -627,7 +628,14 @@ def test_another_object_with_the_same_name_is_not_the_server(tmp_path, shape, st
     ("const start = () => app.listen(1);\nstart();", "confirmed"), ("start();\nasync function start() { await app.listen(1); }", "confirmed"),
     ("function start() { app.listen(1); }\nfunction main() { start(); }\nmain();", "confirmed"), ("const start = () => { app.listen(1); };\ndb.connect().then(start);", "confirmed"),
     ("(async () => { app.listen(1); })();", "confirmed"), ("!function () { app.listen(1); }();", "confirmed"), ("(function () { app.listen(1); }).call(this);", "confirmed"),
-    ("db.on('open', function () { app.listen(1); });", "confirmed"), ("db.on('open', function ready() { app.listen(1); });", "confirmed"),
+    ("db.on('open', function () { app.listen(1); });", "candidate"), ("const start = () => app.listen(1);\ndb.once('open', start);", "candidate"),
+    ("const register = f => f;\nregister(() => app.listen(1));", "candidate"), ("const register = f => f;\nfunction start() { app.listen(1); }\nregister(start);", "candidate"),
+    ("db.connect().then(f, () => app.listen(1));", "candidate"), ("db.connect().catch(() => app.listen(1));", "candidate"),
+    ("server.setTimeout(() => app.listen(1));", "candidate"), ("function setTimeout(f) {}\nsetTimeout(() => app.listen(1));", "candidate"),
+    ("const start = () => app.listen(1);\nstart.bind(null);", "candidate"),
+    ("db.connect().then(function () { app.listen(1); });", "confirmed"), ("db.connect().then(async function ready() { app.listen(1); });", "confirmed"),
+    ("setTimeout(() => app.listen(1), 10);", "confirmed"), ("const start = () => app.listen(1);\nprocess.nextTick(start);", "confirmed"),
+    ("const api = { start() { app.listen(1); } };\ndb.connect().then(api.start);", "confirmed"),
     ("class S { start() { app.listen(1); } }\nnew S().start();", "confirmed"), ("class S { constructor() { app.listen(1); } }\nnew S();", "confirmed"),
     ("const start = async (): Promise<void> => { app.listen(1); };\nstart().catch(console.error);", "confirmed"),
     ("if (process.env.PORT) { app.listen(1); }", "confirmed"), ("try { app.listen(1); } catch (e) { f(e); }", "confirmed"),
@@ -642,11 +650,21 @@ def test_a_function_that_nobody_calls_does_not_start_a_server(tmp_path, source, 
     ("def main():\n    app.run()\n    main()\n", "candidate"), ("def main():\n    app.run()\n\nif __name__ == '__main__':\n    main()\n", "confirmed"),
     ("def main():\n    app.run()\n\ndef other():\n    main()\n\nother()\n", "confirmed"), ("import click\n@click.command()\ndef main():\n    app.run()\n\nmain()\n", "confirmed"),
     ("import threading\ndef main():\n    app.run()\n\nthreading.Thread(target=main).start()\n", "confirmed"),
+    ("def register(f):\n    return f\n\ndef main():\n    app.run()\n\nregister(main)\n", "candidate"), ("def main():\n    app.run()\n\nwork = main\n", "candidate"),
+    ("import threading\ndef main():\n    app.run()\n\nthreading.Thread(target=main)\n", "candidate"), ("import click\n@click.command()\ndef main():\n    app.run()\n", "candidate"),
     ("class S:\n    def go(self):\n        app.run()\n\nS().go()\n", "confirmed"), ("class S:\n    def go(self):\n        app.run()\n\nS()\n", "candidate"),
 ])
 def test_a_python_function_that_nobody_calls_does_not_start_a_server(tmp_path, source, status):
     files = {"requirements.txt": "flask\n", "job.py": f"from flask import Flask\napp = Flask('x')\n{source}", **_docker("python", "job.py")}
     assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+def test_many_server_lines_in_one_python_file_are_quick(tmp_path):
+    chain = "".join(f"def f{n}():\n    f{n + 1}()\n" for n in range(300))
+    source = f"from flask import Flask\napp = Flask('x')\n{chain}def f300():\n" + "    app.run()\n" * 100 + "f0()\n"
+    started = time.perf_counter()
+    item = _stack(tmp_path, {"requirements.txt": "flask\n", "job.py": source, **_docker("python", "job.py")})["fields"]["is_server"]
+    assert item["status"] == "confirmed" and time.perf_counter() - started < 2
 
 
 def test_every_way_to_start_keeps_its_lines(tmp_path):

@@ -22,6 +22,7 @@ import json
 import os
 import re
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import islice
@@ -81,6 +82,8 @@ _JS_ASSIGNMENT = re.compile(rf"(?:\b(?:const|let|var)\s+)?(?<![\w$.])({_JS_NAME}
 _JS_OTHER_VALUE = re.compile(rf"(?<![\w$.])({_JS_NAME})\s*=(?![=>])(?!\s*[A-Za-z_$])|\b(?:const|let|var)\s+({_JS_NAME})\s*(?::[^=;]*=|(?:of|in)\b)")
 _JS_UNPACKED = re.compile(r"\b(?:const|let|var)\s+([{\[][^=;]*[}\]])\s*(?:=(?!\s*require\s*\()|(?:of|in)\b)")
 _JS_PARAMETERS_END = re.compile(r"\s*(?::[\w$\s.<>\[\]|,]*)?(?:=>\s*)?")
+# 첫 인자로 받은 함수를 부른다고 언어나 Node가 정해 둔 것
+_JS_RUNNER = re.compile(r"(?:\.\s*(?:then|finally)|(?<![\w$.])(setTimeout|setImmediate|queueMicrotask)|(?<![\w$.])process\s*\.\s*nextTick)\s*(?:<[^<>()]*>\s*)?$")
 _JS_ONE_PARAMETER = re.compile(rf"(?<![\w$.])({_JS_NAME})\s*=>\s*")
 _JS_REQUIRED = re.compile(r"""\s*\(\s*["']([^"'\n]+)["']\s*\)""")
 _JS_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
@@ -561,8 +564,10 @@ def _python_web_names(files: _Files, path: str) -> set[str]:
     return web
 
 
-def _python_reached(nodes: list[Any], call: ast.AST) -> bool:
-    """`call`을 품은 함수가 모두 이 파일에서 쓰이는지. `def main(): app.run()`만 있고 `main`을 부르지 않으면 서버가 뜨지 않는다."""
+def _python_reached(nodes: list[Any]) -> Callable[[ast.AST], bool]:
+    """받은 줄을 품은 함수가 모두 이 파일에서 불리는지 답하는 함수. `def main(): app.run()`만 있고 `main`을 부르지 않으면 서버가 뜨지 않는다.
+
+    `register(main)`처럼 넘기기만 한 함수는 부르는지 알 수 없다. `Thread(target=main).start()`는 부르는 것으로 본다."""
     functions = {id(item): item for item in nodes if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))}
     holders: dict[int, list[Any]] = {}
     for function in functions.values():
@@ -571,16 +576,27 @@ def _python_reached(nodes: list[Any], call: ast.AST) -> bool:
                 holders.setdefault(id(inner), []).append(function)
     uses: dict[str, list[ast.AST]] = {}
     for node in nodes:
-        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
-            uses.setdefault(node.id if isinstance(node, ast.Name) else node.attr, []).append(node)
+        used = _python_called(node) if isinstance(node, ast.Call) else None
+        if used is not None:
+            uses.setdefault(used, []).append(node)
     reached: set[int] = set()                                    # 불리는 함수. 더 늘지 않을 때까지 넓힌다
     while True:
         more = {key for key, function in functions.items() if key not in reached and (
-            function.decorator_list or function.name.startswith("__") or any(
+            function.name.startswith("__") or any(
                 all(id(holder) in reached for holder in holders.get(id(use), ())) for use in uses.get(function.name, ())))}
         if not more:
-            return all(id(holder) in reached for holder in holders.get(id(call), ()))
+            return lambda call: all(id(holder) in reached for holder in holders.get(id(call), ()))
         reached |= more
+
+
+def _python_called(call: ast.Call) -> str | None:
+    """이 호출이 부르는 함수의 이름. `Thread(target=main).start()`면 `main`이다."""
+    target: ast.expr = call.func
+    if isinstance(target, ast.Attribute) and target.attr == "start" and isinstance(target.value, ast.Call):
+        maker = target.value.func
+        if (maker.id if isinstance(maker, ast.Name) else maker.attr if isinstance(maker, ast.Attribute) else "") in ("Thread", "Process"):
+            target = next((item.value for item in target.value.keywords if item.arg == "target"), target)
+    return target.id if isinstance(target, ast.Name) else target.attr if isinstance(target, ast.Attribute) else None
 
 
 def _python_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
@@ -589,13 +605,15 @@ def _python_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
     터미널·데스크톱 화면 앱이나 일회성 작업도 `run()`을 쓰므로, 객체가 웹 프레임워크에서 왔는지 본다."""
     nodes, web = _python_web(files, path)
     lines: list[tuple[int, bool]] = []
+    reached = None                                               # 함수 관계는 파일마다 한 번만 계산한다
     for node in nodes:
         web = _assigned(node, web)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             owner, name = _root_name(node.func.value), node.func.attr
             if (name in ("serve_forever", "run_app", "run_simple") or name in ("run", "listen") and _web_value(node.func.value, web)
                     or (owner, name) in (("uvicorn", "run"), ("waitress", "serve"), ("socketio", "run"))):
-                lines.append((node.lineno, _python_reached(nodes, node)))
+                reached = reached or _python_reached(nodes)
+                lines.append((node.lineno, reached(node)))
     return min((item for item in lines if item[1]), default=min(lines, default=(None, False)))
 
 
@@ -700,7 +718,7 @@ def _js_parameters(code: str) -> dict[str, list[tuple[int, int]]]:
 
 
 def _js_owner(code: str, item: _JsFunction) -> tuple[str | None, bool]:
-    """(함수의 이름, 이름 없이도 불리는지). `f(() => …)`처럼 넘긴 함수와 `(() => …)()`는 불리는 것으로 본다."""
+    """(함수의 이름, 이름 없이도 불리는지). `promise.then(() => …)`처럼 받은 함수를 부르는 곳에 넘긴 함수와 `(() => …)()`다."""
     pairs, before = _js_pairs(code), code[max(0, item.start - 200):item.start]
     if not item.arrow:
         if re.search(r"\b(?:catch|constructor)\s*$", before):    # `catch (e) {…}`는 함수가 아니다. 생성자는 `new`로 불린다
@@ -726,8 +744,15 @@ def _js_owner(code: str, item: _JsFunction) -> tuple[str | None, bool]:
     if around is None or max(opened for opened, _ in _js_around(code, start)) != around:
         return None, False                                       # `[() => …]`, `{…}` 안
     if re.search(r"[\w$)\]>]\s*$", code[max(0, around - 20):around]) and not re.search(r"\b(?:return|await|void|typeof)\s*$", code[max(0, around - 20):around]):
-        return None, True                                        # 다른 함수에 넘겼다
+        return None, _js_runs(code, around) and re.fullmatch(r"\s*(?:async\s*)?(?:function\b.*)?", code[around + 1:item.start], re.S) is not None
     return None, re.compile(r"\s*(?:\(|\.\s*(?:call|apply)\b)").match(code, pairs[around] + 1) is not None
+
+
+def _js_runs(code: str, opened: int) -> bool:
+    """`opened` 자리의 호출이 첫 인자로 받은 함수를 부르는지. 다른 함수나 이벤트 등록(`db.on("open", …)`)은 부르는지 알 수 없다."""
+    match = _JS_RUNNER.search(code[max(0, opened - 60):opened])
+    name = match.group(1) if match else None
+    return match is not None and (name is None or re.search(rf"\b(?:function|const|let|var|class)\s+{name}\b|[{{,]\s*{name}\s*[,}}]", code) is None)
 
 
 def _js_around(code: str, at: int) -> list[tuple[int, int]]:
@@ -742,7 +767,7 @@ def _js_called(code: str) -> frozenset[int]:
     starts, owners = {item.start for item in functions}, {item.start: _js_owner(code, item) for item in functions}
     calls: dict[str, list[list[int]]] = {}                       # 이름 → 부르는 자리마다, 그 자리를 품은 함수들
     for name in {name for name, called in owners.values() if name and not called}:
-        for use in islice(re.finditer(rf"(?<![\w$]){re.escape(name)}\s*(?:(?:\?\.\s*)?(?:<[^<>()]*>\s*)?(\()|\.\s*(call|apply|bind)\b|(?=[,)]))", code), 200):
+        for use in islice(re.finditer(rf"(?<![\w$]){re.escape(name)}\s*(?:(?:\?\.\s*)?(?:<[^<>()]*>\s*)?(\()|\.\s*(call|apply)\b|(?=[,)]))", code), 200):
             if use.start(1) not in starts if use.group(1) else use.group(2) or _js_passed(code, use.start()):
                 calls.setdefault(name, []).append(_js_holders(code, use.start()))
     called = {start for start, (_, always) in owners.items() if always}
@@ -763,9 +788,9 @@ def _js_reached(code: str, at: int) -> bool:
 
 
 def _js_passed(code: str, at: int) -> bool:
-    """`at`의 이름을 `f(이름)`처럼 다른 함수에 넘기는지. `{ 이름 }`으로 내보내는 것이나 매개변수 자리는 아니다."""
+    """`at`의 이름을 `promise.then(이름)`처럼 받은 함수를 부르는 곳에 넘기는지."""
     around = max(_js_around(code, at), default=None)
-    return (around is not None and code[around[0]] == "(" and re.search(r"[\w$)\]]\s*$", code[max(0, around[0] - 20):around[0]]) is not None
+    return (around is not None and code[around[0]] == "(" and _js_runs(code, around[0]) and re.fullmatch(r"[\w$.\s]*", code[around[0] + 1:at]) is not None
             and all(item.start != around[0] for item in _js_functions(code)))
 
 
