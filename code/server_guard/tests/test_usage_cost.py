@@ -282,3 +282,95 @@ def test_an_interval_that_goes_past_the_last_collection_is_not_confirmed(events,
 def test_a_server_first_seen_when_it_stopped_may_have_started_again_since():
     result = cost([ev("stopped", at(9))], {SERVER: MICRO}, at(12), until=at(10))
     assert result.resources[0].reasons == (uc.RECORDS_STALE, uc.START_MISSING)
+
+
+def test_a_record_after_the_asked_time_does_not_swallow_an_earlier_one():
+    seen = [ev("started", at(9), source=uc.RESOURCE_READ)]
+    later = seen + [ev("started", at(9, 4))]
+    assert cost(seen, {SERVER: MICRO}, at(9, 2)) == cost(later, {SERVER: MICRO}, at(9, 2))
+    assert cost(later, {SERVER: MICRO}, at(9, 2)).server == D("0.0132") * 120 / 3600
+
+
+def test_a_future_server_delete_record_does_not_swallow_the_one_that_already_happened():
+    events = RUN[:2] + HOLD[:1] + [ev("deleted", at(10), source=uc.RESOURCE_READ), ev("deleted", at(10, 4))]
+    result = cost(events, {SERVER: MICRO, DISK: Resource(SYDNEY, size_gb=8, deleted_with=SERVER)}, at(10, 2))
+    assert [r.intervals[0].end for r in result.resources] == [at(10), at(10)]
+
+
+@pytest.mark.parametrize("source,confirmed", [(uc.CPC_RECORD, False), (uc.CLOUD_AUDIT, True)])
+def test_deleting_a_stopped_server_needs_more_than_a_cpc_record(source, confirmed):
+    result = cost(RUN[:3] + [ev("deleted", at(11), source=source)], {SERVER: MICRO}, at(12))
+    assert (result.confirmed, result.resources[0].reasons) == (confirmed, () if confirmed else (uc.WEAK_SOURCE,))
+
+
+def test_start_and_stop_in_the_same_second_as_a_recreation_are_not_confirmed():
+    events = [ev("started", at(9)), ev("deleted", at(10)), ev("created", at(10)), ev("started", at(10)), ev("stopped", at(10))]
+    result = cost(events, {SERVER: MICRO}, at(13))
+    assert uc.ORDER_UNKNOWN in result.resources[0].reasons and not result.confirmed
+
+
+def test_a_disk_created_again_after_its_server_was_deleted_is_not_merged_into_the_old_one():
+    events = RUN[:2] + HOLD[:1] + [ev("deleted", at(9, 2)), ev("created", at(9, 4), DISK, uc.RESOURCE_READ)]
+    result = cost(events, {SERVER: MICRO, DISK: Resource(SYDNEY, size_gb=8, deleted_with=SERVER)}, at(11))
+    disk = next(r for r in result.resources if r.key == DISK)
+    assert [(i.start, i.end) for i in disk.intervals] == [(at(9), at(9, 2)), (at(9, 4), None)]
+
+
+def made(when, key=DISK, source=uc.CLOUD_AUDIT, **spec):
+    return UsageEvent(key, "created", when, source, **spec)
+
+
+TWICE = [ev("deleted", at(10), DISK), ev("deleted", at(12), DISK)]
+
+
+def test_each_disk_of_the_same_name_is_charged_by_its_own_size():
+    result = cost([made(at(9), size_gb=10), made(at(11), size_gb=30)] + TWICE, {DISK: Resource(SYDNEY, size_gb=30)}, at(13))
+    assert (result.storage, result.confirmed) == (D("0.096") * 40 / 730, True)      # 10GB 1시간 + 30GB 1시간
+
+
+def test_the_size_of_an_earlier_disk_is_not_guessed():
+    result = cost([made(at(9)), made(at(11), size_gb=30)] + TWICE, {DISK: Resource(SYDNEY, size_gb=30)}, at(13))
+    assert (result.storage, result.resources[0].uncosted, result.confirmed) == (D("0.096") * 30 / 730, ("bad_size",), False)
+
+
+def test_each_server_of_the_same_name_keeps_its_own_type_and_address():
+    events = [made(at(9), SERVER, instance_type="e2-small", public_ip=True), ev("started", at(9)), ev("deleted", at(10)),
+              made(at(11), SERVER, instance_type="e2-micro", public_ip=False), ev("started", at(11)), ev("deleted", at(12))]
+    key = ResourceKey("acct", SYDNEY, uc.INSTANCE, "i-1")
+    result = cost(events, {key: Resource("australia-southeast1")}, at(13))
+    assert result.resources[0].uncosted == ("region_mismatch",)
+    zone = ResourceKey("acct", "australia-southeast1-a", uc.INSTANCE, "i-1")
+    moved = [UsageEvent(zone, e.event_type, e.occurred_at, e.source, instance_type=e.instance_type, public_ip=e.public_ip) for e in events]
+    result = usage_cost(moved, {zone: Resource("australia-southeast1")}, as_of=at(13), collected_until={("acct", zone.location): at(13)})
+    vcpu, memory = D("0.03095064"), D("0.00414759")
+    assert result.server == (D("0.5") * vcpu + 2 * memory) + (D("0.25") * vcpu + memory)
+    assert (result.public_ipv4, result.resources[0].uncosted) == (D("0.005"), ())
+
+
+def test_the_spec_on_a_weaker_source_is_kept_when_records_are_merged():
+    events = [made(at(9)), made(at(9, 1), source=uc.RESOURCE_READ, size_gb=8), ev("deleted", at(12), DISK)]
+    result = cost(events, {DISK: Resource(SYDNEY)}, at(13))
+    assert (result.storage, result.confirmed) == (D("0.096") * 8 * 3 / 730, True)
+
+
+def test_two_records_that_disagree_on_size_leave_it_unknown():
+    events = [made(at(9), size_gb=8), made(at(9, 1), source=uc.RESOURCE_READ, size_gb=10)]
+    line = rebuild(uc.VOLUME, events, as_of=at(10))
+    assert line.intervals[0].size_gb is None
+
+
+def test_a_public_address_is_charged_by_the_time_it_ran():
+    events = [ev("started", at(9)), ev("stopped", at(9, 30))]
+    result = cost(events, {SERVER: Resource(SYDNEY, instance_type="t3.micro", public_ip=True)}, at(12))
+    assert result.public_ipv4 == D("0.0025")
+
+
+def test_a_server_delete_after_the_asked_time_does_not_close_the_disk():
+    line = rebuild(uc.VOLUME, HOLD[:1], as_of=at(10), server_deletions=[(at(11), uc.CLOUD_AUDIT)])
+    assert (spans(line), line.alive) == ([(9, None)], True)
+
+
+def test_a_server_seen_running_again_without_a_create_record_leaves_the_earlier_spec_unknown():
+    events = RUN[:3] + [ev("deleted", at(10, 30)), ev("started", at(11)), ev("stopped", at(12))]
+    result = cost(events, {SERVER: MICRO}, at(13))
+    assert result.server == D("0.0132") and "no_price" in result.resources[0].uncosted

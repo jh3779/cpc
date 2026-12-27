@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -33,6 +33,8 @@ NO_EVENTS = "no_events"                       # 자원은 있는데 생성·시�
 START_MISSING, CREATE_MISSING = "start_missing", "create_missing"
 STOP_MISSING, DELETE_MISSING = "stop_missing", "delete_missing"
 WEAK_SOURCE = "weak_source"                   # CPC 기록만 있고 클라우드 자료로 확인하지 못했다
+ORDER_UNKNOWN = "order_unknown"               # 같은 시각의 삭제·재생성과 시작·중지. 어느 자원의 것인지 알 수 없다
+_SPEC = ("size_gb", "instance_type", "public_ip")   # 생성 기록이 싣는 사양
 
 
 @dataclass(frozen=True, order=True)
@@ -54,6 +56,10 @@ class UsageEvent:
     event_type: str
     occurred_at: datetime
     source: str
+    # 생성 기록에 싣는 그때의 사양. 같은 이름으로 다시 만든 자원은 앞 자원과 사양이 다를 수 있다
+    size_gb: int | None = None
+    instance_type: str | None = None
+    public_ip: bool | None = None
 
     def __post_init__(self) -> None:
         if self.event_type not in _TYPES[self.key.kind]:
@@ -65,7 +71,11 @@ class UsageEvent:
 
 @dataclass(frozen=True)
 class Resource:
-    """단가를 고르는 데 필요한 사실. 모르는 값은 None으로 두면 「계산 못 함」이 된다."""
+    """단가를 고르는 데 필요한 사실. 모르는 값은 None으로 두면 「계산 못 함」이 된다.
+
+    사양(`instance_type`·`public_ip`·`size_gb`)은 **마지막으로 만든 자원**의 것이다. 그 앞에 같은 이름으로 있던 자원의
+    구간은 생성 기록에 실린 사양만 쓴다. 생성 기록에 사양이 있으면 그 값이 먼저다.
+    """
     region: str
     instance_type: str | None = None          # 서버
     public_ip: bool | None = None             # 서버. 켜져 있는 동안만 붙는 자동 할당 주소
@@ -78,6 +88,10 @@ class Interval:
     start: datetime
     end: datetime | None                      # None이면 조회 시각에도 이어지고 있다
     reasons: tuple[str, ...] = ()             # 비어 있으면 확정
+    life: int = 0                             # 같은 이름으로 몇 번째 만든 자원인가
+    size_gb: int | None = None                # 이 자원의 생성 기록에 실린 사양
+    instance_type: str | None = None
+    public_ip: bool | None = None
 
     @property
     def confirmed(self) -> bool:
@@ -93,6 +107,7 @@ class Timeline:
     intervals: tuple[Interval, ...]
     missing: tuple[str, ...]                  # 구간으로 만들 수 없는 빈 곳의 이유
     alive: bool                               # 마지막 기록까지 지워지지 않았는가
+    last_life: int = 0                        # 마지막으로 만든 자원의 번호(`Interval.life`)
 
 
 @dataclass(frozen=True)
@@ -145,22 +160,45 @@ def _utc(value: object, label: str) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _merge(events: Iterable[UsageEvent]) -> list[UsageEvent]:
-    """출처가 다른 같은 사건을 하나로 합친다. 앞선 출처의 기록 하나는 다른 출처마다 가장 가까운 기록 하나만 흡수한다."""
-    distinct = sorted(set(events), key=lambda e: (_RANK[e.source], e.occurred_at, e.event_type))
+def _agreed(a: object, b: object) -> object:
+    """한쪽만 알면 그 값, 서로 다르면 모름."""
+    return b if a is None else a if b is None or a == b else None
+
+
+def _combine(a: UsageEvent, b: UsageEvent) -> UsageEvent:
+    return replace(a, **{f: _agreed(getattr(a, f), getattr(b, f)) for f in _SPEC})
+
+
+def _merge(events: Iterable[UsageEvent], as_of: datetime, deletions: Iterable[datetime] = ()) -> list[UsageEvent]:
+    """`as_of`까지의 기록에서 출처가 다른 같은 사건을 하나로 합친다.
+
+    앞선 출처의 기록 하나는 다른 출처마다 가장 가까운 기록 하나만 흡수한다. `deletions`는 서버와 함께 지워진 시각이며,
+    그 앞뒤의 생성 기록은 합치지 않는다.
+    """
+    same: dict[tuple[str, datetime, str], UsageEvent] = {}
+    for e in events:
+        if e.occurred_at <= as_of:                       # 아직 없는 기록이 있는 기록을 흡수하지 않게 먼저 거른다
+            slot = (e.event_type, e.occurred_at, e.source)
+            same[slot] = _combine(same[slot], e) if slot in same else e
+    distinct = sorted(same.values(), key=lambda e: (_RANK[e.source], e.occurred_at, e.event_type))
     kept: list[UsageEvent] = []
-    absorbed: set[tuple[UsageEvent, str]] = set()
+    absorbed: set[tuple[int, str]] = set()
+    gone_at = tuple(deletions)
 
     def separated(a: UsageEvent, b: UsageEvent) -> bool:
         low, high = sorted((a.occurred_at, b.occurred_at))
+        if a.event_type == CREATED and any(low <= at <= high for at in gone_at):
+            return True
         return any(e.event_type in _OPPOSITE[a.event_type] and low <= e.occurred_at <= high for e in distinct)
 
     for event in distinct:
-        near = [k for k in kept if k.event_type == event.event_type and k.source != event.source
-                and (k, event.source) not in absorbed
+        near = [i for i, k in enumerate(kept) if k.event_type == event.event_type and k.source != event.source
+                and (i, event.source) not in absorbed
                 and abs(k.occurred_at - event.occurred_at) <= SAME_EVENT_WINDOW and not separated(k, event)]
         if near:
-            absorbed.add((min(near, key=lambda k: (abs(k.occurred_at - event.occurred_at), k.occurred_at)), event.source))
+            i = min(near, key=lambda i: (abs(kept[i].occurred_at - event.occurred_at), kept[i].occurred_at))
+            absorbed.add((i, event.source))
+            kept[i] = _combine(kept[i], event)
         else:
             kept.append(event)
     return kept
@@ -182,12 +220,12 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
     `server_deletions`는 함께 지워지는 디스크에만 준다: 그 서버가 지워진 (시각, 출처).
     """
     as_of = _utc(as_of, "as_of")
-    entries = [(e.occurred_at, e.event_type, e.source) for e in _merge(events)]
-    entries += [(_utc(at, "server_deletions"), _WITH_SERVER, source) for at, source in server_deletions]
-    by_time: dict[datetime, list[tuple[str, str]]] = {}
-    for at, event_type, source in entries:
-        if at <= as_of:
-            by_time.setdefault(at, []).append((event_type, source))
+    deletions = [(_utc(at, "server_deletions"), source) for at, source in server_deletions]
+    entries = [(e.occurred_at, e.event_type, e.source, e) for e in _merge(events, as_of, [at for at, _ in deletions])]
+    entries += [(at, _WITH_SERVER, source, None) for at, source in deletions if at <= as_of]
+    by_time: dict[datetime, list[tuple[str, str, UsageEvent | None]]] = {}
+    for at, event_type, source, event in entries:
+        by_time.setdefault(at, []).append((event_type, source, event))
 
     intervals: list[Interval] = []
     missing: set[str] = set()
@@ -196,32 +234,42 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
     notes: set[str] = set()
     started_once = True                                  # 만든 뒤 켜진 기록을 보았는가(서버만)
     closed_with_server: datetime | None = None
+    life, used = 0, False                                # 지금 자원의 번호와, 그 자원의 기록을 보았는가
+    spec: dict[str, object] = {}
+    opened: dict[str, object] = {}
 
     def open_(at: datetime, source: str, *reasons: str) -> None:
-        nonlocal open_at, notes
+        nonlocal open_at, notes, opened
+        opened = {"life": life, **spec}
         open_at, notes = at, {*reasons, *({WEAK_SOURCE} if source == CPC_RECORD else ())}
 
     def close(at: datetime, source: str, *reasons: str) -> None:
         nonlocal open_at
         if open_at is not None:
             weak = {WEAK_SOURCE} if source == CPC_RECORD else set()
-            intervals.append(Interval(open_at, at, tuple(sorted(notes | weak | set(reasons)))))
+            intervals.append(Interval(open_at, at, tuple(sorted(notes | weak | set(reasons))), **opened))
             open_at = None
 
     for at in sorted(by_time):
         group = by_time[at]
-        order = _tie_order({t for t, _ in group}, alive=alive, running=open_at is not None)
-        for event_type, source in sorted(group, key=lambda g: (order.index(g[0]), _RANK[g[1]])):
+        types = {g[0] for g in group}
+        if CREATED in types and types & {DELETED, _WITH_SERVER} and types & {STARTED, STOPPED}:
+            missing.add(ORDER_UNKNOWN)
+        order = _tie_order(types, alive=alive, running=open_at is not None)
+        for event_type, source, event in sorted(group, key=lambda g: (order.index(g[0]), _RANK[g[1]])):
             if event_type == CREATED:
                 if alive:                                # 삭제 기록 없이 또 생겼다. 앞 자원은 이때까지로 본다
                     close(at, source, DELETE_MISSING)
                     missing.add(DELETE_MISSING)
+                life, spec = life + used, {f: getattr(event, f) for f in _SPEC}
                 alive, gone, started_once = True, False, kind != INSTANCE
                 if kind != INSTANCE:
                     open_(at, source)
             elif event_type == STARTED:
                 if open_at is not None:
                     close(at, source, STOP_MISSING)
+                if gone:                                 # 만든 기록을 못 본 새 자원이라 사양을 모른다
+                    life, spec = life + 1, {}
                 open_(at, source, *((CREATE_MISSING,) if gone else ()))   # 지운 뒤에 만든 기록 없이 켜졌다
                 alive, gone, started_once = True, False, True
             elif event_type == STOPPED:
@@ -239,15 +287,17 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
                     if not started_once:
                         missing.add(START_MISSING)
                     close(at, source)
+                    if source == CPC_RECORD:             # 이미 중지된 서버의 삭제를 CPC 기록만으로 알았다
+                        missing.add(WEAK_SOURCE)
                 elif closed_with_server is None or at - closed_with_server > SAME_EVENT_WINDOW:
                     missing.add(CREATE_MISSING)
                 alive, gone = False, True
-            seen = True
+            seen = used = True
     if open_at is not None:
-        intervals.append(Interval(open_at, None, tuple(sorted(notes))))
+        intervals.append(Interval(open_at, None, tuple(sorted(notes)), **opened))
     if alive and not started_once:
         missing.add(START_MISSING)
-    return Timeline(tuple(intervals), tuple(sorted(missing)), alive or not seen)
+    return Timeline(tuple(intervals), tuple(sorted(missing)), alive or not seen, life)
 
 
 def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Resource], *, as_of: datetime,
@@ -278,7 +328,8 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
     def one(key: ResourceKey) -> ResourceCost:
         facts = resources.get(key)
         parent = facts.deleted_with if facts is not None and key.kind == VOLUME else None
-        deletions = [(e.occurred_at, e.source) for e in _merge(grouped.get(parent, ())) if e.event_type == DELETED] if parent else []
+        deletions = ([(e.occurred_at, e.source) for e in _merge(grouped.get(parent, ()), as_of) if e.event_type == DELETED]
+                     if parent else [])
         line = rebuild(key.kind, grouped[key], as_of=as_of, server_deletions=deletions)
         seen_until = until.get((key.account, key.location))
         intervals = []
@@ -288,7 +339,7 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
                 why.add(NOT_COLLECTED)
             elif stale(seen_until) if item.end is None else item.end > seen_until:
                 why.add(RECORDS_STALE)
-            intervals.append(Interval(item.start, item.end, tuple(sorted(why))))
+            intervals.append(replace(item, reasons=tuple(sorted(why))))
         reasons = set(line.missing).union(*(i.reasons for i in intervals))
         if not grouped[key]:
             reasons.add(NO_EVENTS)
@@ -296,19 +347,18 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
             reasons.add(NOT_COLLECTED)
         elif line.alive and stale(seen_until):           # 꺼진 서버도 수집이 늦으면 그 사이 켜졌을 수 있다
             reasons.add(RECORDS_STALE)
-        return _cost(key, facts, tuple(intervals), tuple(sorted(reasons)), as_of, prices, unreadable)
+        return _cost(key, facts, tuple(intervals), line.last_life, tuple(sorted(reasons)), as_of, prices, unreadable)
 
     costs = tuple(one(key) for key in sorted(grouped))
     behind = tuple(sorted(scope for scope, at in until.items() if stale(at)))
     return UsageCost(as_of, costs, behind, bool(until) and not behind and all(c.confirmed for c in costs))
 
 
-def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, ...], reasons: tuple[str, ...],
-          as_of: datetime, prices: Mapping[tuple[str, str], Price], unreadable: bool) -> ResourceCost:
+def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, ...], last_life: int,
+          reasons: tuple[str, ...], as_of: datetime, prices: Mapping[tuple[str, str], Price], unreadable: bool) -> ResourceCost:
     server = address = storage = Decimal(0)
     uncosted: set[str] = set()
     unverified: set[str] = set()
-    seconds = [i.seconds(as_of) for i in intervals]
     region = facts.region if facts is not None else None
 
     def price(item: str) -> Decimal | None:
@@ -319,6 +369,13 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
             unverified.add(item)
         return found.unit_price
 
+    def spec(item: Interval, name: str):
+        """생성 기록의 사양이 먼저다. 없으면 마지막 자원에만 `Resource`의 값을 쓴다."""
+        value = getattr(item, name)
+        return value if value is not None or item.life != last_life else getattr(facts, name)
+
+    # 구간이 없어도 마지막 자원의 모르는 사실은 알린다
+    spans = [(i, i.seconds(as_of)) for i in intervals] or [(Interval(as_of, as_of, life=last_life), 0)]
     if unreadable:
         uncosted.add("price_table_unreadable")
     elif facts is None:
@@ -327,25 +384,29 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
         uncosted.add("region_mismatch")                  # 자원이 있는 곳과 다른 리전의 단가를 쓰지 않는다
     elif key.kind == INSTANCE:
         cloud = next((p.cloud for p in prices.values() if p.region == region), None)
-        hourly = instance_hourly(cloud, facts.instance_type, price)
-        if hourly is None:
-            uncosted.add("no_price")
-        else:
-            server = sum((server_cost(hourly, s) for s in seconds), Decimal(0))
-        if facts.public_ip is None:
-            uncosted.add("public_ip_unknown")
-        elif facts.public_ip:
-            ip = price("public_ipv4")
-            if ip is None:
+        for item, seconds in spans:
+            hourly = instance_hourly(cloud, spec(item, "instance_type"), price)
+            if hourly is None:
                 uncosted.add("no_price")
             else:
-                address = ip * sum(seconds) / Decimal(3600)
+                server += server_cost(hourly, seconds)
+            public = spec(item, "public_ip")
+            if public is None:
+                uncosted.add("public_ip_unknown")
+            elif public:
+                ip = price("public_ipv4")
+                if ip is None:
+                    uncosted.add("no_price")
+                else:
+                    address += ip * seconds / Decimal(3600)
     else:
-        size, monthly = facts.size_gb, price("disk" if key.kind == VOLUME else "snapshot")
-        if type(size) is not int or size <= 0:
-            uncosted.add("bad_size")
-        elif monthly is None:
-            uncosted.add("no_price")                     # 스냅샷 단가는 아직 단가표에 없다
-        else:
-            storage = monthly * size * sum(seconds) / (HOURS_PER_MONTH * 3600)
+        monthly = price("disk" if key.kind == VOLUME else "snapshot")
+        for item, seconds in spans:
+            size = spec(item, "size_gb")
+            if type(size) is not int or size <= 0:
+                uncosted.add("bad_size")
+            elif monthly is None:
+                uncosted.add("no_price")                 # 스냅샷 단가는 아직 단가표에 없다
+            else:
+                storage += monthly * size * seconds / (HOURS_PER_MONTH * 3600)
     return ResourceCost(key, intervals, server, address, storage, reasons, tuple(sorted(uncosted)), tuple(sorted(unverified)))
