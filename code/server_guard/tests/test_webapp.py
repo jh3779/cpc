@@ -278,7 +278,7 @@ def test_every_rejection_a_user_can_reach_by_editing_the_design_has_a_korean_exp
     from server_guard.designer import design_to_plan
     prof = {"project": "x", "kind": "function", "needs": {"db": "none", "db_engine": "unknown"}}
     base = {"project": "x", "ttl_days": 7, "resources": [{"kind": "function", "params": {"url_auth": "AWS_IAM"}}]}
-    r = design_to_plan(prof, base, now=NOW.replace(tzinfo=None), owner="o", purpose="p")
+    r = design_to_plan(prof, base, now=NOW, owner="o", purpose="p")
     assert r.code == "function_requires_role" and r.code in w.REJECT_KO                        # 역할 없는 함수
     for code in ("duplicate_resource", "bad_param_type", "bad_param_range", "public_exposure"):
         assert code in w.REJECT_KO, code
