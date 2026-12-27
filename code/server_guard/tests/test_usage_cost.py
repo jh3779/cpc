@@ -412,6 +412,42 @@ def test_later_records_of_the_same_resource_keep_its_spec():
     assert cost(RUN, {SERVER: MICRO}, at(10, 30)).server == D("0.0132")
 
 
+@pytest.mark.parametrize("sources", list(itertools.permutations([uc.CLOUD_AUDIT, uc.RESOURCE_READ, uc.CPC_RECORD])))
+def test_records_of_one_creation_on_both_sides_of_the_asked_time_are_one_disk(sources):
+    records = [made(at(9, m), source=s) for m, s in enumerate(sources)] + [ev("deleted", at(12), DISK)]
+    for minute in range(4):                              # 앞 기록만 있을 때와 금액이 같다
+        when = at(9, minute, 30)
+        now = cost([r for r in records if r.occurred_at <= when], {DISK: DISK_8}, when)
+        assert cost(records, {DISK: DISK_8}, when) == now
+        assert now.storage > 0 and not now.resources[0].uncosted
+
+
+def test_a_remade_disk_seen_twice_is_still_a_later_disk():
+    records = [made(at(9)), ev("deleted", at(14), DISK), made(at(15), source=uc.RESOURCE_READ), made(at(15, 1))]
+    latest = {DISK: Resource(SYDNEY, size_gb=30)}
+    assert (cost(records, latest, at(14)).storage, cost(records, latest, at(14)).confirmed) == (D(0), False)
+    between = cost(records, latest, at(15, 0, 30))       # 30초는 새 디스크, 앞의 5시간은 크기를 모른다
+    assert (between.storage, between.resources[0].uncosted) == (D("0.096") * 30 / 730 / 120, ("bad_size",))
+
+
+def test_a_server_started_again_is_one_server_when_its_records_straddle_the_asked_time():
+    records = RUN + [ev("started", at(15), source=uc.RESOURCE_READ), ev("started", at(15, 1))]
+    result = cost(records, {SERVER: MICRO}, at(15, 0, 30))
+    assert result.server == D("0.0132") / 60             # 새 서버 30초(최소 60초로 과금). 앞 서버의 사양은 모른다
+
+
+def test_a_server_never_seen_created_does_not_take_the_spec_of_the_next_one():
+    records = [ev("started", at(9)), ev("deleted", at(12)), ev("started", at(15))]
+    result = cost(records, {SERVER: MICRO}, at(14))
+    assert (result.server, result.confirmed) == (D(0), False)
+
+
+def test_a_creation_record_that_moves_to_a_later_disk_does_not_lend_its_spec():
+    records = [made(at(9), source=uc.RESOURCE_READ), made(at(9, 4), source=uc.CPC_RECORD), made(at(9, 6))]
+    result = cost(records, {DISK: Resource(SYDNEY, size_gb=30)}, at(9, 5))
+    assert (result.storage, result.confirmed) == (D(0), False)
+
+
 def test_a_disk_remade_after_its_server_was_deleted_is_a_later_disk():
     events = RUN[:2] + [ev("deleted", at(9, 2)), made(at(9)), made(at(9, 4), source=uc.RESOURCE_READ)]
     result = cost(events, {SERVER: MICRO, DISK: Resource(SYDNEY, size_gb=30, deleted_with=SERVER)}, at(9, 1))

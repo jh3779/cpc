@@ -61,6 +61,7 @@ class UsageEvent:
     instance_type: str | None = None
     public_ip: bool | None = None
     disputed: frozenset[str] = frozenset()    # 합친 기록끼리 값이 달랐던 사양. 다른 값으로 채우지 않는다
+    first_seen: datetime | None = None        # 합친 기록 가운데 가장 이른 시각. 합치지 않았으면 None(`occurred_at`과 같다)
 
     def __post_init__(self) -> None:
         if self.event_type not in _TYPES[self.key.kind]:
@@ -111,7 +112,7 @@ class Timeline:
     missing: tuple[str, ...]                  # 구간으로 만들 수 없는 빈 곳의 이유
     alive: bool                               # 마지막 기록까지 지워지지 않았는가
     last_life: int = 0                        # 마지막으로 만든 자원의 번호(`Interval.life`)
-    last_made: datetime | None = None         # 그 자원이 생긴 시각. 생긴 기록을 보지 못했으면 None
+    last_made: datetime | None = None         # 그 자원이 생긴 것을 적은 가장 이른 기록의 시각. 그런 기록이 없으면 None
 
 
 @dataclass(frozen=True)
@@ -172,7 +173,8 @@ def _combine(a: UsageEvent, b: UsageEvent) -> UsageEvent:
         if x is not None and y is not None and x != y:
             disputed.add(f)
         known[f] = None if f in disputed else y if x is None else x
-    return replace(a, disputed=frozenset(disputed), **known)
+    first = min(e.first_seen or e.occurred_at for e in (a, b))
+    return replace(a, disputed=frozenset(disputed), first_seen=first, **known)
 
 
 def _merge(events: Iterable[UsageEvent], as_of: datetime, deletions: Iterable[datetime] = ()) -> list[UsageEvent]:
@@ -272,7 +274,7 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
                     close(at, source, DELETE_MISSING)
                     missing.add(DELETE_MISSING)
                 life, spec = life + used, {f: getattr(event, f) for f in (*_SPEC, "disputed")}
-                last_made = at
+                last_made = event.first_seen or at
                 alive, gone, started_once = True, False, kind != INSTANCE
                 if kind != INSTANCE:
                     open_(at, source)
@@ -280,7 +282,7 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
                 if open_at is not None:
                     close(at, source, STOP_MISSING)
                 if gone:                                 # 만든 기록을 못 본 새 자원이라 사양을 모른다
-                    life, spec, last_made = life + 1, {}, at
+                    life, spec, last_made = life + 1, {}, event.first_seen or at
                 open_(at, source, *((CREATE_MISSING,) if gone else ()))   # 지운 뒤에 만든 기록 없이 켜졌다
                 alive, gone, started_once = True, False, True
             elif event_type == STOPPED:
@@ -346,8 +348,9 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
 
         line = timeline(as_of)
         newest = max((e.occurred_at for e in grouped[key]), default=as_of)
-        made = timeline(newest).last_made if newest > as_of else None
-        made_later = made is not None and made > as_of   # `facts`의 사양은 조회 시각 뒤에 만든 자원의 것이다
+        # `facts`는 전체 기록에서 마지막으로 만든 자원의 것이다. 그 자원이 조회 시각까지의 마지막 자원과 다르면 쓰지 않는다.
+        # 대표 시각은 뒤에 온 기록으로 바뀔 수 있어 가장 이른 기록의 시각을 견준다
+        made_later = newest > as_of and timeline(newest).last_made != line.last_made
         seen_until = until.get((key.account, key.location))
         intervals = []
         for item in line.intervals:
