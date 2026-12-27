@@ -301,8 +301,8 @@ class WebAuth:
                 LEFT JOIN session_activity a ON a.token_hash=s.token_hash WHERE s.token_hash=?""", (key,)).fetchone()
             if row is None:
                 return None
-            if (row[0] not in self.allowed or datetime.fromisoformat(row[1]) <= now
-                    or (not row[3] or datetime.fromisoformat(row[3]) + self.idle_timeout <= now)):
+            uid, expires_at, _, seen_at = row
+            if not self._valid(uid, expires_at, seen_at, now):
                 db.execute("DELETE FROM sessions WHERE token_hash=?", (key,))
                 db.execute("DELETE FROM session_activity WHERE token_hash=?", (key,))
                 return None
@@ -353,6 +353,18 @@ class WebAuth:
     def owns(self, user: User, plan_id: str) -> bool:
         row = self._run(lambda db: db.execute("SELECT github_id FROM plan_owners WHERE plan_id = ?", (plan_id,)).fetchone())
         return row is not None and row[0] == user.github_id
+
+    def _valid(self, uid: int, expires_at: str, seen_at: str | None, now: datetime) -> bool:
+        return (uid in self.allowed and datetime.fromisoformat(expires_at) > now
+                and bool(seen_at) and datetime.fromisoformat(seen_at) + self.idle_timeout > now)
+
+    def session_member(self, token: str | None) -> int | None:
+        """유효한 세션의 GitHub 숫자 ID. `user_for`와 같은 조건을 보지만 **읽기만 한다** — 한도에 걸려 거절할 요청이 유휴 만료를 늦추지 않게."""
+        if not token:
+            return None
+        row = self._run(lambda db: db.execute("""SELECT s.github_id, s.expires_at, a.seen_at FROM sessions s
+            LEFT JOIN session_activity a ON a.token_hash=s.token_hash WHERE s.token_hash=?""", (_hash(token),)).fetchone())
+        return row[0] if row and self._valid(*row, _now()) else None
 
 
 def restrict_demo_tools(env: Mapping[str, str] | None = None) -> bool:
