@@ -152,13 +152,40 @@ def test_raising_a_candidate_drops_the_old_reason(run):
 
 
 @pytest.mark.parametrize("proof, ok", [
-    ([("Dockerfile", 2)], True), ([("a.js", 1, 9)], True), ([("b.js", 7)], True), ([("web/yarn.lock", 1)], True),
+    ([("Dockerfile", 2)], True), ([("a.js", 1, 9)], True), ([("b.js", 7)], True), ([("web/yarn.lock", 1)], False),
     ([("a.js", 9, 10)], False), ([("a.js", 10)], False), ([("b.js", 6)], False), ([("web/yarn.lock", 2)], False), ([("c.js", 1)], False),
     ([("Dockerfile", 3)], False), ([("a.js", 3, 2)], False), ([("a.js", 0)], False), ([("a.js", 1, 10**18)], False), ([], False)])
 def test_only_lines_that_were_shown_count_as_evidence(run, proof, ok):
     got = judge(run, "build_command", said("confirmed", "make", proof), tooled=TOOLED | {"build_command": field(
         "candidate", candidates=[{"value": "x", "evidence": [evidence("Dockerfile", 2)]}])})
     assert (got["status"] == "confirmed") is ok
+
+
+@pytest.mark.parametrize("name, value, ok", [("build_tool", "yarn", True), ("build_tool", "npm", False), ("build_command", "yarn build", False), ("port", 3000, False)])
+@pytest.mark.parametrize("known", ["listed", "tool"])
+def test_a_lock_file_that_exists_only_proves_its_own_tool(run, name, value, ok, known):
+    proof, tooled = [("web/yarn.lock", 1)], {name: field("unknown")}
+    if known == "tool":                                                        # 분석 도구가 잠금 파일을 근거로 댄 후보
+        tooled = {name: field("candidate", candidates=[{"value": value, "evidence": [evidence(*proof[0])]}], evidence=[evidence(*proof[0])])}
+    calls = (analyze,) if known == "tool" else (analyze, ("list_files", {}))
+    for item in (said("confirmed", value, proof), said("candidate", None, proof, [{"value": value}])):
+        got = judge(run, name, item, *calls, tooled=tooled)
+        assert (got["status"], bool(got["evidence"])) == ((item["status"], True) if ok else ("unknown", False))
+    assert judge(run, name, said("not_applicable", None, proof), *calls, tooled=tooled)["status"] == "unknown"
+
+
+def test_a_lock_file_line_that_was_read_is_ordinary_evidence(run):
+    files = {"read_file": {"path": "web/yarn.lock", "line_start": 1, "line_end": 9}}
+    item = said("confirmed", "yarn build", [("web/yarn.lock", 1)])
+    assert judge(run, "build_command", item, ("read_file", {"path": "web/yarn.lock"}), files=files)["status"] == "confirmed"
+
+
+def test_candidates_for_the_tool_each_need_their_own_lock_file(run):
+    files = {"list_files": {"files": ["yarn.lock", "package-lock.json"], "skipped_dirs": []}}
+    item = said("candidate", None, [("yarn.lock", 1), ("package-lock.json", 1)], [{"value": "yarn"}, {"value": "npm"}, {"value": "pnpm"}])
+    got = judge(run, "build_tool", item, ("list_files", {}), files=files)
+    assert got["candidates"] == [{"value": "yarn", "evidence": [evidence("yarn.lock", 1)]}, {"value": "npm", "evidence": [evidence("package-lock.json", 1)]}]
+    assert got["evidence"] == [evidence("yarn.lock", 1), evidence("package-lock.json", 1)]
 
 
 @pytest.mark.parametrize("proof", ["a.js", [None], [{"path": ["a.js"]}], [{"path": "a.js"}], [{"path": "a.js", "line_start": True, "line_end": True}]])
@@ -317,6 +344,19 @@ def test_an_audit_file_that_disappears_stops_the_run(run):
     result = run(ask(analyze), gone)
     assert result["stop_reason"] == "error" and codes(result) == ["audit_failed"]
     assert (result["usage"]["calls"], result["usage"]["input_tokens"]) == (None, None)
+
+
+def test_a_lost_request_is_not_hidden_by_someone_elses_broken_line(run):
+    def swapped():                                                             # 첫 요청의 줄이 모두 없어지고 다른 실행의 깨진 줄이 하나 생겼다
+        path = run.path / "a.jsonl"
+        rows = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        first = json.loads(rows[0])["call_id"]
+        path.write_text("".join(row for row in rows if first not in row) + "{깨짐\n", encoding="utf-8")
+        return reply(answer())()
+    result = run(ask(analyze), swapped)
+    assert (result["stop_reason"], codes(result)) == ("error", ["audit_bad_line", "audit_failed"])
+    assert (result["usage"]["calls"], result["usage"]["cost_usd"], len(result["llm_calls"])) == (None, None, 1)
+    assert result["fields"]["build_tool"] == TOOLED["build_tool"]             # 도구 결과는 남는다
 
 
 # ---- 시작 거절 ----
