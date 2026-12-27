@@ -32,7 +32,7 @@ _WORD_NAME = re.compile(r"[A-Z]{2,}")                            # `PORT`처럼 
 _VALUE = re.compile(rf"""(?ix)(?:
     (?<![\w.-]) (?![\w.-]*(?:env|name|var)\b) [\w.-]*{_WORD}[\w.-]* ["']?\]? \s* (?: (?::\s*[\w.|\[\] ]+)? = | : ) \s*
   | (?:\|\||\?\?|\bor) \s*
-  | (?<![a-z0-9]) (?:set|reset|change|update|with|hash) \w*{_WORD}\w* \s*\(\s* (?:[\w.]+\s*,\s*)*
+  | (?<![a-z0-9]) (?:set|reset|change|update|with|hash) (?!\w*(?:env|name|var)\s*\() \w*{_WORD}\w* \s*\(\s* (?:[\w.]+\s*,\s*)*
   | (?:\bENV\s+[\w.-]*|--?[\w-]*) {_WORD}[\w-]* \s+ )$""")
 _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
 _CHECKED = re.compile(r"\s*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b")      # `"AUTH_TOKEN" in os.environ`

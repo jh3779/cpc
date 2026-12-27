@@ -207,6 +207,7 @@ def test_values_are_masked_and_names_stay(root, name, text, secret, kept):
     ("a.json", '{"env": ["PORT", "DB_HOST", "AUTH_TOKEN"]}'), ("a.py", 'port, token = os.getenv("PORT"), os.getenv("AUTH_TOKEN")'),
     ("a.py", 'TOKEN_ENV = "AUTH_TOKEN"'), ("a.py", 'password: str = Field(alias="DB_PASSWORD")'), ("a.py", 'x = get_secret("DB_HOST")'),
     ("a.py", 'has_token = "AUTH_TOKEN" in os.environ'), ("a.py", 'no_token = "AUTH_TOKEN" not in environ'), ("a.js", 'const hasToken = "AUTH_TOKEN" in process.env;'),
+    ("a.py", 'settings.set_password_env("DB_PASSWORD")'), ("a.js", 'config.setTokenName("AUTH_TOKEN");'),
     ("a.py", 'os.getenv((configured_name or "AUTH_TOKEN"))'), ("a.py", 'os.environ[((name or "AUTH_TOKEN"))]'), ("a.py", 'os.getenv(pick(a, b) or "AUTH_TOKEN")'),
     ("a.js", 'x = process.env[(name ?? (other || "AUTH_TOKEN"))];'), ("a.py", 'os.getenv(configured_name or "AUTH_TOKEN")'), ("a.py", 'os.environ[names.get(key) or "AUTH_TOKEN"]'), ("a.js", 'x = process.env[name || "AUTH_TOKEN"];'),
     ("a.js", 'x = process.env[name ?? "PORT"] + token;'), ("a.py", 'setToken(os.environ["AUTH_TOKEN"])'),
