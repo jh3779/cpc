@@ -26,7 +26,7 @@ BROKER = f"arn:aws:iam::{BROKER_ACCT}:role/cpc-broker"
 BROKER_CALLER = f"arn:aws:sts::{BROKER_ACCT}:assumed-role/cpc-broker/botocore-session-1"
 NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
 SECRETS = (ACCT, BROKER_ACCT, EXT)
-OK = ConnectionCheck((), ("read", "delete", "tag"), True)
+OK = ConnectionCheck((), ("read", "delete", "tag"), True, False)
 
 
 def _config(**over) -> dict:
@@ -34,7 +34,7 @@ def _config(**over) -> dict:
                 read_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-read",
                 delete_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-delete",
                 tag_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-tag",
-                template_version="org-setup-v03", broker_principal_arn=BROKER, issued_owner_ids=[])
+                template_version="org-setup-v04", broker_principal_arn=BROKER, issued_owner_ids=[])
     data.update(over)
     return data
 
@@ -390,7 +390,7 @@ def test_a_wrong_owner_id_is_refused_before_aws(tmp_path, owner, dry_run):
 
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_an_unreadable_template_is_refused_before_aws(tmp_path, monkeypatch, dry_run):
-    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v03", tmp_path / "missing-template.json")
+    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v04", tmp_path / "missing-template.json")
     sessions = Sessions()
     with pytest.raises(OrgAwsError):
         _run(tmp_path, sessions=sessions, dry_run=dry_run)
@@ -405,3 +405,18 @@ def test_main_does_not_print_the_message_of_an_unexpected_error(monkeypatch, cap
     assert runner.main(["--approve"]) == 2
     out = capsys.readouterr()
     assert "RuntimeError" in out.out and not any(secret in out.out + out.err for secret in SECRETS)
+
+
+@pytest.mark.parametrize("enabled, word", [(True, "켜짐"), (False, "꺼짐"), (None, "확인하지 못함")])
+def test_the_report_says_whether_the_deploy_part_is_on(tmp_path, enabled, word):
+    code, *_ = _run(tmp_path, checker=Checker(ConnectionCheck((), ("read", "delete", "tag"), True, enabled)))
+    assert f"- 배포 부분(선택 항목): {word}" in _reports(tmp_path)[0].read_text(encoding="utf-8").splitlines()    # 있는지만 적는다
+    assert code == (1 if enabled is None else 0)
+
+
+def test_the_report_does_not_call_an_open_deploy_role_locked(tmp_path):
+    """요약은 켜졌는지만 말하고, 잠금이 풀린 것은 어긋남 표가 말한다 — 둘이 엇갈리면 읽는 사람이 닫혀 있다고 본다."""
+    opened = CheckFinding("trust_deploy_open", "deploy", "신뢰 정책이 템플릿과 다르다")
+    code, *_ = _run(tmp_path, checker=Checker(ConnectionCheck((opened,), ("read", "delete", "tag"), True, True)))
+    report = _reports(tmp_path)[0].read_text(encoding="utf-8")
+    assert code == 1 and "trust_deploy_open" in report and "잠겨" not in report
