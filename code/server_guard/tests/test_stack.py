@@ -1349,6 +1349,10 @@ def test_spaces_and_comments_do_not_hide_what_comes_before(tmp_path, line):
     ("class A { static\n= app.listen(1); }", "candidate"), ("class A { static\n= app.listen(1); }\nnew A();", "confirmed"), ("class A { static = app.listen(1); }", "candidate"), ("class A { static static = app.listen(1); }", "confirmed"),
     ("class A { static () { app.listen(1); } }\nnew A().static();", "confirmed"), ("class A { static () { app.listen(1); } }\nA.static();", "candidate"), ("class A { static x = 1\n go() { app.listen(1); } }\nA.go();", "candidate"),
     ("class A { static x = 1\n go() { app.listen(1); } }\nnew A().go();", "confirmed"), ("class A { static async\ngo() { app.listen(1); } }\nnew A().go();", "candidate"),
+    ("class A { call() { app.listen(1); } }\nfunction a() {}\nclass B { a = new A(); }\na.call(null);", "candidate"), ("class A { go() { app.listen(1); } }\nclass B { a = 1; }\nconst b = 1, a = new A();\na.go();", "confirmed"),
+    *[(f"function go() {{ app.listen(1); }}\nlet i = 0;\n{use}", status) for use, status in (
+        ("i++\ngo()", "confirmed"), ("go()\n++i", "confirmed"), ("i\n++go\ngo()", "candidate"), ("i = f(++go);\ngo()", "candidate"), ("go ++;\ngo()", "candidate"), ("i--\ngo()", "confirmed"))],
+    ("let i = 0;\napp\n++i\napp.listen(1);", "confirmed"), ("let i = 0;\ni++\napp.listen(1);", "confirmed"), ("app\n++app\napp.listen(1);", "candidate"),
     ("app.listen < limit > (1);", "unknown"), ("const a = !{ b: { if() { app.listen(1); } } };", "candidate"),
     ("class A extends f(Object) { constructor() { super(); app.listen(1); } }\nnew A();", "confirmed"),
     ("for (const q of [1]) { f({ for() { app.listen(1); } }); }", "candidate"), ("if (x) { class A { static if() { app.listen(1); } } }", "candidate"),
@@ -1363,6 +1367,30 @@ def test_spaces_and_comments_do_not_hide_what_comes_before(tmp_path, line):
 ])
 def test_methods_named_like_keywords_and_postfix_updates(tmp_path, source, status):
     assert _plain_node(tmp_path, f'import {{ app }} from "./h.js";\n{source}\n', 'import { Server } from "http";\nexport const app = new Server();\n')[0] == status
+
+
+@pytest.mark.parametrize("source, status", [
+    ("{ const { app } = require('./w'); f(app); }\napp.listen(1);", "confirmed"), ("{ const { app } = require('./w'); app.listen(1); }", "candidate"),
+    ("function g() { const { app } = require('./w'); app.listen(1); }\ng();", "candidate"), ("function g() { let { app } = require('./w'); }\ng();\napp.listen(1);", "confirmed"),
+    ("if (x) { var { app } = require('./w'); }\napp.listen(1);", "candidate"), ("{ const { app } = require('./h'); app.listen(1); }", "confirmed")])
+def test_a_name_loaded_in_a_block_stays_there(tmp_path, source, status):
+    files = {"package.json": '{"scripts": {"start": "node server.js"}}', "server.js": f"const {{ Server }} = require('http');\nvar app = new Server();\n{source}\n",
+             "w.js": "exports.app = { listen() {} };\n", "h.js": "const { Server } = require('http');\nexports.app = new Server();\n"}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+@pytest.mark.parametrize("exported, status", [
+    ("exports.app = app;", "confirmed"), ("exports.app = void 0;\nexports.app = app;", "confirmed"), ("exports.app = exports.other = void 0;\nexports.app = app;", "confirmed"),
+    ("exports = module.exports = {};\nexports.app = app;", "confirmed"), ("module.exports = {};\nmodule.exports.app = app;", "confirmed"), ("module.exports = { app };", "confirmed"),
+    ("exports.app = app;\nexports.app = other;", "candidate"), ("module.exports = { app };\nmodule.exports.app = other;", "candidate"), ("exports.app = app;\nmodule.exports = { app: other };", "candidate"),
+    ("module.exports = { app };\nmodule.exports = { app: other };", "candidate"), ("module.exports = { app, app: other };", "candidate"), ("module.exports = { app, ...other };", "candidate"),
+    ("module.exports = { app };\nmodule.exports['app'] = other;", "candidate"), ("module.exports = { app };\nObject.assign(module.exports, other);", "candidate"), ("app.listen = () => {};\nmodule.exports = { app };", "candidate"),
+])
+def test_an_export_changed_later_is_not_a_server(tmp_path, exported, status):
+    files = {"package.json": '{"scripts": {"start": "node server.js"}}', "server.js": 'const { app } = require("./h");\napp.listen(1);\n',
+             "h.js": f'const {{ Server }} = require("http");\nconst app = new Server();\nconst other = {{ app: {{ listen() {{}} }} }};\n{exported}\n'}
+    found = _stack(tmp_path, files)["fields"]["is_server"]["status"]
+    assert found == "confirmed" if status == "confirmed" else found != "confirmed"
 
 
 @pytest.mark.parametrize("source", [
