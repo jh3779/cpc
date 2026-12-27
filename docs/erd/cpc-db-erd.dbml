@@ -31,7 +31,7 @@ Table cloud_accounts {
   tag_role_ref text
   template_version text
   checked_at text
-  check_result text
+  check_result text [note: '통과 또는 미검증(D-117 ②). 다시 연결하면 checked_at과 함께 비움']
   connection_version integer [not null, note: '다시 연결할 때마다 오름']
   region text [note: '이 연결로 조회하는 리전 하나, 허용 리전 목록은 미정']
   disconnected_at text [note: '연결을 끊은 시각. 비어 있으면 연결 중. 값이 있으면 조회·삭제에 쓰지 않음. 다시 연결하면 비우고 connection_version을 올림']
@@ -56,7 +56,6 @@ Table teams {
   institution_id text [not null]
   course_id text [note: '개인 모드는 NULL. 팀을 만든 뒤 바꾸지 않음']
   name text
-  group_tag text [note: '대응 미정']
   admin_enrollment_id text [unique, note: '팀 관리자 한 명(D-120 ①), 팀 생성 트랜잭션에서 채움']
   admin_generation integer [not null, note: '관리자가 바뀔 때마다 오름']
   approver_channel_id text [note: '승인자 채널']
@@ -83,7 +82,6 @@ Table enrollments {
   member_id text [not null]
   team_id text [not null]
   team_role text [note: '팀원 또는 승인자']
-  status text
   enrolled_at text
   active_member_id text [unique, note: '활동 중이면 member_id, 끝나면 NULL. 한 기관 안에서 한 사람은 한 팀(D-121 ③)']
   link_notice_confirmed_at text [note: '이 팀의 첫 연결 경고를 확인한 시각, 24시간(설정값) 뒤 삭제 승인을 엶']
@@ -95,7 +93,7 @@ Table invites {
   institution_id text [not null]
   course_id text
   team_id text
-  grant_role text
+  grant_role text [note: 'members.role에 적을 기관 안의 역할만']
   token_hash text [unique, not null]
   created_by text [not null]
   expires_at text [not null]
@@ -109,7 +107,7 @@ Table consents {
   kind text [note: 'stop_at_90']
   text_version text
   agreed_at text
-  withdrawn_at text
+  withdrawn_at text [note: '동의를 철회한 시각, 비어 있으면 동의한 상태']
 }
 
 Table usage_records {
@@ -211,7 +209,7 @@ Table sessions {
   token_hash text [pk]
   github_id integer [not null]
   expires_at text [not null]
-  member_id text [note: '제안, 고르기 전 NULL']
+  member_id text [note: '지금 쓰는 소속, 고르기 전 NULL']
   issued_at text [not null]
   last_seen_at text
   revoke_epoch integer [note: '발급할 때의 users.revoke_epoch']
@@ -287,7 +285,6 @@ Table cleanup_requests {
   request_id text [pk, note: '삭제 요청 한 건(부모 요청, D-130 ①), 소유자 리뷰 전']
   plan_id text [not null, note: '팀은 plan_owners에서 읽음']
   requester_github_id integer [not null]
-  action text [not null]
   policy_version text [not null, note: '요청할 때의 정책 버전']
   state text [not null, note: 'active, closing, closed']
   version integer [not null, note: '승인과 취소가 겹치면 하나만 성공하게 비교']
@@ -412,7 +409,6 @@ Table bot_heartbeat {
 Table bot_lease {
   lease_name text [pk]
   holder_token text [note: '임대를 잡을 때마다 새로 만든 값']
-  renewed_at text
   lease_expires_at text
 }
 
@@ -421,7 +417,7 @@ Table access_revocations {
   team_id text [not null]
   github_id integer [not null, note: '권한을 회수할 옛 관리자']
   cloud_account_id text [not null]
-  state text [not null]
+  state text [not null, note: '회수 중, 완료, 취소']
   attempts integer [not null]
   created_at text [not null]
   verified_at text [note: '제공자에서 권한이 없어진 것을 확인한 시각']
