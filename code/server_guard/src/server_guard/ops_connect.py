@@ -165,12 +165,13 @@ class OpsConnect:
             store.record_head(watch_id, seen=change.current)
             return {**out, "analyzed": base is not None}, True
         store.record_head(watch_id)
-        if self.analyzer is None:                                   # 새 커밋이 있다는 것만 알린다
-            return out, True
+        if self.analyzer is None:                                   # 새 커밋이 있다는 것만 알린다. 분석하지 못했으니 저장소를 다시 열지 않는다
+            return out, False
         result = self._analyze(full_name, change.current, token)
         # 채운 기준과 지금 분석을 한 번에 저장한다 — 기준만 먼저 저장하면 옛 분석과 비교한 알림이 그사이 봇에 나간다
-        store.apply_analysis(watch_id, change.current, result, baseline=None if base is None else (target["baseline_sha"], base))
-        return {**out, "analyzed": True}, result["run_status"] == "success"
+        store.apply_analysis(watch_id, change.current, result, baseline=None if base is None else (target["baseline_sha"], base),
+                             seen=not failed)                       # 배포한 커밋을 다시 읽지 못했으면 비교는 하되 본 커밋을 옮기지 않는다
+        return {**out, "analyzed": True}, result["run_status"] == "success" and not failed
 
     def _baseline_again(self, target: Mapping[str, Any], token: str | None, *,
                         required: bool) -> tuple[Mapping[str, Any] | None, bool]:

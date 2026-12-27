@@ -123,11 +123,12 @@ class OpsWatchStore:
         return watch_id
 
     def apply_analysis(self, watch_id: str, sha: str, result: Mapping[str, Any], *,
-                       baseline: tuple[str, Mapping[str, Any]] | None = None) -> None:
+                       baseline: tuple[str, Mapping[str, Any]] | None = None, seen: bool = True) -> None:
         """지금 커밋의 분석을 반영한다. 내용이 같으면 알림을 그대로 두고, 달라지면 새 알림으로 바꾼다.
 
         `baseline`(기준 커밋, 그 커밋을 다시 분석한 성공 결과)을 주면 일부 실패로 남은 기준을 같은 저장에서 채운다. 따로 먼저 채우면
         옛 분석과 비교한 「변화가 사라짐」이 지금 커밋의 분석이 끝나기 전에 봇에 나갈 수 있다. 기준이 그사이 옮겨졌으면 채우지 않는다.
+        `seen`이 거짓이면(기준을 다시 분석해야 했는데 실패했다) 비교와 알림만 하고 본 커밋과 기다리던 커밋은 그대로 둔다.
 
         분석이 실패(일부 실패 포함)했으면 「확인하지 못함」 알림까지만 만들고 본 커밋(`last_seen_sha`)과 기다리던 커밋은 그대로 둔다.
         성공했으면 기다리던 커밋(`pending_sha`)을 비운다. 남겨 두면 브랜치가 그 커밋으로 되돌아갔을 때 봇의 보고가 중복으로 걸러진다."""
@@ -140,7 +141,7 @@ class OpsWatchStore:
                 base_result, filled = _slim(baseline[1]), True
                 db.execute("UPDATE ops_watches SET baseline_result=? WHERE watch_id=?", (base_result, watch_id))
             db.execute("UPDATE ops_watches SET last_checked_at=? WHERE watch_id=?", (now, watch_id))
-            if result.get("run_status") == "success":
+            if seen and result.get("run_status") == "success":
                 db.execute("UPDATE ops_watches SET last_seen_sha=?, pending_sha=NULL, pending_since=NULL WHERE watch_id=?", (sha, watch_id))
             if (sha, stored) == (watch["latest_sha"], watch["latest_result"]) and not filled:     # 같은 분석을 다시 저장하면 알림 상태를 그대로 둔다
                 return

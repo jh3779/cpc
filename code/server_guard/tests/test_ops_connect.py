@@ -300,7 +300,8 @@ def test_a_baseline_that_cannot_be_read_again_does_not_block_new_commits(store, 
     assert err.value.status == 502                                    # 코드가 그대로면 실패를 「변화 없음」으로 답하지 않는다
     source.head = B
     assert press(connect, store, source)["analyzed"] is True
-    assert press(connect, store, source) == {"kind": "unchanged", "head_sha": B, "analyzed": False}
+    assert row(store)["last_seen_sha"] == A                           # 배포한 커밋을 읽기 전에는 본 커밋을 옮기지 않는다
+    assert press(connect, store, source) == {"kind": "code_changed", "head_sha": B, "analyzed": True}
 
 
 @pytest.mark.parametrize("sent", [False, True])
@@ -313,14 +314,14 @@ def test_a_baseline_filled_later_takes_back_the_wrong_notice(store, source, sent
     if sent:
         store.mark_delivered(wrong["notices"][0]["notice_id"])
     analyzer.table[A] = record()
-    assert press(connect, store, source)["analyzed"] is True and analyzer.seen == [A, A, B, A]
+    assert press(connect, store, source)["analyzed"] is True and analyzer.seen == [A, A, B, A, B]
     after = store.view("plan-1")
     assert [n["kind"] for n in after["notices"]] == (["cleared"] if sent else []) and after["changes"] == []
     assert after["watch"]["baseline_sha"] == A
     with pytest.raises(ow.Conflict):                                  # 고치기 전 화면에서 누른 「확인」
         store.acknowledge(wrong["watch"]["watch_id"], B, wrong["watch"]["revision"])
     press(connect, store, source)
-    assert analyzer.seen == [A, A, B, A]                              # 채운 뒤에는 다시 하지 않는다
+    assert analyzer.seen == [A, A, B, A, B] and row(store)["last_seen_sha"] == B      # 채운 뒤에는 다시 하지 않는다
 
 
 def test_a_repo_is_not_back_while_the_deployed_commit_cannot_be_analysed_again(store, source):
@@ -345,7 +346,7 @@ def test_a_repo_with_an_earlier_comparison_is_not_back_either(store, source):
     press(connect, store, source)
     source.error, source.head, source.files = None, C, ["README.md"]
     assert press(connect, store, source) == {"kind": "docs_only", "head_sha": C, "analyzed": False}
-    assert (row(store)["state"], row(store)["last_seen_sha"]) == ("unreachable", B)
+    assert (row(store)["state"], row(store)["last_seen_sha"]) == ("unreachable", A)
 
 
 def test_the_bot_never_sees_a_cleared_notice_while_a_new_commit_is_still_analysed(store, source):
@@ -384,6 +385,43 @@ def test_a_filled_baseline_is_not_kept_when_the_new_commit_could_not_be_analysed
     assert analyzer.seen[-4:] == [A, C, A, C]
 
 
+def test_a_repo_with_new_code_is_not_back_until_the_deployed_commit_is_read_again(store, source):
+    connect, analyzer = connected(store, source, {A: PARTIAL, B: record()})
+    source.error = wg.RepoError(404, "x")
+    press(connect, store, source)
+    source.error, source.head = None, B
+    assert press(connect, store, source)["analyzed"] is True          # 비교와 알림은 한다
+    assert [n["kind"] for n in store.view("plan-1")["notices"]] == ["check_config"]
+    assert (row(store)["state"], row(store)["last_seen_sha"]) == ("unreachable", A) and store.public_active() == []
+    analyzer.table[A] = record()
+    press(connect, store, source)
+    assert (row(store)["state"], row(store)["last_seen_sha"]) == ("active", B) and store.view("plan-1")["notices"] == []
+
+
+def test_confirming_lets_a_repo_back_when_the_deployed_commit_is_never_read(store, source):
+    connect, _ = connected(store, source, {A: PARTIAL, B: record()})
+    source.error = wg.RepoError(404, "x")
+    press(connect, store, source)
+    source.error, source.head = None, B
+    press(connect, store, source)
+    watch = store.view("plan-1")["watch"]
+    store.acknowledge(watch["watch_id"], B, watch["revision"])
+    press(connect, store, source)
+    assert (row(store)["state"], row(store)["last_seen_sha"]) == ("active", B)
+
+
+def test_a_repo_is_not_back_when_there_is_no_analyzer_for_its_new_commit(store, source):
+    connected(store, source)
+    source.error = wg.RepoError(404, "x")
+    press(cn.OpsConnect(), store, source)
+    source.error, source.head = None, B
+    press(cn.OpsConnect(), store, source)
+    assert (row(store)["state"], row(store)["last_seen_sha"]) == ("unreachable", A) and store.public_active() == []
+    source.head = A                                                   # 분석할 것이 없으면 다시 연다
+    press(cn.OpsConnect(), store, source)
+    assert row(store)["state"] == "active"
+
+
 def test_a_baseline_the_user_moved_is_not_filled(store, source):
     connect, analyzer = connected(store, source, {A: PARTIAL})
     analyzer.table[A], source.head = RuntimeError("x"), B
@@ -393,7 +431,7 @@ def test_a_baseline_the_user_moved_is_not_filled(store, source):
     before, seen = row(store)["baseline_result"], list(analyzer.seen)
     store.refill_baseline(watch["watch_id"], A, record())             # 분석하는 사이에 「확인」을 눌렀다
     press(connect, store, source)
-    assert row(store)["baseline_result"] == before and analyzer.seen == seen
+    assert row(store)["baseline_result"] == before and analyzer.seen == [*seen, B] and row(store)["last_seen_sha"] == B      # 배포한 커밋은 다시 읽지 않는다
 
 
 # --- 등록하지 못한 경우 ---
