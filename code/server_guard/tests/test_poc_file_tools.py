@@ -207,6 +207,9 @@ MASKED = [
     ("a.py", 'ok = (os.getenv("A_TOKEN", "SOME_VALUE").join(parts)) in os.environ', "SOME_VALUE", '"A_TOKEN"'),
     ("a.py", 'ok = ((os.getenv("A_TOKEN", "SOME_VALUE")).strip().join(f(parts))).strip() in os.environ', "SOME_VALUE", '"A_TOKEN"'),
     ("a.py", 'ok = (os.getenv("A_TOKEN", "SOME_VALUE").split(x)[0].join(parts)) in os.environ', "SOME_VALUE", '"A_TOKEN"'),
+    *[(name, f'ok = {shape} in {env}', "SOME_VALUE", '"A_TOKEN"') for name, env, lookup, calls in (
+        ("a.js", "process.env", "getenv", ("split(x).map(f)[0]", "split(x).map(y => 'AUTH_TOKEN')[0]", "match(x)[0]")), ("a.py", "os.environ", "os.getenv", ("rsplit(x, 1)[0]", "encode().hex()")))
+      for call in calls for shape in (f'{lookup}("A_TOKEN", "SOME_VALUE").{call}', f'({lookup}("A_TOKEN", "SOME_VALUE").{call})')],
     ("a.js", 'ok = ((getenv("MODE_TOKEN", "SOME_VALUE") ?? x) ? "AUTH_TOKEN" : "OLD_TOKEN") in process.env', "SOME_VALUE", '? "AUTH_TOKEN" : "OLD_TOKEN"'),
     ("a.py", 'ok = ("AUTH_TOKEN" if os.getenv("MODE_TOKEN", "SOME_VALUE") else "OLD_TOKEN") in os.environ', "SOME_VALUE", '"OLD_TOKEN") in'),
     ("a.py", 'ok = ("AUTH_TOKEN" if os.getenv("MODE_TOKEN", "SOME_VALUE") == x else "OLD_TOKEN") in os.environ', "SOME_VALUE", 'if os.getenv("MODE_TOKEN"'),
