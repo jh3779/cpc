@@ -236,7 +236,7 @@ def _mask(raw: str) -> tuple[str, bool]:
 def _nested(raw: str) -> tuple[bool, bool]:
     """(`$(…)`·`${…}`·백틱·`$'…'`처럼 안쪽을 따로 읽는 구문이 있는지, 따옴표나 그 구문을 닫지 않고 끝나는지).
 
-    작은따옴표 안과 `\\$`는 그냥 글자다. `$'…'`은 셸마다 달라 닫혔는지 판단하지 않는다."""
+    작은따옴표 안과 `\\$`는 그냥 글자다. `"${…}"` 안의 작은따옴표도 글자다. `$'…'`은 셸마다 달라 닫혔는지 판단하지 않는다."""
     waiting: list[str] = []                                 # 닫혀야 할 글자. 맨 뒤가 지금 자리다
     found, i = False, 0
     while i < len(raw):
@@ -244,7 +244,7 @@ def _nested(raw: str) -> tuple[bool, bool]:
         if char == "\\":
             i += 2
             continue
-        if char == "'" and inside != '"' and '"' not in waiting[-2:-1]:
+        if char == "'" and inside != '"' and not (inside == "}" and '"' in waiting[-2:-1]):      # `"$(…)"` 안의 따옴표는 다시 따옴표다
             close = raw.find("'", i + 1)
             if close < 0:
                 return found, True

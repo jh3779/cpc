@@ -435,8 +435,15 @@ def test_a_hash_inside_a_word_is_not_a_comment(tmp_path, run):
     assert (command["status"], command["value"]) == ("confirmed", "npx tsc")
 
 
+@pytest.mark.parametrize("run", ["""echo "$(printf '%s' '(')\"""", """echo "$(printf '%s' ')')\"""", """echo "$(printf '%s' '$(')\""""])
+def test_a_quoted_parenthesis_inside_a_command_is_only_a_letter(tmp_path, run):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": _docker(run, "npx tsc"), "package.json": _pkg()})
+    assert (command["status"], command["value"]) == ("confirmed", "npx tsc")
+
+
 @pytest.mark.parametrize("run", ['echo "$(printf "%s" "it\'s ready")"', 'echo "`printf "%s" "it\'s"`"',
-                                 "echo $'it\\'s'", 'echo "${NAME:-"it\'s"}"'])
+                                 "echo $'it\\'s'", 'echo "${NAME:-"it\'s"}"',
+                                 """echo "`printf '%s' '\"'`\"""", """echo "$(echo "${NAME:-it's}" '(')\""""])
 def test_syntax_that_cannot_be_read_is_only_unclear(tmp_path, run):
     """셸은 실행하는 줄이므로 다른 줄의 빌드 명령을 지우지 않는다."""
     _, command, _ = _detect(tmp_path, {"Dockerfile": _docker(run, "npx tsc"), "package.json": _pkg()})
