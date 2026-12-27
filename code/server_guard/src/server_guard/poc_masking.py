@@ -37,6 +37,7 @@ _VALUE = re.compile(rf"""(?ix)(?:
   | (?:\bENV\s+[\w.-]*|--?[\w-]*) {_WORD}[\w-]* \s+ )$""")
 # 환경변수 조회의 첫 인자 안. `getenv(name or "AUTH_TOKEN")`의 문자열은 값이 아니라 이름이다
 _LOOKUP = re.compile(r"(?:getenv|getProperty|\benv(?:iron)?(?:\.get)?)\s*[(\[](?:[^()\[\],]|\([^()]*\)|\[[^\[\]]*\])*$")
+_CHECKED = re.compile(r"\s*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b")      # `"AUTH_TOKEN" in os.environ`
 _SECRET_CALL = re.compile(rf"(?i){_WORD}\w*\s*\(\s*$")
 # 문자열 앞이 이렇게 끝나면 그 문자열은 값이 아니라 이름이나 모듈이다
 _NAMED = re.compile(r"(?:getenv|environ|environ\.get|\benv|env\.get|getProperty|require|import|\bfrom)\s*[(\[]?\s*$")
@@ -95,7 +96,7 @@ def _line(line: str, code: bool) -> str:
         inside, before, after = match.group()[1:-1], line[:match.start()], line[match.end():]
         near = before[-200:]
         name = _NAME.fullmatch(inside) or _WORD_NAME.fullmatch(inside) and not _SECRET_CALL.search(near)
-        keep = (not inside or _PLAIN.fullmatch(inside) or name and (_LOOKUP.search(near) or not _VALUE.search(near)) or _KEY.match(after)
+        keep = (not inside or _PLAIN.fullmatch(inside) or name and (_LOOKUP.search(near) or _CHECKED.match(after) or not _VALUE.search(near)) or _KEY.match(after)
                 or _NAMED.search(before) or re.fullmatch(r"\.{0,2}/[\w/.:-]{0,60}", inside) and before.rstrip().endswith("("))
         return match.group() if keep else match.group()[0] + REDACTED + match.group()[-1]
 
