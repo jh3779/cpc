@@ -1,0 +1,206 @@
+"""에이전트의 파일 도구(#417 PoC). 파일과 비밀값은 모두 지어낸 것이다."""
+from __future__ import annotations
+
+import json
+import os
+
+import time
+
+import pytest
+
+from server_guard import poc_file_tools
+from server_guard.poc_file_tools import FILE_TOOLS, MAX_LINES, MAX_MATCHES, list_files, read_file, search_files
+from server_guard.poc_masking import mask_values
+
+EMPTY = {"list_files": lambda root, path: list_files(root, path), "search_files": lambda root, path: search_files(root, "x", path), "read_file": read_file}
+
+
+@pytest.fixture
+def root(tmp_path):
+    root = (tmp_path / "service").resolve()
+    for name, text in {"main.py": "import os\nx = 1\n", "app/web.py": "x = 2\n", "app/.env.local": "TOKEN=x\n", "node_modules/a/index.js": "x\n",
+                       "dist/server.js": "x\n", "tests/test_a.py": "x\n", ".git/config": "x\n", "README.md": "x"}.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "x.txt").write_text("x", encoding="utf-8")
+    return root
+
+
+def code(response):
+    return [(item["code"], item["path"]) for item in response["errors"]]
+
+
+def test_the_shapes_the_model_sees():
+    names = [spec["name"] for spec, _ in FILE_TOOLS]
+    assert names == ["list_files", "search_files", "read_file"]
+    for spec, call in FILE_TOOLS:
+        parameters = spec["parameters"]
+        assert parameters["required"][0] == "project_root" and parameters["additionalProperties"] is False
+        assert set(parameters["properties"]) - {"project_root"} == set(call.__code__.co_varnames[1:call.__code__.co_argcount])
+        assert {item["type"] for item in parameters["properties"].values()} <= {"string", "integer"}
+
+
+def test_the_list_shows_secret_files_and_names_skipped_folders(root):
+    result = list_files(root)
+    assert result == {"run_status": "success", "errors": [], "data": {
+        "files": ["main.py", "README.md", "app/.env.local", "app/web.py"], "skipped_dirs": [".git", "dist", "node_modules", "tests"]}}
+    assert list_files(root, "app")["data"]["files"] == ["app/.env.local", "app/web.py"]
+    assert list_files(root, "dist")["data"] == {"files": [], "skipped_dirs": ["dist"]}
+
+
+def test_search_is_literal_and_skips_what_the_list_skips(root):
+    assert search_files(root, "x = ")["data"]["matches"] == [{"path": "main.py", "line": 2, "text": "x = 1"}, {"path": "app/web.py", "line": 1, "text": "x = 2"}]
+    assert search_files(root, "x.=")["data"]["matches"] == [] and search_files(root, "X = ")["data"]["matches"] == []
+    assert search_files(root, "x", "app/web.py")["data"]["matches"] == [{"path": "app/web.py", "line": 1, "text": "x = 2"}]
+    assert search_files(root, "TOKEN")["data"]["matches"] == []                # 비밀 파일은 검색하지 않는다
+
+
+def test_read_gives_numbered_lines(root):
+    assert read_file(root, "main.py")["data"] == {"path": "main.py", "line_start": 1, "line_end": 3, "total_lines": 3, "content": "1: import os\n2: x = 1\n3: "}
+    assert read_file(root, "./app//web.py", 1, 1)["data"]["content"] == "1: x = 2"
+    assert read_file(root, "main.py", 2, 99)["data"]["line_end"] == 3
+    assert read_file(root, "dist/server.js")["run_status"] == "success"        # 직접 지정하면 읽는다
+
+
+@pytest.mark.parametrize("tool", EMPTY)
+@pytest.mark.parametrize("path, expected", [
+    ("../outside/x.txt", "path_outside_root"), ("app/../main.py", "path_outside_root"), ("/etc/passwd", "path_outside_root"), ("~/x", "path_outside_root"),
+    ("none.py", "not_found"), ("main.py/x", "not_found"), ("app/.env.local", "secret_file"), (".ENV", "secret_file"), (".git/config", "unsafe_file"),
+    ("", "invalid_arguments"), ("a\0b", "invalid_arguments"), ("app\\web.py", "invalid_arguments"), ("a" * 5000, "unreadable"),
+])
+def test_paths_that_are_refused(root, tool, path, expected):
+    result = EMPTY[tool](root, path)
+    assert (result["run_status"], code(result), result["data"]) == ("failure", [(expected, None)], {})
+
+
+def test_other_bad_arguments(root):
+    for bad in ("", "  ", "a\nb", "a" * 201):
+        assert code(search_files(root, bad)) == [("invalid_arguments", None)]
+    for start, end in ((0, 1), (-1, 1), (2, 1), (4, 9), (99, None)):
+        assert code(read_file(root, "main.py", start, end)) == [("invalid_arguments", None)]
+    assert code(read_file(root, "app")) == code(list_files(root, "main.py")) == [("invalid_arguments", None)]
+
+
+def test_links_and_hard_links_are_never_opened(root, tmp_path):
+    outside = tmp_path / "outside"
+    (root / "out").symlink_to(outside, target_is_directory=True)
+    (root / "in").symlink_to(root / "app", target_is_directory=True)
+    (root / "gone").symlink_to(root / "nothing")
+    (root / "loop").symlink_to(root / "loop")
+    os.link(outside / "x.txt", root / "plain.txt")
+    unsafe = {("unsafe_file", name) for name in ("gone", "in", "loop", "out", "plain.txt")}
+    for result in (list_files(root), search_files(root, "x")):
+        assert result["run_status"] == "partial_failure" and set(code(result)) == unsafe
+        assert not [path for path in result["data"].get("files", [m["path"] for m in result["data"].get("matches", [])]) if path in ("plain.txt",) or path.startswith(("in/", "out/"))]
+    for path, expected in {"out/x.txt": "path_outside_root", "in/web.py": "unsafe_file", "plain.txt": "unsafe_file", "gone": "unsafe_file"}.items():
+        assert code(read_file(root, path)) == [(expected, None)]
+    assert code(search_files(root, "x", "plain.txt")) == [("unsafe_file", "plain.txt")] and search_files(root, "x", "plain.txt")["data"]["matches"] == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="파이프 파일이 없는 환경")
+def test_a_pipe_does_not_hang(root):
+    os.mkfifo(root / "pipe")
+    assert ("unsafe_file", "pipe") in code(list_files(root)) and code(read_file(root, "pipe")) == [("unsafe_file", None)]
+
+
+def test_large_and_binary_files(root):
+    (root / "big.txt").write_text("x" * 20_001, encoding="utf-8")
+    (root / "bin").write_bytes(b"x\0")
+    (root / "bad.txt").write_bytes(b"\xff x\n")
+    assert "big.txt" in list_files(root)["data"]["files"]
+    assert code(read_file(root, "big.txt")) == [("too_large", None)] and code(read_file(root, "bin")) == [("unreadable", None)]
+    result = search_files(root, "x")
+    assert set(code(result)) == {("too_large", "big.txt"), ("unreadable", "bin")} and "bad.txt" in [m["path"] for m in result["data"]["matches"]]
+
+
+def test_the_limits_are_reported(root, monkeypatch):
+    (root / "many.txt").write_text("hit\n" * 260, encoding="utf-8")
+    result = search_files(root, "hit")
+    assert len(result["data"]["matches"]) == MAX_MATCHES and code(result) == [("explore_limit", None)]
+    (root / "many.txt").write_text("hit\n" * MAX_MATCHES, encoding="utf-8")
+    assert code(search_files(root, "hit")) == []                               # 딱 상한이면 잘린 것이 아니다
+    (root / "many.txt").write_text("hit\n" * 260, encoding="utf-8")
+    first = read_file(root, "many.txt")["data"]
+    assert (first["line_end"], first["total_lines"], first["content"].count("\n")) == (MAX_LINES, 261, MAX_LINES - 1)
+    assert read_file(root, "many.txt", 201)["data"]["line_end"] == 261
+    monkeypatch.setattr(poc_file_tools, "MAX_FILES", 5)
+    assert list_files(root)["run_status"] == "success"                         # 파일이 딱 다섯 개다
+    monkeypatch.setattr(poc_file_tools, "MAX_FILES", 4)
+    assert code(list_files(root)) == [("explore_limit", None)] and len(list_files(root)["data"]["files"]) == 4
+    monkeypatch.setattr(poc_file_tools, "MAX_DIRS", 1)
+    assert ("explore_limit", None) in code(list_files(root))
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="관리자는 권한에 막히지 않는다")
+def test_a_folder_that_cannot_be_read(root):
+    (root / "app").chmod(0)
+    try:
+        assert code(list_files(root)) == [("unreadable", "app")] and code(read_file(root, "app/web.py")) == [("unreadable", None)]
+    finally:
+        (root / "app").chmod(0o755)
+
+
+def test_a_long_line_is_cut_around_the_match(root):
+    (root / "min.js").write_text("a" * 9000 + "needle" + "b" * 9000, encoding="utf-8")
+    text = search_files(root, "needle")["data"]["matches"][0]["text"]
+    assert len(text) == 400 and "needle" in text
+
+
+MASKED = [
+    ("a.py", 'DB_PASSWORD = "hunter2"', "hunter2", "DB_PASSWORD"), ("a.py", 'x = os.getenv("AUTH_TOKEN", "hunter2")', "hunter2", '"AUTH_TOKEN"'),
+    ("a.py", 'SECRET = """\nhunter2\nmore\n"""\nnext = 1', "hunter2", "next = 1"), ("a.js", "const key = process.env.API_KEY || 'hunter2';", "hunter2", "process.env.API_KEY"),
+    ("a.js", 'connect({ password: "hunter2", host: "db" })', "hunter2", "password:"), ("b.yml", "db_password: hunter2", "hunter2", "db_password"),
+    ("b.yml", "password: two words hunter2", "words", "password"), ("b.yml", "password: |\n  hunter2\nport: 80", "hunter2", "port: 80"),
+    ("b.yml", "- name: DB_PASSWORD\n  value: hunter2\n- name: PORT\n  value: 80", "hunter2", "value: 80"), ("b.yml", "url: ${DB_PASSWORD:hunter2}", "hunter2", "${DB_PASSWORD:"),
+    ("Dockerfile", "ENV PORT=80 AUTH_TOKEN=hunter2", "hunter2", "PORT=80 AUTH_TOKEN="), ("Dockerfile", "ENV AUTH_TOKEN hunter2", "hunter2", "AUTH_TOKEN"),
+    ("Dockerfile", "RUN tool --token hunter2 run", "hunter2", "run"), ("a.properties", "spring.datasource.password=hunter2", "hunter2", "spring.datasource.password="),
+    ("a.xml", "<password>hunter2</password>", "hunter2", "</password>"), ("a.xml", "<name>db.password</name>\n<value>hunter2</value>", "hunter2", "db.password"),
+    ("a.json", '{"apiKey": "hunter2", "port": "80"}', "hunter2", '"apiKey"'), ("a.txt", "postgres://user:hunter2@db/app", "hunter2", "postgres://user:"),
+    ("a.txt", "Authorization: Bearer hunter2hunter2", "hunter2", "Authorization"), ("a.txt", "AKIA" + "Q" * 16, "AKIA", ""),
+    ("a.txt", "a\n-----BEGIN " + "PRIVATE KEY-----\nhunter2\n-----END " + "PRIVATE KEY-----\nb", "hunter2", "b"),
+]
+
+
+@pytest.mark.parametrize("name, text, secret, kept", MASKED)
+def test_values_are_masked_and_names_stay(root, name, text, secret, kept):
+    (root / name).write_text(text, encoding="utf-8")
+    result = read_file(root, name)["data"]
+    assert secret not in result["content"] and kept in result["content"]
+    assert result["total_lines"] == text.count("\n") + 1                       # 근거 줄 번호가 원본과 같다
+    assert search_files(root, secret, name)["data"]["matches"] == []           # 검색으로도 있는지 알 수 없다
+
+
+@pytest.mark.parametrize("name, line", [
+    ("a.py", 'token = os.environ["AUTH_TOKEN"]'), ("a.py", 'names = ["DB_PASSWORD", "AUTH_TOKEN"]'), ("a.js", 'const jwt = require("jsonwebtoken");'),
+    ("a.js", 'import NextAuth from "next-auth";'), ("a.js", 'app.use("/auth", router);'), ("package.json", '"jsonwebtoken": "^9.0.2",'),
+    ("a.yml", "password: ${DB_PASSWORD}"), ("a.py", "app.run(port=9000)"), ("Dockerfile", 'CMD ["uvicorn", "app.main:app", "--port", "9000"]'),
+    ("requirements.txt", "psycopg2==2.9.9"),
+])
+def test_lines_without_a_value_are_left_alone(root, name, line):
+    (root / name).write_text(line, encoding="utf-8")
+    assert read_file(root, name)["data"]["content"] == "1: " + line
+
+
+def test_a_name_that_is_not_text_does_not_break_the_answer(root):
+    try:
+        (root / "줄\n바꿈.txt").write_text("x", encoding="utf-8")
+    except OSError:
+        pytest.skip("이런 이름을 만들 수 없는 파일 시스템")
+    for result in (list_files(root), search_files(root, "x")):
+        assert ("unreadable", None) in code(result)
+        json.dumps(result, ensure_ascii=False).encode("utf-8")
+
+
+@pytest.mark.parametrize("unit", ["-", "token_", "secret ", "`token", "://", "a"])
+def test_very_long_line_is_masked_quickly(unit: str) -> None:
+    line = "password=" + unit * (19_000 // len(unit))
+    started = time.perf_counter()
+    shown = mask_values(f"{line}\nPORT=3000", "a.yml")
+    assert time.perf_counter() - started < 1
+    assert shown == "<redacted>\nPORT=3000"
+
+
+def test_long_line_inside_a_multi_line_string_keeps_the_state() -> None:
+    text = 'password = """\n' + "x" * 3000 + '\nabc\n"""\nport = 3000'
+    assert mask_values(text, "a.py") == 'password = """<redacted>\n<redacted>\n<redacted>\n<redacted>"""\nport = 3000'
