@@ -502,6 +502,13 @@ def test_only_a_broken_run_that_the_image_needs_hides_the_build(tmp_path, docker
     assert (command["status"], _values(command)) == (("candidate", ["npx tsc"]) if offered else ("unknown", []))
 
 
+@pytest.mark.parametrize("option, status", [('--network="none', "unknown"), ("--network='none", "unknown"), ('--network=none"', "unknown"), ("--mount=type=cache,target=/it's", "unknown"),
+                                            ('--network="none"', "confirmed"), ("--mount=type=cache,target=/it\\'s", "confirmed"), ("--network=none --security=sandbox", "confirmed")])
+def test_an_option_with_an_open_quote_breaks_the_run(tmp_path, option, status):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": f"FROM a\nRUN {option} npx tsc\n", "package.json": _pkg()})
+    assert command["status"] == status
+
+
 def test_a_build_in_a_stage_that_cannot_be_built_is_not_offered(tmp_path):
     docker = "FROM a AS debug\nRUN npx vite build\n" + BROKEN + "FROM debug AS more\nRUN npx webpack\nFROM a\nRUN npx tsc\n"
     _, command, _ = _detect(tmp_path, {"Dockerfile": docker, "package.json": _pkg()})

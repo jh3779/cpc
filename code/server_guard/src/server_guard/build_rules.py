@@ -144,11 +144,11 @@ def _close(out: list[tuple[str, str, int, int]], logical: str, start: int, end: 
     return [(match.group(1) == "-", match.group(3)) for match in _HEREDOC.finditer(args)]
 
 
-_FLAG = re.compile(r"""(--(?:\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'\\]|["'\\](?!.*["'\\]))*)(?:\s+|$)""")   # `\'`는 따옴표 글자다
+_FLAG = re.compile(r"""(--(?:\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'\\])*)(?:\s+|$)""")   # `\'`는 따옴표 글자다
 
 
 def _split_flags(args: str) -> tuple[list[str], str]:
-    """(맨 앞의 `--mount=…` 같은 명령 옵션들, 나머지 인자)."""
+    """(맨 앞의 `--mount=…` 같은 명령 옵션들, 나머지 인자). 나머지가 `--`로 시작하면 옵션의 따옴표가 닫히지 않아 Docker가 받지 않는 줄이다."""
     flags = []
     while match := _FLAG.match(args):
         flags.append(match.group(1))
@@ -516,6 +516,8 @@ def _stage_references(name: str, args: str) -> list[str]:
     if name == "ONBUILD":
         name, _, args = args.partition(" ")
         name, args = name.upper(), args.lstrip()
+    if name in ("COPY", "RUN") and _split_flags(args)[1].startswith("--"):      # 옵션을 다 읽지 못했으니 어느 단계인지 모른다
+        return ["$"]
     option = {"COPY": "--from", "RUN": "--mount"}.get(name)
     values = [value for key, _, value in (re.sub(r"[\"']", "", flag.lower()).partition("=") for flag in _split_flags(args)[0]) if key == option]
     if name == "COPY":
@@ -598,6 +600,9 @@ def _read_runs(text: str) -> _Run:
             continue
         line = evidence("Dockerfile", start, end)
         args = _split_flags(args)[1]
+        if args.startswith("--"):
+            run.broken.append(line)
+            continue
         exec_form = _exec_form(args)
         try:
             commands = [exec_form] if exec_form else None if args.startswith("[") or "<<" in args else _segments(args, shell)
