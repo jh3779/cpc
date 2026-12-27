@@ -8,6 +8,7 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from .expiry_day import expiry_day
 from .model import DbInstance, DbSnapshot, RestoreCheck
 from .port import CloudUnavailable, NotFound, NotPermitted
 from .tag_keys import responsible_tag_key
@@ -128,7 +129,7 @@ class _DbMixin:
         temp_id = f"sg-restore-{uuid.uuid4().hex[:8]}"
         # expires를 붙여둔다 — db_restore_check_status가 삭제에 실패해 stuck_restore_dbs에 남아도,
         # 기존 만료 정리 흐름(find_expired)이 expires 태그로 이 임시 DB를 잡아 과금이 무한정 이어지지 않게 한다
-        expires = (datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat()
+        expires = (expiry_day(datetime.now(timezone.utc)) + timedelta(days=1)).isoformat()
         try:
             self.rds.restore_db_instance_from_db_snapshot(
                 DBInstanceIdentifier=temp_id, DBSnapshotIdentifier=snapshot_id, PubliclyAccessible=False,
