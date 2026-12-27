@@ -1,0 +1,37 @@
+기관 계정 정리 확인 출력 (2026-12-27, KST). 삭제 명령 직후 AWS CLI로 조회한 결과를 그대로 옮겼다. 계정 번호와 ARN은 출력에 없다.
+
+[1] 연결 점검용 스택 cpc-org-setup (EnableDeploy=false), 시드니
+삭제 전 자원:
+DeleteRole	CREATE_COMPLETE
+ReadRole	CREATE_COMPLETE
+StudentPolicy	CREATE_COMPLETE
+TagRole	CREATE_COMPLETE
+cpc-read 연결 0 인라인 1
+cpc-delete 연결 0 인라인 1
+cpc-tag 연결 0 인라인 1
+삭제 완료 2026-12-27 12:56:04
+does not exist
+cpc-read: NoSuchEntity
+cpc-delete: NoSuchEntity
+cpc-tag: NoSuchEntity
+cpc-deploy: NoSuchEntity
+cpc-server: NoSuchEntity
+cpc-student 남은 수: 0
+시드니 스택(cpc 이름) 남은 수: 0
+
+[2] 배포 항목을 켠 스택 cpc-org-setup-deploytest (EnableDeploy=true), 시드니
+스택: DELETE_COMPLETE 2026-12-27 13:26:39 KST
+없음 cpc-read
+없음 cpc-delete
+없음 cpc-tag
+없음 cpc-deploy
+없음 cpc-server
+없음 인스턴스 프로필 cpc-server
+cpc 정책 수: 0
+살아 있는 cpc 스택 수: 0
+
+[3] 마지막 조회 (13:30)
+ap-southeast-2 스택 cpc*: 0
+ap-northeast-2 스택 cpc*: 0
+us-east-1 스택 cpc*: 0
+cpc 역할: 0 · cpc 정책: 0 · cpc 프로필: 0
