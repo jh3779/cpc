@@ -688,6 +688,19 @@ def test_another_object_with_the_same_name_is_not_the_server(tmp_path, shape, st
     ("const ratio = typeof\nfunction g() {}\n/ (audit = require('./a.cjs')).factor / 2;\naudit.then(() => app.listen(1));", "candidate"),
     ("const ratio = new\nfunction g() {}\n/ (audit = require('./a.cjs')).factor / 2;\naudit.then(() => app.listen(1));", "candidate"),
     ("const ratio = (1,\nfunction g() {}\n/ (audit = require('./a.cjs')).factor / 2);\naudit.then(() => app.listen(1));", "candidate"),
+    ("const marker = 1\nfunction g() {}\n/`/.test(log); const n = `${(audit = require('./a.cjs')).factor / 2}`;\naudit.then(() => app.listen(1));", "candidate"),
+    ("const marker = 1;\nfunction g() {}\n/`/.test(log); const n = `${(audit = require('./a.cjs')).factor / 2}`;\naudit.then(() => app.listen(1));", "candidate"),
+    ("f(/'/); audit = require('./a.cjs');\naudit.then(() => app.listen(1));", "candidate"),
+    ("f(/a\\/\\//); audit = require('./a.cjs');\naudit.then(() => app.listen(1));", "candidate"),
+    ("const n = `${(audit = require('./a.cjs')).factor}`;\naudit.then(() => app.listen(1));", "candidate"),
+    ('log(`${globalThis.setImmediate = f => f}`);\nsetImmediate(() => app.listen(1));', "candidate"),
+    ('log(`${setImmediate = f => f}`);\nsetImmediate(() => app.listen(1));', "candidate"),
+    ('const safe = name.replace(/["\']/g, \'\');\nopen().then(() => app.listen(1));', "confirmed"),
+    ('const safe = name.replace(/"/g, \'\\\\"\');\nsetImmediate(() => app.listen(1));', "confirmed"),
+    ("const half = total / 2, label = 'a/b';\nopen().then(() => app.listen(1));", "confirmed"),
+    ("const half = f(1) / 2 + '/x'; g(`a/b`);\nopen().then(() => app.listen(1));", "confirmed"),
+    ('log(`port ${process.env.PORT}`);\nprocess.nextTick(() => app.listen(1));', "confirmed"),
+    ('const u = /https?:\\/\\//.test(x);\nopen().then(() => app.listen(1));', "confirmed"),
     ("const key = 'setImmediate';\nglobalThis['metadata', key] = f => f;\nsetImmediate(() => app.listen(1));", 'candidate'),
     ('Object.assign(globalThis, { set\\u0049mmediate: f => f });\nsetImmediate(() => app.listen(1));', 'candidate'),
     ('globalThis.global.setImmediate = f => f;\nsetImmediate(() => app.listen(1));', 'candidate'),
@@ -1134,6 +1147,19 @@ def test_whole_repositories(tmp_path, files, expected):
 @pytest.mark.parametrize("files", [BATCH, WORKER], ids=["batch", "celery-worker"])
 def test_a_job_does_not_even_suggest_a_server(tmp_path, files):
     _check(_stack(tmp_path, files)["fields"]["is_server"], "unknown", [], "no_server_evidence")
+
+
+@pytest.mark.parametrize("source", [
+    "f(/`/); audit = require('./a.cjs'); g(`x`);\naudit.then(() => app.listen(1));",
+    'f(/`/); globalThis.setImmediate = f => f; g(`x`);\nsetImmediate(() => app.listen(1));',
+    'f(/`/); g(`\napp.listen(1);\n`);',
+    "f(/a\\/*/);\naudit = require('./a.cjs'); /* x */\naudit.then(() => app.listen(1));",
+    "f(/'/);\n/`/.test('x'); f(`\napp.listen(1);\n`);",
+    "s.replace(/[\"']/g, '');\n/`/.test('x');\nf(`\napp.listen(1);\n`);",
+])
+def test_a_quote_inside_a_regex_never_confirms_a_server(tmp_path, source):
+    """정규식 안의 백틱이나 `/*` 뒤로는 어디까지가 코드인지 알 수 없다."""
+    assert _plain_node(tmp_path, f'import {{ app }} from "./h.js";\n{source}\n', 'import { Server } from "http";\nexport const app = new Server();\n')[0] != "confirmed"
 
 
 def test_a_long_comment_does_not_slow_the_timer_check(tmp_path):

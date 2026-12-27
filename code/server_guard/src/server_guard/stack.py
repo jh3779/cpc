@@ -53,6 +53,7 @@ TOOL: dict[str, Any] = {
 
 MAX_WALKED_FILES = 5000
 MAX_THEN_FILES = 50                                              # `then`을 직접 정의했는지 살피는 파일 수
+MAX_JS_REGEX = 30                                                # 파일 하나에서 지우고 다시 가리는, 따옴표가 든 정규식의 수
 MAX_FOLLOWED_FILES = 10                                          # 가져온 파일을 이어서 따라가는 깊이
 _MANIFESTS = {"package.json": "node", "requirements.txt": "python", "pyproject.toml": "python", "setup.py": "python",
               "Pipfile": "python", "pom.xml": "java", "build.gradle": "java", "build.gradle.kts": "java",
@@ -95,7 +96,6 @@ _JS_LITERAL = re.compile(r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^
 # 다른 파일을 가져오는 자리. `require`를 부르지 않고 넘기는 것도 무엇을 가져올지 알 수 없어 함께 본다
 _JS_LOAD = re.compile(r"""(?<![\w$.])(?:(?:require|import)\s*\(|(?:from|import)(?=\s*["'`])|require\b(?!\s*\.))\s*|(?<=\.)require\s*\(\s*""")
 _JS_REGEX = re.compile(r"/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*")
-_JS_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 _JS_FIXED = re.compile(r"""(["'`])([^"'`\n$\\]+)\1\s*""")
 _NODE_BUILTINS = frozenset("""assert async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns domain events fs http
     http2 https inspector module net os path perf_hooks process punycode querystring readline repl stream string_decoder timers tls trace_events tty url util
@@ -810,6 +810,36 @@ def _js_owner(code: str, item: _JsFunction, fake: frozenset[str]) -> tuple[str |
     return None, re.compile(r"\s*(?:\(|\.\s*(?:call|apply)\b)").match(code, pairs[around] + 1) is not None
 
 
+@lru_cache(maxsize=64)
+def _js_code(text: str) -> tuple[str, str, bool]:
+    """(따옴표가 든 정규식의 내용을 지운 원문, 주석·문자열을 가린 코드, 믿을 수 있는지). 길이와 줄은 그대로다.
+
+    `mask_js_noncode`는 정규식을 몰라, 그 안의 따옴표나 `//`를 문자열과 주석의 시작으로 읽는다(``/`/``). 그러면 뒤의 코드가 가려지고
+    문자열이 코드로 보인다. 그런 정규식을 앞에서부터 지우고 다시 가린다. 정규식인지 나눗셈인지 모르면 믿을 수 없다."""
+    for _ in range(MAX_JS_REGEX):
+        code, at, waiting, opened = mask_js_noncode(text), 0, [], {}
+        for match in re.finditer(r"[(){}\[\]/]", code):
+            here, mark = match.start(), match.group()
+            if here < at:
+                continue
+            if mark in "([{":
+                waiting.append(here)
+            elif mark != "/":
+                if waiting:
+                    opened[here] = waiting.pop()
+            elif (found := _JS_REGEX.match(text, here)) and not _js_divides(text, code, here, opened):
+                sure = _js_starts_value(text, code, here, opened)
+                if code[here:found.end()] != found.group():
+                    if not sure:
+                        return text, code, False
+                    text = f"{text[:here]}/{'x' * (len(found.group()) - 2)}/{text[found.end():]}"
+                    break
+                at = found.end() if sure else at
+        else:
+            return text, code, True
+    return text, mask_js_noncode(text), False
+
+
 def _js_without_regex(text: str, code: str) -> str:
     """정규식을 지운 코드. `/`가 나눗셈일 수도 있는 자리면 지우지 않는다(그 안의 `require(…)`를 놓치지 않게)."""
     out, at = [], 0
@@ -827,6 +857,21 @@ def _js_without_regex(text: str, code: str) -> str:
             out += [code[at:here], " " * len(found.group())]
             at = found.end()
     return "".join(out) + code[at:]
+
+
+def _js_divides(text: str, code: str, at: int, opened: dict[int, int]) -> bool:
+    """`at`의 `/`가 확실히 나눗셈인지. 앞에서 식이 끝났다: 이름·숫자·`]`·문자열, 제어문의 것이 아닌 `)`."""
+    end = len(code[:at].rstrip())
+    if _JS_COMMENT.sub("", text[end:at]).strip():
+        return True
+    if code[end - 1:end] == ")":
+        return not _js_control(text, code, end - 1, opened)
+    return re.search(r"[\w$\]]$", code[max(0, end - 1):end]) is not None and _JS_WANTS_VALUE.search(code[max(0, end - 20):end]) is None
+
+
+def _js_in_templates(text: str) -> str:
+    """`${…}`가 든 템플릿 문자열들. 가린 코드에는 없지만 안의 식은 실행된다."""
+    return "\n".join(match.group(1) for match in _JS_LITERAL.finditer(text) if match.group(1) and match.group(1)[0] == "`" and "${" in match.group(1))
 
 
 def _js_starts_value(text: str, code: str, at: int, opened: dict[int, int]) -> bool:
@@ -891,7 +936,13 @@ def _js_own_then(files: _Files, path: str) -> bool:
         text, problem = read_service_text(files.root, current)   # 서버 판정에 쓰는 파일이 아니라서 못 읽어도 오류로 적지 않는다
         if problem or text is None or len(seen) > MAX_THEN_FILES:
             return True
-        code = _js_without_regex(text, mask_js_noncode(text))    # `/require/`는 가져오는 것이 아니다
+        text, code, sure = _js_code(text)
+        if not sure:
+            return True
+        code = _js_without_regex(text, code)                     # `/require/`는 가져오는 것이 아니다
+        inside = _js_in_templates(text)
+        if _JS_OWN_THEN.search(inside) or _JS_LOAD.search(inside):
+            return True
         if _JS_OWN_THEN.search(code) or _JS_QUOTED_THEN.search(_JS_LITERAL.sub(lambda match: match.group(1) or " ", text)):
             return True
         for match in _JS_LOAD.finditer(text):
@@ -944,6 +995,8 @@ def _js_changed(text: str, code: str, name: str) -> bool:
     # 부르는 것 말고 다르게 쓴 곳이 있으면 이 파일이 다시 정한 이름일 수 있다(`node:timers/promises`의 `setImmediate`는 받은 함수를 부르지 않는다)
     changed = r"|\bprocess\s*\.\s*nextTick\s*=(?!=)" if name == "process" else ""
     if re.search(rf"(?<![\w$.]){name}\b(?!\s*[(.<])|\bfunction\s+{name}\b{changed}", code):
+        return True
+    if _JS_GLOBAL.search(inside := _js_in_templates(text)) or re.search(rf"(?<![\w$.]){name}\b[\w$.\s]*=(?![=>])", inside):
         return True
     if "\\u" in code:                                          # `set\u0049mmediate`처럼 적으면 이름을 글자로 찾을 수 없다
         return True
@@ -1144,8 +1197,8 @@ def _js_web(files: _Files, path: str) -> tuple[str, str, set[str], set[str]]:
     """(본문, 주석·문자열을 가린 본문, 웹 프레임워크나 `http`에서 온 이름, 그런 것과 이어져 있지만 확인하지 못한 이름까지).
 
     `h.app`처럼 점이 든 이름은 모듈 `h`에서 꺼낸 `app`이다."""
-    text = files.text(path) or ""
-    code, base = mask_js_noncode(text), Path(path).parent.as_posix()
+    text, code, _ = _js_code(files.text(path) or "")
+    base = Path(path).parent.as_posix()
     web: set[str] = set()
     maybe: set[str] = set()
     for match in _JS_BINDING.finditer(text):
@@ -1224,7 +1277,7 @@ def _node_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
             continue
         line = text.count("\n", 0, match.start()) + 1
         if _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()) and _js_reached(code, match.start(), fake):
-            return line, True                                    # 부르지 않는 함수 안의 줄은 아래에서 후보로 남는다
+            return line, _js_code(files.text(path) or "")[2]      # 부르지 않는 함수 안의 줄은 아래에서 후보로 남는다
         if unsure is None and _js_maybe_web(files, base, text, code, head.group(1), after, maybe):
             unsure = line
     return unsure, False
