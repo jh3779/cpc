@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import csv
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -196,6 +196,17 @@ def server_cost(hourly: Decimal, seconds: int) -> Decimal:
     return hourly * max(seconds, MINIMUM_SECONDS) / Decimal(3600)
 
 
+def instance_hourly(cloud: str | None, itype: str | None, price: Callable[[str], Decimal | None]) -> Decimal | None:
+    """서버 사양의 시간당 단가. `price`는 항목 이름으로 단가를 찾는다. 지원하지 않는 사양이나 단가 누락은 None."""
+    if cloud == "aws" and itype == "t3.micro":
+        return price("t3.micro")
+    if cloud == "gcp" and itype in E2_SHAPES:
+        vcpu, memory = price("e2_vcpu"), price("e2_memory")
+        if vcpu is not None and memory is not None:
+            return E2_SHAPES[itype][0] * vcpu + E2_SHAPES[itype][1] * memory
+    return None
+
+
 def _size(value: object) -> int | None:
     return value if type(value) is int and value > 0 else None
 
@@ -245,13 +256,7 @@ def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: d
         itype = params.get("instance_type", DEFAULT_INSTANCE_TYPE.get(cloud))
         if not isinstance(itype, str):
             itype = None
-        hourly = None
-        if cloud == "aws" and itype == "t3.micro":
-            hourly = price("t3.micro")
-        elif cloud == "gcp" and itype in E2_SHAPES:
-            vcpu, memory = price("e2_vcpu"), price("e2_memory")
-            if vcpu is not None and memory is not None:
-                hourly = E2_SHAPES[itype][0] * vcpu + E2_SHAPES[itype][1] * memory
+        hourly = instance_hourly(cloud, itype, price)
         if hourly is None:
             uncosted.append(Uncosted("instance", "no_price"))
         else:
