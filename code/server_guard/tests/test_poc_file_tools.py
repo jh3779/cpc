@@ -208,7 +208,7 @@ MASKED = [
     ("a.py", 'ok = ((os.getenv("A_TOKEN", "SOME_VALUE")).strip().join(f(parts))).strip() in os.environ', "SOME_VALUE", '"A_TOKEN"'),
     ("a.py", 'ok = (os.getenv("A_TOKEN", "SOME_VALUE").split(x)[0].join(parts)) in os.environ', "SOME_VALUE", '"A_TOKEN"'),
     *[(name, f'ok = {shape} in {env}', "SOME_VALUE", '"A_TOKEN"') for name, env, lookup, calls in (
-        ("a.js", "process.env", "getenv", ("split(x).map(f)[0]", "split(x).map(y => 'AUTH_TOKEN')[0]", "match(x)[0]")), ("a.py", "os.environ", "os.getenv", ("rsplit(x, 1)[0]", "encode().hex()")))
+        ("a.js", "process.env", "getenv", ("split(x).map(f)[0]", "split(x).map(y => 'AUTH_TOKEN')[0]", "match(x)[0]")), ("a.py", "os.environ", "os.getenv", ("encode().hex()", "rsplit(x, 1)[0].join(y)")))
       for call in calls for shape in (f'{lookup}("A_TOKEN", "SOME_VALUE").{call}', f'({lookup}("A_TOKEN", "SOME_VALUE").{call})')],
     ("a.js", 'ok = ((getenv("MODE_TOKEN", "SOME_VALUE") ?? x) ? "AUTH_TOKEN" : "OLD_TOKEN") in process.env', "SOME_VALUE", '? "AUTH_TOKEN" : "OLD_TOKEN"'),
     ("a.py", 'ok = ("AUTH_TOKEN" if os.getenv("MODE_TOKEN", "SOME_VALUE") else "OLD_TOKEN") in os.environ', "SOME_VALUE", '"OLD_TOKEN") in'),
@@ -270,7 +270,8 @@ def test_values_are_masked_and_names_stay(root, name, text, secret, kept):
     *[("a.js", f'ok = {shape} in process.env') for call in ("normalize()", "concat(suffix)", "padEnd(20)", "slice(0, 4)", "toLocaleUpperCase()", "valueOf()",
                                                                                        "toWellFormed()", "split(sep)[0]", "split(sep)[0].trim()", "split(/,/).at(0)")
       for shape in (f'getenv("TOKEN_NAME", "AUTH_TOKEN").{call}', f'(getenv("TOKEN_NAME", "AUTH_TOKEN").{call})')],
-    *[("a.py", f'ok = {shape} in os.environ') for call in ("title()", "format(env)", "translate(table)", "replace(f(a), b).strip()", "split(sep)[0]", "partition(sep)[0].strip()")
+    *[("a.py", f'ok = {shape} in os.environ') for call in ("title()", "format(env)", "translate(table)", "replace(f(a), b).strip()", "split(sep)[0]", "partition(sep)[0].strip()",
+                                                                 "rsplit(sep, 1)[-1]", "rpartition(sep)[2]", "splitlines()[0]")
       for shape in (f'(os.getenv("TOKEN_NAME", "AUTH_TOKEN").{call})',)],
     ("a.py", 'SECRET_KEYS = (("AUTH_TOKEN"),)'), ("a.py", 'SECRET_KEYS = ((("AUTH_TOKEN")), "B_TOKEN")'),
     ("a.py", 'SECRET_KEYS = ("A_TOKEN", "B_TOKEN")'), ("a.js", 'process.env[c ? customToken : ("B_TOKEN")]'),
@@ -283,12 +284,23 @@ def test_lines_without_a_value_are_left_alone(root, name, line):
 
 
 @pytest.mark.parametrize("name, line", [("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").split(",")[0]) in os.environ'),
+                                        ("a.py", 'ok = os.getenv("TOKEN_NAME", "AUTH_TOKEN").rsplit(",", 1)[-1] in os.environ'),
+                                        ("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").rpartition(",")[2]) in os.environ'),
                                         ("a.js", 'ok = getenv("TOKEN_NAME", "AUTH_TOKEN").split(",")[0] in process.env')])
 def test_a_name_picked_from_a_split_is_kept(root, name, line):
     """구분자는 이름이 아니라서 가려질 수 있다. 이름은 읽기와 검색에 남는다."""
     (root / name).write_text(line, encoding="utf-8")
     assert '"TOKEN_NAME", "AUTH_TOKEN"' in read_file(root, name)["data"]["content"]
     assert len(search_files(root, "AUTH_TOKEN", name)["data"]["matches"]) == 1
+
+
+def test_every_string_method_that_returns_the_text_keeps_the_name(root):
+    """파이썬 `str`에서 글자나 그 조각을 돌려주는 메서드는 모두 이름을 남긴다. `join`의 문자열은 구분자다."""
+    others = {"join", "encode", "maketrans", "count", "find", "rfind", "index", "rindex", "startswith", "endswith"}
+    for method in (name for name in dir(str) if not name.startswith(("_", "is")) and name not in others):
+        line = f'ok = os.getenv("TOKEN_NAME", "AUTH_TOKEN").{method}(x) in os.environ'
+        (root / "a.py").write_text(line, encoding="utf-8")
+        assert read_file(root, "a.py")["data"]["content"] == "1: " + line
 
 
 def test_a_name_that_is_not_text_does_not_break_the_answer(root):

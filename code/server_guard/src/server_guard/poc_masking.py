@@ -39,7 +39,7 @@ _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get
 # 결과에 이름이 그대로 남는 가공. 그 밖의 것은 가리는 쪽으로 둔다: `"_".join(…)`의 문자열은 구분자이고, `.map(…)`은 다른 이름을 만든다
 _SAME = (r"(?:[lr]?strip|upper|lower|casefold|title|capitalize|swapcase|[lr]just|center|zfill|expandtabs|translate|format(?:_map)?|remove(?:prefix|suffix)"
          r"|trim(?:Start|End|Left|Right)?|to(?:Locale)?(?:Upper|Lower)Case|toString|toWellFormed|valueOf|normalize|concat|pad(?:Start|End)|slice"
-         r"|substr(?:ing)?|repeat|replace(?:All)?|split|partition|at)\b")
+         r"|substr(?:ing)?|repeat|replace(?:All)?|r?split|splitlines|r?partition|at)\b")
 _STEP = rf"(?:\.\s*{_SAME}\s*\([^()]{{0,80}}\)|\[[^\[\]]{{0,20}}\])"
 _OTHER = re.compile(rf"(?:\s*\.\s*{_SAME})*\s*\.\s*(?!{_SAME})\w")       # 괄호와 대괄호를 지운 뒤, 문자열에 이어 부른 것 가운데 그 밖의 것
 _CHECKED = re.compile(rf"(?:\s*(?:\)|{_STEP}))*"
