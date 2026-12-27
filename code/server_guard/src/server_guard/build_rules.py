@@ -233,10 +233,14 @@ def _mask(raw: str) -> tuple[str, bool]:
     return "".join(out), False
 
 
+_BACKTICK = re.compile(r"`((?:[^\\`]|\\.)*)`", re.S)
+
+
 def _nested(raw: str) -> tuple[bool, bool]:
     """(`$(…)`·`${…}`·백틱·`$'…'`처럼 안쪽을 따로 읽는 구문이 있는지, 따옴표나 그 구문을 닫지 않고 끝나는지).
 
-    작은따옴표 안과 `\\$`는 그냥 글자다. `"${…}"` 안의 작은따옴표도 글자다. `$'…'`은 셸마다 달라 닫혔는지 판단하지 않는다."""
+    작은따옴표 안과 `\\$`는 그냥 글자다. `"${…}"` 안의 작은따옴표도 글자다. `$'…'`은 셸마다 달라 닫혔는지 판단하지 않는다.
+    백틱 구간은 안쪽 따옴표보다 먼저 정해진다. `\\`가 붙지 않은 다음 백틱에서 끝나고, 그 안을 새 명령으로 다시 읽는다."""
     waiting: list[str] = []                                 # 닫혀야 할 글자. 맨 뒤가 지금 자리다
     found, i = False, 0
     while i < len(raw):
@@ -253,10 +257,15 @@ def _nested(raw: str) -> tuple[bool, bool]:
             waiting.pop()
         elif char == '"':
             waiting.append(char)
-        elif char == "`" or (char == "$" and raw[i + 1:i + 2] in ("(", "{")):
+        elif char == "`":
+            found, whole = True, _BACKTICK.match(raw, i)
+            if whole is None or _nested(re.sub(r'\\([$`\\"])' if '"' in waiting else r"\\([$`\\])", r"\1", whole.group(1)))[1]:
+                return True, True
+            i = whole.end() - 1
+        elif char == "$" and raw[i + 1:i + 2] in ("(", "{"):
             found = True
-            waiting.append({"`": "`", "(": ")", "{": "}"}[raw[i + 1] if char == "$" else char])
-            i += char == "$"
+            waiting.append(")" if raw[i + 1] == "(" else "}")
+            i += 1
         elif char == "$" and raw[i + 1:i + 2] == "'" and inside != '"':
             return True, False
         elif char == "(" and inside == ")":
