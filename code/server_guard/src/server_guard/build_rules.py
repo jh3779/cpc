@@ -241,10 +241,11 @@ def _nested(raw: str) -> tuple[bool, bool]:
 
     작은따옴표 안과 `\\$`는 그냥 글자다. `"${…}"` 안의 작은따옴표도 글자다. `$'…'`은 셸마다 달라 닫혔는지 판단하지 않는다.
     백틱 구간은 안쪽 따옴표보다 먼저 정해진다. `\\`가 붙지 않은 다음 백틱에서 끝나고, 그 안을 새 명령으로 다시 읽는다."""
-    waiting: list[str] = []                                 # 닫혀야 할 글자. 맨 뒤가 지금 자리다
+    waiting: list[str] = []                                 # 닫혀야 할 글자. 맨 뒤가 지금 자리다. `$(명령)`은 ")", 계산식이나 묶음은 ") "
     found, i = False, 0
     while i < len(raw):
         char, inside = raw[i], waiting[-1] if waiting else ""
+        inside, command = inside[:1], waiting[::-1].index(")") if ")" in waiting else len(waiting)
         if char == "\\":
             i += 2
             continue
@@ -259,18 +260,18 @@ def _nested(raw: str) -> tuple[bool, bool]:
             waiting.append(char)
         elif char == "`":
             found, whole = True, _BACKTICK.match(raw, i)
-            quoted = '"' in "".join(waiting).rpartition(")")[2]    # `$(…)` 안은 새 명령이라 바깥 큰따옴표의 영향을 받지 않는다
+            quoted = '"' in waiting[len(waiting) - command:]       # `$(명령)` 안은 바깥 큰따옴표의 영향을 받지 않는다. `$((식))`은 받는다
             if whole is None or _nested(re.sub(r'\\([$`\\"])' if quoted else r"\\([$`\\])", r"\1", whole.group(1)))[1]:
                 return True, True
             i = whole.end() - 1
         elif char == "$" and raw[i + 1:i + 2] in ("(", "{"):
             found = True
-            waiting.append(")" if raw[i + 1] == "(" else "}")
+            waiting.append("}" if raw[i + 1] == "{" else ") " if raw[i + 2:i + 3] == "(" else ")")
             i += 1
         elif char == "$" and raw[i + 1:i + 2] == "'" and inside != '"':
             return True, False
         elif char == "(" and inside == ")":
-            waiting.append(")")
+            waiting.append(") ")
         elif char == "#" and not waiting and (i == 0 or raw[i - 1] in " \t;&|()<>"):
             break                                           # 주석
         i += 1
