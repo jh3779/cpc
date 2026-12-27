@@ -343,19 +343,20 @@ def test_an_audit_file_that_disappears_stops_the_run(run):
         return reply(answer())()
     result = run(ask(analyze), gone)
     assert result["stop_reason"] == "error" and codes(result) == ["audit_failed"]
-    assert (result["usage"]["calls"], result["usage"]["input_tokens"]) == (None, None)
+    assert (result["usage"]["calls"], result["usage"]["input_tokens"], result["usage"]["unreadable_audit_lines"]) == (None, None, 0)
 
 
 def test_a_lost_request_is_not_hidden_by_someone_elses_broken_line(run):
-    def swapped():                                                             # 첫 요청의 줄이 모두 없어지고 다른 실행의 깨진 줄이 하나 생겼다
+    def swapped():                                                             # 첫 요청의 줄이 모두 없어지고 다른 실행의 깨진 줄이 두 개 생겼다
         path = run.path / "a.jsonl"
         rows = path.read_text(encoding="utf-8").splitlines(keepends=True)
         first = json.loads(rows[0])["call_id"]
-        path.write_text("".join(row for row in rows if first not in row) + "{깨짐\n", encoding="utf-8")
+        path.write_text("".join(row for row in rows if first not in row) + "{깨짐\n" * 2, encoding="utf-8")
         return reply(answer())()
     result = run(ask(analyze), swapped)
     assert (result["stop_reason"], codes(result)) == ("error", ["audit_bad_line", "audit_failed"])
     assert (result["usage"]["calls"], result["usage"]["cost_usd"], len(result["llm_calls"])) == (None, None, 1)
+    assert result["usage"]["unreadable_audit_lines"] == 2                     # 센 줄 수는 그대로 알린다
     assert result["fields"]["build_tool"] == TOOLED["build_tool"]             # 도구 결과는 남는다
 
 
