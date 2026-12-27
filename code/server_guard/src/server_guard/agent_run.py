@@ -28,9 +28,9 @@ from .service_root import service_root_in
 __all__ = ["run_agent"]
 
 _SETTLED = ("confirmed", "not_applicable")
-# 있는 것만으로 근거인 파일. 20KB를 넘어 읽지 못하는 일이 많아 `list_files`에 나온 것의 1행을 인정한다(#483)
-_LOCK_FILES = frozenset({"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock", "Pipfile.lock",
-                         "gradle.lockfile"})
+# 있는 것만으로 `build_tool`의 근거인 파일. 20KB를 넘어 읽지 못하는 일이 많아, 나온 것만 알아도 그 도구의 근거로 1행을 인정한다(#483)
+_LOCK_FILES = {"package-lock.json": "npm", "npm-shrinkwrap.json": "npm", "yarn.lock": "yarn", "pnpm-lock.yaml": "pnpm", "poetry.lock": "poetry",
+               "uv.lock": "uv"}
 Lines = dict[str, set[int]]
 
 
@@ -54,10 +54,10 @@ def run_agent(role: str | None, *, instructions: str, fields: Sequence[str], too
     calls, bad_lines = audit_attempts(chat, offset, 0, 0) if chat and chat.call_ids else ([], 0)
     for call in calls:
         call["role"] = role
-    if chat and bad_lines is not None and len(chat.call_ids) - len(calls) > bad_lines:       # 보낸 요청의 줄이 통째로 없어졌다
-        bad_lines = None
     if bad_lines:
         result.add_error("audit_bad_line")
+    if chat and len(calls) < len(chat.call_ids):                 # 보낸 요청의 줄이 통째로 없어졌다. 깨진 줄이 그 요청의 것인지는 알 수 없다
+        bad_lines = None
     if bad_lines is None or any(call["status"] == "unknown" for call in calls):      # 요청을 셀 수 없거나 완료 줄이 없다
         if any(item["code"] == "llm_call_cap" for item in result.errors):            # 추가 승인이 필요하다는 표시는 가리지 않는다
             result.add_error("audit_failed")
@@ -126,12 +126,20 @@ def _well_formed(item: Any) -> bool:
         for entry in holder["evidence"]) for holder in (item, *options))
 
 
-def _seen(runs: list[ToolRun], found: dict[str, dict[str, Any]]) -> Lines:
-    """근거로 인정하는 줄: 분석 도구가 준 줄, 읽거나 검색한 줄, `list_files`에 나온 잠금 파일의 1행."""
+def _lock_tool(path: str) -> str | None:
+    return _LOCK_FILES.get(path.rsplit("/", 1)[-1])
+
+
+def _seen(runs: list[ToolRun], found: dict[str, dict[str, Any]]) -> tuple[Lines, set[str]]:
+    """(근거로 인정하는 줄, 있는 것만 아는 잠금 파일). 줄은 분석 도구가 준 것과 모델이 읽거나 검색한 것이다."""
     seen: Lines = {}
+    locks: set[str] = set()
     for item in found.values():
         for proof in (item, *item["candidates"]):
             for entry in proof["evidence"]:
+                if _lock_tool(entry["path"]) and entry["line_start"] == entry["line_end"] == 1:
+                    locks.add(entry["path"])
+                    continue
                 seen.setdefault(entry["path"], set()).update(range(entry["line_start"], entry["line_end"] + 1))
     for run in runs:
         data = run.response.get("data")
@@ -143,10 +151,13 @@ def _seen(runs: list[ToolRun], found: dict[str, dict[str, Any]]) -> Lines:
             for match in data["matches"]:
                 seen.setdefault(match["path"], set()).add(match["line"])
         elif run.tool == "list_files":
-            for path in data["files"]:
-                if path.rsplit("/", 1)[-1] in _LOCK_FILES:
-                    seen.setdefault(path, set()).add(1)
-    return seen
+            locks.update(path for path in data["files"] if _lock_tool(path))
+    return seen, locks
+
+
+def _shown(name: str, values: list, seen: Lines, locks: set[str]) -> Lines:
+    """이 값의 근거로 댈 수 있는 줄. 잠금 파일은 있는 것만으로는 그 파일을 쓰는 `build_tool`의 근거일 뿐이다."""
+    return seen if name != "build_tool" else {**seen, **{path: seen.get(path, set()) | {1} for path in locks if _lock_tool(path) in values}}
 
 
 def _answer(result: LoopResult) -> dict[str, Any] | None:
@@ -160,8 +171,8 @@ def _answer(result: LoopResult) -> dict[str, Any] | None:
     return None
 
 
-def _checked(answer: dict[str, Any], fields: Sequence[str], found: dict[str, dict[str, Any]], seen: Lines, case_paths: set[str],
-             result: LoopResult) -> dict[str, dict[str, Any]]:
+def _checked(answer: dict[str, Any], fields: Sequence[str], found: dict[str, dict[str, Any]], seen: tuple[Lines, set[str]],
+             case_paths: set[str], result: LoopResult) -> dict[str, dict[str, Any]]:
     """담당 필드만 검사해 담는다. 받지 못한 답은 `errors`에 어느 필드인지 남긴다(1안과 같은 코드)."""
     checked = {}
     for name in fields:
@@ -169,7 +180,7 @@ def _checked(answer: dict[str, Any], fields: Sequence[str], found: dict[str, dic
         if tooled and tooled["status"] in _SETTLED:
             checked[name] = tooled
             continue
-        accepted = _accept(name, item, tooled, seen, case_paths)
+        accepted = _accept(name, item, tooled, *seen, case_paths)
         if accepted is None and item is not None and not (isinstance(item, dict) and item.get("status") == "unknown"):
             result.errors.append({"code": "llm_field_rejected", "field": name})
         checked[name] = accepted or field("unknown")
@@ -180,11 +191,12 @@ def _checked(answer: dict[str, Any], fields: Sequence[str], found: dict[str, dic
     return checked
 
 
-def _accept(name: str, item: Any, tooled: dict[str, Any] | None, seen: Lines, case_paths: set[str]) -> dict[str, Any] | None:
+def _accept(name: str, item: Any, tooled: dict[str, Any] | None, seen: Lines, locks: set[str], case_paths: set[str]) -> dict[str, Any] | None:
     """받을 수 있는 답이면 결과 모양으로 옮긴다. 아니면 None. 후보는 받을 수 없는 것만 뺀다."""
     status = item.get("status") if isinstance(item, dict) else None
-    proof = _proof(item.get("evidence"), seen) if isinstance(item, dict) else []
+    given = item.get("evidence") if isinstance(item, dict) else None
     if status == "not_applicable":
+        proof = _proof(given, seen)
         return field(status, evidence=proof) if proof and name in NOT_APPLICABLE_FIELDS else None
     known = [option_value(name, option) for option in tooled["candidates"]] if tooled else []
 
@@ -195,16 +207,21 @@ def _accept(name: str, item: Any, tooled: dict[str, Any] | None, seen: Lines, ca
     if status == "confirmed" and name != "db_candidates":
         value = item.get("value")
         values = value if name in SET_FIELDS else [value]
+        proof = _proof(given, _shown(name, [value], seen, locks))
         return field(status, value, proof) if proof and valid_value(name, value) and fits(values) else None
     if status not in ("confirmed", "candidate") or not isinstance(item.get("candidates"), list):
         return None
     options = []
     for option in item["candidates"]:
-        lines = _proof(option["evidence"], seen) if isinstance(option, dict) and "evidence" in option else proof
-        if isinstance(option, dict) and lines and fits([value := option_value(name, option)]):
+        if not isinstance(option, dict):
+            continue
+        value = option_value(name, option)
+        lines = _proof(option.get("evidence", given), _shown(name, [value], seen, locks))
+        if lines and fits([value]):
             options.append({**(value if name == "start_command" else {"value": value}), "evidence": lines})
     if not options:
         return None
+    proof = _proof(given, _shown(name, [option.get("value") for option in options], seen, locks))
     return field(status, candidates=options, evidence=proof or [line for option in options for line in option["evidence"]])
 
 
