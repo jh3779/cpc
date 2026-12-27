@@ -10,10 +10,12 @@ import pytest
 from conftest import World
 
 from server_guard.audit import AuditLog
-from server_guard.backup import BackupVerifier
+from server_guard.backup import BackupStatus, BackupVerifier
 from server_guard.executor import IntentLog
 from server_guard.gate import Ledger
-from server_guard.pipeline import Pipeline, ScriptedChannel
+from server_guard.model import RestoreCheck
+from server_guard.pipeline import Item, Pipeline, ScriptedChannel
+from server_guard.stop_proof import has_stop_tags, stop_proof_tags
 
 TAGS = {"env": "test"}
 MANIFEST = {"rows": 5, "checksum": "x"}
@@ -128,3 +130,153 @@ def test_mcp_replaces_a_stale_backup_only_when_no_request_is_open():
     w.clock.advance(timedelta(hours=2))
     _tool_prepare_backup(session, vid)
     assert len(w.fake.list_snapshots(vid)) == 2
+
+
+@pytest.mark.parametrize("old_backup", [True, False], ids=["replacing a stale backup", "first backup"])
+def test_a_new_run_waits_for_the_snapshot_already_in_progress(old_backup):
+    """실행마다 요청 ID가 달라도, 앞 실행이 만들기 시작한 스냅샷을 기다린다 — 다시 돌릴 때마다 저장 비용이 늘지 않게."""
+    w = World()
+    vid = _volume(w)
+    if old_backup:
+        w.fake.seed_snapshot(vid, age=timedelta(hours=25))
+    waiting = ("HELD", "backup_stale") if old_backup else ("DENIED", "no_backup")
+    for run in ("one", "two"):                                             # 스냅샷은 10분 걸리고 2분만 기다린다
+        pipeline, channel = _pipeline(w, vid, request_prefix=f"req-{run}", backup_max_wait=timedelta(minutes=2))
+        channel.script = {vid: (0, "approve", "owner")}
+        assert _outcome(pipeline, vid) == waiting
+        assert len([s for s in w.fake.list_snapshots(vid) if s.state == "pending"]) == 1
+    w.clock.advance(timedelta(minutes=10))
+    last, _ = _pipeline(w, vid, request_prefix="req-three")
+    assert _outcome(last, vid) == ("EXECUTED", "ok")
+    assert len(w.fake.list_snapshots(vid)) == 1 + old_backup
+
+
+def _in_progress(w: World, vid: str, *, state: str = "pending", age: timedelta = timedelta(0), tags: dict[str, str] | None = None) -> str:
+    sid = w.fake.create_snapshot(vid, tags or {})
+    w.fake._resources[sid].state = state
+    w.fake._resources[sid].created_at -= age
+    return sid
+
+
+@pytest.mark.parametrize("state, age", [("error", timedelta(0)), ("pending", timedelta(hours=25))], ids=["failed", "started too long ago"])
+def test_an_unusable_snapshot_in_progress_does_not_stand_in_for_the_new_backup(state, age):
+    w = World()
+    vid = _volume(w)
+    w.fake.seed_snapshot(vid, age=timedelta(hours=26))
+    unusable = _in_progress(w, vid, state=state, age=age)
+    pipeline, _ = _pipeline(w, vid)
+    pipeline.run()
+    assert len([s for s in w.fake.list_snapshots(vid) if s.id != unusable]) == 2
+
+
+def test_a_failed_snapshot_does_not_hide_the_one_in_progress():
+    w = World()
+    vid = _volume(w)
+    w.fake.seed_snapshot(vid, age=timedelta(hours=26))
+    _in_progress(w, vid, age=timedelta(minutes=1))
+    _in_progress(w, vid, state="error")
+    pipeline, _ = _pipeline(w, vid, backup_max_wait=timedelta(0))
+    assert _outcome(pipeline, vid) == ("HELD", "backup_stale")
+    assert len(w.fake.list_snapshots(vid)) == 3
+
+
+def test_a_snapshot_in_progress_without_the_stop_proof_does_not_count_for_a_server():
+    """서버 삭제는 지금 멈춘 뒤의 백업만 인정한다(D-099 ④) — 증명 태그가 없는 진행 중 스냅샷은 기다리지 않고 새로 뜬다."""
+    w = World()
+    iid, vid = w.instance_with_volume()
+    _in_progress(w, vid, tags=stop_proof_tags(w.fake.get(iid)), age=timedelta(minutes=1))
+    unproven = _in_progress(w, vid)                                          # 증명이 있는 것보다 새것 — 완료되면 검증기는 이쪽을 고른다
+    w.clock.advance(timedelta(minutes=1))
+    pipeline, _ = _pipeline(w, iid)
+    assert pipeline._prepare_backup(Item(iid, "instance", "cleanup", "delete", "시험", ())) is None
+    assert len(w.fake.list_snapshots(vid)) == 3
+    newest = max(w.fake.list_snapshots(vid), key=lambda s: s.created_at)
+    assert pipeline.verifier.status(vid).snapshot_id != unproven and has_stop_tags(newest, w.fake.get(iid))
+
+
+def test_a_backup_that_goes_stale_during_its_restore_check_is_replaced_before_asking():
+    w = World()
+    vid = _volume(w)
+    w.fake.seed_snapshot(vid, age=timedelta(hours=23, minutes=50))          # 복원 검사는 20분 걸린다
+    pipeline, channel = _pipeline(w, vid)
+    assert _outcome(pipeline, vid) == ("EXECUTED", "ok")
+    assert len(channel.sent) == 1 and len(w.fake.list_snapshots(vid)) == 2
+
+
+def test_a_backup_that_goes_stale_again_is_held_without_asking():
+    """새 백업도 검사 중에 한도를 넘으면 끝없이 다시 만들지 않고 보류한다."""
+    w = World()
+    vid = _volume(w)
+    w.fake.seed_snapshot(vid, age=timedelta(minutes=5))
+    pipeline, channel = _pipeline(w, vid, max_backup_age=timedelta(minutes=15))
+    assert _outcome(pipeline, vid) == ("HELD", "backup_stale")
+    assert channel.sent == [] and len(w.fake.list_snapshots(vid)) == 2 and _exists(w, vid)
+
+
+def test_waiting_for_the_replacement_is_not_reported_as_the_old_restore_failure():
+    w = World()
+    vid = _volume(w)
+    w.fake.seed_snapshot(vid, age=timedelta(hours=24), corrupted=True)
+    pipeline, channel = _pipeline(w, vid, backup_max_wait=timedelta(minutes=2))
+    pipeline.verifier.request(vid)
+    w.clock.advance(timedelta(minutes=21))
+    assert pipeline.verifier.status(vid).check.status == "FAILED"
+    assert _outcome(pipeline, vid) == ("HELD", "backup_stale")
+    assert channel.sent == [] and _exists(w, vid)
+
+
+def test_the_graph_flow_reports_the_wait_the_same_way(monkeypatch, tmp_path):
+    pytest.importorskip("langgraph")
+    from server_guard import graph
+
+    class FailedCheck(BackupVerifier):
+        def status(self, volume_id):
+            base = super().status(volume_id)
+            return None if base is None else BackupStatus(base.snapshot_id, base.age, RestoreCheck("FAILED", "content"))
+
+    monkeypatch.setattr(graph, "BackupVerifier", FailedCheck)
+    w = World()
+    w.fake.snapshot_delay = timedelta(hours=3)                               # 기다리는 한도(2시간)보다 길다
+    vid = _volume(w)
+    w.fake.seed_snapshot(vid, age=timedelta(hours=25))
+    out = graph.run_to_completion(graph.GuardRuntime(w.cloud, w.clock, ScriptedChannel(w.clock, {})), tmp_path / "ck.pkl")
+    assert [(r["outcome"], r["code"]) for r in out["state"]["results"] if r["resource_id"] == vid] == [("HELD", "backup_stale")]
+    assert out["payloads"] == []
+
+
+def _mcp_session(w: World):
+    pytest.importorskip("mcp")
+    from server_guard import mcp_server as ms
+    session = ms.GuardSession(world=(w.clock, w.fake, w.cloud, {}))
+    ms._tool_propose_cleanup(session, "")
+    return ms, session
+
+
+def test_mcp_issues_a_new_request_after_an_unanswered_one_expires():
+    w = World()
+    vid = _volume(w)
+    w.fake.seed_snapshot(vid, age=timedelta(hours=22))
+    ms, session = _mcp_session(w)
+    credential = session.approver_credentials["owner"]
+    ms._tool_prepare_backup(session, vid)
+    first = ms._tool_request_approval(session, vid)["request_id"]
+    assert ms._tool_request_approval(session, vid)["request_id"] == first and [r.req.request_id for r in session.open_requests()] == [first]
+    w.clock.advance(session.pl.approval_ttl)
+    assert session.open_requests() == []
+    for decision in ("approve", "hold", "deny"):
+        assert ms._tool_submit_approval(session, first, decision, "owner", credential) == {"status": "REFUSED", "code": "approval_expired"}
+    assert session.requests[first].status == "pending"
+    assert ms._tool_prepare_backup(session, vid)["status"] == "PREPARED"
+    second = ms._tool_request_approval(session, vid)["request_id"]
+    assert second != first
+    assert ms._tool_submit_approval(session, second, "approve", "owner", credential)["status"] == "approved"
+    assert ms._tool_execute_delete(session, vid, second)["outcome"] == "EXECUTED"
+
+
+def test_mcp_does_not_ask_for_an_approval_on_a_stale_backup():
+    w = World()
+    vid = _volume(w)
+    w.fake.seed_snapshot(vid, age=timedelta(hours=25))
+    ms, session = _mcp_session(w)
+    assert ms._tool_request_approval(session, vid) == {"status": "HELD", "code": "backup_stale"}
+    assert session.requests == {}
