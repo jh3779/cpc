@@ -40,9 +40,14 @@ def _resource(database):
                              resource_id="hello", now=NOW, plan_id="p1")
 
 
+# 허가의 필수 칸. 시험마다 필요한 칸만 바꾼다
+PERMIT = dict(kind="gate_pass", action="delete", policy_version="1", issued_at=NOW.isoformat(),
+              expires_at=(NOW + timedelta(hours=1)).isoformat(), bound="{}", retry_mark=0)
+
+
 def _hold(database, number, state):
     with database.transaction() as tx:
-        tx.insert("permits", permit_id="permit-1", state=state)
+        tx.insert("permits", **PERMIT, permit_id="permit-1", state=state)
         tx.insert("permit_resources", permit_id="permit-1", resource_no=number, active_resource_no=number)
 
 
@@ -111,8 +116,8 @@ def _presser(database, at=NOW, **over):
     return SharedResponseStore(database, now=lambda: at, **{**options, **over})
 
 
-def _alert(database, number, *, alert_id="a1", response_gen=0, destination=None):
-    notice = ExpiryNotice(alert_id, resource_ref(number), "expiry_day", NOW.date(), 1, "text", "https://example.com")
+def _alert(database, number, *, alert_id="a1", response_gen=0, destination=None, day=NOW.date()):
+    notice = ExpiryNotice(alert_id, resource_ref(number), "expiry_day", day, 1, "text", "https://example.com")
     minute = timedelta(minutes=1)
     SharedDeliveryStore(database).claim(notice, destination or Destination(CHANNEL), NOW, minute, minute,
                                         resource_no=number, response_gen=response_gen, link_version=1)
@@ -136,12 +141,28 @@ def _state(database, number):
     return row["expires_at"], row["response_gen"], [tuple(a.values()) for a in answers]
 
 
+def _kept_at(database, number):
+    with database.transaction() as tx:
+        return tx.one("SELECT kept_at FROM resources WHERE resource_no = ?", (number,))["kept_at"]
+
+
 @pytest.mark.parametrize("choice,expires", [("extend:7", "2027-01-15T15:00:00+00:00"), ("keep", None)])
 def test_an_approvers_extend_or_keep_moves_the_expiry_and_generation(seeded, choice, expires):
     number, button = _button(seeded, choice)
     result = _presser(seeded).press(button, APPROVER, _click())
     assert (result.status, result.resource_id, result.generation) == ("applied", resource_ref(number), 1)
     assert _state(seeded, number) == (expires, 1, [(choice, 1, 0, None)])
+    assert _kept_at(seeded, number) == (NOW.isoformat() if choice == "keep" else None)
+
+
+def test_extending_a_kept_resource_ends_the_keep(seeded):
+    number, button = _button(seeded, "keep")
+    assert _presser(seeded).press(button, APPROVER, _click()).status == "applied"
+    again = _presser(seeded).issue_button(_alert(seeded, number, alert_id="a2", response_gen=1, day=date(2027, 2, 7)),
+                                          "extend:7", expires=NOW + timedelta(days=1))
+    assert _presser(seeded).press(again, APPROVER, _click(2)).status == "applied"
+    assert _state(seeded, number)[:2] == ("2027-01-15T15:00:00+00:00", 2)
+    assert _kept_at(seeded, number) is None
 
 
 @pytest.mark.parametrize("choice,presser,status,answers", [
@@ -227,8 +248,8 @@ def test_extend_is_refused_once_a_person_approved_the_delete(seeded, decision, s
 def test_an_issued_delete_permit_also_counts_until_it_expires(seeded, minutes, status):
     number, button = _button(seeded, "keep")
     with seeded.transaction() as tx:
-        tx.insert("permits", permit_id="permit-2", kind="gate_pass", state=PermitState.ISSUED, action="delete",
-                  expires_at=(NOW + timedelta(minutes=minutes)).isoformat())
+        tx.insert("permits", **{**PERMIT, "expires_at": (NOW + timedelta(minutes=minutes)).isoformat()},
+                  permit_id="permit-2", state=PermitState.ISSUED)
         tx.insert("permit_resources", permit_id="permit-2", resource_no=number)
     assert _presser(seeded).press(button, APPROVER, _click()).status == status
 
@@ -501,8 +522,7 @@ def test_an_unattended_permit_is_not_a_persons_approval(seeded):
     number, notice = _expiring(seeded)
     button = _presser(seeded).issue_button(notice.notice_id, "keep", expires=NOW + timedelta(days=1))
     with seeded.transaction() as tx:
-        tx.insert("permits", permit_id="silence-1", kind="expiry_silence", state=PermitState.ISSUED, action="delete",
-                  expires_at=(NOW + timedelta(hours=1)).isoformat())
+        tx.insert("permits", **{**PERMIT, "kind": "expiry_silence"}, permit_id="silence-1", state=PermitState.ISSUED)
         tx.insert("permit_resources", permit_id="silence-1", resource_no=number)
     assert _basis(seeded, number) is not None
     assert _presser(seeded).press(button, APPROVER, _click()).status == "applied"
@@ -536,8 +556,7 @@ def test_only_the_approved_targets_count_as_approved(seeded, targets, status):
 def test_a_started_delete_takes_no_answer_or_owner_change(seeded, intent_log, status, changed):
     number, button = _button(seeded, "keep")
     with seeded.transaction() as tx:
-        tx.insert("permits", permit_id="permit-3", kind="gate_pass", state=PermitState.CONFIRMED, action="delete",
-                  intent_log=intent_log)
+        tx.insert("permits", **PERMIT, permit_id="permit-3", state=PermitState.CONFIRMED, intent_log=intent_log)
         tx.insert("permit_resources", permit_id="permit-3", resource_no=number, active_resource_no=number)
     assert _presser(seeded).press(button, APPROVER, _click()).status == status
     assert _store(seeded).change_owner(resource_ref(number), "2", 1) is changed

@@ -201,8 +201,9 @@ class SharedResponseStore:
                 if row["expires_at"]:
                     day = max(day, tag_day_of(datetime.fromisoformat(row["expires_at"])))
                 expires = timestamp(end_of_day(day + timedelta(days=int(choice.partition(":")[2]))))
-            tx.execute("UPDATE resources SET expires_at = ?, response_gen = ? WHERE resource_no = ?",
-                       (expires, generation + 1, number))
+            # 유지면 유지 시각을, 연장이면 만료 시각을 적는다. 둘 다 비면 만료 시각을 모르는 자원이 된다(ERD 9-3절)
+            tx.execute("UPDATE resources SET expires_at = ?, kept_at = ?, response_gen = ? WHERE resource_no = ?",
+                       (expires, timestamp(now) if choice == "keep" else None, generation + 1, number))
             record(applied=True)
             return ResponseResult("applied", reference, generation + 1)
 
@@ -418,4 +419,4 @@ class SharedResponseStore:
         return row["permit_id"], PermitState.DELETING if started else row["state"]
 
 
-__all__ = ["SharedResponseStore", "end_of_day", "expiry_day", "resource_number", "resource_ref"]
+__all__ = ["SharedResponseStore", "end_of_day", "resource_number", "resource_ref", "tag_day_of"]
