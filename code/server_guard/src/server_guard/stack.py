@@ -712,7 +712,7 @@ def _js_imports(text: str) -> tuple[list[tuple[str, int]], list[tuple[str, int]]
     return ([(match.group(1), text.count("\n", 0, match.start()) + 1) for match in _JS_IMPORT.finditer(raw)
              if match.start() < end and not masked[match.start()].isspace()],
             [(match.group(1), text.count("\n", 0, match.start()) + 1) for match in _JS_IMPORT.finditer(text, end)
-             if not re.match(r"\s*(?://|\*)", text[text.rfind("\n", 0, match.start()) + 1:match.start()])])      # 줄 전체가 주석이면 뺀다
+             if not re.match(r"\s*//", text[text.rfind("\n", 0, match.start()) + 1:match.start()])])      # 줄 전체가 `//` 주석이면 뺀다
 
 
 def _js_bound(names: str) -> list[tuple[str, str]]:
@@ -771,7 +771,7 @@ def _js_functions(code: str) -> list[_JsFunction]:
     for match in _JS_ONE_PARAMETER.finditer(code):
         add(match.start(), match.end(), [match.group(1)], True)
     for opened, close in pairs.items():
-        if code[opened] == "(" and not re.search(r"\b(?:if|for|while|switch|with)\s*$", code[max(0, opened - 20):opened]):
+        if code[opened] == "(" and not re.search(r"\b(?:if|for|while|switch|with)$", code[:_js_back(code, opened)][-20:]):
             after = _JS_PARAMETERS_END.match(code, close + 1)
             arrow = after is not None and "=>" in after.group()
             if after is not None and (arrow or code[after.end():after.end() + 1] == "{"):
@@ -815,7 +815,8 @@ def _js_owner(code: str, item: _JsFunction, fake: frozenset[str]) -> tuple[str |
     around = max((opened for opened, close in _js_around(code, start) if code[opened] == "("), default=None)
     if around is None or max(opened for opened, _ in _js_around(code, start)) != around:
         return None, False                                       # `[() => …]`, `{…}` 안
-    if re.search(r"[\w$)\]>]\s*$", code[max(0, around - 20):around]) and not re.search(r"\b(?:return|await|void|typeof)\s*$", code[max(0, around - 20):around]):
+    ahead = code[:_js_back(code, around)][-20:]
+    if re.search(r"[\w$)\]>]$", ahead) and not re.search(r"\b(?:return|await|void|typeof)$", ahead):
         return None, _js_runs(code, around, fake) and re.fullmatch(r"\s*(?:async\s*)?(?:function\b.*)?", code[around + 1:item.start], re.S) is not None
     return None, re.compile(r"\s*(?:\(|\.\s*(?:call|apply)\b)").match(code, pairs[around] + 1) is not None
 
@@ -878,7 +879,7 @@ def _js_code(text: str) -> tuple[str, str, int | None]:
                 at = found.end()
                 for target in (code, raw):
                     target[here + 1:text.rindex("/", here, at)] = "x" * (text.rindex("/", here, at) - here - 1)
-            elif re.search(r"['\"`]|//|/\*", text[here + 1:found.end() + 1]) or any(kind == "$" for kind, _ in waiting):
+            else:                                                # 정규식이면 속의 글자는 코드가 아니다
                 doubts.append(here)
         elif waiting and waiting[-1][0] == "$":
             if mark == "}":
@@ -905,9 +906,7 @@ def _js_divides(text: str, code: str, at: int, opened: dict[int, int]) -> bool:
 
 def _js_starts_value(text: str, code: str, at: int, opened: dict[int, int]) -> bool:
     """`at` 앞에서 식이 끝나지 않아 새 값이 와야 하는 자리인지. 확실할 때만 True다."""
-    end = at
-    while end and code[end - 1].isspace():
-        end -= 1
+    end = _js_back(code, at)
     if _JS_COMMENT.sub("", text[end:at]).strip():                # 지워진 문자열이 사이에 있다: `"12" / 2`
         return False
     if not end:
@@ -924,27 +923,31 @@ def _js_starts_value(text: str, code: str, at: int, opened: dict[int, int]) -> b
         return True
     if last == "!":                                              # TypeScript의 `값! / 2`
         return re.search(r"[\w$)\]!]\s*!$", before) is None
-    return last in "=(,:;&|?[{" or _js_keyword(code, end, r"return|typeof|case|else|do|void|delete|throw|export\s+default")
+    return last in "=(,:;&|?[{" or _js_keyword(code, end, "return|typeof|case|else|do|void|delete|throw") or _js_keyword(code, end, "default", "export")
 
 
-def _js_keyword(code: str, end: int, words: str) -> bool:
-    """`end` 바로 앞(공백은 건너뜀)이 이 키워드인지. `config. default`나 `this.#return`처럼 속성 이름으로 쓴 것은 아니다."""
+def _js_back(code: str, end: int) -> int:
+    """`end` 앞의 공백을 건너뛴 자리. 가린 주석도 공백이라 길이를 정해 두고 보면 안 된다."""
     while end and code[end - 1].isspace():
         end -= 1
+    return end
+
+
+def _js_keyword(code: str, end: int, words: str, ahead: str | None = None) -> bool:
+    """`end` 바로 앞이 이 키워드인지. `ahead`를 주면 그 앞의 낱말도 본다. `config. default`나 `this.#return`처럼 속성 이름으로 쓴 것은 아니다."""
+    end = _js_back(code, end)
     match = re.search(rf"(?<![\w$#])(?:{words})$", code[max(0, end - 40):end])
     if match is None:
         return False
-    start = end - len(match.group())
-    while start and code[start - 1].isspace():                   # 가린 주석도 공백이다
-        start -= 1
-    return code[start - 1:start] != "."
+    start = _js_back(code, end - len(match.group()))
+    return _js_keyword(code, start, ahead) if ahead else code[start - 1:start] != "."
 
 
 def _js_control(text: str, code: str, close: int, opened: dict[int, int], block: bool = False) -> bool:
     """`close`에서 닫힌 괄호가 `if (…)` 같은 제어문의 것인지. `block`이면 뒤에 블록이 오는 선언도 본다."""
     start = opened.get(close, 0)
-    return (_js_keyword(code, start, "if|while|for|with")
-            or block and _js_keyword(code, start, r"switch|catch|for\s+await")
+    return (_js_keyword(code, start, "if|while|for|with") or _js_keyword(code, start, "await", "for")
+            or block and _js_keyword(code, start, "switch|catch")
             or block and _js_declares(text, code, start))
 
 
@@ -1016,6 +1019,8 @@ def _js_runs(code: str, opened: int, fake: frozenset[str]) -> bool:
     """`opened` 자리의 호출이 첫 인자로 받은 함수를 부르는지. 다른 함수나 이벤트 등록(`db.on("open", …)`)은 부르는지 알 수 없다."""
     match = _JS_RUNNER.search(code[max(0, opened - 60):opened])
     if match is None:
+        return False
+    if not match.group(1) and code[_js_back(code, max(0, opened - 60) + match.start()) - 1:][:1] == ".":      # `fake. setTimeout(…)`은 전역 타이머가 아니다
         return False
     return ("then" if match.group(1) else match.group(2) or match.group(3)) not in fake
 
