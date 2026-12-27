@@ -112,7 +112,7 @@ class Timeline:
     missing: tuple[str, ...]                  # 구간으로 만들 수 없는 빈 곳의 이유
     alive: bool                               # 마지막 기록까지 지워지지 않았는가
     last_life: int = 0                        # 마지막으로 만든 자원의 번호(`Interval.life`)
-    last_made: datetime | None = None         # 그 자원이 생긴 것을 적은 가장 이른 기록의 시각. 그런 기록이 없으면 None
+    last_made: datetime | None = None         # 그 자원의 가장 이른 생성 기록 시각. 삭제 뒤 시작만 보았으면 그 삭제 시각. 둘 다 없으면 None
 
 
 @dataclass(frozen=True)
@@ -247,6 +247,7 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
     opened: dict[str, object] = {}
     unordered = False                                    # 지금 시각의 시작·중지가 어느 자원의 것인지 모르는가
     last_made: datetime | None = None
+    gone_at: datetime | None = None                      # 마지막 삭제 시각
 
     def open_(at: datetime, source: str, *reasons: str) -> None:
         nonlocal open_at, notes, opened
@@ -282,7 +283,7 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
                 if open_at is not None:
                     close(at, source, STOP_MISSING)
                 if gone:                                 # 만든 기록을 못 본 새 자원이라 사양을 모른다
-                    life, spec, last_made = life + 1, {}, event.first_seen or at
+                    life, spec, last_made = life + 1, {}, gone_at   # 시작 시각은 뒤에 온 기록과 합쳐지면 바뀐다
                 open_(at, source, *((CREATE_MISSING,) if gone else ()))   # 지운 뒤에 만든 기록 없이 켜졌다
                 alive, gone, started_once = True, False, True
             elif event_type == STOPPED:
@@ -304,7 +305,7 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
                         missing.add(WEAK_SOURCE)
                 elif closed_with_server is None or at - closed_with_server > SAME_EVENT_WINDOW:
                     missing.add(CREATE_MISSING)
-                alive, gone = False, True
+                alive, gone, gone_at = False, True, at
             seen = used = True
     if open_at is not None:
         intervals.append(Interval(open_at, None, tuple(sorted(notes)), **opened))
@@ -349,7 +350,7 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
         line = timeline(as_of)
         newest = max((e.occurred_at for e in grouped[key]), default=as_of)
         # `facts`는 전체 기록에서 마지막으로 만든 자원의 것이다. 그 자원이 조회 시각까지의 마지막 자원과 다르면 쓰지 않는다.
-        # 대표 시각은 뒤에 온 기록으로 바뀔 수 있어 가장 이른 기록의 시각을 견준다
+        # 뒤에 온 기록이 합쳐져도 바뀌지 않는 시각(`last_made`)을 견준다
         made_later = newest > as_of and timeline(newest).last_made != line.last_made
         seen_until = until.get((key.account, key.location))
         intervals = []

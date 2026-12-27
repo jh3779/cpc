@@ -436,6 +436,20 @@ def test_a_server_started_again_is_one_server_when_its_records_straddle_the_aske
     assert result.server == D("0.0132") / 60             # 새 서버 30초(최소 60초로 과금). 앞 서버의 사양은 모른다
 
 
+@pytest.mark.parametrize("late", [at(9, 4), at(9, 6), at(9, 20)])
+def test_a_late_start_record_keeps_the_spec_of_a_server_never_seen_created(late):
+    seen = [ev("deleted", at(9)), *(ev("started", at(9, m), source=uc.RESOURCE_READ) for m in (1, 3))]
+    now = cost(seen, {SERVER: MICRO}, at(9, 3, 30))
+    assert now.server == D("0.0132") * 3 / 60 and not now.confirmed
+    assert cost(seen + [ev("started", late)], {SERVER: MICRO}, at(9, 3, 30)) == now
+
+
+def test_a_server_deleted_again_after_the_asked_time_is_another_server():
+    records = [ev("deleted", at(9)), ev("started", at(9, 1)), ev("deleted", at(10)), ev("started", at(10, 1))]
+    result = cost(records, {SERVER: MICRO}, at(9, 30))   # 두 서버 모두 만든 기록이 없다
+    assert (result.server, result.resources[0].uncosted) == (D(0), ("no_price", "public_ip_unknown"))
+
+
 def test_a_server_never_seen_created_does_not_take_the_spec_of_the_next_one():
     records = [ev("started", at(9)), ev("deleted", at(12)), ev("started", at(15))]
     result = cost(records, {SERVER: MICRO}, at(14))
