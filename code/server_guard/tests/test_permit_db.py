@@ -79,6 +79,24 @@ def test_a_second_permit_for_a_held_resource_is_refused(db):
     assert (refused.code, refused.blocked_by) == (PermitCode.RESOURCE_BUSY, ("p1",))
 
 
+def test_a_resource_with_an_unknown_outcome_stays_held_until_it_is_resolved(db):
+    """결과 불명이면 `active_resource_no`를 비우지 않는다. DB가 강제하지 못하는 규칙이다(ERD 9-4, #564 리뷰)."""
+    _seed(db, "i-1")
+    for permit_id in ("p1", "p2"):
+        _store(db).issue_or_get(_permit(permit_id=permit_id, request_id=permit_id))
+    assert _store(db).confirm("p1", T0).ok
+    held = _active(db)
+    assert held[0] is not None and held[1] is None
+    assert _store(db).settle("p1", PermitState.UNKNOWN).ok
+    assert _active(db) == held
+    refused = _store(db).confirm("p2", T0)
+    assert (refused.code, refused.blocked_by) == (PermitCode.RESOURCE_BUSY, ("p1",))
+    assert _active(db) == held
+    assert _store(db).resolve("p1").ok                    # 사람이 결과를 확인한 뒤에야 풀린다
+    assert _store(db).confirm("p2", T0).ok
+    assert _active(db) == [None, held[0]]
+
+
 @pytest.mark.parametrize("over", [{"approver": "owner"}, {"requester": "kim"}, {"request_id": "other"}, {"resource_ids": ("i-unknown",)}])
 def test_what_cannot_be_stored_is_refused_and_leaves_nothing(db, over):
     _seed(db, "i-1")
