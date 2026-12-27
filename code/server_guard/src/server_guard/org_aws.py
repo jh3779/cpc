@@ -59,6 +59,10 @@ _DEPLOY_ROLES = ("deploy", "server")                    # 선택 항목(EnableDe
 MIN_SESSION_SECONDS = 900                               # STS 하한
 MAX_SESSION_SECONDS = 3600                              # 템플릿 `MaxSessionDuration`, 역할 연쇄 상한(D-118 ②)
 
+# `AssumeRole` 실패 가운데 기관의 계정이 이유일 수 있는 것(역할이 없음·신뢰 정책·External ID, 그 리전의 STS를 끔). 나머지는 서비스 쪽 실패로 본다.
+# 접근 거부에는 브로커 역할의 권한이 모자란 경우도 섞이지만 AWS 응답으로는 가를 수 없다.
+_REFUSED_BY_ORG = frozenset({"AccessDenied", "AccessDeniedException", "RegionDisabled", "RegionDisabledException"})   # AWS 문서와 SDK의 표기가 달라 둘 다 받는다
+
 _ACCOUNT = re.compile(r"[0-9]{12}")
 PLAN_ID_PATTERN = re.compile(r"plan-[A-Za-z0-9_.-]{1,200}")        # 계획 ID(`provision-id` 세션 태그 값) — `aws_session`의 시작용 세션 태그와 같은 규칙(시험이 둘을 대조한다)
 REGION_PATTERN = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]")          # 리전 형식 — `aws_session`과 같은 규칙(시험이 대조한다). 허용 리전 제한은 아직 정하지 않았다 ⬜
@@ -74,6 +78,10 @@ _BROKER_ARN = re.compile(r"arn:aws:iam::[0-9]{12}:(?:role|user)/(?:[A-Za-z0-9+=,
 
 class OrgAwsError(ValueError):
     """연결 기록·역할 맡기 요청이 약속과 어긋난다. 메시지에 계정 번호·External ID를 싣지 않는다."""
+
+
+class ServiceIdentityError(OrgAwsError):
+    """역할 맡기가 기관의 설정이 아닌 이유로 실패했다(서비스 자격 만료·네트워크·AWS 장애). 점검 결과로 내지 않는다."""
 
 
 class CloudAccountConflict(OrgAwsError):
@@ -173,9 +181,10 @@ def assume_org_role(account: OrgCloudAccount, purpose: str, *, sts: Any, session
         resp = sts.assume_role(RoleArn=role_arn, RoleSessionName=session_name, DurationSeconds=duration_seconds,
                                ExternalId=account.external_id, **extra)
     except ClientError as exc:
-        raise OrgAwsError(f"기관 역할 맡기 실패: {exc.response.get('Error', {}).get('Code', 'unknown')}") from None
+        code = exc.response.get("Error", {}).get("Code", "unknown")
+        raise (OrgAwsError if code in _REFUSED_BY_ORG else ServiceIdentityError)(f"기관 역할 맡기 실패: {code}") from None
     except BotoCoreError as exc:
-        raise OrgAwsError(f"기관 역할 맡기 실패: {type(exc).__name__}") from None
+        raise ServiceIdentityError(f"기관 역할 맡기 실패: {type(exc).__name__}") from None
 
     m = _ASSUMED_ARN.fullmatch(str(resp.get("AssumedRoleUser", {}).get("Arn", "")))
     if not m or m["account"] != account.account_id or m["name"] != f"{account.tag_prefix}{purpose}":
@@ -658,8 +667,8 @@ def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn
                      issued_owner_ids: frozenset[str] | set[str]) -> ConnectionCheck:
     """연결 기록이 실제 계정의 템플릿(v04) 역할과 맞는지 **읽기 역할만** 맡아 점검한다(D-137 ①, 1.1.2).
 
-    ① 인자 검사(어긋나면 `OrgAwsError`, 아무것도 부르지 않는다) ② 읽기 역할을 External ID로 맡는다 — 실패하면 `assume_failed`
-    하나만 내고 끝낸다 ③ 그 세션의 IAM으로 세 역할을 `GetRole`해 ARN·`<접두어>template-version` 태그·신뢰 정책을 대조한다
+    ① 인자 검사(어긋나면 `OrgAwsError`, 아무것도 부르지 않는다) ② 읽기 역할을 External ID로 맡는다 — 기관 쪽이 거부하면 `assume_failed`
+    하나만 내고 끝낸다(서비스 자격 만료·네트워크처럼 기관 탓이 아닌 실패는 `ServiceIdentityError`) ③ 그 세션의 IAM으로 세 역할을 `GetRole`해 ARN·`<접두어>template-version` 태그·신뢰 정책을 대조한다
     ④ 역할마다 인라인 정책 목록·관리형 정책 목록(쪽 넘김 끝까지)과 인라인 정책 본문을 연결 기록의 템플릿 버전 원본(`ORG_TEMPLATE_FILES`)에서
     만든 본문과 비교한다. 원본을 못 읽으면 아무것도 부르기 전에 `OrgAwsError`다 ⑤ 같은 읽기 세션으로 `region`(한 지역)의 태그 키 충돌을
     본다(`_tag_findings`, D-117 ②) — 역할이 어긋나도 이 검사는 한다. 끝까지 못 보면 미검증이라 `ok`가 나오지 않는다
@@ -674,6 +683,8 @@ def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn
     try:
         session = assume_org_role(account, "read", sts=sts, session_name=session_name, region=region,
                                   duration_seconds=MIN_SESSION_SECONDS)
+    except ServiceIdentityError:
+        raise
     except OrgAwsError as exc:
         return ConnectionCheck((CheckFinding("assume_failed", "read", str(exc)),), ())
     iam = (iam_factory or _default_iam)(session)
