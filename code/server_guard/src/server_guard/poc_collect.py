@@ -7,9 +7,11 @@ write_report(out_dir, result) -> (scores.json 경로, report.md 경로)
 - 같은 사례·방식이 두 번 나오면 어느 것도 고르지 않고 표에서 뺀다. 어느 실행을 쓸지는 사람이 정한다.
 - 「빠진 결과」는 파일이 아예 없는 것이다. 겹치거나 형식이 어긋난 것은 문제 목록에만 적는다.
 - 비교 조건(사례 안의 `commit`·`service_root`, 전체의 `rule_version`, 1~3안의 `model_config`)이 다르면 알리되 표에는 남긴다.
-- 값의 자료형·모양은 `poc_runner.valid_value`로 본다. 어긋난 파일은 채점하지 않고 `invalid_record`에 칸 이름을 적는다.
+- 값은 결과 형식 문서의 자료형·모양만 본다. 길이 제한 같은 모델 답 검사는 하지 않는다(규칙이 낸 긴 값도 받는다).
+  어긋난 파일은 채점하지 않고 `invalid_record`에 칸 이름을 적는다. 확정한 `db_candidates`는 `value`를 비워야 한다.
+- 실행기를 불러오지 않는다(`fcntl`이 없는 Windows에서도 취합할 수 있게).
 - 전체 호출 상한(`llm_call_cap`)으로 멈춘 결과는 방식의 성능이 아니라 실험이 멈춘 것이라 채점·변화표에서 빼고, 시간·자원·비용에는 남긴다.
-  사례별 예산을 다 쓴 결과는 비교에 넣는다.
+  값의 모양이 어긋나도 상한 표시와 사용량은 남긴다. 사례별 예산을 다 쓴 결과는 비교에 넣는다.
 - 원본 결과 파일은 읽기만 한다. 채점 결과는 결과 폴더가 아닌 곳에 새로 쓰고, 있는 파일은 덮어쓰지 않는다.
 - `version`은 따로 진단하므로 방식별 합계에 넣지 않고 칸을 나눈다. 필드별 표와 변화표에는 다른 필드와 같이 들어간다.
 - 모르는 값(`null`)은 `-`로, 0은 0으로 적는다. 방식 사이의 비용·시간은 더하지 않는다(0안의 규칙 단계를 1안이 다시 쓴다).
@@ -25,7 +27,6 @@ from pathlib import Path
 from typing import Any
 
 from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES
-from .poc_runner import valid_value
 from .poc_scoring import score_record
 
 CASES = ("01", "02", "03", "04", "05", "06")
@@ -60,33 +61,52 @@ def _option_value(name: str, option: dict[str, Any]) -> Any:
     return option.get("value")
 
 
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _shape_ok(name: str, value: Any) -> bool:
+    """값 하나의 자료형·모양. `env_names`·`db_candidates`는 이름 하나를 받는다."""
+    if name == "is_server":
+        return isinstance(value, bool)
+    if name == "port":
+        return type(value) is int and 0 < value <= 65535
+    if name == "start_command":
+        return (isinstance(value, dict) and set(value) == {"argv", "condition"}
+                and value["condition"] in ("docker", "package_script") and isinstance(value["argv"], list)
+                and bool(value["argv"]) and all(isinstance(part, str) for part in value["argv"]))
+    return _text(value)
+
+
 def _values_ok(name: str, item: dict[str, Any]) -> bool:
-    """확정 값과 후보 값의 자료형·모양. 집합 필드의 후보는 이름 하나씩이고, 확정한 `db_candidates`는 `value`를 비운다."""
+    """확정 값과 후보 값을 본다. `db_candidates`의 이름은 `candidates`에만 적는다."""
     value = item["value"]
-    if value is None:
-        if item["status"] == "confirmed" and name != "db_candidates":
+    if name == "db_candidates":
+        if value is not None:
             return False
-    elif not valid_value(name, value):
+    elif value is None:
+        if item["status"] == "confirmed":
+            return False
+    elif name == "env_names":
+        if not (isinstance(value, list) and all(map(_text, value))):
+            return False
+    elif not _shape_ok(name, value):
         return False
-    wrap = name in SET_FIELDS
-    return all(valid_value(name, [found] if wrap else found)
-               for found in (_option_value(name, option) for option in item["candidates"]))
+    return all(_shape_ok(name, _option_value(name, option)) for option in item["candidates"])
 
 
-def _bad_fields(record: dict[str, Any]) -> list[str]:
-    return [name for name, item in record["fields"].items()
-            if name in FIELD_NAMES and not _values_ok(name, item)]
+def _bad_fields(fields: dict[str, Any]) -> list[str]:
+    return [name for name, item in fields.items()
+            if not _field_ok(item) or (name in FIELD_NAMES and not _values_ok(name, item))]
 
 
 def _capped(record: dict[str, Any]) -> bool:
     return any(error.get("code") == "llm_call_cap" for error in record.get("errors") or [])
 
 
-def _record_ok(record: Any, case: str, arm: int) -> bool:
+def _head_ok(record: Any, case: str, arm: int) -> bool:
+    """칸 값과 상관없이 어느 실행인지와 사용량을 읽을 수 있는지."""
     if not isinstance(record, dict) or record.get("case_id") != case or record.get("arm") != arm:
-        return False
-    fields = record.get("fields")
-    if not isinstance(fields, dict) or not all(_field_ok(item) for item in fields.values()):
         return False
     errors = record.get("errors") or []
     if not isinstance(errors, list) or not all(isinstance(error, dict) for error in errors):
@@ -95,8 +115,8 @@ def _record_ok(record: Any, case: str, arm: int) -> bool:
 
 
 def _load(run_dirs: Iterable[str | Path], problems: list[dict[str, Any]]
-          ) -> tuple[dict[tuple[str, int], dict[str, Any]], set[tuple[str, int]]]:
-    """(쓸 수 있는 기록, 파일이 있던 모든 (사례, 안))."""
+          ) -> tuple[dict[tuple[str, int], dict[str, Any]], set[tuple[str, int]], set[tuple[str, int]]]:
+    """(읽을 수 있는 기록, 그중 칸이 어긋나 채점하지 않을 것, 파일이 있던 모든 (사례, 안))."""
     found: dict[tuple[str, int], list[tuple[str, Any]]] = {}
     for run_dir in run_dirs:
         directory = Path(run_dir)
@@ -110,16 +130,23 @@ def _load(run_dirs: Iterable[str | Path], problems: list[dict[str, Any]]
                 continue
             found.setdefault((match["case"], int(match["arm"])), []).append((str(path), _read(path)))
     records: dict[tuple[str, int], dict[str, Any]] = {}
+    broken: set[tuple[str, int]] = set()
     for (case, arm), files in found.items():
         if len(files) > 1:
             problems.append(_problem("duplicate_record", case=case, arm=arm, paths=[path for path, _ in files]))
-        elif not _record_ok(files[0][1], case, arm):
-            problems.append(_problem("invalid_record", case=case, arm=arm, path=files[0][0]))
-        elif bad := _bad_fields(files[0][1]):
-            problems.append(_problem("invalid_record", case=case, arm=arm, path=files[0][0], fields=bad))
-        else:
-            records[case, arm] = files[0][1]
-    return records, set(found)
+            continue
+        path, record = files[0]
+        if not _head_ok(record, case, arm):
+            problems.append(_problem("invalid_record", case=case, arm=arm, path=path))
+            continue
+        records[case, arm] = record
+        fields = record.get("fields")
+        bad = _bad_fields(fields) if isinstance(fields, dict) else None
+        if bad is None or bad:
+            broken.add((case, arm))
+            problems.append(_problem("invalid_record", case=case, arm=arm, path=path,
+                                     **({"fields": bad} if bad else {})))
+    return records, broken, set(found)
 
 
 def _check_conditions(records: dict[tuple[str, int], dict[str, Any]], problems: list[dict[str, Any]]) -> None:
@@ -190,7 +217,7 @@ def _changes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def collect(run_dirs: Iterable[str | Path], answers_dir: str | Path,
             cases: Sequence[str] = CASES) -> dict[str, Any]:
     problems: list[dict[str, Any]] = []
-    records, seen = _load(run_dirs, problems)
+    records, broken, seen = _load(run_dirs, problems)
     _check_conditions(records, problems)
     answers: dict[str, dict[str, Any] | None] = {}
     rows, capped = [], []
@@ -201,6 +228,8 @@ def collect(run_dirs: Iterable[str | Path], answers_dir: str | Path,
         if _capped(record):
             problems.append(_problem("llm_call_cap", case=case, arm=arm))
             capped.append({"case": case, "arm": arm, **_resources(record)})
+            continue
+        if (case, arm) in broken:
             continue
         if case not in answers:
             answer = _read(Path(answers_dir) / f"{case}.json")

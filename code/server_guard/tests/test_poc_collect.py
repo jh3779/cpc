@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -172,3 +175,33 @@ def test_a_value_of_the_wrong_type_is_reported_not_scored(tmp_path, name, item):
 def test_every_answer_has_values_of_the_expected_type(tmp_path, case):
     _save(tmp_path, _record(case, 0))
     assert collect([tmp_path], ANSWERS, [case])["problems"] == []
+
+
+def test_a_capped_run_with_a_broken_field_keeps_its_usage(tmp_path):
+    used = {"calls": 2, "input_tokens": 10, "output_tokens": 5, "cost_usd": 0.01, "unmeasured_calls": 0}
+    _save(tmp_path, _record("01", 1, {**_answer(), "port": field("confirmed", "8000")}, usage=used,
+                            errors=[{"code": "llm_call_cap", "path": None}]))
+    result = collect([tmp_path], ANSWERS, ["01"])
+    assert sorted(_codes(result)) == ["invalid_record", "llm_call_cap"] and result["rows"] == []
+    assert [(row["calls"], row["cost_usd"]) for row in result["capped"]] == [(2, 0.01)]
+
+
+def test_a_long_entry_point_from_the_rules_is_accepted(tmp_path):
+    entry = "pkg." * 60 + "main:app"
+    _save(tmp_path, _record("01", 0, {**_answer(), "entry": field("confirmed", entry)}))
+    result = collect([tmp_path], ANSWERS, ["01"])
+    assert result["problems"] == [] and result["rows"][0]["fields"]["entry"]["outcome"] == "wrong_confirmed"
+
+
+@pytest.mark.parametrize("status", ["confirmed", "candidate"])
+def test_database_names_written_in_value_are_reported_not_scored(tmp_path, status):
+    _save(tmp_path, _record("02", 0, {**_answer("02"), "db_candidates": field(status, ["postgres", "redis"])}))
+    result = collect([tmp_path], ANSWERS, ["02"])
+    assert _codes(result) == ["invalid_record"] and result["problems"][0]["fields"] == ["db_candidates"]
+    assert result["rows"] == []
+
+
+def test_the_collector_loads_without_the_posix_only_lock_module():
+    source = Path(__file__).parents[1] / "src"
+    code = "import sys; sys.modules['fcntl'] = None; import server_guard.poc_collect"
+    subprocess.run([sys.executable, "-c", code], check=True, env={**os.environ, "PYTHONPATH": str(source)})
