@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import copy
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -18,7 +18,7 @@ from server_guard.model import ResourceSpec
 from server_guard.port import AccessDenied
 from server_guard.provision import (DESIGN_KINDS, SPEC_TAG, SSM_POLICY_ARN, ProvisionPolicy, evaluate_provision, format_provision_request, plan_digest)
 
-NOW = datetime(2026, 11, 27, 9, 0)
+NOW = datetime(2026, 11, 27, 9, 0, tzinfo=timezone.utc)
 OPEN = ProvisionPolicy(supported_kinds=DESIGN_KINDS)          # 어댑터가 새 종류를 만들 수 있게 됐다고 가정한 정책(기본 정책은 거부한다)
 REASON = "Flask 단일 서버, psycopg2 의존성이 있어 postgres 사용 — 이 문장은 계획에 들어가면 안 된다"
 

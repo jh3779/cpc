@@ -1429,7 +1429,10 @@ def _power_state(cloud: Any, instance_id: str, plan_id: str | None) -> str:
 
 
 def rollback_targets_match(cloud: Any, permit: Permit, plan_id: str, selected: tuple[str, ...]) -> bool:
-    """1-c의 실행 직전 읽기 검사. 검토 표 자체에는 삭제 실행 권한이 없다."""
+    """1-c의 실행 직전 읽기 검사. 검토 표 자체에는 삭제 실행 권한이 없다.
+
+    건네받은 `permit`을 그대로 믿는다 — 저장소의 기록·만료·상태는 다시 읽지 않는다. 4단계에서 실행에 연결할 때는 `permit_id`로
+    저장소를 다시 읽어 대조하는 검사가 따로 필요하며, 이 함수만으로는 충분하지 않다."""
     if (permit.kind is not PermitKind.ROLLBACK_REVIEW or permit.action != "delete"
             or permit.bound["plan_id"] != plan_id or sorted(selected) != sorted(permit.resource_ids)):
         return False
