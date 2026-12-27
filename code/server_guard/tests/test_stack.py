@@ -657,6 +657,17 @@ def test_another_object_with_the_same_name_is_not_the_server(tmp_path, shape, st
     ("const ratio = f(1)\n/ (audit = require('./a.cjs')).factor / 2;\naudit.then(() => app.listen(1));", "candidate"),
     ("if (true)\n  /require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"), ("if (f(1)) /require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"),
     ("f();\n// 확인\n/require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"),
+    ("const mode = 1, runtime = globalThis;\nruntime.setImmediate = f => f;\nsetImmediate(() => app.listen(1));", "candidate"),
+    ("const mode = 1, runtime = {};\nruntime.setImmediate = f => f;\nsetImmediate(() => app.listen(1));", "confirmed"),
+    ("const runtime =\n  globalThis;\nruntime.setImmediate = f => f;\nsetImmediate(() => app.listen(1));", "candidate"),
+    ("globalThis['appReady'] = true;\nsetImmediate(() => app.listen(1));", "confirmed"), ("globalThis[name] = f;\nsetImmediate(() => app.listen(1));", "candidate"),
+    ("globalThis['set' + kind] = f;\nsetImmediate(() => app.listen(1));", "candidate"),
+    ("Object.assign(globalThis, { ready: true });\nsetImmediate(() => app.listen(1));", "confirmed"), ("Object.assign(globalThis, { 'setImmediate': f });\nsetImmediate(() => app.listen(1));", "candidate"),
+    ("Object.defineProperty(globalThis, 'ready', d);\nsetImmediate(() => app.listen(1));", "confirmed"), ("Object.defineProperty(globalThis, 'setImmediate', d);\nsetImmediate(() => app.listen(1));", "candidate"),
+    ("if (true) { Math.abs(-1); }\n/require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"), ("try { f(); } catch (e) { g(); }\n/require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"),
+    ("function f() { g(); }\n/require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"),
+    ("const ratio = { valueOf() { return 12; } }\n/ (audit = require('./a.cjs')).factor / 2;\naudit.then(() => app.listen(1));", "candidate"),
+    ("const ratio = { a: 1 }\n/ (audit = require('./a.cjs')).factor / 2;\naudit.then(() => app.listen(1));", "candidate"),
     ("metrics.nextTick = 0;\nsetImmediate(() => app.listen(1));", "confirmed"), ("process.nextTick = f => f;\nprocess.nextTick(() => app.listen(1));", "candidate"),
     ("const bad = /require/.test(log);\nopen().then(() => app.listen(1));", "confirmed"), ("check(/a|(require)/g);\nopen().then(() => app.listen(1));", "confirmed"),
     ("// 'then'\n/* \"finally\" */\nopen().then(() => app.listen(1));", "confirmed"),
@@ -1096,3 +1107,10 @@ def test_whole_repositories(tmp_path, files, expected):
 @pytest.mark.parametrize("files", [BATCH, WORKER], ids=["batch", "celery-worker"])
 def test_a_job_does_not_even_suggest_a_server(tmp_path, files):
     _check(_stack(tmp_path, files)["fields"]["is_server"], "unknown", [], "no_server_evidence")
+
+
+def test_a_long_comment_does_not_slow_the_timer_check(tmp_path):
+    source = "Object.keys(globalThis);\n/*" + "x" * 15_000 + "*/\n" + "setImmediate(() => f());\n" * 12 + "setImmediate(() => app.listen(1));"
+    started = time.perf_counter()
+    found, _ = _plain_node(tmp_path, f'import {{ app }} from "./h.js";\n{source}\n', 'import { Server } from "http";\nexport const app = new Server();\n')
+    assert found == "confirmed" and time.perf_counter() - started < 1

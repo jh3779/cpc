@@ -777,7 +777,7 @@ def _js_parameters(code: str) -> dict[str, list[tuple[int, int]]]:
     return out
 
 
-def _js_owner(code: str, item: _JsFunction, own_then: bool) -> tuple[str | None, bool]:
+def _js_owner(code: str, item: _JsFunction, fake: frozenset[str]) -> tuple[str | None, bool]:
     """(함수의 이름, 이름 없이도 불리는지). `promise.then(() => …)`처럼 받은 함수를 부르는 곳에 넘긴 함수와 `(() => …)()`다."""
     pairs, before = _js_pairs(code), code[max(0, item.start - 200):item.start]
     if not item.arrow:
@@ -804,39 +804,57 @@ def _js_owner(code: str, item: _JsFunction, own_then: bool) -> tuple[str | None,
     if around is None or max(opened for opened, _ in _js_around(code, start)) != around:
         return None, False                                       # `[() => …]`, `{…}` 안
     if re.search(r"[\w$)\]>]\s*$", code[max(0, around - 20):around]) and not re.search(r"\b(?:return|await|void|typeof)\s*$", code[max(0, around - 20):around]):
-        return None, _js_runs(code, around, own_then) and re.fullmatch(r"\s*(?:async\s*)?(?:function\b.*)?", code[around + 1:item.start], re.S) is not None
+        return None, _js_runs(code, around, fake) and re.fullmatch(r"\s*(?:async\s*)?(?:function\b.*)?", code[around + 1:item.start], re.S) is not None
     return None, re.compile(r"\s*(?:\(|\.\s*(?:call|apply)\b)").match(code, pairs[around] + 1) is not None
 
 
 def _js_without_regex(text: str, code: str) -> str:
     """정규식을 지운 코드. `/`가 나눗셈일 수도 있는 자리면 지우지 않는다(그 안의 `require(…)`를 놓치지 않게)."""
     out, at = [], 0
-    for slash in (match.start() for match in re.finditer("/", code)):
-        found = _JS_REGEX.match(code, slash) if slash >= at else None
-        if found and _js_starts_value(text, code, slash):
-            out += [code[at:slash], " " * len(found.group())]
+    waiting, opened = [], {}                                     # 아직 닫히지 않은 괄호, 닫는 자리 → 여는 자리
+    for match in re.finditer(r"[(){}\[\]/]", code):
+        here, mark = match.start(), match.group()
+        if here < at:
+            continue
+        if mark in "([{":
+            waiting.append(here)
+        elif mark != "/":
+            if waiting:
+                opened[here] = waiting.pop()
+        elif (found := _JS_REGEX.match(code, here)) and _js_starts_value(text, code, here, opened):
+            out += [code[at:here], " " * len(found.group())]
             at = found.end()
     return "".join(out) + code[at:]
 
 
-def _js_starts_value(text: str, code: str, at: int) -> bool:
+def _js_starts_value(text: str, code: str, at: int, opened: dict[int, int]) -> bool:
     """`at` 앞에서 식이 끝나지 않아 새 값이 와야 하는 자리인지. 확실할 때만 True다."""
-    before = code[max(0, at - 1000):at].rstrip()
-    end = max(0, at - 1000) + len(before)
-    if not before:
-        return not _JS_COMMENT.sub("", text[:at]).strip() if at <= 1000 else False
+    end = at
+    while end and code[end - 1].isspace():
+        end -= 1
     if _JS_COMMENT.sub("", text[end:at]).strip():                # 지워진 문자열이 사이에 있다: `"12" / 2`
         return False
-    if before[-1] == ")":                                        # `if (…) /x/.test(y)`
-        depth = 0
-        for start in range(len(before) - 1, -1, -1):
-            depth += (before[start] == ")") - (before[start] == "(")
-            if not depth:
-                return re.search(r"(?<![\w$.])(?:if|while|for|with)\s*$", before[max(0, start - 20):start]) is not None
-        return False
-    if before[-1] == "!":                                        # TypeScript의 `값! / 2`
-        return re.search(r"[\w$)\]!]\s*!$", before[-20:]) is None
-    return before[-1] in "=(,:;&|?[{" or re.search(r"(?<![\w$.])(?:return|typeof|case|else|do|void|delete|throw)$", before[-20:]) is not None
+    if not end:
+        return True
+    last, before = code[end - 1], code[max(0, end - 20):end]
+    if last == ")":                                              # `if (…) /x/.test(y)`
+        return _js_control(code, end - 1, opened)
+    if last == "}":                                              # `if (…) { … }` 뒤는 새 문장이다. 객체 값 뒤는 나눗셈이다
+        start = opened.get(end - 1, 0)
+        ahead = code[max(0, start - 200):start].rstrip()
+        return (_js_control(code, max(0, start - 200) + len(ahead) - 1, opened, block=True) if ahead.endswith(")")
+                else re.search(r"(?<![\w$.])(?:else|do|try|finally|catch)$", ahead) is not None)
+    if last == "!":                                              # TypeScript의 `값! / 2`
+        return re.search(r"[\w$)\]!]\s*!$", before) is None
+    return last in "=(,:;&|?[{" or re.search(r"(?<![\w$.])(?:return|typeof|case|else|do|void|delete|throw)$", before) is not None
+
+
+def _js_control(code: str, close: int, opened: dict[int, int], block: bool = False) -> bool:
+    """`close`에서 닫힌 괄호가 `if (…)` 같은 제어문의 것인지. `block`이면 뒤에 블록이 오는 선언도 본다."""
+    start = opened.get(close, 0)
+    ahead = code[max(0, start - 100):start]
+    return (re.search(r"(?<![\w$.])(?:if|while|for|with)\s*$", ahead) is not None
+            or block and re.search(r"(?<![\w$.])(?:switch|catch|for\s+await)\s*$|(?:^|[;{}\n])\s*(?:async\s+)?function\b\s*\*?\s*[\w$]+\s*$", ahead) is not None)
 
 
 def _js_own_then(files: _Files, path: str) -> bool:
@@ -882,23 +900,31 @@ def _js_local(files: _Files, current: str, module: str, packages: set[str]) -> s
     return Path(found).as_posix() if found else None
 
 
-def _js_runs(code: str, opened: int, own_then: bool) -> bool:
+def _js_runs(code: str, opened: int, fake: frozenset[str]) -> bool:
     """`opened` 자리의 호출이 첫 인자로 받은 함수를 부르는지. 다른 함수나 이벤트 등록(`db.on("open", …)`)은 부르는지 알 수 없다."""
     match = _JS_RUNNER.search(code[max(0, opened - 60):opened])
     if match is None:
         return False
-    if match.group(1):
-        return not own_then
+    return ("then" if match.group(1) else match.group(2) or match.group(3)) not in fake
+
+
+def _js_fake(files: _Files, path: str, text: str, code: str) -> frozenset[str]:
+    """받은 함수를 부른다고 볼 수 없는 이름들. 이 파일이나 저장소가 다시 정했을 수 있는 `then`과 타이머다."""
+    fake = {name for name in ("setTimeout", "setImmediate", "queueMicrotask", "process")
+            if re.search(rf"(?<![\w$.]){name}\b", code) and _js_changed(text, code, name)}
+    if re.search(r"\.\s*(?:then|finally)\b", code) and _js_own_then(files, path):
+        fake.add("then")
+    return frozenset(fake)
+
+
+def _js_changed(text: str, code: str, name: str) -> bool:
+    """이 파일이 타이머 `name`을 바꿨을 수 있는지. `const runtime = globalThis`처럼 전역 객체에 붙인 다른 이름도 따라간다."""
     # 부르는 것 말고 다르게 쓴 곳이 있으면 이 파일이 다시 정한 이름일 수 있다(`node:timers/promises`의 `setImmediate`는 받은 함수를 부르지 않는다)
-    name = match.group(2) or match.group(3)
     changed = r"|\bprocess\s*\.\s*nextTick\s*=(?!=)" if name == "process" else ""
-    return not _js_global_changed(code, name) and re.search(rf"(?<![\w$.]){name}\b(?!\s*[(.<])|\bfunction\s+{name}\b{changed}", code) is None
-
-
-def _js_global_changed(code: str, name: str) -> bool:
-    """전역 객체의 `name`을 바꿨을 수 있는지. `const runtime = globalThis`처럼 붙인 다른 이름도 따라간다."""
+    if re.search(rf"(?<![\w$.]){name}\b(?!\s*[(.<])|\bfunction\s+{name}\b{changed}", code):
+        return True
     copies: dict[str, set[str]] = {}                             # 이름 → 그 값을 받은 이름들. `x = typeof window === … ? window : global`도
-    for new, value in re.findall(rf"(?<![\w$.])({_JS_NAME})\s*(?::[^=;\n]{{0,200}})?=(?![=>])([^;\n]*)", code):
+    for new, value in re.findall(rf"(?<![\w$.])({_JS_NAME})\s*(?::[^=;\n]{{0,200}})?=(?![=>])\s*(?=([^;\n]{{0,300}}))", code):
         for old in re.findall(rf"(?<![\w$.])(?<!\btypeof )({_JS_NAME})\b(?!\s*[.\[(])", value):
             copies.setdefault(old, set()).add(new)
     names, waiting = set(), ["globalThis", "global", "window", "self"]
@@ -908,11 +934,19 @@ def _js_global_changed(code: str, name: str) -> bool:
             waiting += copies.get(item, ())
     if len(names) > 50:                                          # 다 살피기에 너무 많다
         return True
-    known = "|".join(re.escape(item) for item in names)
-    passed = re.search(rf"(?<![\w$.])(?<!\btypeof )(?:{known})\s*[,)]", code) is not None      # 함수에 넘기면 안에서 무슨 이름이 될지 모른다
-    return re.search(rf"(?:(?<![\w$.])(?:{known})|{r'[^.]' if passed else r'(?!)'})\s*\.\s*{name}\s*=(?!=)"
-                     rf"|(?<![\w$.])(?:{known})\s*\[[^\]\n]{{0,200}}\]\s*=(?!=)"
-                     rf"|\b(?:assign|definePropert(?:y|ies)|set)\s*\(\s*(?:{known})\b", code) is not None
+    known = rf"(?<![\w$.])(?:{'|'.join(re.escape(item) for item in names)})"
+    passed = re.search(rf"(?<!\btypeof ){known}\s*[,)]", code) is not None      # 함수에 넘기면 안에서 무슨 이름이 될지 모른다
+    if re.search(rf"(?:{known}{r'|(?<=[\w$)\]])' if passed else ''})\s*\.\s*{name}\s*=(?!=)", code):
+        return True
+    for match in re.finditer(rf"{known}\s*\[(?=[^\]\n]{{0,200}}\]\s*=(?!=))|\b(?:defineProperty|set)\s*\(\s*{known}\s*,", code):
+        key = _JS_FIXED.match(text, re.compile(r"\s*").match(text, match.end()).end())
+        if key is None or key.group(2) == name or text[key.end():key.end() + 1] not in ("]", ","):
+            return True                                          # 고정된 다른 이름(`globalThis["ready"] = …`)이면 상관없다
+    for match in re.finditer(rf"\b(?:assign|defineProperties)\s*\(\s*{known}\b", code):
+        given = re.compile(r"\s*,\s*\{([^{}\[\]]{0,500})\}\s*\)").match(code, match.end())
+        if given is None or "..." in given.group(1) or re.search(r"[\"'`]", text[given.start(1):given.end(1)]):
+            return True
+    return False
 
 
 def _js_around(code: str, at: int) -> list[tuple[int, int]]:
@@ -921,14 +955,14 @@ def _js_around(code: str, at: int) -> list[tuple[int, int]]:
 
 
 @lru_cache(maxsize=16)
-def _js_called(code: str, own_then: bool) -> frozenset[int]:
+def _js_called(code: str, fake: frozenset[str]) -> frozenset[int]:
     """이 파일에서 불리는 함수의 자리. 불리는 코드에서 부르는 함수를 더 늘지 않을 때까지 넓힌다."""
     functions = _js_functions(code)
-    starts, owners = {item.start for item in functions}, {item.start: _js_owner(code, item, own_then) for item in functions}
+    starts, owners = {item.start for item in functions}, {item.start: _js_owner(code, item, fake) for item in functions}
     calls: dict[str, list[list[int]]] = {}                       # 이름 → 부르는 자리마다, 그 자리를 품은 함수들
     for name in {name for name, called in owners.values() if name and not called}:
         for use in islice(re.finditer(rf"(?<![\w$]){re.escape(name)}\s*(?:(?:\?\.\s*)?(?:<[^<>()]*>\s*)?(\()|\.\s*(call|apply)\b|(?=[,)]))", code), 200):
-            if use.start(1) not in starts if use.group(1) else use.group(2) or _js_passed(code, use.start(), own_then):
+            if use.start(1) not in starts if use.group(1) else use.group(2) or _js_passed(code, use.start(), fake):
                 calls.setdefault(name, []).append(_js_holders(code, use.start()))
     called = {start for start, (_, always) in owners.items() if always}
     while True:
@@ -942,15 +976,15 @@ def _js_holders(code: str, at: int) -> list[int]:
     return [item.start for item in _js_functions(code) if item.start <= at <= item.end]
 
 
-def _js_reached(code: str, at: int, own_then: bool) -> bool:
+def _js_reached(code: str, at: int, fake: frozenset[str]) -> bool:
     """`at`을 품은 함수가 모두 이 파일에서 불리는지. 만들거나 내보내기만 한 함수 안의 코드는 실행된다고 볼 수 없다."""
-    return _js_called(code, own_then).issuperset(_js_holders(code, at))
+    return _js_called(code, fake).issuperset(_js_holders(code, at))
 
 
-def _js_passed(code: str, at: int, own_then: bool) -> bool:
+def _js_passed(code: str, at: int, fake: frozenset[str]) -> bool:
     """`at`의 이름을 `promise.then(이름)`처럼 받은 함수를 부르는 곳에 넘기는지."""
     around = max(_js_around(code, at), default=None)
-    return (around is not None and code[around[0]] == "(" and _js_runs(code, around[0], own_then) and re.fullmatch(r"[\w$.\s]*", code[around[0] + 1:at]) is not None
+    return (around is not None and code[around[0]] == "(" and _js_runs(code, around[0], fake) and re.fullmatch(r"[\w$.\s]*", code[around[0] + 1:at]) is not None
             and all(item.start != around[0] for item in _js_functions(code)))
 
 
@@ -1153,7 +1187,7 @@ def _node_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
 
     `server.setTimeout(1).listen(1)`처럼 그런 객체에서 시작했지만 값을 확인하지 못한 줄은 후보의 근거로 돌려준다."""
     text, code, web, maybe = _js_web(files, path)
-    unsure, own_then = None, re.search(r"\.\s*(?:then|finally)\b", code) is not None and _js_own_then(files, path)
+    unsure, fake = None, _js_fake(files, path, text, code)
     base, opening = Path(path).parent.as_posix(), {close: start for start, close in _js_pairs(code).items()}
     for match in NODE_WEB_ENTRY_CODE.finditer(code):
         start = match.start()
@@ -1167,7 +1201,7 @@ def _node_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
         if not own:                                              # `app && worker.listen()`은 다른 객체다
             continue
         line = text.count("\n", 0, match.start()) + 1
-        if _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()) and _js_reached(code, match.start(), own_then):
+        if _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()) and _js_reached(code, match.start(), fake):
             return line, True                                    # 부르지 않는 함수 안의 줄은 아래에서 후보로 남는다
         if unsure is None and _js_maybe_web(files, base, text, code, head.group(1), after, maybe):
             unsure = line
