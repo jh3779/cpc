@@ -92,7 +92,8 @@ _JS_QUOTED_THEN = re.compile(r"""(["'`])(?:then|finally)\1""")
 _JS_LITERAL = re.compile(r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*.*?\*/""", re.S)
 # 다른 파일을 가져오는 자리. `require`를 부르지 않고 넘기는 것도 무엇을 가져올지 알 수 없어 함께 본다
 _JS_LOAD = re.compile(r"""(?<![\w$.])(?:(?:require|import)\s*\(|(?:from|import)(?=\s*["'`])|require\b(?!\s*\.))\s*|(?<=\.)require\s*\(\s*""")
-_JS_REGEX = re.compile(r"(?:(?<=[=(,:;!&|?\[{\n])|(?<=\breturn))[ \t]*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*")
+_JS_REGEX = re.compile(r"/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*")
+_JS_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 _JS_FIXED = re.compile(r"""(["'`])([^"'`\n$\\]+)\1\s*""")
 _NODE_BUILTINS = frozenset("""assert async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns domain events fs http
     http2 https inspector module net os path perf_hooks process punycode querystring readline repl stream string_decoder timers tls trace_events tty url util
@@ -807,6 +808,37 @@ def _js_owner(code: str, item: _JsFunction, own_then: bool) -> tuple[str | None,
     return None, re.compile(r"\s*(?:\(|\.\s*(?:call|apply)\b)").match(code, pairs[around] + 1) is not None
 
 
+def _js_without_regex(text: str, code: str) -> str:
+    """정규식을 지운 코드. `/`가 나눗셈일 수도 있는 자리면 지우지 않는다(그 안의 `require(…)`를 놓치지 않게)."""
+    out, at = [], 0
+    for slash in (match.start() for match in re.finditer("/", code)):
+        found = _JS_REGEX.match(code, slash) if slash >= at else None
+        if found and _js_starts_value(text, code, slash):
+            out += [code[at:slash], " " * len(found.group())]
+            at = found.end()
+    return "".join(out) + code[at:]
+
+
+def _js_starts_value(text: str, code: str, at: int) -> bool:
+    """`at` 앞에서 식이 끝나지 않아 새 값이 와야 하는 자리인지. 확실할 때만 True다."""
+    before = code[max(0, at - 1000):at].rstrip()
+    end = max(0, at - 1000) + len(before)
+    if not before:
+        return not _JS_COMMENT.sub("", text[:at]).strip() if at <= 1000 else False
+    if _JS_COMMENT.sub("", text[end:at]).strip():                # 지워진 문자열이 사이에 있다: `"12" / 2`
+        return False
+    if before[-1] == ")":                                        # `if (…) /x/.test(y)`
+        depth = 0
+        for start in range(len(before) - 1, -1, -1):
+            depth += (before[start] == ")") - (before[start] == "(")
+            if not depth:
+                return re.search(r"(?<![\w$.])(?:if|while|for|with)\s*$", before[max(0, start - 20):start]) is not None
+        return False
+    if before[-1] == "!":                                        # TypeScript의 `값! / 2`
+        return re.search(r"[\w$)\]!]\s*!$", before[-20:]) is None
+    return before[-1] in "=(,:;&|?[{" or re.search(r"(?<![\w$.])(?:return|typeof|case|else|do|void|delete|throw)$", before[-20:]) is not None
+
+
 def _js_own_then(files: _Files, path: str) -> bool:
     """이 파일이나 여기서 이어지는 저장소 안의 파일이 `then`·`finally`를 직접 정의하는지. 그러면 `x.then(f)`가 `f`를 부르는지 알 수 없다.
 
@@ -819,7 +851,7 @@ def _js_own_then(files: _Files, path: str) -> bool:
         text, problem = read_service_text(files.root, current)   # 서버 판정에 쓰는 파일이 아니라서 못 읽어도 오류로 적지 않는다
         if problem or text is None or len(seen) > MAX_THEN_FILES:
             return True
-        code = _JS_REGEX.sub(lambda match: " " * len(match.group()), mask_js_noncode(text))      # `/require/`는 가져오는 것이 아니다
+        code = _js_without_regex(text, mask_js_noncode(text))    # `/require/`는 가져오는 것이 아니다
         if _JS_OWN_THEN.search(code) or _JS_QUOTED_THEN.search(_JS_LITERAL.sub(lambda match: match.group(1) or " ", text)):
             return True
         for match in _JS_LOAD.finditer(text):
@@ -859,8 +891,26 @@ def _js_runs(code: str, opened: int, own_then: bool) -> bool:
         return not own_then
     # 부르는 것 말고 다르게 쓴 곳이 있으면 이 파일이 다시 정한 이름일 수 있다(`node:timers/promises`의 `setImmediate`는 받은 함수를 부르지 않는다)
     name = match.group(2) or match.group(3)
-    changed = r"\bprocess\s*\.\s*nextTick" if name == "process" else rf"\b(?:globalThis|global|window|self)\s*\.\s*{name}"
-    return re.search(rf"(?<![\w$.]){name}\b(?!\s*[(.<])|\bfunction\s+{name}\b|{changed}\s*=(?!=)", code) is None
+    changed = r"|\bprocess\s*\.\s*nextTick\s*=(?!=)" if name == "process" else ""
+    return not _js_global_changed(code, name) and re.search(rf"(?<![\w$.]){name}\b(?!\s*[(.<])|\bfunction\s+{name}\b{changed}", code) is None
+
+
+def _js_global_changed(code: str, name: str) -> bool:
+    """전역 객체의 `name`을 바꿨을 수 있는지. `const runtime = globalThis`처럼 붙인 다른 이름도 따라간다."""
+    copies: dict[str, set[str]] = {}                             # 이름 → 그 값을 받은 이름들. `x = typeof window === … ? window : global`도
+    for new, value in re.findall(rf"(?<![\w$.])({_JS_NAME})\s*(?::[^=;\n]*)?=(?![=>])([^;\n]*)", code):
+        for old in re.findall(rf"(?<![\w$.])(?<!\btypeof )({_JS_NAME})\b(?!\s*[.\[(])", value):
+            copies.setdefault(old, set()).add(new)
+    names, waiting = set(), ["globalThis", "global", "window", "self"]
+    while waiting:
+        if (item := waiting.pop()) not in names:
+            names.add(item)
+            waiting += copies.get(item, ())
+    known = "|".join(re.escape(item) for item in names)
+    passed = re.search(rf"(?<![\w$.])(?<!\btypeof )(?:{known})\s*[,)]", code) is not None      # 함수에 넘기면 안에서 무슨 이름이 될지 모른다
+    return re.search(rf"(?:(?<![\w$.])(?:{known})|{r'[^.]' if passed else r'(?!)'})\s*\.\s*{name}\s*=(?!=)"
+                     rf"|(?<![\w$.])(?:{known})\s*\[[^\]\n]{0,200}\]\s*=(?!=)"
+                     rf"|\b(?:assign|definePropert(?:y|ies)|set)\s*\(\s*(?:{known})\b", code) is not None
 
 
 def _js_around(code: str, at: int) -> list[tuple[int, int]]:
