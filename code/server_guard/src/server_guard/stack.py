@@ -95,6 +95,7 @@ _JS_LITERAL = re.compile(r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^
 # 다른 파일을 가져오는 자리. `require`를 부르지 않고 넘기는 것도 무엇을 가져올지 알 수 없어 함께 본다
 _JS_LOAD = re.compile(r"""(?<![\w$.])(?:(?:require|import)\s*\(|(?:from|import)(?=\s*["'`])|require\b(?!\s*\.))\s*|(?<=\.)require\s*\(\s*""")
 _JS_REGEX = re.compile(r"/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*")
+_JS_HOLE = "\0("                                                # `_js_code`가 템플릿의 `${`를 적는 표시. 소스에는 없는 글자라 원래 코드와 섞이지 않는다
 _JS_MARK = re.compile(r"//|/\*|[/'\"`(){}\[\]]")
 _JS_STRING = re.compile(r"""(?s)"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?""")      # 줄이 바뀌면 끝난 것으로 본다
 _JS_TEMPLATE_END = re.compile(r"(?s)(?:\\.|[^\\`$]|\$(?!\{))*(`|\$\{)")
@@ -443,8 +444,10 @@ def _python_imports(text: str) -> list[tuple[str, int]]:
     return out
 
 
-def _imported(files: _Files, runtime: str | None, entries: list[str]) -> Found:
+def _imported(files: _Files, runtime: str | None, entries: list[str]) -> tuple[Found, Found]:
+    """(진입 파일이 가져온 것, 가져왔는지 확실하지 않은 것)."""
     found: Found = {}
+    unsure: Found = {}
     for path in entries:
         text = files.text(path) or ""
         if runtime == "python" and path.endswith(".py"):
@@ -452,10 +455,11 @@ def _imported(files: _Files, runtime: str | None, entries: list[str]) -> Found:
                 if module.split(".", 1)[0] in PY_WEB_MODULES:
                     _add(found, module.split(".", 1)[0], evidence(path, line))
         elif runtime == "node":
-            for module, line in _js_imports(text):
-                if module in _NODE_FRAMEWORKS:
-                    _add(found, _NODE_FRAMEWORKS[module], evidence(path, line))
-    return found
+            for target, modules in zip((found, unsure), _js_imports(text)):
+                for module, line in modules:
+                    if module in _NODE_FRAMEWORKS:
+                        _add(target, _NODE_FRAMEWORKS[module], evidence(path, line))
+    return found, unsure
 
 
 def _without_underlying(found: Found) -> Found:
@@ -476,14 +480,15 @@ def _framework(files: _Files, runtime: str | None, entries: list[str]) -> dict[s
         declared = {"spring": spring[:1]} if spring else {}
     else:
         declared = {}
-    imported = _imported(files, runtime, entries)
+    imported, unsure = _imported(files, runtime, entries)
     if "nestjs" in declared and "nestjs" not in imported and set(imported) & {"express", "fastify"}:
         return _candidates({**{name: declared.get(name, []) + proof for name, proof in imported.items()}, "nestjs": declared["nestjs"]},
                            "multiple_frameworks")                # NestJS가 안에서 쓰는 것인지, 옛 의존성이 남은 것인지 모른다
-    if imported:
-        return _pick({name: declared.get(name, []) + proof for name, proof in _without_underlying(imported).items()}, "multiple_frameworks")
-    if declared:
-        return _pick(declared, "multiple_frameworks")
+    found = {name: declared.get(name, []) + proof for name, proof in _without_underlying(imported).items()} or declared
+    if found:                                                    # 확실하지 않은 가져오기가 다른 것을 가리키면 하나로 확정하지 않는다
+        others = {name: declared.get(name, []) + proof for name, proof in unsure.items()
+                  if name not in found and ("nestjs" not in imported or name not in ("express", "fastify"))}
+        return _pick({**found, **others}, "multiple_frameworks")
     if development:
         return _candidates(development, "dev_dependency_only")
     return field("unknown", reason="no_framework_evidence")
@@ -700,13 +705,13 @@ def _root_name(node: ast.expr) -> str | None:
     return node.id if isinstance(node, ast.Name) else None
 
 
-def _js_imports(text: str) -> list[tuple[str, int]]:
-    """(가져온 모듈, 줄). 주석·문자열 안의 문구는 뺀다."""
-    text, masked, sure = _js_code(text)
-    if not sure:                                                 # 문자열이나 정규식 속 문구일 수 있다
-        return []
-    return [(match.group(1), text.count("\n", 0, match.start()) + 1) for match in _JS_IMPORT.finditer(text)
-            if not masked[match.start()].isspace()]
+def _js_imports(text: str) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
+    """(가져온 모듈, 줄)의 목록 둘: 확실한 것, 확실히 읽지 못한 자리 뒤에 있어 문자열이나 정규식 속 문구일 수 있는 것. 주석·문자열 안의 문구는 뺀다."""
+    raw, masked, doubt = _js_code(text)
+    end = len(text) if doubt is None else doubt
+    return ([(match.group(1), text.count("\n", 0, match.start()) + 1) for match in _JS_IMPORT.finditer(raw)
+             if match.start() < end and not masked[match.start()].isspace()],
+            [(match.group(1), text.count("\n", 0, match.start()) + 1) for match in _JS_IMPORT.finditer(text, end)])
 
 
 def _js_bound(names: str) -> list[tuple[str, str]]:
@@ -815,12 +820,12 @@ def _js_owner(code: str, item: _JsFunction, fake: frozenset[str]) -> tuple[str |
 
 
 @lru_cache(maxsize=64)
-def _js_code(text: str) -> tuple[str, str, bool]:
-    """(정규식의 내용을 지운 원문, 주석·문자열까지 가린 코드, 끝까지 확실히 읽었는지). 길이와 줄은 그대로다.
+def _js_code(text: str) -> tuple[str, str, int | None]:
+    """(정규식의 내용을 지운 원문, 주석·문자열까지 가린 코드, 확실히 읽지 못한 첫 자리). 길이와 줄은 그대로다. 끝까지 확실하면 `None`이다.
 
-    `mask_js_noncode`와 달리 정규식을 알아보고, 템플릿 문자열의 `${식}`을 실행되는 코드로 남긴다(`+(식)`으로 적는다). 이런 템플릿은
+    `mask_js_noncode`와 달리 정규식을 알아보고, 템플릿 문자열의 `${식}`을 실행되는 코드로 남긴다(`_JS_HOLE`로 여는 괄호로 적는다). 이런 템플릿은
     글자 부분을 원문에서도 지운다. 정규식인지 나눗셈인지에 따라 뒤의 문자열이나 주석이 달라지면 확실하지 않다."""
-    raw, code, at, sure = list(text), list(text), 0, True
+    raw, code, at, doubts = list(text), list(text), 0, []
     waiting: list[tuple[str, int]] = []                          # 아직 닫히지 않은 괄호. `${`는 "$"로 적는다
     opened: dict[int, int] = {}                                  # 닫는 자리 → 여는 자리
     before = ""                                                  # `at` 앞까지의 가린 코드
@@ -831,17 +836,16 @@ def _js_code(text: str) -> tuple[str, str, bool]:
 
     def template(start: int, body: int) -> int:
         """템플릿의 글자 부분. 다음 `${`나 닫는 백틱까지 지우고 그 뒤의 자리를 돌려준다."""
-        nonlocal sure
         end = _JS_TEMPLATE_END.match(text, body)
         if end is None:
-            sure = False
+            doubts.append(start)
             blank(start, len(text), code)
             return len(text)
         whole = text[start] == "`" and body == start + 1 and end.group(1) == "`"
         blank(start, end.end(), *([code] if whole else [code, raw]))
         if end.group(1) != "`":
             for target in (code, raw):
-                target[end.end() - 2:end.end()] = "+("
+                target[end.end() - 2:end.end()] = _JS_HOLE
             waiting.append(("$", end.end() - 1))
         return end.end()
 
@@ -853,7 +857,8 @@ def _js_code(text: str) -> tuple[str, str, bool]:
         at = match.end()
         if mark in ("//", "/*"):
             end = text.find("\n" if mark == "//" else "*/", at)
-            sure = sure and (end != -1 or mark == "//")
+            if end == -1 and mark == "/*":
+                doubts.append(here)
             at = len(text) if end == -1 else end + (0 if mark == "//" else 2)
             blank(here, at, code)
         elif mark in "'\"":
@@ -873,17 +878,18 @@ def _js_code(text: str) -> tuple[str, str, bool]:
                 for target in (code, raw):
                     target[here + 1:text.rindex("/", here, at)] = "x" * (text.rindex("/", here, at) - here - 1)
             elif re.search(r"['\"`]|//|/\*", text[here + 1:found.end() + 1]) or any(kind == "$" for kind, _ in waiting):
-                sure = False
+                doubts.append(here)
         elif waiting and waiting[-1][0] == "$":
             if mark == "}":
                 opened[here] = waiting.pop()[1]
                 at = template(here, at)
                 raw[here] = code[here] = ")"
             else:
-                sure = False
+                doubts.append(here)
         elif waiting:
             opened[here] = waiting.pop()[1]
-    return "".join(raw), "".join(code), sure and not any(kind == "$" for kind, _ in waiting)
+    doubts += [start for kind, start in waiting if kind == "$"]
+    return "".join(raw), "".join(code), min(doubts, default=None)
 
 
 def _js_divides(text: str, code: str, at: int, opened: dict[int, int]) -> bool:
@@ -917,7 +923,7 @@ def _js_starts_value(text: str, code: str, at: int, opened: dict[int, int]) -> b
         return True
     if last == "!":                                              # TypeScript의 `값! / 2`
         return re.search(r"[\w$)\]!]\s*!$", before) is None
-    return last in "=(,:;&|?[{" or re.search(r"(?<![\w$.])(?:return|typeof|case|else|do|void|delete|throw)$", before) is not None
+    return last in "=(,:;&|?[{" or re.search(r"(?<![\w$.])(?:return|typeof|case|else|do|void|delete|throw|default)$", before) is not None
 
 
 def _js_control(text: str, code: str, close: int, opened: dict[int, int], block: bool = False) -> bool:
@@ -960,8 +966,8 @@ def _js_own_then(files: _Files, path: str) -> bool:
         text, problem = read_service_text(files.root, current)   # 서버 판정에 쓰는 파일이 아니라서 못 읽어도 오류로 적지 않는다
         if problem or text is None or len(seen) > MAX_THEN_FILES:
             return True
-        text, code, sure = _js_code(text)
-        if not sure:
+        text, code, doubt = _js_code(text)
+        if doubt is not None:
             return True
         if _JS_OWN_THEN.search(code) or _JS_QUOTED_THEN.search(_JS_LITERAL.sub(lambda match: match.group(1) or " ", text)):
             return True
@@ -1068,8 +1074,8 @@ def _js_called(code: str, fake: frozenset[str]) -> frozenset[int]:
 
 
 def _js_in_template(code: str, at: int) -> bool:
-    """`at`이 템플릿의 `${…}`(`_js_code`가 `+(…)`으로 적은 것) 안인지. `logger?.info(`${…}`)`처럼 건너뛸 수 있어 실행된다고 보지 않는다."""
-    return any(code[opened - 1:opened + 1] == "+(" for opened, _ in _js_around(code, at))
+    """`at`이 템플릿의 `${…}`(`_JS_HOLE`로 적은 것) 안인지. `logger?.info(`${…}`)`처럼 건너뛸 수 있어 실행된다고 보지 않는다."""
+    return any(code[opened - 1:opened + 1] == _JS_HOLE for opened, _ in _js_around(code, at))
 
 
 def _js_holders(code: str, at: int) -> list[int]:
@@ -1259,7 +1265,7 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
     """다른 파일이 가져다 쓸 수 있는 웹 객체의 이름. `module.exports = 이름`·`export default 이름`은 `default`.
     ES 모듈의 `export`로 내보낸 것은 `*.이름`으로도 적는다(`import * as h`로 받아도 같은 객체다)."""
     text, code, web, _ = _js_web(files, path)
-    if not _js_code(files.text(path) or "")[2]:                  # 내보내는 줄이 코드인지 확실하지 않다
+    if _js_code(files.text(path) or "")[2] is not None:                  # 내보내는 줄이 코드인지 확실하지 않다
         return set()
     base, out = Path(path).parent.as_posix(), set()
 
@@ -1304,7 +1310,7 @@ def _node_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
             continue
         line = text.count("\n", 0, match.start()) + 1
         if _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()) and _js_reached(code, match.start(), fake) and not _js_in_template(code, match.start()):
-            return line, _js_code(files.text(path) or "")[2]      # 부르지 않는 함수 안의 줄은 아래에서 후보로 남는다
+            return line, _js_code(files.text(path) or "")[2] is None      # 부르지 않는 함수 안의 줄은 아래에서 후보로 남는다
         if unsure is None and _js_maybe_web(files, base, text, code, head.group(1), after, maybe):
             unsure = line
     return unsure, False

@@ -1189,6 +1189,36 @@ def test_a_pattern_that_looks_like_an_import_is_not_one(tmp_path, line):
     assert fields["framework"]["status"] == "unknown"
 
 
+@pytest.mark.parametrize("after, status", [
+    ("export default /[\"']/;", "confirmed"),
+    ("await /[\"']/;", "confirmed"),                             # 정규식인지 확실하지 않아도 앞줄의 가져오기는 확실하다
+    ("await /[\"']/;\nf(`${1}`);", "confirmed"),
+    ("await /[\"']/;\nimport { NestFactory } from '@nestjs/core';", "candidate"),
+    ("await /[\"']/;\nimport express from 'express';", "candidate"),
+])
+def test_an_unclear_regex_keeps_the_imports_before_it(tmp_path, after, status):
+    package = '{"scripts": {"start": "node server.js"}, "dependencies": {"express": "4"}, "optionalDependencies": {"fastify": "5"}}'
+    found = _stack(tmp_path, {"package.json": package, "server.js": f"import fastify from 'fastify';\nfastify().listen(1);\n{after}\n"})["fields"]["framework"]
+    assert found["status"] == status and (found["value"] or found["candidates"][0]["value"]) == "fastify"
+
+
+@pytest.mark.parametrize("declared, line, status", [
+    ("express", "import fastify from 'fastify';", "candidate"), ("express", "import { NestFactory } from '@nestjs/core';", "candidate"),
+    ("@nestjs/core", "import express from 'express';", "candidate"), ("express", "import express from 'express';", "confirmed"),
+    ("express", "", "confirmed"),
+])
+def test_an_import_after_an_unclear_regex_is_weighed_against_the_declaration(tmp_path, declared, line, status):
+    files = {"package.json": f'{{"scripts": {{"start": "node server.js"}}, "dependencies": {{"{declared}": "4"}}}}', "server.js": f"await /[\"']/;\n{line}\n"}
+    assert _stack(tmp_path, files)["fields"]["framework"]["status"] == status
+
+
+@pytest.mark.parametrize("call, status", [("const n = +(boot());", "confirmed"), ("const n = 1 +(boot());", "confirmed"), ("const n = + (boot());", "confirmed"),
+                                          ("logger?.info(`${boot()}`);", "candidate"), ("logger?.info(+(`${boot()}`));", "candidate")])
+def test_a_plus_before_a_bracket_is_not_a_template(tmp_path, call, status):
+    source = f'import {{ app }} from "./h.js";\nfunction boot() {{ app.listen(1); return 1; }}\n{call}\n'
+    assert _plain_node(tmp_path, source, 'import { Server } from "http";\nexport const app = new Server();\n')[0] == status
+
+
 def test_an_example_inside_a_template_is_not_an_import(tmp_path):
     source = "const http = require('http');\nf(`${f(`\nconst app = require('express')();\n`)}`);\nhttp.createServer().listen(1);\n"
     fields = _stack(tmp_path, {"package.json": '{"scripts": {"start": "node server.js"}}', "server.js": source})["fields"]
