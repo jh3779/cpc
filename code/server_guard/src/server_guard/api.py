@@ -1713,7 +1713,7 @@ def _watch_deployed_repo(request: Request, plan_id: str, after: BackgroundTasks)
     app_spec = BACKEND.deploy.deployed_app(plan_id) if BACKEND.deploy is not None else None
     if OPS_WATCH is None or app_spec is None:
         return
-    after.add_task(OPS_CONNECT.register_deployed, OPS_WATCH, REPOS, plan_id, _user_key(request), app_spec, _token_or_none(request))
+    after.add_task(OPS_CONNECT.register_deployed, OPS_WATCH, REPOS, plan_id, _user_key(request), app_spec, _token_or_none(request), BACKEND.mode)
     after.add_task(_close_if_removed, plan_id)
 
 
@@ -1746,7 +1746,7 @@ def _check_repo_now(request: Request, store: OpsWatchStore, plan_id: str) -> dic
         raise HTTPException(401, "저장소를 확인하려면 다시 로그인해 주세요.")
     app_spec = BACKEND.deploy.deployed_app(plan_id) if BACKEND.deploy is not None else None
     try:
-        return OPS_CONNECT.check(store, REPOS, plan_id, _user_key(request), app_spec, token)
+        return OPS_CONNECT.check(store, REPOS, plan_id, _user_key(request), app_spec, token, BACKEND.mode)
     finally:
         _close_if_removed(plan_id)
 
@@ -1758,9 +1758,9 @@ app.include_router(ops_watch_api.router(lambda: OPS_WATCH, lambda r, p: _own(r, 
 
 
 def _close_lost_watches() -> None:
-    """engine의 서버는 메모리에만 있어 서버를 다시 켜면 모두 사라진다 — 이전 실행이 남긴 감시를 멈춘다. 같은 DB를 쓰는 실제 배포(aws-start)는 둔다."""
+    """engine의 서버는 메모리에만 있어 서버를 다시 켜면 모두 사라진다 — engine에서 등록한 감시를 멈춘다. 같은 DB를 쓰는 실제 배포(aws-start)는 둔다."""
     if BACKEND.mode == "engine" and OPS_WATCH is not None:
-        OPS_WATCH.close_all(keep_prefix=f"plan-{START_PLAN_PREFIX}")
+        OPS_WATCH.close_backend("engine")
 
 
 _close_lost_watches()

@@ -92,7 +92,7 @@ class OpsConnect:
         return result
 
     def _register(self, store: OpsWatchStore, source: RepoSource, plan_id: str, user_id: str,
-                  app: Mapping[str, Any] | None, token: str | None) -> None:
+                  app: Mapping[str, Any] | None, token: str | None, backend: str | None = None) -> None:
         """감시 대상이 없으면 만든다. 기준은 **배포한 커밋**의 분석이다. 이미 있으면 GitHub도 분석기도 부르지 않는다."""
         if store.target(plan_id) is not None:
             return
@@ -105,25 +105,25 @@ class OpsConnect:
         if result["run_status"] == "failure":                       # 기준이 비면 다음 확인에서 모든 항목이 「바뀜」으로 나온다
             raise ConnectError(502, "배포한 커밋을 분석하지 못해 비교 기준을 만들지 못했어요. 다시 확인해 주세요.")
         store.register(plan_id=plan_id, user_id=user_id, repo=repo.full_name, branch=repo.default_branch,
-                       baseline_sha=app["commit"], result=result, public=not repo.private)
+                       baseline_sha=app["commit"], result=result, public=not repo.private, backend=backend)
 
     def register_deployed(self, store: OpsWatchStore, source: RepoSource, plan_id: str, user_id: str,
-                          app: Mapping[str, Any], token: str | None) -> None:
+                          app: Mapping[str, Any], token: str | None, backend: str | None = None) -> None:
         """배포 응답을 보낸 뒤 부른다. 실패해도 배포 결과는 그대로이고, 「새 커밋 확인」을 누르면 다시 등록한다."""
         if self.analyzer is None:
             return
         try:
             with self._one_at_a_time(plan_id):
-                self._register(store, source, plan_id, user_id, app, token)
+                self._register(store, source, plan_id, user_id, app, token, backend)
         except Exception as exc:
             _log.warning("배포한 저장소를 운영 확인에 등록하지 못했다(%s)", type(exc).__name__)
 
     def check(self, store: OpsWatchStore, source: RepoSource, plan_id: str, user_id: str,
-              app: Mapping[str, Any] | None, token: str | None) -> dict[str, Any]:
+              app: Mapping[str, Any] | None, token: str | None, backend: str | None = None) -> dict[str, Any]:
         """지금 커밋을 한 번 확인하고, 코드가 바뀌었으면 분석해 알림까지 반영한다."""
         try:
             with self._one_at_a_time(plan_id):
-                self._register(store, source, plan_id, user_id, app, token)
+                self._register(store, source, plan_id, user_id, app, token, backend)
                 return self._check(store, source, plan_id, token)
         except RepoError as exc:
             raise ConnectError(exc.status, exc.message) from None
@@ -155,35 +155,43 @@ class OpsConnect:
         change = rc.check_head_change(source, _LastSeen(target["last_seen_sha"]), full_name, target["branch"], token=token)
         out = {"kind": change.kind, "head_sha": change.current, "analyzed": False}
         same = change.kind in (rc.UNCHANGED, rc.DOCS_ONLY) and not target["retry"]
-        refilled = self._refill(store, target, token, required=same and not target["compared"])
+        base, failed = self._baseline_again(target, token, required=same and not target["compared"])
         if same:
+            if failed:                                              # 있던 비교는 그대로다 — 다시 열거나 본 커밋을 옮기지 않고 다음에 다시 한다
+                store.record_head(watch_id)
+                return out, False
+            if base is not None:
+                store.refill_baseline(watch_id, target["baseline_sha"], base)
             store.record_head(watch_id, seen=change.current)
-            return {**out, "analyzed": refilled}, True
+            return {**out, "analyzed": base is not None}, True
         store.record_head(watch_id)
         if self.analyzer is None:                                   # 새 커밋이 있다는 것만 알린다
             return out, True
         result = self._analyze(full_name, change.current, token)
-        store.apply_analysis(watch_id, change.current, result)
+        # 채운 기준과 지금 분석을 한 번에 저장한다 — 기준만 먼저 저장하면 옛 분석과 비교한 알림이 그사이 봇에 나간다
+        store.apply_analysis(watch_id, change.current, result, baseline=None if base is None else (target["baseline_sha"], base))
         return {**out, "analyzed": True}, result["run_status"] == "success"
 
-    def _refill(self, store: OpsWatchStore, target: Mapping[str, Any], token: str | None, *, required: bool) -> bool:
-        """배포한 커밋의 분석이 일부 실패로 남았으면 그 커밋을 다시 분석해 비교 기준의 빈칸을 채운다. 채웠는지 돌려준다.
+    def _baseline_again(self, target: Mapping[str, Any], token: str | None, *,
+                        required: bool) -> tuple[Mapping[str, Any] | None, bool]:
+        """배포한 커밋의 분석이 일부 실패로 남았으면 그 커밋을 다시 분석한다. (성공한 결과 또는 None, 해 봤지만 실패했는가). 저장하지 않는다.
 
-        지금 커밋의 분석으로 반영하면 코드가 그대로인데 「바뀜」 알림이 나온다(배포 때 못 읽은 값을 이번에 읽은 것뿐이다).
-        `required`가 거짓이면(새 커밋을 분석하거나 이미 비교한 분석이 있다) 여기서 실패해도 있던 기준으로 이어 가고, 다음 확인에서 다시 한다."""
+        지금 커밋의 분석으로 반영하면 코드가 그대로인데 「바뀜」 알림이 나온다(배포 때 못 읽은 값을 이번에 읽은 것뿐이다) — 그래서 기준을 채운다.
+        `required`는 이번 확인에서 이 분석 말고는 한 일이 없을 때다(코드가 그대로이고 비교한 분석도 없다): 실패를 「변화 없음」으로 답하지 않고 502를 낸다.
+        아니면 실패해도 있던 기준으로 이어 가고 다음 확인에서 다시 한다."""
         if not target["refill"] or self.analyzer is None:
-            return False
+            return None, False
         try:
             result = self._analyze(target["repo"], target["baseline_sha"], token)
         except ConnectError:
             if required:
                 raise
-            return False
-        if result["run_status"] != "success":
-            return False
-        store.refill_baseline(target["watch_id"], target["baseline_sha"], result)
-        return True
-
+            return None, True
+        if result["run_status"] == "success":
+            return result, False
+        if required:
+            raise ConnectError(502, "배포한 커밋을 다시 분석했지만 일부를 읽지 못했어요. 잠시 뒤 다시 확인해 주세요.")
+        return None, True
 
 class _LastSeen:
     """`repo_change`에 넘기는 「이전 머리」 — 저장소 단위 표(`repo_heads`)가 아니라 이 감시 대상이 마지막으로 본 커밋이다."""

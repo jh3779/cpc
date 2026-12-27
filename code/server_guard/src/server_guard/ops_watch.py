@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS ops_watches (watch_id TEXT PRIMARY KEY, plan_id TEXT 
     repo TEXT NOT NULL, branch TEXT NOT NULL, last_seen_sha TEXT NOT NULL, last_checked_at TEXT,
     baseline_sha TEXT NOT NULL, baseline_result TEXT NOT NULL, latest_sha TEXT, latest_result TEXT,
     revision INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'active', pending_sha TEXT, pending_since TEXT,
-    is_public INTEGER NOT NULL DEFAULT 0, head_observed_at TEXT, deployed_sha TEXT NOT NULL);
+    is_public INTEGER NOT NULL DEFAULT 0, head_observed_at TEXT, deployed_sha TEXT NOT NULL, backend TEXT);
 CREATE TABLE IF NOT EXISTS ops_notices (notice_id TEXT PRIMARY KEY, watch_id TEXT NOT NULL, kind TEXT NOT NULL,
     change_key TEXT NOT NULL, fields TEXT NOT NULL, baseline_sha TEXT NOT NULL, created_at TEXT NOT NULL,
     status TEXT NOT NULL, delivered_at TEXT, response TEXT, reason TEXT, responded_by TEXT, responded_at TEXT,
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS ops_history (seq INTEGER PRIMARY KEY AUTOINCREMENT, w
 # #510으로 만든 파일에는 없는 칸. 공용 DB(MySQL)로 옮기면 DDL이 대신한다(임시 SQLite 코드).
 _ADDED_COLUMNS = (("ops_watches", "state", "TEXT NOT NULL DEFAULT 'active'"), ("ops_watches", "pending_sha", "TEXT"),
                   ("ops_watches", "pending_since", "TEXT"), ("ops_watches", "is_public", "INTEGER NOT NULL DEFAULT 0"),
-                  ("ops_watches", "head_observed_at", "TEXT"), ("ops_watches", "deployed_sha", "TEXT"),
+                  ("ops_watches", "head_observed_at", "TEXT"), ("ops_watches", "deployed_sha", "TEXT"), ("ops_watches", "backend", "TEXT"),
                   ("ops_notices", "superseded_at", "TEXT"))
 ACTIVE = "active"
 UNREACHABLE = "unreachable"                 # 404: 비공개 전환과 삭제를 가를 수 없다
@@ -99,10 +99,12 @@ class OpsWatchStore:
         return row
 
     def register(self, *, plan_id: str, user_id: str, repo: str, branch: str, baseline_sha: str,
-                 result: Mapping[str, Any], public: bool = False) -> str:
+                 result: Mapping[str, Any], public: bool = False, backend: str | None = None) -> str:
         """계획 하나에 감시 대상 하나. 승인은 계획마다 한 번만 실행되므로 같은 계획의 등록이 또 오면 반복 요청으로 본다:
         저장소와 브랜치가 같으면 있던 감시 번호와 기록을 그대로 두고, 다르면 지우지 않고 `Conflict`로 거절한다.
         `deployed_sha`는 처음 배포한 커밋이라 여기서 한 번만 적는다(`baseline_sha`는 「확인」하면 옮겨진다).
+
+        `backend`는 등록한 서버의 실행 방식(`engine`·`aws-start` 등)이다. 계획 ID는 프로젝트 이름으로 만들어져 실행 방식을 가리지 못한다.
 
         `public`이 참인 저장소만 봇의 확인 목록에 나간다. 모르면 거짓이다(비공개 저장소 이름이 봇에 나가지 않게)."""
         watch_id = uuid.uuid4().hex
@@ -114,14 +116,18 @@ class OpsWatchStore:
                     raise Conflict("other_repo")
                 return old["watch_id"]
             db.execute("INSERT INTO ops_watches (watch_id, plan_id, user_id, repo, branch, last_seen_sha, last_checked_at,"
-                       " baseline_sha, baseline_result, latest_sha, latest_result, revision, state, is_public, deployed_sha)"
-                       " VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,0,?,?,?)",
+                       " baseline_sha, baseline_result, latest_sha, latest_result, revision, state, is_public, deployed_sha, backend)"
+                       " VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,0,?,?,?,?)",
                        (watch_id, plan_id, user_id, repo, branch, baseline_sha, None, baseline_sha, _slim(result),
-                        ACTIVE, int(public), baseline_sha))
+                        ACTIVE, int(public), baseline_sha, backend))
         return watch_id
 
-    def apply_analysis(self, watch_id: str, sha: str, result: Mapping[str, Any]) -> None:
+    def apply_analysis(self, watch_id: str, sha: str, result: Mapping[str, Any], *,
+                       baseline: tuple[str, Mapping[str, Any]] | None = None) -> None:
         """지금 커밋의 분석을 반영한다. 내용이 같으면 알림을 그대로 두고, 달라지면 새 알림으로 바꾼다.
+
+        `baseline`(기준 커밋, 그 커밋을 다시 분석한 성공 결과)을 주면 일부 실패로 남은 기준을 같은 저장에서 채운다. 따로 먼저 채우면
+        옛 분석과 비교한 「변화가 사라짐」이 지금 커밋의 분석이 끝나기 전에 봇에 나갈 수 있다. 기준이 그사이 옮겨졌으면 채우지 않는다.
 
         분석이 실패(일부 실패 포함)했으면 「확인하지 못함」 알림까지만 만들고 본 커밋(`last_seen_sha`)과 기다리던 커밋은 그대로 둔다.
         성공했으면 기다리던 커밋(`pending_sha`)을 비운다. 남겨 두면 브랜치가 그 커밋으로 되돌아갔을 때 봇의 보고가 중복으로 걸러진다."""
@@ -129,14 +135,18 @@ class OpsWatchStore:
             db.execute("BEGIN IMMEDIATE")
             watch = self._watch(db, watch_id)
             base, stored, now = watch["baseline_sha"], _slim(result), _now()
+            base_result, filled = watch["baseline_result"], False
+            if baseline is not None and baseline[0] == base and json.loads(base_result).get("run_status") != "success":
+                base_result, filled = _slim(baseline[1]), True
+                db.execute("UPDATE ops_watches SET baseline_result=? WHERE watch_id=?", (base_result, watch_id))
             db.execute("UPDATE ops_watches SET last_checked_at=? WHERE watch_id=?", (now, watch_id))
             if result.get("run_status") == "success":
                 db.execute("UPDATE ops_watches SET last_seen_sha=?, pending_sha=NULL, pending_since=NULL WHERE watch_id=?", (sha, watch_id))
-            if (sha, stored) == (watch["latest_sha"], watch["latest_result"]):     # 같은 분석을 다시 저장하면 알림 상태를 그대로 둔다
+            if (sha, stored) == (watch["latest_sha"], watch["latest_result"]) and not filled:     # 같은 분석을 다시 저장하면 알림 상태를 그대로 둔다
                 return
             db.execute("UPDATE ops_watches SET latest_sha=?, latest_result=?, revision=revision+1 WHERE watch_id=?",
                        (sha, stored, watch_id))                                    # 같은 커밋도 결과가 다르면 새 판
-            self._compare(db, watch_id, base, watch["baseline_result"], sha, stored, now)
+            self._compare(db, watch_id, base, base_result, sha, stored, now)
 
     def _compare(self, db: sqlite3.Connection, watch_id: str, base: str, base_result: str, sha: str, stored: str, now: str) -> None:
         """기준과 지금 분석을 비교해 열린 알림과 변화 기록을 맞춘다."""
@@ -251,10 +261,10 @@ class OpsWatchStore:
         with closing(self._connect()) as db, db:
             db.execute("UPDATE ops_watches SET state=? WHERE plan_id=?", (CLOSED, plan_id))
 
-    def close_all(self, *, keep_prefix: str) -> None:
-        """이전 실행의 서버가 모두 사라졌다(메모리 안의 가상 환경): 계획 ID가 `keep_prefix`로 시작하는 실제 배포만 빼고 멈춘다."""
+    def close_backend(self, backend: str) -> None:
+        """이 실행 방식의 서버가 모두 사라졌다(메모리 안의 가상 환경을 다시 켰다): 그 방식으로 등록한 것만 멈춘다."""
         with closing(self._connect()) as db, db:
-            db.execute("UPDATE ops_watches SET state=? WHERE substr(plan_id, 1, ?)<>?", (CLOSED, len(keep_prefix), keep_prefix))
+            db.execute("UPDATE ops_watches SET state=? WHERE backend=?", (CLOSED, backend))
 
     def record_head(self, watch_id: str, *, seen: str | None = None) -> None:
         """커밋을 읽은 시각. `seen`을 주면(분석할 변화가 없는 커밋) 그 커밋까지 본 것으로 하고 기다리던 커밋을 비운다."""

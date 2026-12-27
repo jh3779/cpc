@@ -64,10 +64,10 @@ def press(connect, store, source, plan="plan-1", app=APP):
     return connect.check(store, source, plan, "u1", app, None)
 
 
-def connected(store, source, table=None, plan="plan-1"):
+def connected(store, source, table=None, plan="plan-1", backend=None):
     analyzer = Analyzer(table)
     connect = cn.OpsConnect(analyzer, analysis=cn.MOCK)
-    connect.register_deployed(store, source, plan, "u1", APP, None)
+    connect.register_deployed(store, source, plan, "u1", APP, None, *([backend] if backend else []))
     return connect, analyzer
 
 
@@ -271,7 +271,9 @@ PARTIAL = {**record(port=f("unknown")), "run_status": "partial_failure"}
 
 def test_a_partly_failed_baseline_is_filled_from_the_deployed_commit_without_a_notice(store, source):
     connect, analyzer = connected(store, source, {A: PARTIAL})
-    assert press(connect, store, source)["analyzed"] is False         # 다시 분석했지만 또 일부 실패 — 다음에 다시 한다
+    with pytest.raises(cn.ConnectError) as err:                       # 다시 분석했지만 또 일부 실패 — 「변화 없음」으로 답하지 않는다
+        press(connect, store, source)
+    assert err.value.status == 502
     analyzer.table[A] = record()
     assert press(connect, store, source) == {"kind": "unchanged", "head_sha": A, "analyzed": True}
     assert store.view("plan-1")["notices"] == [] and row(store)["baseline_sha"] == A
@@ -319,6 +321,67 @@ def test_a_baseline_filled_later_takes_back_the_wrong_notice(store, source, sent
         store.acknowledge(wrong["watch"]["watch_id"], B, wrong["watch"]["revision"])
     press(connect, store, source)
     assert analyzer.seen == [A, A, B, A]                              # 채운 뒤에는 다시 하지 않는다
+
+
+def test_a_repo_is_not_back_while_the_deployed_commit_cannot_be_analysed_again(store, source):
+    connect, analyzer = connected(store, source, {A: PARTIAL})
+    source.error = wg.RepoError(404, "x")
+    press(connect, store, source)
+    source.error, source.head, source.files = None, B, ["README.md"]
+    with pytest.raises(cn.ConnectError) as err:
+        press(connect, store, source)
+    assert err.value.status == 502
+    assert (row(store)["state"], row(store)["last_seen_sha"]) == ("unreachable", A) and store.public_active() == []
+    analyzer.table[A] = record()
+    assert press(connect, store, source) == {"kind": "docs_only", "head_sha": B, "analyzed": True}
+    assert (row(store)["state"], row(store)["last_seen_sha"]) == ("active", B)
+
+
+def test_a_repo_with_an_earlier_comparison_is_not_back_either(store, source):
+    connect, analyzer = connected(store, source, {A: PARTIAL, B: record()})
+    source.head = B
+    press(connect, store, source)                                     # A는 또 일부 실패, B는 분석해 비교했다
+    source.error = wg.RepoError(404, "x")
+    press(connect, store, source)
+    source.error, source.head, source.files = None, C, ["README.md"]
+    assert press(connect, store, source) == {"kind": "docs_only", "head_sha": C, "analyzed": False}
+    assert (row(store)["state"], row(store)["last_seen_sha"]) == ("unreachable", B)
+
+
+def test_the_bot_never_sees_a_cleared_notice_while_a_new_commit_is_still_analysed(store, source):
+    connect, analyzer = connected(store, source, {A: PARTIAL, B: record(), C: port(9000)})
+    analyzer.table[A], source.head = RuntimeError("x"), B
+    press(connect, store, source)                                     # 포트는 그대로인데 「설정 확인」이 나갔다
+    store.mark_delivered(store.view("plan-1")["notices"][0]["notice_id"])
+    analyzer.table[A], source.head = record(), C                      # C에서는 포트가 정말 바뀌었다
+    during = []
+
+    def watching(repo, sha, *, token):
+        during.append((sha, [n["kind"] for n in store.bot_notices()[0]], row(store)["baseline_result"]))
+        return analyzer(repo, sha, token=token)
+
+    connect.analyzer = watching
+    partial = row(store)["baseline_result"]
+    press(connect, store, source)
+    assert [(sha, kinds, base == partial) for sha, kinds, base in during] == [(A, [], True), (C, [], True)]
+    assert [n["kind"] for n in store.bot_notices()[0]] == ["check_config"] and row(store)["baseline_result"] != partial
+    with store._connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM ops_notices WHERE kind='cleared'").fetchone()[0] == 0
+
+
+def test_a_filled_baseline_is_not_kept_when_the_new_commit_could_not_be_analysed(store, source):
+    connect, analyzer = connected(store, source, {A: PARTIAL, B: record(), C: RuntimeError("x")})
+    analyzer.table[A], source.head = RuntimeError("x"), B
+    press(connect, store, source)
+    before = store.view("plan-1")
+    analyzer.table[A], source.head = record(), C
+    with pytest.raises(cn.ConnectError):
+        press(connect, store, source)
+    assert store.view("plan-1") == {**before, "watch": {**before["watch"], "last_checked_at": store.view("plan-1")["watch"]["last_checked_at"]}}
+    analyzer.table[C] = port(9000)
+    press(connect, store, source)
+    assert [(n["kind"], n["fields"]) for n in store.view("plan-1")["notices"]] == [("check_config", ["port"])]
+    assert analyzer.seen[-4:] == [A, C, A, C]
 
 
 def test_a_baseline_the_user_moved_is_not_filled(store, source):
@@ -667,8 +730,12 @@ def test_a_registration_later_than_the_removal_is_also_retried(web, store, monke
 def test_restarting_the_virtual_server_stops_the_watches_of_its_lost_servers(web, store, source, monkeypatch):
     from server_guard import api, web_backend as wb
 
-    removed, alive, real = deploy(web), deploy(web), "plan-start-check-shop-202612270000"
-    connected(store, source, plan=real)
+    removed, alive = deploy(web), deploy(web)
+    virtual, real, unknown = "plan-start-check-shop-202612270000", "plan-start-check-shop-202612270001", "plan-old"
+    connected(store, source, plan=virtual, backend="engine")  # engine에서 프로젝트 이름이 `start-check-shop`이면 실제 배포와 같은 모양이다
+    connected(store, source, plan=real, backend="aws-start")
+    connected(store, source, plan=unknown)
+    assert row(store, alive)["backend"] == "engine"
 
     def broken(_plan_id):
         raise RuntimeError("저장소 고장")
@@ -682,5 +749,5 @@ def test_restarting_the_virtual_server_stops_the_watches_of_its_lost_servers(web
     assert row(store, alive)["state"] == "active"             # 가상 환경이 아니면 건드리지 않는다
     monkeypatch.setattr(api, "BACKEND", wb.make_backend({wb.ENV_WEB_BACKEND: "engine"}))
     api._close_lost_watches()
-    assert [row(store, p)["state"] for p in (removed, alive, real)] == ["closed", "closed", "active"]
+    assert [row(store, p)["state"] for p in (removed, alive, virtual, real, unknown)] == ["closed", "closed", "closed", "active", "active"]
     assert web.post("/api/ops/changes/check", json={"plan_id": alive}).status_code == 409
