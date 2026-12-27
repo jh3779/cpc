@@ -383,6 +383,29 @@ def test_arm1_sends_nothing_when_the_service_folder_was_replaced_by_a_link(tmp_p
     assert (record["run_status"], record["stop_reason"], record["errors"][-1]["code"]) == ("partial_failure", "error", "invalid_root")
 
 
+def test_a_case_path_that_goes_up_from_a_link_means_the_folder_the_system_opens(tmp_path):
+    """`링크/../case`는 링크가 가리키는 폴더의 부모에서 찾는다. 글자만 줄이면 같은 이름의 다른 폴더를 분석한다."""
+    (tmp_path / "far" / "inner").mkdir(parents=True)
+    _case(tmp_path).rename(tmp_path / "far" / "case")
+    (tmp_path / "case").mkdir()                                  # 글자만 줄였을 때 고르게 되는 폴더
+    (tmp_path / "case" / "package.json").write_text('{"dependencies": {"express": "4"}}\n', encoding="utf-8")
+    (tmp_path / "link").symlink_to(tmp_path / "far" / "inner", target_is_directory=True)
+    given, chat = tmp_path / "link" / ".." / "case", FakeChat()
+    base = poc_runner.run_arm0(given, case_id="01", commit="0000000")
+    poc_runner.run_arm1(base, given, chat, synthetic_case=True)
+    assert (base["run_status"], base["service_root"], base["fields"]["framework"]["value"]) == ("success", ".", "fastapi")
+    assert "fastapi" in chat.prompts[0] and "express" not in chat.prompts[0]
+
+
+def test_arm1_keeps_the_refusal_of_a_record_made_before_the_service_root(tmp_path):
+    """예전 0안은 거절한 기록에도 `service_root: "."`, `stop_reason: null`을 남겼다. 그 뒤 폴더가 생겨도 LLM을 부르지 않는다."""
+    base, chat = poc_runner.run_arm0(tmp_path / "case", case_id="01", commit="0000000"), FakeChat()
+    base.update(service_root=".", stop_reason=None)
+    record = poc_runner.run_arm1(base, _case(tmp_path), chat, synthetic_case=True)
+    assert chat.prompts == [] and record["errors"] == [{"code": "invalid_root", "path": None}]
+    assert (record["run_status"], record["stop_reason"], record["service_root"]) == ("failure", "error", None)
+
+
 def test_the_command_line_takes_the_service_folder(tmp_path):
     case, out = _nested_case(tmp_path), tmp_path / "out"
     poc_runner.main(["--case", "01", "--case-root", str(case), "--service-root", "services/api", "--commit", "c", "--out", str(out)])

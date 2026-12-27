@@ -158,7 +158,7 @@ def run_arm0(case_root: str | Path, *, case_id: str, commit: str, service_root: 
         measurements = {"elapsed_ms": 0, "cpu_ms": 0, "max_memory_mb": None}
         status, stop = "failure", "error"
     else:
-        inside = root.relative_to(Path(os.path.abspath(case_root)).resolve()).as_posix()
+        inside = root.relative_to(Path(case_root).resolve()).as_posix()
         collected, measurements = measure(_collect, root, build, inspect_env, inspect_stack)
         status = "success"                                   # 분석 하나의 오류는 `errors`에만 남긴다. 중간에 멈춘 것이 아니다
     fields, errors = collected
@@ -426,9 +426,12 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     record = copy.deepcopy(record0)
     record.update(arm=1, model_config=getattr(chat, "model", None))
     targets = [name for name, item in record["fields"].items() if item["status"] not in ("confirmed", "not_applicable")]
+    if any(error["code"] == "invalid_root" for error in record["errors"]):   # 예전 기록에는 `service_root`가 "."로 남아 있다
+        record.update(service_root=None, stop_reason="error")
+        return record
     root = service_root_in(case_root, record["service_root"])
-    if root is None:                                             # 0안이 이미 거절했으면 같은 기록이다. 그 뒤에 폴더가 바뀌었으면 여기서 멈춘다
-        return record if record["stop_reason"] else _stopped(record, "error", "invalid_root")
+    if root is None:                                             # 0안이 분석한 뒤에 폴더가 바뀌었다
+        return _stopped(record, "error", "invalid_root")
     if not targets:
         return record
     if restrict_demo_tools():

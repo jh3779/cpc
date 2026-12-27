@@ -6,7 +6,6 @@ service_root_in(case_dir, service_root) -> Path | None     None이면 `invalid_r
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from .analyzer_rules import is_link_or_reparse_point
@@ -20,12 +19,12 @@ def service_root_in(case_dir: str | Path, service_root: str | Path) -> Path | No
     경로를 풀기 전에 정확히 `..`인 부분이 있으면 거절한다(`api..v2` 같은 이름은 받는다). `case_dir`부터 `service_root`까지의
     폴더는 링크가 아니어야 한다. `case_dir`의 위쪽은 보지 않는다(macOS의 임시 폴더는 링크 아래에 있다)."""
     try:
-        case, wanted = Path(os.path.abspath(case_dir)), Path(service_root)
+        case, wanted = Path(case_dir), Path(service_root)
         if ".." in wanted.parts or not _plain_folder(case):
             return None
-        real = case.resolve()
+        real = case.resolve()                                    # 글자만 줄이면 `링크/../사례`에서 다른 폴더를 고른다
         if wanted.is_absolute():
-            base = next((base for base in (case, real) if wanted.is_relative_to(base)), None)
+            base = next((base for base in (case.absolute(), real) if wanted.is_relative_to(base)), None)
             if base is None:
                 return None
             wanted = wanted.relative_to(base)
