@@ -107,7 +107,7 @@ _JS_ONE_PARAMETER = re.compile(rf"(?<![\w$.])({_JS_NAME})\s*=>\s*")
 _JS_REQUIRED = re.compile(r"""\s*\(\s*["']([^"'\n]+)["']\s*\)""")
 _JS_CLASS = re.compile(rf"(?<![\w$.#])class\b(?=\s*[\w${{])(?:\s+(?!extends\b)({_JS_NAME}))?(?:\s+extends\s+({_JS_NAME})(?!\s*[.(\[]))?")
 _JS_RESERVED = re.compile(r"if|for|while|switch|with|catch|function|return|typeof|await|void|super|import|constructor")
-_JS_LABEL = re.compile(rf"(?<![\w$.])case\b[^;{{}}]*:$|(?:^|[;{{}}\n])\s*{_JS_NAME}\s*:$")
+_JS_LABEL = re.compile(rf"(?<![\w$.])case\b[^;{{}}?]*:$|(?:^|[;{{}}])\s*{_JS_NAME}\s*:$")       # `a ?\n b : {{…}}`의 `b:`는 아니다
 _JS_RARE_BREAK = re.compile(r"\r(?!\n)|[\u2028\u2029]")        # 자바스크립트에서는 줄바꿈이지만 여기서는 줄로 세지 않는 글자
 _JS_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 _JS_STEP = re.compile(rf"\s*(?:\.\s*({_JS_NAME})|([(\[]))")
@@ -789,7 +789,9 @@ def _js_functions(code: str) -> list[_JsFunction]:
 
 @lru_cache(maxsize=16)
 def _js_classes(code: str) -> dict[int, tuple[frozenset[str], bool]]:
-    """클래스 본문을 여는 자리 → (`new`로 만들 때 쓰는 이름들, 정의한 자리에서 바로 만드는지). 이 클래스를 상속한 것의 이름도 넣는다."""
+    """클래스 본문을 여는 자리 → (`new`로 만들면 이 클래스의 생성자가 불리는 이름들, 정의한 자리에서 바로 만드는지).
+
+    생성자를 따로 적지 않고 상속한 클래스의 이름도 넣는다. 두 번 이상 정한 이름은 어느 것인지 몰라 뺀다."""
     pairs, out, bases = _js_pairs(code), {}, {}
     for match in _JS_CLASS.finditer(code):
         at = match.end()
@@ -801,10 +803,14 @@ def _js_classes(code: str) -> dict[int, tuple[frozenset[str], bool]]:
             continue
         ahead = code[:_js_back(code, match.start())]
         kept = re.search(rf"({_JS_NAME})\s*(?::[^=;(){{}}]*)?=$", ahead[-200:])
-        wrapped = ahead.endswith("(") and re.compile(r"\s*\)").match(code, pairs.get(at, at) + 1) is not None
-        out[at] = ({name for name in (match.group(1), kept and kept.group(1)) if name},
-                   _js_keyword(code, len(ahead) - wrapped, "new") and code[pairs.get(at, at) + 1:][:1] != ".")
-        bases[at] = match.group(2)
+        wrapped = re.compile(r"\s*\)").match(code, pairs.get(at, at) + 1) if ahead.endswith("(") else None
+        after = re.compile(r"\s*").match(code, wrapped.end() if wrapped else pairs.get(at, at) + 1).end()
+        out[at] = ({name for name in (match.group(1), kept and kept.group(1)) if name and len(re.findall(
+                       rf"\b(?:class|function|const|let|var)\s+{re.escape(name)}(?![\w$])|(?<![\w$.]){re.escape(name)}\s*=(?![=>])", code)) == 1},
+                   _js_keyword(code, len(ahead) - (wrapped is not None), "new") and code[after:after + 1] not in (".", "["))
+        if not any(_js_constructs(code, own.end() - 1) and max(start for start, _ in _js_around(code, own.start())) == at
+                   for own in re.compile(r"(?<![\w$.#])constructor\s*\(").finditer(code, at, pairs.get(at, at))):
+            bases[at] = match.group(2)
     for _ in out:                                                # 상속한 클래스의 이름을 더 늘지 않을 때까지 옮긴다
         before = sum(len(names) for names, _ in out.values())
         for at, base in bases.items():
@@ -814,6 +820,11 @@ def _js_classes(code: str) -> dict[int, tuple[frozenset[str], bool]]:
         if before == sum(len(names) for names, _ in out.values()):
             break
     return {at: (frozenset(names), now) for at, (names, now) in out.items()}
+
+
+def _js_constructs(code: str, opened: int) -> bool:
+    """클래스 본문의 `이름 (`가 생성자인지. `static constructor()`는 따로 불러야 하는 메서드다."""
+    return _js_keyword(code, opened, "constructor") and not _js_keyword(code, opened, "constructor", "static")
 
 
 @lru_cache(maxsize=16)
@@ -830,7 +841,7 @@ def _js_bodies(code: str) -> frozenset[int]:
         ahead = code[max(0, opened - 300):_js_back(code, opened)]
         if ahead.endswith(":") and (parent is None or code[parent] == "{" and parent not in out) and _JS_LABEL.search(ahead):
             continue                                             # `case 1: {…}`는 블록이다
-        if re.search(r"(?:[(,:\[?&|]|(?<![=!<>])=)$", ahead) or _js_keyword(code, opened, "return|default|throw|yield|typeof|await"):
+        if re.search(r"(?:[(,:\[?&|+\-*/%!~^<]|(?<![=!<>])=)$", ahead) or _js_keyword(code, opened, "return|default|throw|yield|typeof|await|in|of|void|delete|new|case|instanceof"):
             out.add(opened)
     return frozenset(out)
 
@@ -858,7 +869,7 @@ def _js_owner(code: str, item: _JsFunction, fake: frozenset[str]) -> tuple[str |
         body = _js_body(code, item.start)
         if body is None and re.search(r"\bcatch\s*$", before):  # `catch (e) {…}`는 함수가 아니다
             return None, True
-        if body in _js_classes(code) and re.search(r"\bconstructor\s*$", before):      # 생성자는 `new 클래스`로 불린다
+        if body in _js_classes(code) and _js_constructs(code, item.start):      # 생성자는 `new 클래스`로 불린다
             names, now = _js_classes(code)[body]
             return "new " + "|".join(sorted(names)) if names else None, now
         word = re.search(rf"\bfunction\b\s*\*?\s*({_JS_NAME})?\s*(?:<[^<>()]*>)?\s*$", before)
@@ -1154,8 +1165,9 @@ def _js_called(code: str, fake: frozenset[str]) -> frozenset[int]:
         if not name.startswith("new ") and names.count(name) > 1:      # 이름이 같은 것이 둘이면 어느 쪽을 부르는지 모른다
             continue
         if name.startswith("new "):
-            for use in islice(re.finditer(rf"(?<![\w$.])new\s+(?:{'|'.join(map(re.escape, name[4:].split('|')))})(?![\w$])(?!\s*\.)", code), 200):
-                if not _js_in_template(code, use.start()):
+            for use in islice(re.finditer(rf"(?<![\w$.])new\s+(?:{'|'.join(map(re.escape, name[4:].split('|')))})(?![\w$])(?!\s*[.\[])", code), 200):
+                if not _js_in_template(code, use.start()) and not any(
+                        first <= use.start() <= last for one in name[4:].split("|") for first, last in _js_parameters(code).get(one, ())):
                     calls.setdefault(name, []).append(_js_holders(code, use.start()))
             continue
         for use in islice(re.finditer(rf"(?<![\w$]){re.escape(name)}\s*(?:(?:\?\.\s*)?(?:<[^<>()]*>\s*)?(\()|\.\s*(call|apply)\b|(?=[,)]))", code), 200):
