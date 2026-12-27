@@ -1,0 +1,538 @@
+"""과금 사건 수집(`boto3_usage`·`usage_collect`). 실제 AWS는 부르지 않는다. 호출 기록은 모두 지어낸 응답이고, 자원 조회의 모양은 moto로도 본다."""
+import json
+from datetime import datetime, timedelta, timezone
+
+import boto3
+import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError
+from moto import mock_aws
+
+from server_guard import usage_cost as uc
+from server_guard.boto3_usage import AUDIT_CALLS, AwsUsageReader
+from server_guard.org_aws import AwsSession, OrgCloudAccount
+from server_guard.org_registration import Connection, ConnectionStateError
+from server_guard.port import AccessDenied, CloudUnavailable
+from server_guard.usage_collect import AUDIT_DELAY, UsageCollector, open_reader
+from server_guard.usage_cost import Resource, ResourceKey, usage_cost
+from server_guard.usage_event_store import AccountNotConnected, UsageEventStore
+from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
+from test_usage_event_store import account
+
+ACCT, NUMBER, REGION = "acc", "1" * 12, "ap-southeast-2"
+SERVER, DISK, SNAP = (ResourceKey(ACCT, REGION, k, i) for k, i in ((uc.INSTANCE, "i-1"), (uc.VOLUME, "vol-1"), (uc.SNAPSHOT, "snap-1")))
+
+
+def at(hour, minute=0, second=0):
+    return datetime(2026, 12, 27, hour, minute, second, tzinfo=timezone.utc)
+
+
+def refused(code):
+    return ClientError({"Error": {"Code": code}}, "op")
+
+
+class Aws:
+    """시각을 마음대로 정하는 가짜 AWS. `delay`는 호출 기록이 늦게 보이는 시간이다."""
+
+    def __init__(self):
+        self.now, self.delay, self.calls, self.log = at(9), timedelta(0), [], []
+        self.servers, self.disks, self.snaps = {}, {}, {}
+        self.fail = {}                                              # 호출 이름 → 예외
+        self.page_size = 50
+
+    # ---- 일어난 일 ----
+    def record(self, name, response=None, request=None, **body):
+        self.log.append((self.now, name, {"eventSource": "ec2.amazonaws.com", "eventName": name, "awsRegion": REGION,
+                                          "recipientAccountId": NUMBER, "requestParameters": request, "responseElements": response, **body}))
+
+    def run(self, disks=(("vol-1", 8, True),), ip="198.51.100.1", kind="t3.micro"):
+        self.servers["i-1"] = {"InstanceId": "i-1", "InstanceType": kind, "State": {"Name": "running"}, "LaunchTime": self.now,
+                               "BlockDeviceMappings": [{"Ebs": {"VolumeId": v, "AttachTime": self.now, "DeleteOnTermination": gone}}
+                                                       for v, _, gone in disks], **({"PublicIpAddress": ip} if ip else {})}
+        for volume, size, _ in disks:
+            self.disk(volume, size)
+        self.record("RunInstances", {"instancesSet": {"items": [{"instanceId": "i-1", "instanceType": kind}]}})
+
+    def disk(self, volume, size):
+        self.disks[volume] = {"VolumeId": volume, "Size": size, "State": "in-use", "CreateTime": self.now}
+
+    def switch(self, name, before, after, *, logged=True):
+        server = self.servers["i-1"]
+        server["State"] = {"Name": after}
+        if after == "running":
+            server["LaunchTime"], server["PublicIpAddress"] = self.now, "198.51.100.2"
+        else:
+            server.pop("PublicIpAddress", None)
+        if after == "terminated":
+            for mapping in server["BlockDeviceMappings"]:
+                if mapping["Ebs"]["DeleteOnTermination"]:
+                    self.disks.pop(mapping["Ebs"]["VolumeId"])
+            server["BlockDeviceMappings"] = []
+        if logged:
+            self.record(name, {"instancesSet": {"items": [{"instanceId": "i-1", "previousState": {"name": before}}]}})
+
+    def stop(self, **kw):
+        self.switch("StopInstances", "running", "stopped", **kw)
+
+    def start(self):
+        self.switch("StartInstances", "stopped", "running")
+
+    def terminate(self, **kw):
+        self.switch("TerminateInstances", self.servers["i-1"]["State"]["Name"], "terminated", **kw)
+
+    # ---- boto3 클라이언트 자리 ----
+    def lookup_events(self, LookupAttributes, StartTime, EndTime, NextToken="0"):
+        name = LookupAttributes[0]["AttributeValue"]
+        self.calls.append((name, StartTime, EndTime))
+        if name in self.fail:
+            raise self.fail[name]
+        found = [{"EventTime": when, "CloudTrailEvent": json.dumps(body)} for when, n, body in self.log
+                 if n == name and StartTime <= when <= EndTime and when + self.delay <= self.now]
+        first = int(NextToken)
+        rest = {"NextToken": str(first + self.page_size)} if len(found) > first + self.page_size else {}
+        return {"Events": found[first:first + self.page_size], **rest}
+
+    def get_paginator(self, name):
+        self.calls.append((name,))
+        if name in self.fail:
+            raise self.fail[name]
+        pages = {"describe_instances": [{"Reservations": [{"OwnerId": NUMBER, "Instances": [s]}]} for s in self.servers.values()],
+                 "describe_volumes": [{"Volumes": [d]} for d in self.disks.values()],
+                 "describe_snapshots": [{"Snapshots": [s]} for s in self.snaps.values()]}[name]
+
+        class Pages:
+            def paginate(self, **kw):
+                assert kw == ({"OwnerIds": ["self"]} if name == "describe_snapshots" else {})
+                return pages
+        return Pages()
+
+
+@pytest.fixture
+def aws():
+    return Aws()
+
+
+@pytest.fixture
+def store(db):  # noqa: F811
+    with db.transaction() as tx:
+        tx.insert("institutions", institution_id="org")
+        account(tx, ACCT, account_ref=NUMBER)
+    return UsageEventStore(db)
+
+
+def reader(aws, sleep=lambda s: None):
+    return AwsUsageReader(aws, aws, cloud_account_id=ACCT, account_number=NUMBER, region=REGION, sleep=sleep)
+
+
+class Run:
+    def __init__(self, store, aws):
+        self.store, self.aws = store, aws
+        self.collector = UsageCollector(store, now=lambda: aws.now)
+
+    def __call__(self, when=None):
+        self.aws.now = when or self.aws.now
+        return self.collector.collect(ACCT, reader(self.aws))
+
+    def cost(self, when=None):
+        when = when or self.aws.now
+        kept = self.store.load(ACCT)
+        facts = {e.key: Resource(REGION, deleted_with=kept.deleted_with.get(e.key)) for e in kept.events}
+        result = usage_cost(kept.events, facts, as_of=when, allowed_lag=timedelta(minutes=30),
+                            collected_until={(ACCT, REGION): self.collector.collected_until(ACCT, REGION)})
+        return result, {r.key: r for r in result.resources}
+
+
+@pytest.fixture
+def run(store, aws):
+    return Run(store, aws)
+
+
+def hours(resource, now):
+    return sum(i.seconds(now) for i in resource.intervals) / 3600
+
+
+def test_a_whole_life_is_followed_from_creation_to_deletion(run, aws):
+    aws.run()
+    run(at(9, 10))
+    aws.now = at(10)
+    aws.stop()
+    run(at(10, 10))
+    aws.now = at(11)
+    aws.start()
+    run(at(11, 10))
+    aws.now = at(12)
+    aws.terminate()
+    done = run(at(13))
+    result, by_key = run.cost()
+    assert (done.collected_until, done.problem) == (at(12, 45), None)
+    assert result.confirmed and by_key.keys() == {SERVER, DISK} and not any(r.uncosted for r in result.resources)
+    assert (hours(by_key[SERVER], at(13)), hours(by_key[DISK], at(13))) == (2, 3)
+    assert by_key[SERVER].public_ipv4 > 0
+    assert [e.source for e in run.store.load(ACCT).events if e.key == SERVER and e.event_type == uc.CREATED] == [uc.CLOUD_AUDIT]
+
+
+def test_a_server_gone_before_the_first_round_still_has_its_hours(run, aws):
+    aws.run()
+    aws.now = at(10)
+    aws.terminate()
+    aws.servers.clear()
+    run(at(12))
+    server = run.cost()[1][SERVER]
+    assert hours(server, at(12)) == 1 and server.reasons == () and server.uncosted == ("public_ip_unknown",)
+
+
+def test_the_first_round_reads_ninety_days_and_the_next_reads_an_overlap(run, aws):
+    aws.run()
+    run(at(12))
+    assert {c[1:] for c in aws.calls if c[0] in AUDIT_CALLS} == {(at(12) - timedelta(days=90), at(12))}
+    aws.calls.clear()
+    run(at(12, 10))
+    assert [c[0] for c in aws.calls if len(c) == 3] == list(AUDIT_CALLS)
+    assert {c[1:] for c in aws.calls if len(c) == 3} == {(at(10, 45), at(12, 10))}
+
+
+def test_a_record_that_shows_up_late_is_still_read(run, aws):
+    aws.delay = timedelta(minutes=14)
+    aws.run()
+    run(at(9, 30))
+    aws.now = at(10)
+    aws.stop()
+    run(at(10, 5))                                                 # 중지 기록이 아직 안 보인다
+    run(at(10, 15))
+    run(at(11))
+    result, by_key = run.cost()
+    assert result.confirmed and hours(by_key[SERVER], at(11)) == 1
+
+
+def test_a_stop_from_inside_the_server_ends_when_first_seen_and_stays_unconfirmed(run, aws):
+    aws.run()
+    run(at(9, 10))
+    aws.stop(logged=False)
+    run(at(10))                                                    # 처음 꺼진 것을 봤다. 호출 기록이 늦는 것일 수 있어 아직 적지 않는다
+    assert hours(run.cost()[1][SERVER], at(10)) == 1
+    run(at(10, 10))
+    run(at(10, 20))
+    run(at(15))
+    result, by_key = run.cost()
+    assert hours(by_key[SERVER], at(15)) == 1 and by_key[SERVER].reasons == (uc.WEAK_SOURCE,)
+    assert not result.confirmed
+
+
+def test_a_server_that_ends_itself_stops_costing_with_its_disk(run, aws):
+    """실제 배포 모드의 서버는 스스로 꺼지며 종료된다. 호출 기록이 없다."""
+    aws.run()
+    run(at(9, 10))
+    aws.terminate(logged=False)
+    run(at(10))
+    aws.servers.clear()                                            # 종료된 서버는 조금 뒤 목록에서도 사라진다
+    run(at(10, 30))
+    run(at(15))
+    result, by_key = run.cost()
+    assert (hours(by_key[SERVER], at(15)), hours(by_key[DISK], at(15))) == (1, 1)
+    assert not result.confirmed and uc.WEAK_SOURCE in by_key[SERVER].reasons and uc.WEAK_SOURCE in by_key[DISK].reasons
+    assert [e.source for e in run.store.load(ACCT).events if e.event_type == uc.DELETED] == [uc.CPC_RECORD]   # 디스크는 서버를 따른다
+
+
+def test_a_disk_that_vanishes_without_a_record_ends_unconfirmed(run, aws):
+    aws.run(disks=(("vol-1", 8, False),))
+    run(at(9, 10))
+    aws.disks["vol-1"]["State"] = "deleting"
+    run(at(10))
+    aws.disks.clear()
+    for when in (at(10, 30), at(12)):
+        run(when)
+    disk = run.cost()[1][DISK]
+    assert hours(disk, at(12)) == 1 and disk.reasons == (uc.WEAK_SOURCE,)
+
+
+def test_an_ending_that_was_only_slow_to_show_leaves_no_trace(run, aws):
+    aws.delay = timedelta(minutes=12)
+    aws.run()
+    run(at(9, 30))
+    aws.now = at(10)
+    aws.stop()
+    for when in (at(10, 1), at(10, 11), at(10, 21), at(10, 31)):
+        run(when)
+    assert {e.source for e in run.store.load(ACCT).events} == {uc.CLOUD_AUDIT, uc.RESOURCE_READ}
+    assert run.cost()[0].confirmed
+
+
+def test_an_ending_is_not_written_while_the_audit_cannot_be_read(run, aws):
+    aws.run()
+    run(at(9, 10))
+    aws.stop(logged=False)
+    aws.fail["DeleteSnapshot"] = refused("AccessDeniedException")
+    for when in (at(10), at(11), at(12)):
+        run(when)
+    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT).events}
+    aws.fail.clear()
+    run(at(13))
+    assert [e.occurred_at for e in run.store.load(ACCT).events if e.source == uc.CPC_RECORD] == [at(10)]
+
+
+@pytest.mark.parametrize("state", ["stopping", "shutting-down"])
+def test_a_server_on_its_way_down_is_not_judged_yet(run, aws, state):
+    aws.run()
+    aws.servers["i-1"]["State"] = {"Name": state}
+    for when in (at(10), at(11), at(12)):
+        run(when)
+    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT).events}
+
+
+def test_the_address_of_a_stopped_server_is_unknown_until_it_runs(run, aws):
+    aws.run()
+    aws.now = at(10)
+    aws.stop()
+    run(at(10, 30))
+    assert run.cost()[1][SERVER].uncosted == ("public_ip_unknown",)
+    aws.start()
+    run(at(11))
+    assert run.cost()[1][SERVER].uncosted == () and run.cost()[1][SERVER].public_ipv4 > 0
+
+
+def test_a_server_without_an_address_costs_none(run, aws):
+    aws.run(ip=None)
+    run(at(10))
+    server = run.cost()[1][SERVER]
+    assert (server.public_ipv4, server.uncosted) == (0, ())
+
+
+def test_a_changed_server_type_is_not_costed_at_the_old_price(run, aws):
+    aws.run()
+    run(at(10))
+    assert run.cost()[1][SERVER].server > 0
+    aws.servers["i-1"]["InstanceType"] = "t3.small"
+    run(at(11))
+    assert (run.cost()[1][SERVER].server, run.cost()[1][SERVER].uncosted) == (0, ("no_price",))
+
+
+def test_a_grown_disk_is_not_costed_at_the_old_size(run, aws):
+    aws.run()
+    run(at(10))
+    aws.disks["vol-1"]["Size"] = 20
+    run(at(11))
+    assert run.cost()[1][DISK].uncosted == ("bad_size",)
+
+
+def test_a_disk_attached_later_is_not_part_of_the_creation(run, aws):
+    aws.run()
+    run(at(9, 10))
+    aws.now = at(10)
+    aws.disk("vol-2", 10)
+    aws.record("CreateVolume", {"volumeId": "vol-2", "size": "10"})
+    aws.servers["i-1"]["BlockDeviceMappings"].append({"Ebs": {"VolumeId": "vol-2", "AttachTime": at(10), "DeleteOnTermination": True}})
+    run(at(10, 10))
+    kept = run.store.load(ACCT)
+    assert kept.deleted_with == {DISK: SERVER}
+    assert run.cost()[0].confirmed
+
+
+def test_disks_are_not_read_while_the_server_is_still_coming_up(run, aws):
+    aws.run()
+    mappings, aws.servers["i-1"]["BlockDeviceMappings"] = aws.servers["i-1"]["BlockDeviceMappings"], []
+    aws.servers["i-1"]["State"] = {"Name": "pending"}
+    run()
+    aws.servers["i-1"] |= {"State": {"Name": "running"}, "BlockDeviceMappings": mappings}
+    run(at(10))
+    assert run.store.load(ACCT).deleted_with == {DISK: SERVER}
+
+
+def test_storage_made_and_deleted_between_rounds_is_complete(run, aws):
+    aws.record("CreateVolume", {"volumeId": "vol-1", "size": "8"})
+    aws.record("CreateSnapshot", {"snapshotId": "snap-1", "volumeSize": 8})
+    aws.now = at(11)
+    aws.record("DeleteVolume", {"_return": True}, {"volumeId": "vol-1"})
+    aws.record("DeleteSnapshot", {"_return": True}, {"snapshotId": "snap-1"})
+    run(at(12))
+    _, by_key = run.cost()
+    assert {k: hours(r, at(12)) for k, r in by_key.items()} == {DISK: 2, SNAP: 2}
+    assert by_key[DISK].confirmed and by_key[SNAP].uncosted == ("no_price",)
+
+
+def test_a_snapshot_is_seen_with_its_size(aws):
+    aws.snaps["snap-1"] = {"SnapshotId": "snap-1", "StartTime": at(9), "VolumeSize": 8}
+    seen = reader(aws).observe()
+    assert seen.storage == {SNAP} and [(r.event.source, r.event.size_gb) for r in seen.records] == [(uc.RESOURCE_READ, 8)]
+
+
+@pytest.mark.parametrize("name,before", [("StartInstances", "running"), ("StopInstances", "stopped"), ("StopInstances", "stopping"),
+                                         ("TerminateInstances", "terminated"), ("TerminateInstances", "shutting-down")])
+def test_a_call_that_changed_nothing_is_not_an_event(aws, name, before):
+    aws.run()
+    aws.log.clear()
+    aws.switch(name, before, before)
+    assert reader(aws).audit(at(0), at(23)) == []
+
+
+@pytest.mark.parametrize("extra", [{"errorCode": "Client.DryRunOperation", "responseElements": None},
+                                   {"eventSource": "fsx.amazonaws.com", "responseElements": {"volume": {}}}])
+def test_refused_calls_and_other_services_are_left_out(aws, extra):
+    aws.record("CreateVolume", **{"response": extra.get("responseElements"), **{k: v for k, v in extra.items() if k != "responseElements"}})
+    assert reader(aws).audit(at(0), at(23)) == []
+
+
+ITEM = {"instanceId": "i-1", "instanceType": "t3.micro"}
+OTHER = {"instancesSet": {"items": [ITEM]}}
+
+
+@pytest.mark.parametrize("name,response,body", [
+    ("RunInstances", None, {}), ("RunInstances", {"instancesSet": {"items": []}}, {}), ("RunInstances", {"instancesSet": {"items": "x"}}, {}),
+    ("RunInstances", {"instancesSet": {"items": [{"instanceId": "i-1"}]}}, {}), ("RunInstances", OTHER, {"recipientAccountId": "2" * 12}),
+    ("RunInstances", OTHER, {"awsRegion": "us-east-1"}), ("RunInstances", OTHER, {"errorCode": None}), ("RunInstances", OTHER, {"errorCode": 5}),
+    ("StopInstances", {"instancesSet": {"items": [{"instanceId": "i-1"}]}}, {}),
+    ("StopInstances", {"instancesSet": {"items": [{"instanceId": "i-1", "previousState": {"name": "paused"}}]}}, {}),
+    ("CreateVolume", {"size": "8"}, {}), ("DeleteVolume", None, {}), ("DeleteSnapshot", None, {"requestParameters": {"snapshotId": ""}})])
+def test_a_record_that_cannot_be_read_is_not_skipped(run, aws, name, response, body):
+    aws.record(name, response, **body) if "requestParameters" not in body else aws.record(name, response, body["requestParameters"])
+    with pytest.raises(CloudUnavailable) as caught:
+        reader(aws).audit(at(0), at(23))
+    assert "i-1" not in str(caught.value) and "2" * 12 not in str(caught.value) and caught.value.__cause__ is None
+    assert run(at(10)) .problem == "unavailable" and run.collector.collected_until(ACCT, REGION) is None
+
+
+@pytest.mark.parametrize("size,expected", [("8", 8), (8, 8), ("0", None), ("", None), ("8.5", None), (True, None), (None, None), ("٨", None)])
+def test_only_a_plain_size_is_trusted(aws, size, expected):
+    aws.record("CreateVolume", {"volumeId": "vol-1", "size": size})
+    assert [r.event.size_gb for r in reader(aws).audit(at(0), at(23))] == [expected]
+
+
+def test_every_page_is_read_and_calls_are_spaced(aws):
+    aws.page_size, pauses = 2, []
+    for n in range(5):
+        aws.record("DeleteVolume", None, {"volumeId": f"vol-{n}"})
+    assert len(reader(aws, pauses.append).audit(at(0), at(23))) == 5
+    looked = [c for c in aws.calls if len(c) == 3]
+    assert len(looked) == len(AUDIT_CALLS) + 2 and len(pauses) == len(looked) - 1 and min(pauses) > 1
+
+
+@pytest.mark.parametrize("where,error,problem", [
+    ("StopInstances", refused("AccessDeniedException"), "denied"), ("StopInstances", refused("ThrottlingException"), "unavailable"),
+    ("StopInstances", EndpointConnectionError(endpoint_url="x"), "unavailable"), ("describe_instances", refused("UnauthorizedOperation"), "denied"),
+    ("describe_volumes", refused("RequestLimitExceeded"), "unavailable"), ("describe_snapshots", refused("UnauthorizedOperation"), "denied")])
+def test_a_failed_round_is_unconfirmed_and_does_not_move_on(run, aws, where, error, problem):
+    aws.run()
+    aws.fail[where] = error
+    first = run(at(9, 10))
+    assert (first.collected_until, first.problem) == (None, problem)
+    result, by_key = run.cost()
+    assert not result.confirmed and all(uc.NOT_COLLECTED in r.reasons for r in by_key.values())
+    aws.fail.clear()
+    assert run(at(9, 30)).collected_until == at(9, 15)
+    aws.fail[where] = error
+    assert run(at(12)).collected_until == at(9, 15)
+    assert uc.RECORDS_STALE in run.cost()[1][SERVER].reasons
+    aws.fail.clear()
+    aws.calls.clear()
+    run(at(12, 10))
+    assert min(c[1] for c in aws.calls if len(c) == 3) == at(8, 15)      # 실패한 동안을 다시 읽는다
+
+
+def test_resources_are_kept_even_without_the_audit_permission(run, aws):
+    aws.run()
+    aws.fail["RunInstances"] = refused("AccessDeniedException")
+    run(at(10))
+    assert {(e.key, e.event_type) for e in run.store.load(ACCT).events} == {(SERVER, uc.STARTED), (DISK, uc.CREATED)}
+
+
+def test_after_a_restart_everything_is_read_again(run, aws):
+    aws.run()
+    run(at(10))
+    again = Run(run.store, aws)
+    assert again.collector.collected_until(ACCT, REGION) is None and not again.cost()[0].confirmed
+    aws.calls.clear()
+    before = run.store.load(ACCT)
+    again(at(10, 10))
+    assert min(c[1] for c in aws.calls if len(c) == 3) == at(10, 10) - timedelta(days=90)
+    assert run.store.load(ACCT) == before and again.cost()[0].confirmed
+
+
+def test_an_account_that_is_not_connected_is_never_read(run, aws, db):  # noqa: F811
+    with db.transaction() as tx:
+        tx.execute("UPDATE cloud_accounts SET disconnected_at = ?", ("2026-12-27T08:00:00+00:00",))
+    with pytest.raises(AccountNotConnected):
+        run(at(10))
+    assert aws.calls == []
+
+
+def test_another_regions_records_are_not_judged(run, aws):
+    aws.run()
+    run(at(9, 10))
+    empty_region = Aws()
+    for when in (at(10), at(11), at(12)):
+        empty_region.now = aws.now = when
+        elsewhere = AwsUsageReader(empty_region, empty_region, cloud_account_id=ACCT, account_number=NUMBER, region="us-east-1", sleep=lambda s: None)
+        run.collector.collect(ACCT, elsewhere)
+    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT).events}
+    assert run.collector.collected_until(ACCT, "us-east-1") == at(12) - AUDIT_DELAY
+
+
+@mock_aws
+def test_the_real_shape_of_the_resource_answers_is_understood(monkeypatch):
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+        monkeypatch.setenv(name, "testing")
+    ec2 = boto3.client("ec2", region_name=REGION)
+    image = ec2.describe_images(Owners=["amazon"])["Images"][0]["ImageId"]
+    server = ec2.run_instances(ImageId=image, InstanceType="t3.micro", MinCount=1, MaxCount=1)["Instances"][0]["InstanceId"]
+    volume = ec2.describe_volumes()["Volumes"][0]["VolumeId"]
+    snap = ec2.create_snapshot(VolumeId=volume)["SnapshotId"]
+    make = lambda number: AwsUsageReader(ec2, None, cloud_account_id=ACCT, account_number=number, region=REGION)  # noqa: E731
+    seen = make("123456789012").observe()
+    (key, found), = seen.servers.items()
+    assert (key.resource_id, found.state, found.instance_type) == (server, "running", "t3.micro")
+    assert [v.volume_id for _, v in found.volumes] == [volume]
+    assert {volume, snap} <= {k.resource_id for k in seen.storage}
+    with pytest.raises(CloudUnavailable):
+        make(NUMBER).observe()
+    ec2.stop_instances(InstanceIds=[server])
+    assert make("123456789012").observe().servers[key].public_ip is None
+
+
+def connection(**changes):
+    role = f"arn:aws:iam::{NUMBER}:role/cpc-"
+    acct = OrgCloudAccount(org_ref="org_alpha01", account_id=NUMBER, tag_prefix="cpc-", external_id="link-value-alpha-0001",
+                           read_role_arn=role + "read", delete_role_arn=role + "delete", tag_role_arn=role + "tag", template_version="org-setup-v05")
+    return Connection(**{"connection_id": ACCT, "org_ref": "org_alpha01", "tag_prefix": "cpc-", "template_version": "org-setup-v05",
+                         "external_id": "link-value-alpha-0001", "version": 1, "account_id": NUMBER, "account": acct, "region": REGION,
+                         "checked_at": at(8), "disconnected_at": None, **changes})
+
+
+class Sts:
+    def __init__(self):
+        self.roles = []
+
+    def assume_role(self, **kw):
+        self.roles.append(kw["RoleArn"])
+        name = kw["RoleArn"].rsplit("/", 1)[-1]
+        return {"AssumedRoleUser": {"Arn": f"arn:aws:sts::{NUMBER}:assumed-role/{name}/s1"},
+                "Credentials": {"AccessKeyId": "a", "SecretAccessKey": "b", "SessionToken": "c", "Expiration": datetime(2099, 1, 1, tzinfo=timezone.utc)}}
+
+
+class Connections:
+    def __init__(self, found):
+        self.found = found
+
+    def get(self, org_ref, connection_id):
+        assert (org_ref, connection_id) == ("org_alpha01", ACCT)
+        return self.found
+
+
+def test_only_the_read_role_of_a_usable_connection_is_taken():
+    sts = Sts()
+    made = open_reader("org_alpha01", ACCT, connections=Connections(connection()), sts=sts, session_name="usage")
+    assert isinstance(made, AwsUsageReader) and made.region == REGION
+    assert sts.roles == [f"arn:aws:iam::{NUMBER}:role/cpc-read"]
+    for broken in (connection(disconnected_at=at(9)), connection(account=None)):
+        with pytest.raises(ConnectionStateError):
+            open_reader("org_alpha01", ACCT, connections=Connections(broken), sts=sts, session_name="usage")
+    assert len(sts.roles) == 1
+
+
+def test_a_lookup_over_the_limit_is_not_retried():
+    made = AwsUsageReader.from_session(AwsSession(boto3.Session(aws_access_key_id="a", aws_secret_access_key="b"), REGION),
+                                       cloud_account_id=ACCT, account_number=NUMBER)
+    assert made._trail.meta.config.retries["total_max_attempts"] == 1
+
+
+def test_denied_and_unavailable_are_told_apart(aws):
+    aws.fail["RunInstances"] = refused("AccessDeniedException")
+    with pytest.raises(AccessDenied):
+        reader(aws).audit(at(0), at(23))

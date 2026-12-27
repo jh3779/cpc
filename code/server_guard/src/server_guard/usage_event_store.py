@@ -97,6 +97,11 @@ class UsageEventStore:
                 _require_connected(tx, account)
             return sum(_put(tx, r, timestamp(collected_at)) for r in batch)
 
+    def require_connected(self, cloud_account_id: str) -> None:
+        """기록을 저장할 수 있는 계정이 아니면 `AccountNotConnected`. 클라우드를 부르기 전에 본다."""
+        with self._database.transaction() as tx:
+            _require_connected(tx, cloud_account_id)
+
     def load(self, cloud_account_id: str) -> StoredUsage:
         with self._database.transaction() as tx:
             rows = tx.all("SELECT * FROM usage_events WHERE cloud_account_id = ? ORDER BY occurred_at, usage_event_id", (cloud_account_id,))
