@@ -24,7 +24,7 @@ import re
 import unicodedata
 import tomllib
 from collections import Counter, deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import islice
@@ -85,7 +85,6 @@ _JS_BINDING = re.compile(rf"""\b(?:const|let|var)\s+({_JS_NAME}|\{{[^{{}}]*\}})\
 _JS_ASSIGNMENT = re.compile(rf"(?:\b(?:const|let|var)\s+)?(?<![\w$.])({_JS_NAME})\s*=\s*(?:await\s+)?(?:new\s+)?({_JS_NAME})\b")
 # 이름을 따라갈 수 없는 값을 담는 자리: `이름 = {…}`(문자열·숫자·괄호도), `const 이름: 형식 =`, `for (const 이름 of …)`, `const { 이름 } = …`
 _JS_OTHER_VALUE = re.compile(rf"(?<![\w$.])({_JS_NAME})\s*=(?![=>])(?!\s*(?:[^\W\d]|\$))|\b(?:const|let|var)\s+({_JS_NAME})\s*(?::[^=;]*=|(?:of|in)\b)")
-_JS_UNPACKED = re.compile(r"\b(?:const|let|var)\s+([{\[][^=;]*[}\]])\s*(?:=(?!\s*require\s*\()|(?:of|in)\b)")
 _JS_PARAMETERS_END = re.compile(r"\s*(?::[\w$\s.<>\[\]|,]*)?(?:=>\s*)?")
 # 첫 인자로 받은 함수를 부른다고 언어나 Node가 정해 둔 것
 _JS_RUNNER = re.compile(r"(?:\.\s*(then|finally)|(?<![\w$.])(setTimeout|setImmediate|queueMicrotask)|(?<![\w$.])(process)\s*\.\s*nextTick)\s*(?:<[^<>()]*>\s*)?$")
@@ -109,6 +108,7 @@ _JS_REQUIRED = re.compile(r"""\s*\(\s*["']([^"'\n]+)["']\s*\)""")
 _JS_CLASS = re.compile(rf"(?<![\w$.#])class\b(?=\s*[\w${{])(?:\s+(?!extends\b)({_JS_NAME}))?(?:\s+extends\s+({_JS_NAME})(?!\s*[.(\[]))?")
 _JS_NEW = re.compile(rf"\s*new\s+({_JS_NAME})(?![\w$])(?!\s*[.\[])(?:\s*<[^<>()]*>)?(?:\s*(?=\())?")
 _JS_NOT_RUN = re.compile(rf"\*\s*(?:{_JS_NAME}|\[[^\[\]]*\])?\s*(?:<[^<>()]*>)?\s*$|(?<![\w$.#])set\s+(?:{_JS_NAME}|\[[^\[\]]*\])\s*$")      # `function* f()`·`*f()`는 불러도 본문이 바로 돌지 않고, `set f(값)`은 부르는 것이 아니다
+_JS_FROM_REQUIRE = re.compile(r"\s*=\s*require\s*\(")
 _JS_TYPED = (".ts", ".tsx", ".mts", ".cts")
 _JS_VALUE_END = re.compile(r"\s*(?:[;,}]|$)|[^\S\n]*\n\s*(?!in\b|instanceof\b)[\w$@{]")      # 값이 여기서 끝난다. `.x`나 `|| b`가 이어지지 않는다
 _JS_QUOTED = "\x1f"                                             # 가린 문자열의 자리. 정규식의 `\s`에 맞지만 주석을 가린 빈칸과 다르다
@@ -777,7 +777,7 @@ def _js_functions(code: str) -> list[_JsFunction]:
     """함수·메서드·화살표 함수와 `catch (이름) {…}`. `if (이름) {…}` 같은 블록은 뺀다."""
     pairs, out = _js_pairs(code), []
 
-    def add(start: int, body: int, names: list[str], arrow: bool) -> None:
+    def add(start: int, body: int, names: Iterable[str], arrow: bool) -> None:
         end = pairs.get(body, len(code)) if code[body:body + 1] == "{" else _js_expression_end(code, body)
         out.append(_JsFunction(start, end, frozenset(names), arrow))
 
@@ -789,8 +789,51 @@ def _js_functions(code: str) -> list[_JsFunction]:
             after = _JS_PARAMETERS_END.match(code, close + 1)
             arrow = after is not None and "=>" in after.group()
             if after is not None and (arrow or code[after.end():after.end() + 1] == "{" and after.end() not in _js_classes(code)):
-                add(opened, after.end(), re.findall(rf"(?<![\w$.]){_JS_NAME}", code[opened + 1:close]), arrow)
+                add(opened, after.end(), _js_binds(code, opened + 1, close), arrow)
     return sorted(out, key=lambda item: item.start)
+
+
+def _js_binds(code: str, start: int, end: int, keyed: bool = False, depth: int = 0) -> set[str]:
+    """매개변수나 구조 분해 `start`~`end`가 새로 만드는 이름. `{ A: b = C }`(`keyed`)는 `b`만이고, 기본값 `C`나 형식은 아니다."""
+    pairs, out, at = _js_pairs(code), set(), start
+    if depth > 20:
+        return set(re.findall(_JS_NAME, code[start:end]))
+    while at < end:
+        value, last, stop = at, at, None                         # 이름이 적힌 [value, last)와 기본값·형식이 시작하는 자리
+        while at < end and code[at] != ",":
+            if stop is None and code[at] == ":" and keyed and value == start:
+                value = at + 1
+            elif stop is None and code[at] in ":=":
+                stop = at
+            at = pairs.get(at, at) + 1
+        last, at, start = stop if stop is not None else at, at + 1, at + 1
+        value = re.compile(r"\s*(?:\.\.\.\s*)?").match(code, value).end()
+        if code[value:value + 1] in ("{", "["):
+            out |= _js_binds(code, value + 1, min(pairs.get(value, end), end), code[value] == "{", depth + 1)
+        else:
+            out |= set(re.findall(_JS_NAME, code[value:last])[-1:])      # TypeScript의 `private readonly db`에서 `db`
+    return out
+
+
+@lru_cache(maxsize=16)
+def _js_unpacked(code: str) -> list[tuple[int, int, set[str]]]:
+    """구조 분해로 값을 담는 `{…}`·`[…]`의 (여는 자리, 닫는 자리, 담는 이름들). 매개변수는 뺀다."""
+    out = []
+
+    def takes(start: int, close: int) -> bool:
+        """`start`의 `(`가 매개변수의 것인지. `if (…) {`의 것이 아니고 뒤에 본문이 온다."""
+        after = _JS_PARAMETERS_END.match(code, close + 1)
+        return code[start] == "(" and after is not None and ("=>" in after.group() or code[after.end():after.end() + 1] == "{") and not _js_keyword(code, start, "if|for|while|switch|with")
+
+    for opened, close in _js_pairs(code).items():
+        if code[opened] not in "{[":
+            continue
+        declared = _js_keyword(code, opened, "const|let|var")
+        ahead = _js_back(code, opened)
+        if (declared or re.compile(r"\s*=(?![=>])").match(code, close + 1) and not re.search(r"[\w$)\]]", code[ahead - 1:ahead])) \
+                and not any(takes(*around) for around in _js_around(code, opened)[:20] if not declared):
+            out.append((opened, close, _js_binds(code, opened + 1, close, code[opened] == "{")))
+    return out
 
 
 @lru_cache(maxsize=16)
@@ -831,10 +874,10 @@ def _js_classes(code: str) -> dict[int, tuple[frozenset[str], bool]]:
 @lru_cache(maxsize=1024)
 def _js_declared(code: str, name: str) -> list[int]:
     """`name`을 선언하거나 대입하는 자리들. `const name = …`은 한 번이다."""
-    name = re.escape(name)
+    known, name = name, re.escape(name)
     return [found.start() for found in re.finditer(
-        rf"\b(?:class|function|const|let|var)\s+{name}(?![\w$])|(?<![\w$.]){name}\s*(?::[^=;(){{}}]*)?=(?![=>])", code)] + [
-        found.start() for found in _JS_UNPACKED.finditer(code) if re.search(rf"(?:(?<![\w$.])|(?<=\.\.\.)){name}(?![\w$]|\s*:)", found.group(1))]      # `{ A: b }`가 선언하는 것은 `b`다
+        rf"\b(?:(?:class|const|let|var)\s+|function\b\s*\*?\s*){name}(?![\w$])|(?<![\w$.]){name}\s*(?::[^=;(){{}}]*|&&|\|\||\?\?)?=(?![=>])", code)] + [
+        opened for opened, _, names in _js_unpacked(code) if known in names]
 
 
 @lru_cache(maxsize=1024)
@@ -1219,20 +1262,45 @@ def _js_shadowed(code: str, name: str, at: int) -> bool:
     return any(first <= at <= last for first, last in _js_parameters(code).get(name, ()))
 
 
+def _js_catches(code: str, item: _JsFunction) -> bool:
+    """`catch (e) {…}`인지. 함수가 아니다."""
+    return not item.arrow and _js_keyword(code, item.start, "catch") and _js_body(code, item.start) is None
+
+
 def _js_block(code: str, at: int) -> tuple[int, int]:
-    """`at`을 둘러싼 가장 안쪽 `{…}`. 없으면 파일 전체다."""
+    """`at`을 둘러싼 가장 안쪽 `{…}`. `for (const a of b) …`이면 그 `for`이고, 없으면 파일 전체다."""
+    opened, close = max(((opened, close) for opened, close in _js_around(code, at) if code[opened] in "({"), default=(-1, len(code)))
+    if code[opened:opened + 1] == "(" and (_js_keyword(code, opened, "for") or _js_keyword(code, opened, "await", "for")):
+        body = re.compile(r"\s*").match(code, close + 1).end()
+        return opened, _js_pairs(code).get(body, len(code)) if code[body:body + 1] == "{" else _js_expression_end(code, body)
     return max(((opened, close) for opened, close in _js_around(code, at) if code[opened] == "{"), default=(-1, len(code)))
 
 
 @lru_cache(maxsize=1024)
 def _js_hidden(code: str, name: str, start: int) -> tuple[tuple[int, int], ...]:
-    """`start`의 함수 말고 같은 이름을 다른 값으로 정한 블록들. 그 안에서 부르면 어느 것인지 모른다. 값 없는 `let boot;`은 뺀다."""
-    word = re.compile(rf"(?:\b(?:const|let|var|function)\s+)?\*?\s*{re.escape(name)}(?![\w$])")
-    others = []
+    """`start`의 함수 말고 같은 이름을 다른 값으로 정한 범위들. 그 안에서 부르면 어느 것인지 모른다.
+
+    선언은 그것을 둘러싼 블록까지다. 선언 없이 `boot = f`로 다시 담으면 그 이름을 선언한 범위, 못 찾으면 파일 전체다."""
+    word = re.compile(rf"(?:\b(const|let|var|class)\s+|\b(function)\b\s*\*?\s*)?{re.escape(name)}(?![\w$])")
+    others, stored, whole = [], [], (-1, len(code))
     for at in _js_declared(code, name):
-        end = word.match(code, at)
-        if end is None or not (re.compile(r"\s*(?:[;,]|\n|$)").match(code, end.end()) or at < start and re.fullmatch(r"[^;{}()]*", code[end.end():start])):
-            others.append(_js_block(code, at))
+        found = word.match(code, at)
+        kind = found and (found.group(1) or found.group(2))
+        if not kind and (_js_back(code, at) - 1 in _js_declaration_commas(code) or found is None and _js_keyword(code, at, "const|let|var")):
+            kind = max(_JS_DECLARE.finditer(code, 0, at), key=re.Match.start).group()      # `var a = 1, boot = f`
+        if found and re.fullmatch(r"[^;{}()]*", code[found.end():start]) and at < start:
+            continue                                             # 이 함수를 담은 자리다
+        if not kind:
+            if not _js_shadowed(code, name, at) and _js_body(code, at) is None:      # 매개변수의 기본값과 클래스의 필드는 바깥 이름을 바꾸지 않는다
+                stored.append(at)
+            continue
+        inside = max(((item.start, item.end) for item in _js_functions(code) if item.start <= at <= item.end and not _js_catches(code, item)), default=whole)
+        around = inside if kind == "var" else _js_block(code, at - 1)
+        empty = found and re.compile(r"\s*(?:[;,]|\n|$)").match(code, found.end())
+        if not (empty and around[0] < start < around[1]):        # `let boot;`에 나중에 이 함수를 담았다
+            others.append(around)
+    for at in stored:
+        others.append(max((around for around in others if around[0] < at < around[1]), default=whole))
     return tuple(others)
 
 
@@ -1244,12 +1312,13 @@ def _js_fields(code: str) -> list[tuple[int, int, int]]:
         at, first, close = body + 1, body + 1, pairs[body]
         while at < close:
             if code[at] == "=" and code[at + 1:at + 2] not in ("=", ">"):
-                end = max(at + 1, _js_expression_end(code, at + 1))
+                end = min(max(at + 1, _js_expression_end(code, at + 1, close)), close)
                 if re.match(r"\s*static\b", code[first:at]) is None:
                     out.append((at, end, body))
                 at = first = end
             else:
-                first = at + 1 if code[at] in ";}\n" else first
+                if code[at] in ";}" or code[at] == "\n" and re.fullmatch(r"(?:\s*(?:static|accessor|readonly|public|private|protected)\b)*\s*", code[first:at]) is None:
+                    first = at + 1
                 at = pairs.get(at, at) + 1
                 first = at if code[at - 1] == "}" else first
     return out
@@ -1329,7 +1398,7 @@ def _js_receives(code: str, at: int, name: str, place: tuple[int, frozenset[str]
     held = found.group(1)
     if held == "this":                                           # `this`를 정하는 가장 안쪽 함수가 같은 클래스·객체의 같은 쪽 메서드일 때만
         around = [item for item in _js_functions(code) if not item.arrow and item.start <= at <= item.end
-                  and not (_js_body(code, item.start) is None and _js_keyword(code, item.start, "catch"))]
+                  and not _js_catches(code, item)]
         inner = max(around, key=lambda item: item.start, default=None)
         return inner is not None and body >= 0 and _js_body(code, inner.start) == body and _js_place(code, inner, "")[2] == own
     if _js_shadowed(code, held, at):
@@ -1409,10 +1478,10 @@ def _js_passed(code: str, at: int, fake: frozenset[str]) -> bool:
             and all(item.start != around[0] for item in _js_functions(code)))
 
 
-def _js_expression_end(code: str, start: int) -> int:
+def _js_expression_end(code: str, start: int, most: int = 400) -> int:
     """`이름 => 식`의 식이 끝나는 자리. 너무 길면 파일 끝까지로 본다."""
     pairs, index, last = _js_pairs(code), start, ""
-    for _ in range(400):
+    for _ in range(most):
         char = code[index:index + 1]
         if char in ("", *",;)]}") or char == "\n" and last not in ("", *"=+-*/%?:&|<>!.") and re.match(r"\s*[\w$@]", code[index:index + 200]):
             return index
@@ -1560,13 +1629,8 @@ def _js_web(files: _Files, path: str) -> tuple[str, str, set[str], set[str]]:
                     maybe |= {f"{local}.{shown}" for shown in theirs if not shown.startswith("*.")}
     maybe |= web
     other = {match.group(1) or match.group(2) for match in _JS_OTHER_VALUE.finditer(code)}
-    other |= {name for match in _JS_UNPACKED.finditer(code) for name in re.findall(rf"(?:(?<![\w$.])|(?<=\.\.\.)){_JS_NAME}", match.group(1))}
     other |= {name for name in re.findall(rf"(?<![\w$.#])class\s+({_JS_NAME})|(?<![\w$.])({_JS_NAME})\s*(?:&&|\|\||\?\?)=", code) for name in name if name}
-    for opened, close in _js_pairs(code).items():                # `[app] = b`, `({ x: app } = b)`
-        if code[opened] in "[{" and re.compile(r"\s*=(?![=>])").match(code, close + 1):
-            ahead = _js_back(code, opened)
-            if not re.search(r"[\w$)\]]", code[ahead - 1:ahead]) or code[opened] == "{" and not _js_keyword(code, ahead, "const|let|var"):
-                other |= set(re.findall(_JS_NAME, code[opened:close]))
+    other |= {name for _, close, names in _js_unpacked(code) if not _JS_FROM_REQUIRE.match(code, close + 1) for name in names}
     for _ in range(2):                                           # 함수가 돌려준 객체를 다시 이름에 담는 것까지
         web = _held({name for name in web if not name.startswith("!") and name.split(".")[0] not in other}, other, False, False)
         for match in _JS_ASSIGNMENT.finditer(code):
