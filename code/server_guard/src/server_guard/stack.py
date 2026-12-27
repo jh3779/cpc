@@ -898,7 +898,7 @@ def _js_runs(code: str, opened: int, own_then: bool) -> bool:
 def _js_global_changed(code: str, name: str) -> bool:
     """전역 객체의 `name`을 바꿨을 수 있는지. `const runtime = globalThis`처럼 붙인 다른 이름도 따라간다."""
     copies: dict[str, set[str]] = {}                             # 이름 → 그 값을 받은 이름들. `x = typeof window === … ? window : global`도
-    for new, value in re.findall(rf"(?<![\w$.])({_JS_NAME})\s*(?::[^=;\n]*)?=(?![=>])([^;\n]*)", code):
+    for new, value in re.findall(rf"(?<![\w$.])({_JS_NAME})\s*(?::[^=;\n]{{0,200}})?=(?![=>])([^;\n]*)", code):
         for old in re.findall(rf"(?<![\w$.])(?<!\btypeof )({_JS_NAME})\b(?!\s*[.\[(])", value):
             copies.setdefault(old, set()).add(new)
     names, waiting = set(), ["globalThis", "global", "window", "self"]
@@ -906,10 +906,12 @@ def _js_global_changed(code: str, name: str) -> bool:
         if (item := waiting.pop()) not in names:
             names.add(item)
             waiting += copies.get(item, ())
+    if len(names) > 50:                                          # 다 살피기에 너무 많다
+        return True
     known = "|".join(re.escape(item) for item in names)
     passed = re.search(rf"(?<![\w$.])(?<!\btypeof )(?:{known})\s*[,)]", code) is not None      # 함수에 넘기면 안에서 무슨 이름이 될지 모른다
     return re.search(rf"(?:(?<![\w$.])(?:{known})|{r'[^.]' if passed else r'(?!)'})\s*\.\s*{name}\s*=(?!=)"
-                     rf"|(?<![\w$.])(?:{known})\s*\[[^\]\n]{0,200}\]\s*=(?!=)"
+                     rf"|(?<![\w$.])(?:{known})\s*\[[^\]\n]{{0,200}}\]\s*=(?!=)"
                      rf"|\b(?:assign|definePropert(?:y|ies)|set)\s*\(\s*(?:{known})\b", code) is not None
 
 
