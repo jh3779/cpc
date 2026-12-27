@@ -1,4 +1,4 @@
-"""사례 폴더 안의 서비스 루트 확인(#417 PoC, 팀 합의 ⬜). 0~3안의 실행기가 분석을 시작하기 전에 부른다.
+"""사례 폴더 안의 서비스 루트 확인(#417 PoC, 팀 합의 ⬜). 0안·1안(`poc_runner`)이 분석을 시작하기 전에 부른다.
 
 service_root_in(case_dir, service_root) -> Path | None     None이면 `invalid_root`로 거절한다.
 
