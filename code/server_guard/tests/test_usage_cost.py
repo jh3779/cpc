@@ -7,6 +7,7 @@ from decimal import Decimal as D
 import pytest
 
 from server_guard import usage_cost as uc
+from server_guard.cost_compare import usage_report
 from server_guard.usage_cost import Resource, ResourceKey, UsageEvent, rebuild, usage_cost
 
 SYDNEY = "ap-southeast-2"
@@ -211,7 +212,8 @@ def test_events_after_the_asked_time_are_not_counted_yet():
 
 @pytest.mark.parametrize("key,facts,why", [
     (SERVER, Resource(SYDNEY, public_ip=False), "no_price"),
-    (SERVER, Resource("eu-west-1", instance_type="t3.micro", public_ip=False), "no_price"),
+    (ResourceKey("acct", "eu-west-1", uc.INSTANCE, "i-9"), Resource("eu-west-1", instance_type="t3.micro", public_ip=False), "no_price"),
+    (SERVER, Resource("ap-northeast-2", instance_type="t3.micro", public_ip=False), "region_mismatch"),
     (SERVER, Resource(SYDNEY, instance_type="t3.micro"), "public_ip_unknown"),
     (DISK, Resource(SYDNEY), "bad_size"),
     (DISK, Resource(SYDNEY, size_gb=0), "bad_size"),
@@ -226,9 +228,11 @@ def test_a_resource_seen_only_in_records_is_kept_as_not_costed():
 
 
 def test_an_unchecked_price_gives_an_amount_without_confirmation():
-    key = ResourceKey("acct", SYDNEY, uc.INSTANCE, "vm")
+    zone = "australia-southeast1-a"
+    key = ResourceKey("acct", zone, uc.INSTANCE, "vm")
     facts = Resource("australia-southeast1", instance_type="e2-micro", public_ip=True)
-    result = cost([ev(e.event_type, e.occurred_at, key) for e in RUN], {key: facts}, at(15))
+    result = usage_cost([ev(e.event_type, e.occurred_at, key) for e in RUN], {key: facts}, as_of=at(15),
+                        collected_until={("acct", zone): at(15)})
     # (0.25 × 0.03095064 + 1 × 0.00414759) × 2, 0.005 × 2
     assert (result.server, result.public_ipv4) == (D("0.0237705"), D("0.01"))
     assert "public_ipv4" in result.resources[0].unverified and not result.confirmed
@@ -249,3 +253,32 @@ def test_bad_inputs_are_rejected():
                 lambda: cost([], {}, at(9), allowed_lag=timedelta(seconds=-1))):
         with pytest.raises(ValueError):
             bad()
+
+
+def test_the_amount_and_its_confirmation_feed_the_course_budget_check():
+    facts = {SERVER: MICRO, DISK: DISK_8}
+    known, late = cost(RUN + HOLD, facts, at(15)), cost(RUN + HOLD, facts, at(15), until=None)
+    for result, held in ((known, False), (late, True)):
+        report = usage_report(D("0.03"), cloud=result.subtotal, cloud_confirmed=result.confirmed, llm_confirmed=D("0"))
+        assert (report.stage, report.actions_held) == ("stop_running", held)      # 0.029556 / 0.03 = 98.5%
+
+
+def test_each_short_run_has_its_own_one_minute_minimum():
+    events = [ev("started", at(9)), ev("stopped", at(9, 0, 10)), ev("started", at(9, 10)), ev("stopped", at(9, 10, 10))]
+    assert cost(events, {SERVER: MICRO}, at(10)).server == D("0.0132") * 120 / 3600
+
+
+def test_a_part_of_a_second_is_counted_as_a_whole_second():
+    line = rebuild(uc.INSTANCE, [ev("started", at(9)), ev("stopped", at(9, 5) + timedelta(microseconds=1))], as_of=at(10))
+    assert line.intervals[0].seconds(at(10)) == 301
+
+
+@pytest.mark.parametrize("events,until", [(RUN[:2], at(9, 50)), (RUN[:3], at(9, 50))])      # 진행 중, 수집 뒤에 끝남
+def test_an_interval_that_goes_past_the_last_collection_is_not_confirmed(events, until):
+    result = cost(events, {SERVER: MICRO}, at(10, 30), until=until)
+    assert result.resources[0].intervals[0].reasons == (uc.RECORDS_STALE,)
+
+
+def test_a_server_first_seen_when_it_stopped_may_have_started_again_since():
+    result = cost([ev("stopped", at(9))], {SERVER: MICRO}, at(12), until=at(10))
+    assert result.resources[0].reasons == (uc.RECORDS_STALE, uc.START_MISSING)

@@ -30,6 +30,7 @@ except ImportError:                             # pragma: no cover
 
 from .audit import AuditLog
 from .detectors import Finding  # noqa: F401  (만료 탐지가 `provision_expiry`로 옮겨 가도 `provision.Finding`은 그대로 접근된다)
+from .expiry_day import expiry_day
 from .gate import Approval, Decision, Ledger, Verdict
 from .model import ResourceSpec
 from .pipeline import Item  # noqa: F401  (위와 같다)
@@ -128,7 +129,7 @@ def build_plan(req: ProvisionRequest, now: datetime) -> ProvisionPlan:
     name = slug(req.project)
     plan_id = f"plan-{name}-{now:%Y%m%d%H%M}"
     tags = {"env": "test", responsible_tag_key(): req.owner, "purpose": req.purpose,
-            "expires": (now.date() + timedelta(days=req.ttl_days)).isoformat(),
+            "expires": (expiry_day(now) + timedelta(days=req.ttl_days)).isoformat(),
             "created-by": "agent", "provision-id": plan_id}
     if req.template_id == "web_app_server":
         specs = [ResourceSpec("instance", tags=dict(tags), params={"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": False}),
@@ -480,7 +481,7 @@ def _evaluate_on_snapshot(
         for s in plan.specs:
             if s.kind == "db_instance" or _is_access_spec(s):
                 return _deny("template_kind_mismatch", f"template_kind_mismatch:{s.kind}")
-    today = now.date()
+    today = expiry_day(now)
     for s in plan.specs:
         if s.kind not in policy.supported_kinds:
             return _deny("kind_not_supported", f"kind_not_supported:{s.kind}")

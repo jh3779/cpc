@@ -323,6 +323,8 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
         uncosted.add("price_table_unreadable")
     elif facts is None:
         uncosted.add("unknown_resource")
+    elif key.location not in (region, "global") and not key.location.startswith(f"{region}-"):
+        uncosted.add("region_mismatch")                  # 자원이 있는 곳과 다른 리전의 단가를 쓰지 않는다
     elif key.kind == INSTANCE:
         cloud = next((p.cloud for p in prices.values() if p.region == region), None)
         hourly = instance_hourly(cloud, facts.instance_type, price)
