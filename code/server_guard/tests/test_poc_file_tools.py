@@ -178,6 +178,9 @@ MASKED = [
     ("a.py", 'AUTH_TOKEN = "SOME_TOKEN_VALUE"', "SOME_TOKEN_VALUE", "AUTH_TOKEN"), ("a.py", 'auth_token: str = "SOME_VALUE"', "SOME_VALUE", "auth_token"),
     ("a.py", 'os.environ["AUTH_TOKEN"] = "SOME_VALUE"', "SOME_VALUE", '"AUTH_TOKEN"'), ("a.py", 'os.getenv("AUTH_TOKEN", "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'),
     ("a.js", 'const key = process.env.API_KEY || "SOME_VALUE";', "SOME_VALUE", "API_KEY"), ("a.js", 'login({ password: "HUNTER" })', "HUNTER", "password"),
+    ("a.py", 'set_password("SOME_VALUE")', "SOME_VALUE", "set_password"), ("a.js", 'user.setPassword(id, "SOME_VALUE");', "SOME_VALUE", "setPassword"),
+    ("a.py", 'x = os.getenv("AUTH_TOKEN") or "SOME_VALUE"', "SOME_VALUE", '"AUTH_TOKEN"'), ("a.js", 'f(process.env["AUTH_TOKEN"] ?? "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'),
+    ("a.py", 'os.getenv(name or "AUTH_TOKEN", "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'), ("a.py", 'os.getenv(name or "AUTH_TOKEN", other or "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'),
     ("a.py", 'set_password("HUNTER")', "HUNTER", "set_password"), ("Dockerfile", 'ENV AUTH_TOKEN "SOME_VALUE"', "SOME_VALUE", "AUTH_TOKEN"),
     ("Dockerfile", 'RUN tool --token "SOME_VALUE"', "SOME_VALUE", "--token"), ("a.json", '{"apiKey": "SOME_VALUE"}', "SOME_VALUE", "apiKey"),
     ("a.txt", "a\n-----BEGIN " + "PRIVATE KEY-----\nhunter2\n-----END " + "PRIVATE KEY-----\nb", "hunter2", "b"),
@@ -200,6 +203,8 @@ def test_values_are_masked_and_names_stay(root, name, text, secret, kept):
     ("requirements.txt", "psycopg2==2.9.9"), ("a.py", 'names = ["PORT", "DB_HOST", "AUTH_TOKEN"]'), ("a.js", 'requireEnv("PORT", "DB_HOST", "AUTH_TOKEN");'),
     ("a.json", '{"env": ["PORT", "DB_HOST", "AUTH_TOKEN"]}'), ("a.py", 'port, token = os.getenv("PORT"), os.getenv("AUTH_TOKEN")'),
     ("a.py", 'TOKEN_ENV = "AUTH_TOKEN"'), ("a.py", 'password: str = Field(alias="DB_PASSWORD")'), ("a.py", 'x = get_secret("DB_HOST")'),
+    ("a.py", 'os.getenv(configured_name or "AUTH_TOKEN")'), ("a.py", 'os.environ[names.get(key) or "AUTH_TOKEN"]'), ("a.js", 'x = process.env[name || "AUTH_TOKEN"];'),
+    ("a.js", 'x = process.env[name ?? "PORT"] + token;'), ("a.py", 'setToken(os.environ["AUTH_TOKEN"])'),
 ])
 def test_lines_without_a_value_are_left_alone(root, name, line):
     (root / name).write_text(line, encoding="utf-8")
