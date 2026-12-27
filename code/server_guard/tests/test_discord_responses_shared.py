@@ -317,7 +317,7 @@ EXPIRES = NOW - timedelta(hours=1)      # 만료 당일. 알림은 NOW에 전달
 
 
 def _expiring(database, *, sent=True, destination=APPROVERS, response_gen=0, link_version=1, sent_at=NOW,
-              expires=EXPIRES):
+              expires=EXPIRES, mention=APPROVER):
     number = _resource(database)
     with database.transaction() as tx:
         tx.execute("UPDATE users SET link_version = 1 WHERE github_id = 1")
@@ -325,7 +325,7 @@ def _expiring(database, *, sent=True, destination=APPROVERS, response_gen=0, lin
         tx.execute("UPDATE resources SET responsible_github_id = 1, expires_at = ? WHERE resource_no = ?",
                    (expires.isoformat(), number))
     notice = ExpiryNotice("due-1", resource_ref(number), "expiry_day", date(2027, 1, 8), 1,
-                          "만료. 삭제 예정: 2027-01-11 17:00", "https://example.com", APPROVER)
+                          "만료. 삭제 예정: 2027-01-11 17:00", "https://example.com", mention)
     store = SharedDeliveryStore(database)
     minute = timedelta(minutes=1)
     claim = store.claim(notice, destination, NOW, minute, minute, resource_no=number, response_gen=response_gen,
@@ -512,23 +512,29 @@ def test_a_notice_first_delivered_after_the_tag_day_only_holds(seeded, after_mid
     at = sent_at + timedelta(hours=24)
     assert (_basis(seeded, number, at=at) is None) is held
     [(_, content, _)] = _remind(seeded, notice, at)      # 보류여도 팀에는 알린다
-    assert ("만료일이 지난 뒤에 전달했습니다" in content) is held and ("자동 삭제 마감" in content) is not held
+    assert ("만료일 안에 담당자에게 전달한 당일 알림이 없습니다" in content) is held and ("자동 삭제 마감" in content) is not held
 
 
-@pytest.mark.parametrize("first_on_time", [True, False])
-def test_a_new_owner_told_after_the_tag_day_counts_only_after_an_on_time_notice(seeded, first_on_time):
+@pytest.mark.parametrize("first_on_time,first,counts", [
+    (True, {}, True),
+    (False, {}, False),
+    (True, {"mention": None, "link_version": None}, False),      # 만료일에 담당자가 없었다
+    (True, {"mention": None, "link_version": 0}, False),         # 담당자는 있었지만 Discord를 연결하지 않아 멘션하지 못했다
+])
+def test_a_new_owner_told_after_the_tag_day_counts_only_after_an_on_time_notice(seeded, first_on_time, first, counts):
     midnight = end_of_day(date(2027, 1, 8))
-    number, _ = _expiring(seeded, expires=midnight, sent_at=NOW if first_on_time else midnight + timedelta(hours=1))
+    number, _ = _expiring(seeded, expires=midnight, sent_at=NOW if first_on_time else midnight + timedelta(hours=1), **first)
     assert _store(seeded).change_owner(resource_ref(number), "2", 1) is True
     with seeded.transaction() as tx:
         tx.insert("account_links", discord_user_id=MEMBER, github_id=2, verified_at=NOW.isoformat())
     again, minute = midnight + timedelta(hours=30), timedelta(minutes=1)
-    notice = ExpiryNotice("due-2", resource_ref(number), "expiry_day", date(2027, 1, 8), 2, "text", "https://example.com")
+    notice = ExpiryNotice("due-2", resource_ref(number), "expiry_day", date(2027, 1, 8), 2, "text", "https://example.com",
+                          MEMBER)
     store = SharedDeliveryStore(seeded)
     claim = store.claim(notice, APPROVERS, again, minute, minute, resource_no=number, response_gen=0, link_version=0)
     store.finish(notice, APPROVERS, claim.token, DeliveryState.DELIVERED, again, message_id=MESSAGE, sent_at=again)
     basis = _basis(seeded, number, at=again, seq=2)
-    if first_on_time:
+    if counts:
         assert (basis.alert_id, basis.deadline) == ("due-2", again + timedelta(hours=48))
     else:
         assert basis is None
@@ -555,7 +561,8 @@ def test_a_stop_after_an_extend_blocks_the_extended_day(seeded):
         tx.insert("account_links", discord_user_id=APPROVER, github_id=1, verified_at=NOW.isoformat())
     day, minute = date(2027, 1, 15), timedelta(minutes=1)
     sent_at = end_of_day(day) - timedelta(hours=10)
-    notice = ExpiryNotice("due-2", resource_ref(number), "expiry_day", day, 1, "text", "https://example.com")
+    notice = ExpiryNotice("due-2", resource_ref(number), "expiry_day", day, 1, "text", "https://example.com",
+                          APPROVER)
     store = SharedDeliveryStore(seeded)
     claim = store.claim(notice, APPROVERS, sent_at, minute, minute, resource_no=number, response_gen=1, link_version=1)
     store.finish(notice, APPROVERS, claim.token, DeliveryState.DELIVERED, sent_at, message_id=MESSAGE, sent_at=sent_at)
@@ -594,6 +601,13 @@ def test_an_owner_without_a_verified_link_leaves_no_basis(seeded, change):
     with seeded.transaction() as tx:
         tx.execute(change)
     assert _basis(seeded, number) is None
+
+
+def test_an_unmentioned_notice_leaves_no_basis_and_says_so(seeded):
+    number, notice = _expiring(seeded, mention=None)      # 연결 버전을 넘겨도 멘션하지 않았으면 담당자에게 알린 것이 아니다
+    assert _basis(seeded, number) is None
+    [(_, content, _)] = _remind(seeded, notice, NOW + timedelta(hours=24))
+    assert "만료일 안에 담당자에게 전달한 당일 알림이 없습니다" in content and "자동 삭제 마감" not in content
 
 
 def test_an_owner_who_never_linked_leaves_no_basis(seeded):

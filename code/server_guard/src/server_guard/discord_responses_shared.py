@@ -238,9 +238,9 @@ class SharedResponseStore:
                     now: datetime) -> tuple[UnattendedBasis, str | None] | None:
         """승인자 채널에 전달됐고 아직 응답이 없는 당일 알림과, 자동 삭제를 보류하는 이유(보류가 아니면 None).
 
-        팀 채널 재알림은 보류여도 보낸다(D-120 ③). 자동 삭제는 보류가 아닐 때만 한다. 태그 날짜 안에 전달된 당일 알림이
-        하나도 없으면 보류한다(모듈 지도 설계안 5단계 ⑩). 담당이 바뀌어 그 뒤에 다시 보낸 안내는 앞 담당에게 제때 전달됐으면
-        근거가 되고, 마감은 새 안내의 전달 시각으로 센다(⑪).
+        팀 채널 재알림은 보류여도 보낸다(D-120 ③). 자동 삭제는 보류가 아닐 때만 한다. 태그 날짜 안에 담당자를
+        멘션해 전달한 당일 알림이 하나도 없으면 보류한다(모듈 지도 설계안 5단계 ⑩, 봇 설계 4절).
+        담당이 바뀌어 그 뒤에 다시 보낸 안내는 앞 담당에게 제때 전달됐으면 근거가 되고, 마감은 새 안내의 전달 시각으로 센다(⑪).
         """
         row = tx.one("SELECT * FROM resources WHERE resource_no = ?" + tx.for_update, (number,))
         if (row is None or row["responsibility_seq"] != creator_seq or row["response_gen"] != generation
@@ -264,13 +264,14 @@ class SharedResponseStore:
                      if found["message_id"] and found["sent_at"]
                      and json.loads(found["alert_key"])[-1] == approver_channel.key]
         delivered = [(found, sent_at) for found, sent_at in delivered if sent_at <= now]
-        on_time = any(sent_at < end_of_day(day) for _, sent_at in delivered)
+        # 연결 버전은 담당자를 멘션한 알림에만 있다
+        on_time = any(found["link_version"] is not None and sent_at < end_of_day(day) for found, sent_at in delivered)
         for found, sent_at in delivered:
             if found["creator_seq"] != creator_seq:
                 continue
             held = None
             if not on_time:
-                held = "당일 알림을 만료일이 지난 뒤에 전달했습니다."
+                held = "만료일 안에 담당자에게 전달한 당일 알림이 없습니다."
             elif approval is not None or not self._owner_was_told(tx, row["responsible_github_id"], found["link_version"]):
                 held = "담당자나 Discord 연결, 승인 상태를 확인하지 못했습니다."
             return UnattendedBasis(found["alert_id"], day, sent_at, unattended_deadline(expired_at, sent_at)), held

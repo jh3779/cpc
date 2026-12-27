@@ -307,7 +307,7 @@ def _registered(database):
 def test_delivery_records_what_the_sender_knows_about_the_resource(db, setup_delivery):  # noqa: F811
     build, _, notice, destination, _ = setup_delivery
     number = _registered(db)
-    notice = replace(notice, resource_id=resource_ref(number))
+    notice = replace(notice, resource_id=resource_ref(number), creator_discord_id="123456789012345678")
     build().deliver(notice, destination, team_id="t1", resource_no=number, link_version=2, response_gen=0)
     with db.transaction() as tx:
         row = tx.one("SELECT * FROM bot_deliveries WHERE alert_id = ?", (notice.notice_id,))
@@ -326,13 +326,18 @@ def test_a_registered_resource_must_be_named_by_its_number(db, setup_delivery): 
     assert fake.calls == []
 
 
-def test_claiming_again_keeps_the_first_link_version_and_response_gen(setup_delivery, db):  # noqa: F811
+@pytest.mark.parametrize("mention_first,mention_again,kept", [
+    (True, True, 2), (True, False, None), (False, True, None), (False, False, None)])
+def test_claiming_again_keeps_the_first_link_version_only_while_the_owner_is_mentioned(
+        setup_delivery, db, mention_first, mention_again, kept):  # noqa: F811
     _, _, notice, destination, _ = setup_delivery
+    first, second = (replace(notice, creator_discord_id="123456789012345678" if mention else None)
+                     for mention in (mention_first, mention_again))
     store = SharedDeliveryStore(db)
     now, minute = datetime(2026, 12, 23, tzinfo=timezone.utc), timedelta(minutes=1)
-    store.claim(notice, destination, now, minute, minute, link_version=2, response_gen=0)
-    again = store.claim(notice, destination, now + 3 * minute, minute, minute, link_version=3, response_gen=1)
+    store.claim(first, destination, now, minute, minute, link_version=2, response_gen=0)
+    again = store.claim(second, destination, now + 3 * minute, minute, minute, link_version=3, response_gen=1)
     assert again.token is not None                       # 실제로 다시 잡은 경우여야 한다
     with db.transaction() as tx:
         row = tx.one("SELECT link_version, response_gen FROM bot_deliveries WHERE alert_id = ?", (notice.notice_id,))
-    assert (row["link_version"], row["response_gen"]) == (2, 0)
+    assert (row["link_version"], row["response_gen"]) == (kept, 0)
