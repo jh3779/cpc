@@ -23,6 +23,7 @@ from .discord_delivery_shared import alert_key, channel_alert_id, timestamp
 ENV_DB = "SERVER_GUARD_DB"
 _WEB_COPIED = ("users", "oauth_states", "plan_owners", "history")
 _ORG_COPIED = ("orgs", "members", "plans")
+ALERT_ID_MAX = 255    # schema/mysql.sql의 bot_deliveries.alert_id 길이
 
 
 # 원본 표에 있어야 하는 열. history.github_id는 로그인 전에 만든 파일에 없어 넣지 않는다
@@ -72,6 +73,31 @@ _BLOCKS = [(f"moved_{table}_{action.lower()}", table, action)
            for table in ("notification_delivery", "notification_review") for action in ("INSERT", "UPDATE", "DELETE")]
 
 
+def _delivery_rows(db):
+    """옛 알림 행에 새 표의 alert_id를 붙여 돌려준다. 칸에 들어가지 않는 ID가 있으면 옮기기 전에 멈춘다."""
+    db.row_factory = sqlite3.Row
+    rows = [dict(r) for r in db.execute(
+        "SELECT d.*, r.started_at, r.operator_at FROM notification_delivery d "
+        "LEFT JOIN notification_review r USING (channel_id, notice_id) ORDER BY notice_id, channel_id")]
+    seen = set()    # 옛 저장소는 채널이 다르면 같은 알림 ID를 쓸 수 있었다
+    for row in rows:
+        notice_id = row["notice_id"]
+        row["alert_id"] = channel_alert_id(notice_id, row["channel_id"]) if notice_id in seen else notice_id
+        seen.add(notice_id)
+    longest = max((len(row["alert_id"]) for row in rows), default=0)
+    if longest > ALERT_ID_MAX:
+        raise RuntimeError(f"알림 ID가 너무 길어 옮길 수 없습니다(필요한 길이 {longest}자, 칸 길이 {ALERT_ID_MAX}자). "
+                           "README의 db_migrate.py 설명을 따르세요")
+    return rows
+
+
+def _check_delivery(path):
+    if path is not None:
+        uri = Path(path).resolve(strict=True).as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            _delivery_rows(db)
+
+
 def _freeze_delivery(path, now):
     """옛 알림 DB의 쓰기를 막고 행을 돌려준다. 한 쓰기 트랜잭션이라 확인과 차단 사이에 새 선점이 끼지 않는다.
 
@@ -79,14 +105,11 @@ def _freeze_delivery(path, now):
     """
     uri = Path(path).resolve(strict=True).as_uri() + "?mode=rw"
     with closing(sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)) as db:
-        db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")    # 실패하면 연결을 닫을 때 되돌려진다
         triggers = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
         if any(name in triggers for name, _, _ in _BLOCKS):
             raise RuntimeError("delivery source is already blocked by another move (see README before unblocking)")
-        rows = [dict(r) for r in db.execute(
-            "SELECT d.*, r.started_at, r.operator_at FROM notification_delivery d "
-            "LEFT JOIN notification_review r USING (channel_id, notice_id)")]
+        rows = _delivery_rows(db)
         busy = [r for r in rows
                 if r["state"] in ("sending", "needs_check") and r["available_at"] > now.timestamp()]
         if busy:
@@ -111,7 +134,7 @@ def _delivery_values(row):
     seq = row.get("creator_seq", row.get("assignment_number"))    # 이름을 바꾸기 전 파일
     destination = row["destination"]
     return dict(
-        alert_id=row["notice_id"], alert_key=alert_key(row["resource_id"], row["kind"], row["day"], seq, destination),
+        alert_id=row["alert_id"], alert_key=alert_key(row["resource_id"], row["kind"], row["day"], seq, destination),
         kind=row["kind"], expires_on=row["day"], creator_seq=seq, channel_id=row["channel_id"],
         discord_user_id=destination.removeprefix("dm:") if destination.startswith("dm:") else None,
         state=row["state"], claim_owner=row["token"], first_claimed_at=when(row["search_from"]),
@@ -136,7 +159,8 @@ def migrate(target, web_path, org_path=None, delivery_path=None, *, now=None):
             raise
         # 저장을 확정하다 난 오류는 옮겨졌는지 알 수 없으므로 막은 채로 둔다
         raise RuntimeError(f"commit failed: {_safe(error)}. 알림 원본은 막힌 채입니다. "
-                           "새 DB에 자료가 들어갔는지 확인하기 전에는 다시 실행하지 마세요") from None
+                           "저장이 아직 처리 중일 수 있으니, 새 DB가 비어 보여도 README의 확인 절차를 마치기 전에는 "
+                           "막은 것을 풀거나 다시 실행하지 마세요") from None
 
 
 def _copy(target, web, web_left, org, org_left, deliveries, committing=None):
@@ -202,13 +226,8 @@ def _copy(target, web, web_left, org, org_left, deliveries, committing=None):
                 need_user(row["github_id"])
             add("history", **row)
 
-        alert_ids = set()    # 옛 저장소는 채널이 다르면 같은 알림 ID를 쓸 수 있었다
-        for row in sorted(deliveries, key=lambda r: (r["notice_id"], r["channel_id"])):
-            values = _delivery_values(row)
-            if values["alert_id"] in alert_ids:
-                values["alert_id"] = channel_alert_id(row["notice_id"], row["channel_id"])
-            alert_ids.add(values["alert_id"])
-            add("bot_deliveries", **values)
+        for row in deliveries:
+            add("bot_deliveries", **_delivery_values(row))
         if committing is not None:
             committing.append(True)
     return report
@@ -228,6 +247,7 @@ def main(argv=None, env=None):
     try:
         _read(args.web, _WEB_COPIED)    # 잘못 지정한 원본은 대상에 표를 만들기 전에 알린다
         _read(args.org, _ORG_COPIED)
+        _check_delivery(args.delivery)
         target = Database(url)
         target.initialize_schema()
         report = migrate(target, args.web, args.org, args.delivery)

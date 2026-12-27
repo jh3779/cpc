@@ -4,12 +4,13 @@ import sqlite3
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
-from server_guard import web_auth, web_history
+from server_guard import db_migrate, web_auth, web_history
 from server_guard.db import Database
-from server_guard.db_migrate import migrate
+from server_guard.db_migrate import ALERT_ID_MAX, main, migrate
 from server_guard.discord_delivery_shared import SharedDeliveryStore, alert_key, first_link_alert_key
 from server_guard.discord_notifications import DeliveryState, DeliveryStore, Destination, ExpiryNotice, NotificationDelivery
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
@@ -226,6 +227,34 @@ def test_a_long_alert_id_in_two_channels_still_fits(db, tmp_path):
     migrate(db, _web(tmp_path), delivery_path=path, now=now())
     for channel in channels:
         assert SharedDeliveryStore(db).get(notice, channel).notice_id == notice.notice_id
+
+
+@pytest.mark.parametrize("length, fits", [(236, True), (237, False)])    # 줄바꿈 1자와 채널 번호 18자가 붙는다
+def test_an_alert_id_over_the_column_stops_before_anything_changes(db, tmp_path, capsys, length, fits):
+    clock, now = _clock()
+    fake = FakeDiscord(now)
+    path = tmp_path / "delivery.db"
+    notice = ExpiryNotice("n" * length, "r", "expiry_day", now().date(), 1, "만료", "https://example.invalid/r")
+    old = _build(DeliveryStore(path), fake, now)
+    for channel in (CHANNEL_ID, "923456789012345678"):
+        old.deliver(notice, Destination(channel))
+    clock[0] += 60 * SECOND
+    web = _web(tmp_path)
+    if fits:
+        assert migrate(db, web, delivery_path=path, now=now())["copied"]["bot_deliveries"] == 2
+        return
+    with pytest.raises(RuntimeError, match="필요한 길이 256자"):
+        migrate(db, web, delivery_path=path, now=now())
+    target = tmp_path / "target.db"
+    assert main(["--web", str(web), "--delivery", str(path)], {"SERVER_GUARD_DB": f"sqlite:///{target}"}) == 1
+    assert "필요한 길이 256자" in capsys.readouterr().err
+    assert not target.exists()    # 새 DB에 표도 만들지 않는다
+    old.deliver(replace(notice, notice_id="next", resource_id="next"), Destination(CHANNEL_ID))    # 옛 DB는 막히지 않았다
+
+
+def test_the_length_check_matches_the_mysql_column():
+    schema = (Path(db_migrate.__file__).parent / "schema" / "mysql.sql").read_text(encoding="utf-8")
+    assert f"alert_id VARCHAR({ALERT_ID_MAX}) NOT NULL PRIMARY KEY" in schema
 
 
 def test_claim_records_team_and_resource_number_only_when_the_row_is_made(tmp_path):
