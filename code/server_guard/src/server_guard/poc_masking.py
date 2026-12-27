@@ -36,7 +36,9 @@ _VALUE = re.compile(rf"""(?ix)(?:
 _FALLBACK = re.compile(r"(?:\|\||\?\?|\bor)\s*$")              # `조회 or "값"`. 조회의 첫 인자 안이면 값이 아니라 이름을 고르는 것이다
 _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
 _CHECKED = re.compile(r"[\s)]*(?:not\s+)?in\s+(?:os\s*\.\s*environ|environ|process\s*\.\s*env)\b")      # `"AUTH_TOKEN" in os.environ`
+_TERNARY = re.compile(r"\?(?![.?])[^?:{}]*:\s*$")                # `조건 ? customToken : "이름"`의 `:`는 값 지정이 아니다
 _CALLED = re.compile(r"(?<!\bor)(?<!\band)(?<!\bif)(?<!\belse)(?<!\bnot)(?<!\bin)(?<!\bstr)(?<!\bString)(?<=[\w)\]])\s*$")      # 묶음이 아니라 호출. `str("값")`은 값 그대로라 묶음과 같다
+_GROUP = re.compile(r"(?:(?<![\w.)\]])(?:str|String)?\s*\(\s*)+$")       # 문자열 하나만 감싼 `(`·`str(`
 _SECRET_CALL = re.compile(rf"(?i){_WORD}\w*\s*\(\s*$")
 # 문자열 앞이 이렇게 끝나면 그 문자열은 값이 아니라 이름이나 모듈이다
 _NAMED = re.compile(r"(?:getenv|environ|environ\.get|\benv|env\.get|getProperty|require|import|\bfrom)\s*[(\[]?\s*$")
@@ -85,13 +87,34 @@ def mask_values(text: str, name: str) -> str:
     return "\n".join(out)
 
 
+def _checked(before: str, after: str) -> bool:
+    """문자열이 `in os.environ`으로 확인하는 이름인지. 문자열 뒤에서 닫힌 괄호가 묶음일 때만이다.
+
+    `derive(password="값") in os.environ`은 함수가 돌려준 이름을 확인하는 것이라 안쪽 문자열은 이름이 아니다."""
+    match = _CHECKED.match(after)
+    left, depth = match.group().count(")") if match else 0, 0
+    for at in range(len(before) - 1, -1, -1):
+        if not left:
+            break
+        if before[at] in ")]}":
+            depth += 1
+        elif before[at] in "([{" and depth:
+            depth -= 1
+        elif before[at] in "([{":
+            if _CALLED.search(before[max(0, at - 40):at]):
+                return False
+            left -= 1
+    return match is not None and not left
+
+
 def _lookup(before: str) -> str | None:
     """이 자리를 품은 환경변수 조회에서 `name`(첫 인자나 대괄호 안)인지 `default`(그 뒤의 인자)인지. 조회 안이 아니면 None.
+    첫 인자라도 다른 함수의 인자나 객체 안이면 `inside`다.
 
     `getenv((name or "AUTH_TOKEN"), other or "값")`처럼 괄호가 겹쳐도 바깥쪽으로 나가며 찾는다.
     `getenv(default="값", key="AUTH_TOKEN")`처럼 인자 이름을 붙였으면 순서가 아니라 그 이름을 따른다.
     기본값은 그 자리에 바로 적힌 것만이다. `getenv("A_TOKEN", get_secret("B_TOKEN"))`의 안쪽 문자열은 다른 함수의 인자라 None이다."""
-    depth, comma, inner = 0, None, False                         # comma: 이 자리와 같은 깊이의 가장 가까운 쉼표
+    depth, comma, inner, braces = 0, None, False, False          # comma: 이 자리와 같은 깊이의 가장 가까운 쉼표
     for at in range(len(before) - 1, -1, -1):
         char = before[at]
         if char in ")]}":
@@ -102,8 +125,9 @@ def _lookup(before: str) -> str | None:
             if char != "{" and _LOOKUP.search(before[max(0, at - 40):at]):
                 given = re.match(r"\s*(key|default)\s*=(?!=)", before[at + 1 if comma is None else comma + 1:])
                 if given.group(1) == "key" if given else comma is None:
-                    return "name"
+                    return "inside" if inner or braces else "name"
                 return None if inner else "default"
+            braces = braces or char == "{"
             inner, comma = inner or _CALLED.search(before[max(0, at - 40):at]) is not None, None
         elif char == "," and not depth and comma is None:
             comma = at
@@ -122,8 +146,12 @@ def _line(line: str, code: bool) -> str:
         inside, before, after = match.group()[1:-1], line[:match.start()], line[match.end():]
         near = before[-200:]
         name = _NAME.fullmatch(inside) or _WORD_NAME.fullmatch(inside) and not _SECRET_CALL.search(near)
-        lookup = _lookup(blank[:match.start()][-200:])
-        value = not _CHECKED.match(after) and (_VALUE.search(near) or lookup == "default" or lookup is None and _FALLBACK.search(near))
+        shape = blank[:match.start()][-200:]
+        lookup = _lookup(shape)
+        group = _GROUP.search(shape) if re.match(r"\s*\)", after) else None
+        end = group.start() if group else len(shape)             # `password=("값")`은 괄호를 벗기고도 본다
+        given = (_VALUE.search(near) or _VALUE.search(near[:end])) and not (lookup == "name" and _TERNARY.search(shape[:end]))
+        value = not _checked(shape, after) and (given or lookup == "default" or lookup is None and _FALLBACK.search(near[:end]))
         keep = (not inside or _PLAIN.fullmatch(inside) or name and not value or _KEY.match(after)
                 or _NAMED.search(before) or re.fullmatch(r"\.{0,2}/[\w/.:-]{0,60}", inside) and before.rstrip().endswith("("))
         return match.group() if keep else match.group()[0] + REDACTED + match.group()[-1]

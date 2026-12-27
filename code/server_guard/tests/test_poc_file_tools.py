@@ -190,6 +190,11 @@ MASKED = [
     ("a.js", 'process.env[login({ password: "SOME_VALUE" }) || "USER_TOKEN"]', "SOME_VALUE", '"USER_TOKEN"'),
     ("a.py", 'os.getenv("A_TOKEN", "SOME_VALUE" if ("B_TOKEN") in os.environ else None)', "SOME_VALUE", '("B_TOKEN") in'),
     ("a.py", 'os.getenv("A_TOKEN", str("SOME_VALUE"))', "SOME_VALUE", '"A_TOKEN"'), ("a.js", 'getenv("A_TOKEN", String(x || "SOME_VALUE"))', "SOME_VALUE", '"A_TOKEN"'),
+    ("a.py", 'ok = derive(password="SOME_VALUE") in os.environ', "SOME_VALUE", "in os.environ"),
+    ("a.py", 'ok = (derive(password=("SOME_VALUE"))) in os.environ', "SOME_VALUE", "in os.environ"),
+    ("a.js", 'process.env[c ? customToken : login({ password: "SOME_VALUE" })]', "SOME_VALUE", "customToken"),
+    ("a.js", 'process.env[login({ password: c ? customToken : "SOME_VALUE" })]', "SOME_VALUE", "customToken"),
+    ("a.py", 'password = str("SOME_VALUE")', "SOME_VALUE", "password"), ("a.py", 'x = os.getenv("A_TOKEN") or ("SOME_VALUE")', "SOME_VALUE", '"A_TOKEN"'),
     ("a.java", 'env.getOrDefault("AUTH_TOKEN", "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'),
     ("a.py", 'set_password("HUNTER")', "HUNTER", "set_password"), ("Dockerfile", 'ENV AUTH_TOKEN "SOME_VALUE"', "SOME_VALUE", "AUTH_TOKEN"),
     ("Dockerfile", 'RUN tool --token "SOME_VALUE"', "SOME_VALUE", "--token"), ("a.json", '{"apiKey": "SOME_VALUE"}', "SOME_VALUE", "apiKey"),
@@ -219,6 +224,9 @@ def test_values_are_masked_and_names_stay(root, name, text, secret, kept):
     ("a.py", 'settings.set_password_env("DB_PASSWORD")'), ("a.js", 'config.setTokenName("AUTH_TOKEN");'),
     ("a.py", 'os.getenv((configured_name or "AUTH_TOKEN"))'), ("a.py", 'os.environ[((name or "AUTH_TOKEN"))]'), ("a.py", 'os.getenv(pick(a, b) or "AUTH_TOKEN")'),
     ("a.js", 'x = process.env[(name ?? (other || "AUTH_TOKEN"))];'), ("a.py", 'os.getenv(configured_name or "AUTH_TOKEN")'), ("a.py", 'os.environ[names.get(key) or "AUTH_TOKEN"]'), ("a.js", 'x = process.env[name || "AUTH_TOKEN"];'),
+    ("a.js", 'process.env[useCustom ? customToken : "FALLBACK_TOKEN"]'), ("a.js", 'process.env[c ? "A_TOKEN" : (d ? customToken : "B_TOKEN")]'),
+    ("a.py", 'ok = (name or "AUTH_TOKEN") in os.environ'), ("a.py", 'ok = (("AUTH_TOKEN")) in os.environ'),
+    ("a.py", 'SECRET_KEYS = ("A_TOKEN", "B_TOKEN")'), ("a.js", 'process.env[c ? customToken : ("B_TOKEN")]'),
     ("a.js", 'x = process.env[name ?? "PORT"] + token;'), ("a.py", 'setToken(os.environ["AUTH_TOKEN"])'),
 ])
 def test_lines_without_a_value_are_left_alone(root, name, line):
