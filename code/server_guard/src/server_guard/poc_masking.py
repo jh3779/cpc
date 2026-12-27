@@ -39,6 +39,8 @@ _CHECKED = re.compile(r"(?:\s*(?:\)|\.\s*\w+\s*\([^()]{0,80}\)))*\s*(?:not\s+)?i
                       r"(?!\s*(?:\[|\.(?!\s*(?:keys\b|copy\s*\(\s*\)(?!\s*(?:\[|\.(?!\s*keys\b)))))))")   # `"AUTH_TOKEN" in os.environ`. `os.environ.values()`·`os.environ["X"]`는 이름이 아니라 값이다
 _CALLED = re.compile(r"(?<!\bor)(?<!\band)(?<!\bif)(?<!\belse)(?<!\bnot)(?<!\bin)(?<!\bstr)(?<!\bString)(?<!\bString\.valueOf)(?<=[\w)\]])\s*$")      # 묶음이 아니라 호출. `str("값")`은 값 그대로라 묶음과 같다
 _GROUP = re.compile(r"(?<![\w.)\]])(?:(?:str|String(?:\.valueOf)?)\s*)?\(\s*$")       # 묶음이나 `str(`을 여는 괄호 하나
+_INNER = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+_CHOICE = re.compile(r"\b(?:if|else|in|is|and)\b|&&|[=!]=|[<>:]|\?(?!\.)")
 _ONE_TARGET = re.compile(r"\s*(?:(?:export|const|let|var|final)\s+)*[\w.]+\s*(?::[^=]*)?=\s*")
 _SECRET_CALL = re.compile(rf"(?i){_WORD}\w*\s*\(\s*$")
 # 문자열 앞이 이렇게 끝나면 그 문자열은 값이 아니라 이름이나 모듈이다
@@ -93,8 +95,21 @@ def _checked(before: str, after: str) -> bool:
 
     `derive(password="값") in os.environ`은 함수가 돌려준 이름을 확인하는 것이라 안쪽 문자열은 이름이 아니다.
     `getenv("TOKEN_NAME", "AUTH_TOKEN") in os.environ`의 기본값은 조회가 그대로 돌려주므로 이름이다."""
-    ends = [0, *_closings(after)]                                # 묶음 안에서 가공했으면(`("이름" + x) in …`) 묶음을 닫은 뒤를 본다
+    ends = [0]
+    for end in _closings(after):
+        if not _selected(after[ends[-1]:end]):
+            break
+        ends.append(end)
+    # 묶음 안에서 가공했으면(`("이름" + x) in …`) 묶음을 닫은 뒤를 본다
     return any(_CHECKED.match(after, end) is not None and _grouped(before, closed + _extra(after, end)) for closed, end in enumerate(ends))
+
+
+def _selected(part: str) -> bool:
+    """묶음 안에서 문자열 뒤의 `part`까지 지나도 그 문자열이 묶음의 값이 될 수 있는지. 조건으로만 쓰였으면(`… if "값" == x else …`) 거짓이다."""
+    while part != (part := _INNER.sub("", part)):
+        pass
+    first = _CHOICE.search(part)
+    return first is None or first.group() in ("if", ":")
 
 
 def _extra(after: str, end: int) -> int:
