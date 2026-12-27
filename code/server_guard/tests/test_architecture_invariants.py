@@ -40,6 +40,9 @@ ALLOWED_PRIVATE_IMPORTS = {
     # 그 원장이 손상으로 보는 파일을 따로 만든 읽기로 통과시키지 않는다). 읽기만 빌리고 쓰기 함수는 가져오지 않는다.
     ("budget_wiring", "natural_language_budget", "_locked_ledger"),
     ("budget_wiring", "natural_language_budget", "_read_ledger"),
+    # 공용 DB판 허가 저장소는 파일판과 같은 규칙을 물려받고 `_transact`만 정한다. MemoryPermitStore를 상속하면 재정의가 빠져도
+    # 오류 없이 메모리에만 저장된다(jh3779 검토, 2026-12-26).
+    ("permit_db", "permit", "_MapStore"),
 }
 
 
