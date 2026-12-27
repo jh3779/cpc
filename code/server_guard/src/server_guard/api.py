@@ -1724,7 +1724,7 @@ class CompareRequest(BaseModel):
 
 class CompareBudgetOut(BaseModel):
     status: Literal["within", "reached", "exceeded", "unconfirmed"]
-    total_usd: str | None                          # 기존 금액 + 이 설계의 아는 금액. 아는 금액이 전혀 없으면 null
+    total_usd: str | None                          # 기존 금액 + 이 설계의 아는 금액. 과금 항목을 하나도 계산하지 못했으면 null(과금 대상이 없으면 기존 금액 그대로)
     remaining_usd: str | None
     over_by_usd: str | None
     over_by_is_minimum: bool                       # 참이면 실제 초과액은 이보다 클 수 있다
@@ -1733,7 +1733,7 @@ class CompareBudgetOut(BaseModel):
 class CompareOptionOut(BaseModel):
     design_days: int                               # 설계서의 운영 기간. `days`와 다르면 승인 요청문의 금액은 이 비교와 다르다
     estimate: EstimateOut
-    difference_usd: str | None                     # 첫 설계서 대비. 음수면 더 싸다. 아는 금액이 없으면 null
+    difference_usd: str | None                     # 첫 설계서 대비. 음수면 더 싸다. 둘 중 하나라도 과금 항목을 하나도 계산하지 못했으면 null
     difference_confirmed: bool
     budget: CompareBudgetOut | None
 

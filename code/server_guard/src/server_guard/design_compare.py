@@ -33,7 +33,7 @@ class Option:
     design_days: int                   # 설계서의 운영 기간(없으면 기본값). 승인 요청문의 금액은 이 기간으로 계산한다
     estimate: Estimate
     comparison: Comparison
-    difference_known: bool             # 거짓이면 아는 금액이 전혀 없는 견적이 있어 차이를 말할 수 없다
+    difference_known: bool             # 거짓이면 과금 항목을 하나도 계산하지 못한 견적이 있어 차이를 말할 수 없다
     budget: BudgetCheck | None
 
 
@@ -46,11 +46,12 @@ class CompareResult:
 
 
 def _priced(result: Estimate) -> bool:
+    """과금 항목을 하나라도 계산했거나 과금 대상이 없다(이때 비용은 0이다)."""
     return bool(result.items) or not result.uncosted
 
 
 def _judge(limit: Decimal | None, existing: Decimal | None, result: Estimate) -> BudgetCheck | None:
-    """아는 금액이 전혀 없으면 합계를 비운다. 기존 금액만 담긴 합계가 이 설계의 비용이 0인 것처럼 읽히지 않게 한다."""
+    """과금 항목을 하나도 계산하지 못했으면 합계를 비운다. 기존 금액만 담긴 합계가 이 설계의 비용이 0인 것처럼 읽히지 않게 한다."""
     if limit is None:
         return None
     budget = check_budget(limit, existing, result)

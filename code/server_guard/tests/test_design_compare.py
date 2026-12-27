@@ -140,6 +140,19 @@ def test_an_unknown_cost_is_not_added_up_as_zero(client, existing, status, over)
     assert unknown["over_by_is_minimum"] is (over is not None)
 
 
+@pytest.mark.parametrize("readable", [True, False])
+def test_a_design_with_nothing_to_charge_adds_zero(client, monkeypatch, readable):
+    def broken():
+        raise pricing.PriceTableError("x")
+    if not readable:
+        monkeypatch.setattr(pricing, "load_prices", broken)
+    only_role = json.dumps({"project": "shop", "resources": [{"kind": "role"}]})
+    first, second = ok(post(client, [only_role, only_role], budget={"limit_usd": "100", "existing_usd": "90"}))["options"]
+    assert (second["budget"]["status"], usd(second["budget"]["total_usd"]), usd(second["budget"]["remaining_usd"])) == ("within", "90.0000", "10.0000")
+    assert second["estimate"]["items"] == second["estimate"]["uncosted"] == [] and usd(second["difference_usd"]) == "0.0000"
+    assert second["difference_confirmed"] is True and first["budget"] == second["budget"]
+
+
 def test_a_partly_known_cost_is_added_to_the_total(client):
     logs = design(extra=[{"kind": "log_group"}])
     budget = ok(post(client, [WITH_IP, logs], budget={"limit_usd": "100", "existing_usd": "10"}))["options"][1]["budget"]
