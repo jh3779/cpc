@@ -7,7 +7,7 @@ run_arm1(record0, case_root, chat, synthetic_case=True) -> record     record0은
 write_record(out_dir, record) -> Path             <case_id>_arm<N>.json, 이미 있으면 FileExistsError
 
 - 기록의 모양과 `run_status` 기준은 `docs/02_technical-design/PoC-결과기록-형식-20261224.md`를 따른다.
-- 1안은 규칙이 확정하지 못한 필드만 묻고, 규칙 확정값은 덮지 않는다. 근거가 **보낸 파일의 실제 줄**이 아니면 버린다.
+- 1안은 규칙이 확정하지 못한 필드만 묻고, 규칙 확정값은 덮지 않는다. **보낸 파일의 실제 줄**이 아닌 근거와 받을 수 없는 후보는 그것만 빼고, 남는 것이 없으면 필드를 버린다.
 - 파일 본문은 키 파일을 빼고, 비밀 이름이 있는 줄은 통째로 가려 보내고, 그 값이 여러 줄일 수 있는 파일은 보내지 않는다. 실제 LLM 호출은 작업별 예산 승인(D-032) 뒤에만 한다.
 
 실행(0안만): PYTHONPATH=src python -m server_guard.poc_runner --case 01 --case-root <폴더> --commit <SHA> --out <폴더>
@@ -30,7 +30,7 @@ from .analyzer_rules import analyze_rules, is_link_or_reparse_point
 from .build_run import BUILD_FIELDS, VERSION_PATH, has_local_path, run_part
 from .entry_port import analyze_entry_port
 from .llm_arm import CallCapReached
-from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, STATUSES, field
+from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, field
 from .poc_measure import measure
 from .secret_values import SECRET_VALUE, redact_secrets
 from .start_command import analyze_start_command, has_secret_sign, program_argv
@@ -284,47 +284,61 @@ def _option_value(name: str, option: dict[str, Any]) -> Any:
     return option.get("value")
 
 
-def _options(name: str, values: list, proof: list) -> list[dict[str, Any]]:
-    return [{**(value if name == "start_command" else {"value": value}), "evidence": proof} for value in values]
-
-
 def _usable(name: str, values: list, known: list) -> bool:
     """하나씩 본 값이 모두 받을 수 있는 것인지. 규칙이 이미 후보로 낸 값(`known`)은 경로를 보지 않는다 — 0안의 후보가 1안에서만 빠지지 않게."""
     return all(valid_value(name, [value] if name in SET_FIELDS else value) and (value in known or not _carries_local_path(name, value))
                for value in values)
 
 
-def _accept(name: str, item: Any, sent: dict[str, str], ruled: dict[str, Any]) -> dict[str, Any] | None:
-    """LLM이 낸 필드 하나를 검사한다. `ruled`는 같은 필드의 0안 결과다. 받아들일 수 없으면 None."""
-    if not isinstance(item, dict) or item.get("status") not in STATUSES or item["status"] == "unknown":
-        return None
-    proof = item.get("evidence")
-    if not isinstance(proof, list) or not proof:
-        return None
-    clean = []
-    for entry in proof:
+def _names_case_folder(value: Any, case_paths: set[str]) -> bool:
+    """실행한 컴퓨터의 사례 폴더가 값에 들어 있는지. `value`는 `valid_value`를 통과한 것이다."""
+    texts = value["argv"] if isinstance(value, dict) else [value] if isinstance(value, str) else []
+    return any(path in text for text in texts for path in case_paths)
+
+
+def _proof(given: Any, sent: dict[str, str]) -> list[dict[str, Any]]:
+    """보낸 파일의 실제 줄을 가리키는 근거만 남긴다."""
+    kept = []
+    for entry in given if isinstance(given, list) else ():
         if not isinstance(entry, dict) or not isinstance(entry.get("path"), str) or entry["path"] not in sent:
-            return None
+            continue
         start, end = entry.get("line_start"), entry.get("line_end")
-        if type(start) is not int or type(end) is not int or not 1 <= start <= end <= len(sent[entry["path"]].split("\n")):
-            return None
-        clean.append({"path": entry["path"], "line_start": start, "line_end": end})
-    status = item["status"]
+        if type(start) is int and type(end) is int and 1 <= start <= end <= len(sent[entry["path"]].split("\n")):
+            kept.append({"path": entry["path"], "line_start": start, "line_end": end})
+    return kept
+
+
+def _accept(name: str, item: Any, sent: dict[str, str], ruled: dict[str, Any], case_paths: set[str]) -> dict[str, Any] | None:
+    """LLM이 낸 필드 하나를 검사한다. `ruled`는 같은 필드의 0안 결과다. 받아들일 수 없으면 None.
+
+    근거와 후보는 틀린 것만 뺀다. 하나 때문에 필드를 버리면 2안·3안(#517 4절)보다 1안의 누락만 늘어난다."""
+    status = item.get("status") if isinstance(item, dict) else None
+    if status not in ("confirmed", "candidate", "not_applicable"):
+        return None
+    proof = _proof(item.get("evidence"), sent)
+    if status == "not_applicable":
+        return field(status, evidence=proof, reason="llm") if proof and name in NOT_APPLICABLE_FIELDS else None
     known = [_option_value(name, option) for option in ruled["candidates"]]
-    if status == "confirmed":
-        value = item.get("value")
-        if not valid_value(name, value) or not _usable(name, value if name in SET_FIELDS else [value], known):
-            return None
-        if name == "db_candidates":      # 결과 기록 형식(#459): DB는 확정이어도 `candidates`에 두고 `value`는 비운다
-            return field(status, candidates=_options(name, value, clean), evidence=clean, reason="llm")
-        return field(status, value, clean, reason="llm")
-    if status == "candidate":
-        options = item.get("candidates")
-        if not isinstance(options, list) or not options or not all(isinstance(o, dict) for o in options):
-            return None
-        values = [_option_value(name, option) for option in options]
-        return field(status, candidates=_options(name, values, clean), evidence=clean, reason="llm") if _usable(name, values, known) else None
-    return field(status, evidence=clean, reason="llm") if name in NOT_APPLICABLE_FIELDS else None
+
+    def fits(value: Any) -> bool:                                # 규칙이 낸 후보는 경로를 보지 않는다
+        return _usable(name, [value], known) and (value in known or not _names_case_folder(value, case_paths))
+
+    value, options = item.get("value"), item.get("candidates")
+    if status == "confirmed" and name != "db_candidates":
+        taken = proof and valid_value(name, value) and all(map(fits, value if name in SET_FIELDS else [value]))
+        return field(status, value, proof, reason="llm") if taken else None
+    if status == "confirmed":                # 결과 기록 형식(#459): DB는 확정이어도 `candidates`에 두고 `value`는 비운다
+        options = [{"value": found} for found in value] if isinstance(value, list) else None
+    kept = []
+    for option in options if isinstance(options, list) else ():
+        if not isinstance(option, dict):
+            continue
+        value, lines = _option_value(name, option), _proof(option["evidence"], sent) if "evidence" in option else proof
+        if lines and fits(value):
+            kept.append({**(value if name == "start_command" else {"value": value}), "evidence": lines})
+    if not kept:
+        return None
+    return field(status, candidates=kept, evidence=proof or [line for option in kept for line in option["evidence"]], reason="llm")
 
 
 @contextmanager
@@ -454,13 +468,16 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     reply, measurements = measure(call)
     entries, bad_lines = _attempts(chat, offset, before, reserved)
     record["llm_calls"] = entries
-    record["usage"] = _usage(entries, bad_lines)
+    # 감사 파일을 읽지 못했거나, 보낸 요청의 줄이 통째로 없어졌다. 깨진 줄이 있어도 그 요청의 것인지는 알 수 없다
+    uncounted = bad_lines is None or len(entries) < len(getattr(chat, "call_ids", [])) - reserved
+    audited = getattr(chat, "audit_path", None) is not None      # 감사 기록을 쓰지 않는 `Chat`은 셀 수 없을 뿐 실패가 아니다
+    record["usage"] = _usage(entries, None if uncounted else bad_lines)
     if bad_lines:
         record["errors"].append({"code": "audit_bad_line", "path": None})
     for key in ("elapsed_ms", "cpu_ms"):
         record["measurements"][key] = record["measurements"][key] + measurements[key]
     record["measurements"]["max_memory_mb"] = measurements["max_memory_mb"]
-    if any(entry["status"] == "unknown" for entry in entries):   # 요청은 끝났는데 완료 줄이 없다. 답이 있어도 호출 기록이 빠져 비교에 쓸 수 없다
+    if audited and uncounted or any(entry["status"] == "unknown" for entry in entries):   # 요청은 끝났는데 완료 줄이 없다. 답이 있어도 호출 기록이 빠져 비교에 쓸 수 없다
         if failure == "llm_call_cap":                            # 다시 실행하려면 추가 승인이 필요하다는 표시라 가리지 않는다
             record["errors"].append({"code": "audit_failed", "path": None})
         else:
@@ -471,8 +488,9 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
         failure = "invalid_answer"
     if failure:
         return _stopped(record, stop, failure)
+    case_paths = {os.path.abspath(case_root), os.path.realpath(case_root)} - {os.sep}
     for name, item in reply["fields"].items():
-        accepted = _accept(name, item, sent, record["fields"][name]) if name in targets else None
+        accepted = _accept(name, item, sent, record["fields"][name], case_paths) if name in targets else None
         if accepted is not None:
             record["fields"][name] = accepted
         elif not (isinstance(item, dict) and item.get("status") == "unknown"):

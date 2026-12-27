@@ -890,3 +890,135 @@ def test_a_start_command_candidate_of_the_tool_keeps_its_home_path(tmp_path):
     base["fields"]["start_command"] = field("candidate", candidates=[{**command, "evidence": []}], reason="execution_condition_not_selected")
     record = poc_runner.run_arm1(base, root, FakeChat(_reply("start_command", {"status": "confirmed", "value": command})), synthetic_case=True)
     assert (record["fields"]["start_command"]["status"], record["fields"]["start_command"]["value"]) == ("confirmed", command)
+
+
+# ---- 1안의 답 검사를 공통 실행 함수 명세(#517) 4절과 맞추기 ----
+_BAD_PROOF = [{"path": "requirements.txt", "line_start": 1, "line_end": 99}, {"path": "none.txt", "line_start": 1, "line_end": 1}, 5, {}]
+
+
+@pytest.mark.parametrize("name,item", [
+    ("version", {"status": "confirmed", "value": "3.12"}), ("env_names", {"status": "confirmed", "value": ["PORT"]}),
+    ("db_candidates", {"status": "confirmed", "value": ["redis"]}), ("entry", {"status": "candidate", "candidates": [{"value": "main:app"}]}),
+    ("build_command", {"status": "not_applicable"}),
+])
+def test_only_the_wrong_evidence_is_dropped(tmp_path, name, item):
+    root = _case(tmp_path)
+    base, record = _arm1(tmp_path, FakeChat({"fields": {name: {**item, "evidence": [*_BAD_PROOF, *_PROOF]}}}), root)
+    assert (record["fields"][name]["status"], record["fields"][name]["evidence"]) == (item["status"], _PROOF)
+    assert all(option["evidence"] == _PROOF for option in record["fields"][name]["candidates"])
+    _, record = _arm1(tmp_path, FakeChat({"fields": {name: {**item, "evidence": _BAD_PROOF}}}), root)
+    assert record["fields"][name] == base["fields"][name]                    # 맞는 근거가 하나도 없으면 받지 않는다
+    assert {"code": "llm_field_rejected", "path": None, "field": name} in record["errors"]
+
+
+def _values(record, name):
+    return [option.get("value", option.get("argv")) for option in record["fields"][name]["candidates"]]
+
+
+@pytest.mark.parametrize("name,candidates,kept", [
+    ("port", [{"value": 8000}, {"value": "8000"}, {"value": 0}, 5, {}], [8000]),
+    ("entry", [{"value": "/app/main.py"}, {"value": "app.main:app"}], ["app.main:app"]),
+    ("env_names", [{"value": "PORT"}, {"value": ["PORT"]}, {"value": ""}], ["PORT"]),
+    ("start_command", [{"argv": ["node", "/Users/dev/s.js"], "condition": "docker"}, {"argv": ["node", "s.js"], "condition": "docker"}], [["node", "s.js"]]),
+])
+def test_only_the_wrong_candidates_are_dropped(tmp_path, name, candidates, kept):
+    _, record = _arm1(tmp_path, FakeChat(_reply(name, {"status": "candidate", "candidates": candidates})))
+    assert (record["fields"][name]["status"], _values(record, name)) == ("candidate", kept)
+
+
+def test_a_confirmed_db_list_loses_only_the_wrong_names(tmp_path):
+    _, record = _arm1(tmp_path, FakeChat(_reply("db_candidates", {"status": "confirmed", "value": ["redis", "/var/lib/app.db", 5]})))
+    assert (record["fields"]["db_candidates"]["status"], _values(record, "db_candidates")) == ("confirmed", ["redis"])
+
+
+def test_a_candidate_with_its_own_evidence_is_judged_by_it(tmp_path):
+    """후보마다 근거를 적어 답하면 그 근거로 본다. 답 전체의 근거가 없어도 받고, 후보의 근거가 틀렸으면 그 후보만 뺀다."""
+    options = [{"value": "3.12", "evidence": _PROOF}, {"value": "3.11", "evidence": _BAD_PROOF}]
+    _, record = _arm1(tmp_path, FakeChat({"fields": {"version": {"status": "candidate", "candidates": options}}}))
+    assert record["fields"]["version"]["candidates"] == [{"value": "3.12", "evidence": _PROOF}]
+    assert record["fields"]["version"]["evidence"] == _PROOF
+
+
+@pytest.mark.parametrize("link", [False, True], ids=["given_path", "real_path"])
+def test_a_new_value_may_not_name_the_case_folder(tmp_path, link):
+    """사례 폴더는 `/app`과 같은 모양의 경로일 수 있다. 실행한 컴퓨터의 자리라 저장소의 근거로 나올 수 없다."""
+    root = _case(tmp_path)
+    given = root
+    if link:                                                     # macOS의 `/tmp`처럼 위쪽 폴더가 링크다
+        (tmp_path / "above").symlink_to(tmp_path, target_is_directory=True)
+        given = tmp_path / "above" / "case"
+    base = poc_runner.run_arm0(given, case_id="01", commit="0000000")
+    options = [{"argv": ["node", f"{path}/boot.js"], "condition": "docker"} for path in {str(given), str(root.resolve())}]
+    reply = _reply("start_command", {"status": "candidate", "candidates": [*options, _COMMAND]})
+    record = poc_runner.run_arm1(base, given, FakeChat(reply), synthetic_case=True)
+    assert _values(record, "start_command") == [_COMMAND["argv"]]
+    base["fields"]["start_command"] = field("candidate", candidates=[{**options[0], "evidence": []}], reason="x")
+    record = poc_runner.run_arm1(base, given, FakeChat(_reply("start_command", {"status": "confirmed", "value": options[0]})), synthetic_case=True)
+    assert record["fields"]["start_command"]["value"] == options[0]          # 규칙이 낸 후보는 경로를 보지 않는다
+
+
+# ---- 보낸 요청의 감사 기록이 사라졌을 때 ----
+_UNCOUNTED = {"calls": None, "input_tokens": None, "output_tokens": None, "cost_usd": None, "unmeasured_calls": None,
+              "tool_calls": 0, "tool_calls_rejected": 0}
+
+
+def _lose_first_request(monkeypatch):
+    """첫 요청의 줄은 예약 줄까지 모두 사라진다."""
+    first = []
+
+    def change(f, entry, write):
+        first.append(entry["call_id"])
+        if entry["call_id"] != first[0]:
+            write(f, entry)
+    _tamper(monkeypatch, change)
+
+
+@pytest.mark.parametrize("codes,max_calls,left,stop,errors", [
+    ((), 10, [], "error", ["audit_failed"]),
+    ((429,), 10, ["ok"], "error", ["audit_failed"]),                          # 재시도의 답이 앞 요청의 사라진 기록을 가리지 않는다
+    ((429, 429), 1, ["error"], "calls", ["audit_failed", "llm_call_cap"]),
+], ids=["only_request", "retry_succeeds", "cap_reached"])
+def test_a_request_that_left_no_audit_line_makes_the_count_unknown(tmp_path, monkeypatch, codes, max_calls, left, stop, errors):
+    chat = _real_chat(tmp_path, monkeypatch, *codes, max_calls=max_calls)
+    _lose_first_request(monkeypatch)
+    base, record = _arm1(tmp_path, chat)
+    assert record["usage"] == _UNCOUNTED and [call["status"] for call in record["llm_calls"]] == left
+    assert ([e["code"] for e in record["errors"]], record["stop_reason"], record["run_status"]) == (errors, stop, "partial_failure")
+    assert record["fields"] == base["fields"]
+
+
+def test_broken_lines_do_not_stand_in_for_the_lost_request(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch)
+    _tamper(monkeypatch, lambda f, entry, write: _raw(f, b"{broken\n"))
+    _, record = _arm1(tmp_path, chat)
+    assert record["usage"] == _UNCOUNTED and [e["code"] for e in record["errors"]] == ["audit_bad_line", "audit_failed"]
+
+
+def test_an_audit_file_that_cannot_be_read_afterwards_is_an_audit_failure(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch)
+    send = chat.json_call
+
+    def then_remove(prompt):
+        reply = send(prompt)
+        Path(chat.audit_path).unlink()
+        return reply
+    monkeypatch.setattr(chat, "json_call", then_remove)
+    _, record = _arm1(tmp_path, chat)
+    assert record["usage"] == _UNCOUNTED and [e["code"] for e in record["errors"]] == ["audit_failed"]
+
+
+def test_a_chat_without_an_audit_file_is_not_an_audit_failure(tmp_path, monkeypatch):
+    monkeypatch.delenv("SG_LLM_AUDIT_LOG", raising=False)
+    chat = _real_chat(tmp_path, monkeypatch)
+    chat.audit_path = chat.max_calls = None                      # 감사 기록이 없으면 상한은 프로세스 전체의 수로 센다
+    _, record = _arm1(tmp_path, chat)
+    assert record["usage"] == _UNCOUNTED and (record["errors"], record["run_status"]) == ([], "success")
+
+
+def test_requests_of_an_earlier_run_are_not_counted_as_lost(tmp_path, monkeypatch):
+    """`Chat` 하나를 여러 사례에 쓴다. 앞 사례의 요청은 이번 기록에 없는 것이 맞다."""
+    chat, root = _real_chat(tmp_path, monkeypatch), _case(tmp_path)
+    _arm1(tmp_path, chat, root)
+    _, record = _arm1(tmp_path, chat, root)
+    assert len(chat.call_ids) == 2 and record["usage"]["calls"] == 1
+    assert (record["errors"], record["run_status"]) == ([], "success")
