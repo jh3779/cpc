@@ -333,6 +333,97 @@ def test_arm0_on_a_linked_root_records_every_field(tmp_path):
     assert record["run_status"] != "success"
 
 
+# ---- 서비스 루트(#487 3번, `service_root_in`) ----
+def _nested_case(tmp_path):
+    """사례 폴더 안의 하위 폴더 서비스. 사례 폴더 바로 아래에는 다른 런타임의 파일이 있다."""
+    case = tmp_path / "outer"
+    (case / "services").mkdir(parents=True)
+    _case(tmp_path).rename(case / "services" / "api")
+    (case / "package.json").write_text('{"scripts": {"start": "node s.js"}, "dependencies": {"express": "4"}}\n', encoding="utf-8")
+    return case
+
+
+def test_both_arms_read_only_the_service_folder(tmp_path):
+    case, chat = _nested_case(tmp_path), FakeChat(_reply("version", {"status": "confirmed", "value": "3.12"}))
+    base = poc_runner.run_arm0(case, case_id="01", commit="0000000", service_root="services/api")
+    record = poc_runner.run_arm1(base, case, chat, synthetic_case=True)
+    assert (base["service_root"], record["service_root"]) == ("services/api", "services/api")
+    assert (base["fields"]["language"]["value"], base["fields"]["framework"]["value"]) == ("python", "fastapi")
+    assert record["fields"]["version"]["evidence"] == [{"path": "requirements.txt", "line_start": 1, "line_end": 1}]   # 서비스 루트 기준
+    assert "fastapi" in chat.prompts[0] and "express" not in chat.prompts[0]
+
+
+def test_the_record_never_keeps_the_absolute_path_of_the_service(tmp_path):
+    case = _nested_case(tmp_path)
+    for wanted, kept in ((case / "services" / "api", "services/api"), ("./services//api/", "services/api"), (case, "."), (".", ".")):
+        record = poc_runner.run_arm0(case, case_id="01", commit="0000000", service_root=wanted)
+        assert (record["service_root"], record["run_status"]) == (kept, "success")
+
+
+@pytest.mark.parametrize("wanted", ["..", "../outer", "services/../services/api", "link/api", "none", "package.json", "/"])
+def test_a_service_root_outside_the_case_or_behind_a_link_is_not_analyzed(tmp_path, wanted):
+    case, chat = _nested_case(tmp_path), FakeChat()
+    (case / "link").symlink_to(case / "services", target_is_directory=True)
+    base = poc_runner.run_arm0(case, case_id="01", commit="0000000", service_root=wanted)
+    record = poc_runner.run_arm1(base, case, chat, synthetic_case=True)
+    for got in (base, record):
+        assert (got["run_status"], got["stop_reason"], got["errors"]) == ("failure", "error", [{"code": "invalid_root", "path": None}])
+        assert got["service_root"] is None                       # 받은 글자는 사례 밖의 경로일 수 있어 남기지 않는다
+        assert {item["reason"] for item in got["fields"].values()} == {"invalid_root"}
+    assert chat.prompts == []
+
+
+def test_arm1_sends_nothing_when_the_service_folder_was_replaced_by_a_link(tmp_path):
+    case, chat = _nested_case(tmp_path), FakeChat()
+    base = poc_runner.run_arm0(case, case_id="01", commit="0000000", service_root="services/api")
+    (case / "services" / "api").rename(tmp_path / "moved")
+    (case / "services" / "api").symlink_to(tmp_path / "moved", target_is_directory=True)
+    record = poc_runner.run_arm1(base, case, chat, synthetic_case=True)
+    assert chat.prompts == [] and record["fields"] == base["fields"]
+    assert (record["run_status"], record["stop_reason"], record["errors"][-1]["code"]) == ("partial_failure", "error", "invalid_root")
+
+
+def test_a_case_path_that_goes_up_from_a_link_means_the_folder_the_system_opens(tmp_path):
+    """`링크/../case`는 링크가 가리키는 폴더의 부모에서 찾는다. 글자만 줄이면 같은 이름의 다른 폴더를 분석한다."""
+    (tmp_path / "far" / "inner").mkdir(parents=True)
+    _case(tmp_path).rename(tmp_path / "far" / "case")
+    (tmp_path / "case").mkdir()                                  # 글자만 줄였을 때 고르게 되는 폴더
+    (tmp_path / "case" / "package.json").write_text('{"dependencies": {"express": "4"}}\n', encoding="utf-8")
+    (tmp_path / "link").symlink_to(tmp_path / "far" / "inner", target_is_directory=True)
+    given, chat = tmp_path / "link" / ".." / "case", FakeChat()
+    base = poc_runner.run_arm0(given, case_id="01", commit="0000000")
+    poc_runner.run_arm1(base, given, chat, synthetic_case=True)
+    assert (base["run_status"], base["service_root"], base["fields"]["framework"]["value"]) == ("success", ".", "fastapi")
+    assert "fastapi" in chat.prompts[0] and "express" not in chat.prompts[0]
+
+
+def test_arm1_keeps_the_refusal_of_a_record_made_before_the_service_root(tmp_path):
+    """예전 0안은 거절한 기록에도 `service_root: "."`, `stop_reason: null`을 남겼다. 그 뒤 폴더가 생겨도 LLM을 부르지 않는다."""
+    base, chat = poc_runner.run_arm0(tmp_path / "case", case_id="01", commit="0000000"), FakeChat()
+    base.update(service_root=".", stop_reason=None)
+    record = poc_runner.run_arm1(base, _case(tmp_path), chat, synthetic_case=True)
+    assert chat.prompts == [] and record["errors"] == [{"code": "invalid_root", "path": None}]
+    assert (record["run_status"], record["stop_reason"], record["service_root"]) == ("failure", "error", None)
+
+
+def test_one_analysis_refusing_its_input_does_not_stop_arm1(tmp_path):
+    """분석 하나가 낸 `invalid_root`는 0안이 시작을 거절한 것이 아니다. 나머지 필드는 LLM에 묻는다."""
+    root = _case(tmp_path)
+    refused = {"run_status": "failure", "fields": {}, "errors": [{"code": "invalid_root", "path": None}]}
+    base, chat = poc_runner.run_arm0(root, case_id="01", commit="0000000", inspect_env=lambda _: refused), FakeChat()
+    assert base["run_status"] == "success" and "invalid_root" in [error["code"] for error in base["errors"]]
+    record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert len(chat.prompts) == 1 and (record["run_status"], record["service_root"], record["stop_reason"]) == ("success", ".", None)
+
+
+def test_the_command_line_takes_the_service_folder(tmp_path):
+    case, out = _nested_case(tmp_path), tmp_path / "out"
+    poc_runner.main(["--case", "01", "--case-root", str(case), "--service-root", "services/api", "--commit", "c", "--out", str(out)])
+    poc_runner.main(["--case", "02", "--case-root", str(case), "--commit", "c", "--out", str(out)])
+    records = [json.loads((out / f"{case_id}_arm0.json").read_text(encoding="utf-8")) for case_id in ("01", "02")]
+    assert [record["service_root"] for record in records] == ["services/api", "."]
+
+
 def test_arm1_does_not_count_another_runs_requests_in_a_shared_audit_file(tmp_path, monkeypatch):
     from server_guard import llm_arm
     root = _case(tmp_path)
