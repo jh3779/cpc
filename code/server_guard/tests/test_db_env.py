@@ -501,3 +501,19 @@ def test_test_and_build_output_folders_are_not_read(tmp_path):
     response = analyze_env_db(root)
     assert _env(response)["value"] == ["DATABASE_URL"]
     assert _dbs(response) == {}
+
+
+def test_node_fallback_values_never_reach_the_result(tmp_path):
+    root = _project(tmp_path, {"server.js": 'const p = process.env.DB_PASSWORD || "fake-node-pass-123";\n'})
+    text = json.dumps(analyze_env_db(root), ensure_ascii=False)
+    assert "DB_PASSWORD" in text
+    assert "fake-node-pass-123" not in text
+
+
+def test_spring_default_values_never_reach_the_result(tmp_path):
+    root = _project(tmp_path, {
+        "src/main/resources/application.properties": "spring.datasource.password=${DB_PASSWORD:fake-spring-pass-123}\n",
+    })
+    text = json.dumps(analyze_env_db(root), ensure_ascii=False)
+    assert "DB_PASSWORD" in text
+    assert "fake-spring-pass-123" not in text

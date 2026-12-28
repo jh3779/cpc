@@ -1,6 +1,6 @@
 """어댑터가 botocore 예외를 CloudPort 예외로 바꾸는지 — 실제 AWS 시험(L2)에서 거부가 예외로 새어 나간 일이 있어 추가했다."""
 import pytest
-from botocore.exceptions import ClientError, ConnectTimeoutError, ReadTimeoutError
+from botocore.exceptions import ClientError, ConnectionClosedError, ConnectTimeoutError, ReadTimeoutError
 from moto import mock_aws
 
 from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotFound, ResourceInUse
@@ -48,6 +48,27 @@ def test_unmapped_errors_still_propagate_and_normal_calls_are_unaffected(cloud, 
     with pytest.raises(ClientError):
         cloud.delete("vol-00000000")
     assert cloud.list_inventory(["volume"]) == []
+
+
+def closed(*_, **__):
+    raise ConnectionClosedError(endpoint_url="https://ec2.example")
+
+
+@pytest.mark.parametrize("read", [lambda c: c.list_inventory(["instance"]), lambda c: c.list_inventory(), lambda c: c.get("i-0123456789abcdef0"),
+                                  lambda c: c.list_snapshots()], ids=["list_kind", "list_all", "get", "snapshots"])
+def test_a_read_cut_off_by_the_connection_is_unavailable(cloud, monkeypatch, read):
+    """조회는 아무것도 바꾸지 않으므로, 답을 받지 못한 이유와 상관없이 「읽지 못함」이다."""
+    for name in ("get_paginator", "describe_instances", "describe_snapshots"):
+        monkeypatch.setattr(cloud.ec2, name, closed)
+    with pytest.raises(CloudUnavailable):
+        read(cloud)
+
+
+def test_a_write_cut_off_by_the_connection_is_not_called_unapplied(cloud, monkeypatch):
+    """쓰기는 반영됐을 수 있다. 「반영되지 않음」(CloudUnavailable)으로 바꾸지 않고 지금처럼 그대로 낸다."""
+    monkeypatch.setattr(cloud.ec2, "stop_instances", closed)
+    with pytest.raises(ConnectionClosedError):
+        cloud.stop("i-0123456789abcdef0")
 
 
 def test_stop_on_instance_in_wrong_state_is_unknown_not_a_crash(cloud, monkeypatch):
