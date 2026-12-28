@@ -1424,6 +1424,11 @@ def test_a_name_loaded_in_a_block_stays_there(tmp_path, source, status):
     ("module.exports.app = app;\nmodule.exports = { ...other };", "candidate"), ("exports.app = app;\nexports = module.exports = {};", "candidate"),
     ("module.exports = {};\nexports.app = app;\nexports = module.exports;", "candidate"), ("module.exports = {};\nexports = module.exports;\nexports.app = app;", "confirmed"),
     ("exports.app = app;\nmodule.exports = exports;", "confirmed"), ("exports.app = app;\nObject.assign((exports[key]), { listen() {} });", "candidate"),
+    ("module.exports.app = other.app\nconst limit = 1.\nif (on)\n  module.exports = { app }", "candidate"), ("module.exports.app = other.app\nlet n = 0.\nwhile (on)\n  module.exports = { app }", "candidate"),
+    ("module.exports.app = other.app\nconst limit = 1.\nmodule.exports = { app }", "confirmed"), ("module.exports.app = other.app\nlet n = 1\nn++\nmodule.exports = { app }", "confirmed"),
+    (f"let n = 1\nn++\n/* {'x' * 210} */\nexports.app = app;", "confirmed"), ("let n = 1\nn++\nexports.app = app;", "confirmed"), ("const n = [1]\nn[0]--\nexports.app = app;", "confirmed"),
+    ("exports.app = app;\n++exports.app;", "candidate"), ("exports.app = app;\nif (on) ++\nexports.app;", "candidate"), ("exports.app = app;\nlet n = 1\nn\n++\nexports.app;", "candidate"),
+    ("exports.app = app;\nlet n = exports.app\n++n;", "confirmed"), ("exports.app = app;\nexports.app++;", "candidate"),
     ("module.exports = { app };\nmodule.exports['app'] = other;", "candidate"), ("module.exports = { app };\nObject.assign(module.exports, other);", "candidate"), ("app.listen = () => {};\nmodule.exports = { app };", "candidate"),
 ])
 def test_an_export_changed_later_is_not_a_server(tmp_path, exported, status):

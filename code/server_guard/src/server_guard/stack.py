@@ -1173,7 +1173,21 @@ def _js_keyword(code: str, end: int, words: str, ahead: str | None = None) -> bo
     if match is None:
         return False
     start = _js_back(code, end - len(match.group()))
-    return _js_keyword(code, start, ahead) if ahead else code[start - 1:start] != "."
+    return _js_keyword(code, start, ahead) if ahead else code[start - 1:start] != "." or _JS_NUMBER_DOT.search(code, max(0, start - 40), start) is not None
+
+
+_JS_NUMBER_DOT = re.compile(r"(?<![\w$.])(?:0|[1-9][\d_]*)\.$")      # `1.`의 점은 소수점이라 뒤의 낱말이 속성이 아니다
+
+
+def _js_stepped(text: str, code: str, end: int, opened: dict[int, int]) -> bool:
+    """`end` 바로 앞의 `++`·`--`가 앞의 값에 붙는지(`i++`). 다음 줄에 오는 이름은 바꾸지 않는다."""
+    at = _js_back(code, end - 2)
+    if code[end - 2:end] not in ("++", "--") or "\n" in code[at:end] or code[at - 1:at] == "":
+        return False
+    if code[at - 1] == ")":
+        return not _js_control(text, code, at - 1, opened)       # `if (a) ++b`
+    return code[at - 1] == "]" or re.match(r"[\w$]", code[at - 1]) is not None and not _js_keyword(
+        code, at, "return|typeof|case|else|do|void|delete|throw|in|of|instanceof|new|await|yield")
 
 
 def _js_control(text: str, code: str, close: int, opened: dict[int, int], block: bool = False) -> bool:
@@ -1732,15 +1746,16 @@ def _js_surely(text: str, code: str, start: int) -> bool:
     before = _js_back(code, start)
     ended = code[:before][-1:] in ("", ";", "}")
     if not ended and "\n" in code[before:start]:                 # 세미콜론 없이 줄로 끝난 문장
+        opened = {close: first for first, close in _js_pairs(code).items()}
         if _JS_QUOTED in code[before:start]:                     # 문자열로 끝난 줄
             ended = "\n" in code[before:start].rpartition(_JS_QUOTED)[2]
         elif any(match.group(1) and "\n" in code[before + match.end():start] for match in re.finditer(r"//[^\n]*|/\*.*?\*/|(`(?:\\.|[^`\\])*`)", text[before:start], re.S)):
             ended = True                                         # 백틱 문자열로 끝난 줄
         elif code[before - 1] == ")":
-            ended = not _js_control(text, code, before - 1, {close: opened for opened, close in _js_pairs(code).items()})
+            ended = not _js_control(text, code, before - 1, opened)
         else:
-            ended = re.search(r"[\w$\]]$", code[:before][-1:]) is not None and re.search(
-                r"(?<![\w$.])(?:else|do|typeof|void|delete|new|await|yield|throw|case|in|of|instanceof)$", code[max(0, before - 20):before]) is None
+            ended = _js_stepped(text, code, before, opened) or _JS_NUMBER_DOT.search(code, max(0, before - 40), before) is not None or re.match(
+                r"[\w$\]]", code[before - 1]) is not None and not _js_keyword(code, before, "else|do|typeof|void|delete|new|await|yield|throw|case|in|of|instanceof")
     return (ended and not any(_js_around(code, start))
             and not any(all(not item.start <= match.start() <= item.end for item in _js_functions(code)) for match in re.finditer(r"(?<![\w$.])return(?![\w$])", code[:start])))
 
@@ -1751,7 +1766,7 @@ def _js_exports_moved(text: str, code: str) -> set[str] | None:
     `exports`가 나오는 자리를 모두 보고 아는 모양만 인정한다: `module.exports = 값` 한 번, `exports.이름 = 값`, 읽기만 하는 것, TypeScript가 만드는 것.
     괄호로 감싸거나 `this`로 적어도 같은 자리로 본다."""
     moved: set[str] = set()
-    pairs, stores = _js_pairs(code), re.compile(rf"\s*(?:=(?![=>])|{_JS_STORES}|\+\+|--)")
+    pairs, stores = _js_pairs(code), re.compile(rf"\s*(?:=(?![=>])|{_JS_STORES})|[^\S\n]*(?:\+\+|--)")
     if len(_JS_EXPORT_WHOLE.findall(code)) > 1 or re.search(r"(?<![\w$.])module\s*\[|(?<![=!])=\s*module(?![\w$]|\s*\.)|[(,]\s*module\s*[,)]", code):
         return None
     opening = {close: opened for opened, close in pairs.items()}
@@ -1767,7 +1782,8 @@ def _js_exports_moved(text: str, code: str) -> set[str] | None:
         while (closed := re.compile(r"\s*\)").match(code, last)) and opening.get(closed.end() - 1) == _js_back(code, first) - 1:
             first, last, wrapped = opening[closed.end() - 1], closed.end(), True
         ahead = _js_before(code, _js_back(code, first), 200)
-        if match.group(1) not in (None, "module.") or re.search(r"(?:(?<![\w$.])delete|\+\+|--|(?<![\w$.])for\s*(?:await\s*)?\()$", ahead) or any(
+        if match.group(1) not in (None, "module.") or re.search(
+                r"(?:(?<![\w$.])delete|(?<![\w$.])for\s*(?:await\s*)?\()$", ahead) or ahead.endswith(("++", "--")) and not _js_stepped(text, code, _js_back(code, first), opening) or any(
                 opened < match.start() < close and not _js_keyword(code, opened, "const|let|var") for opened, close, _ in _js_unpacked(code)):
             return None
         if key or code[after:after + 1] == "[":
