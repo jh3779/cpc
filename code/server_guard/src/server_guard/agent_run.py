@@ -63,7 +63,7 @@ def run_agent(role: str | None, *, instructions: str, fields: Sequence[str], too
     if uncounted or any(call["status"] == "unknown" for call in calls):      # 요청을 셀 수 없거나 완료 줄이 없다
         result.stop("error", "audit_failed")
     failed = {item["code"] for item in result.errors}
-    if chat is not None and "audit_failed" in failed and (chat.at_cap or "llm_call_cap" in failed):
+    if chat is not None and "audit_failed" in failed and ("llm_call_cap" in failed or chat.at_cap):
         result.stop("calls", "llm_call_cap")                     # 추가 승인이 필요하다는 표시는 감사 실패로 가리지 않는다
     names = {tool.name for tool in tools if tool.analysis}
     found = _analyzed(result.runs, names, fields)

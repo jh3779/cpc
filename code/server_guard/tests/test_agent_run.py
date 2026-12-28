@@ -458,6 +458,26 @@ def test_the_approved_cap_is_not_hidden_when_the_audit_file_disappears(run, cap,
     assert result["stop_reason"] == stop and ("llm_call_cap" in codes(result)) is (cap == 2) and "audit_failed" in codes(result)
 
 
+@pytest.mark.parametrize("released, stop, seen", [(True, "error", {"audit_failed"}), (False, "calls", {"audit_failed", "llm_call_cap"})])
+def test_a_place_another_run_gave_back_is_not_counted_as_used(run, monkeypatch, released, stop, seen):
+    """다른 실행이 첫 자리를, 이 실행이 마지막 자리를 잡았다. 다른 실행이 과금 없이 거절되면 승인받은 호출이 하나 남는다."""
+    from server_guard import llm_arm
+    path = run.path / "a.jsonl"
+    path.write_text(json.dumps({"status": "reserved", "call_id": "other"}) + "\n", encoding="utf-8")
+
+    def last():
+        if released:
+            with path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"status": "error", "call_id": "other", "billed": False}) + "\n")
+        monkeypatch.setattr(llm_arm, "_append_audit", lost)
+        return reply(answer())()
+
+    def lost(*_):
+        raise OSError("disk")
+    result = run(last, max_calls=2)
+    assert (result["stop_reason"], set(codes(result))) == (stop, seen)
+
+
 def test_the_last_approved_call_that_ends_well_is_a_success(run):
     result = run(ask(analyze), answer(), max_calls=2)
     assert (result["run_status"], result["stop_reason"], result["errors"]) == ("success", None, [])
