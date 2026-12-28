@@ -12,6 +12,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -115,21 +116,25 @@ def _audit_name(path: str) -> bool:
     return os.path.realpath(path).lower().endswith(".jsonl")
 
 
+def _is_entry(value: Any) -> bool:
+    """요청 기록 한 줄의 모양인가. `call_id`는 예약을 남기기 전의 예전 줄에 없어 `prompt_sha256`으로도 알아본다."""
+    return isinstance(value, dict) and value.get("status") in ("reserved", "ok", "error") and ("call_id" in value or "prompt_sha256" in value)
+
+
 def _is_audit(f: Any) -> bool:
-    """이어 써도 되는 감사 기록인가: 비었거나, 요청 줄이 하나라도 있다. 쓰다가 끊겨 읽을 수 없는 `{…` 줄도 요청 줄로 본다.
-    다만 파일 전체가 JSON 문서 하나로 읽히면 그 줄은 끊긴 것이 아니라 여러 줄로 쓴 문서의 첫 줄이다."""
+    """이어 써도 되는 감사 기록인가: 비었거나 **첫 줄**이 요청 기록이다. 이 파일은 첫 줄부터 `_append_line`만 쓰므로 뒤에 비슷한 줄이 있는 다른 문서는 받지 않는다.
+    쓰다가 끊겨 읽을 수 없는 첫 줄도 받되, `{` 다음이 다른 이름이거나 비어 있으면 JSON 문서의 시작이고, 전체가 JSON 하나로 읽히면 끊긴 줄이 아니다."""
     f.seek(0)
-    text, broken = f.read(), False
-    for line in text.split("\n"):
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            broken = broken or line.startswith("{")
-        else:
-            if isinstance(entry, dict) and entry.get("status") in ("reserved", "ok", "error"):
-                return True
-    if not broken:
-        return not text
+    text = f.read()
+    if not text:
+        return True
+    first = text.split("\n", 1)[0]
+    try:
+        return _is_entry(json.loads(first))
+    except ValueError:
+        pass
+    if not re.match(r'\{(?:[^"\s]|"(?:s?t?a?t?u?s?$|status"))', first):
+        return False
     try:
         json.loads(text)
     except ValueError:

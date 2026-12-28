@@ -1188,7 +1188,7 @@ def test_no_request_is_sent_past_the_cap_when_the_file_is_emptied_during_a_retry
     assert record["usage"]["calls"] is None
 
 
-@pytest.mark.parametrize("earlier", ['{"status": "reserved", "call_id": "earlier"}\n', '{"status": "ok"}\n', "{broken\n"], ids=["reserved", "old_format", "broken"])
+@pytest.mark.parametrize("earlier", ['{"status": "reserved", "call_id": "earlier"}\n', '{"status": "ok", "prompt_sha256": "earlier"}\n', "{broken\n"], ids=["reserved", "old_format", "broken"])
 def test_calls_of_earlier_runs_may_not_vanish_from_the_file_either(tmp_path, monkeypatch, earlier):
     """승인 2회 중 1회는 이전 실행이 썼다. 그 줄이 이번 첫 요청 중에 사라져도 셋째 요청을 보내지 않는다."""
     chat = _real_chat(tmp_path, monkeypatch, 429, max_calls=2)

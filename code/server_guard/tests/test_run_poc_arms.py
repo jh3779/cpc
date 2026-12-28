@@ -126,7 +126,9 @@ def test_the_audit_file_cannot_be_inside_the_output_folder(arms, ran, sent, tmp_
 
 
 @pytest.mark.parametrize("text", ['{\n  "case_id": "01"\n}\n', '{"case_id": "01"}\n', "[]\n", "메모\n", "\n", b"\xff\n",
-                                  '{"project": {"name": "a"},\n "mode": "b"}\n'])
+                                  '{"project": {"name": "a"},\n "mode": "b"}\n', '{"project": {"name": "a"},\n', '{\n  "case_id": "01",\n', '{ "a": 1,\n',
+                                  '[\n{"status": "ok"},\n{"status": "ok", "call_id": "a"}\n]\n', '[\n{"status": "ok", "call_id": "a"}\n', '{"status": "ok"}\n',
+                                  '{"status": "draft",\n "a": 1}\n', '{"status": "ok",\n "a": 1}\n', '{"status": "ok"}\n{"status": "reserved", "call_id": "a"}\n'])
 def test_a_file_that_is_not_an_audit_log_is_left_alone(arms, ran, sent, tmp_path, text):
     other = tmp_path / "other.jsonl"
     before = text if isinstance(text, bytes) else text.encode()
