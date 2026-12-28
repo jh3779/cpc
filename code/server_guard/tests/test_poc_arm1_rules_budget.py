@@ -98,18 +98,18 @@ def _unsent(tmp_path, name="store.py", lines=5):
 def test_a_line_the_rules_gave_is_evidence_even_when_the_file_is_not_sent(tmp_path, start, end, taken):
     root = _unsent(tmp_path)
     found = field("candidate", candidates=[{"value": "postgres", "evidence": [evidence("store.py", 2, 3)]}], reason="driver_only")
-    answer = {"status": "confirmed", "value": None, "candidates": [{"value": "postgres"}],
-              "evidence": [{"path": "store.py", "line_start": start, "line_end": end}]}
+    given = {"path": "store.py", "line_start": start, "line_end": end}
+    answer = {"status": "candidate", "value": None, "candidates": [{"value": "postgres"}], "evidence": [given]}
     base, record, prompt = _run(root, _reply("db_candidates", answer), db_candidates=found)
     assert "=== store.py ===" not in prompt
-    assert record["fields"]["db_candidates"]["status"] == ("confirmed" if taken else "candidate")
-    assert taken or record["fields"]["db_candidates"] == base["fields"]["db_candidates"]
+    got = record["fields"]["db_candidates"]
+    assert (got["reason"], got["evidence"]) == ("llm", [given]) if taken else got == base["fields"]["db_candidates"]
 
 
 def test_a_range_with_a_line_nobody_showed_is_not_evidence(tmp_path):
     root = _unsent(tmp_path)
     found = field("candidate", candidates=[{"value": "postgres", "evidence": [evidence("store.py", 2), evidence("store.py", 4), evidence("store.py", 5)]}], reason="x")
-    answer = {"status": "confirmed", "value": None, "candidates": [{"value": "postgres"}], "evidence": [evidence("store.py", 2, 4)]}
+    answer = {"status": "candidate", "value": None, "candidates": [{"value": "postgres"}], "evidence": [evidence("store.py", 2, 4)]}
     base, record, _ = _run(root, _reply("db_candidates", answer), db_candidates=found)
     assert record["fields"]["db_candidates"] == base["fields"]["db_candidates"]
 
@@ -131,6 +131,64 @@ def test_a_lock_file_proves_only_the_tool_that_writes_it(tmp_path, name, value, 
     base, record, prompt = _run(root, _reply(name, {"status": "confirmed", "value": value, "evidence": proof}), build_tool=found)
     assert "=== package-lock.json ===" not in prompt
     assert (record["fields"][name]["status"] == "confirmed") is taken
+
+
+@pytest.mark.parametrize("value", [None, "yarn"])
+def test_a_lock_file_stays_in_the_field_evidence_next_to_another_file(tmp_path, value):
+    """2안·3안과 같다: 받아들인 후보의 잠금 파일은 다른 근거가 있어도 필드 근거에 남는다."""
+    root = _case(tmp_path)
+    (root / "yarn.lock").write_text("#" * 70_000 + "\n", encoding="utf-8")                        # 커서 본문을 보내지 않는다
+    proof = [evidence("requirements.txt", 1), evidence("yarn.lock", 1), evidence("package-lock.json", 1)]
+    found = field("candidate", candidates=[{"value": "yarn", "evidence": [evidence("yarn.lock", 1)]},
+                                           {"value": "npm", "evidence": [evidence("package-lock.json", 1)]}], reason="build_tool_conflict")
+    answer = {"status": "candidate", "value": value, "candidates": [{"value": "yarn"}], "evidence": proof}
+    _, record, _ = _run(root, _reply("build_tool", answer), build_tool=found)
+    assert record["fields"]["build_tool"]["evidence"] == proof[:2]
+
+
+# ---- 규칙의 DB 후보를 확정으로 바꾸기 ----
+def _database(tmp_path, *options, status="confirmed"):
+    root = _case(tmp_path)
+    (root / "store.py").write_text("import psycopg\nimport redis\npsycopg.connect(URL)\nredis.Redis(HOST)\n", encoding="utf-8")
+    found = field("candidate", candidates=[{"value": "postgres", "evidence": [evidence("store.py", 1)]},
+                                           {"value": "redis", "evidence": [evidence("store.py", 2)]}], reason="declared_dependency_only")
+    answer = {"status": status, "value": None, "candidates": [{"value": value, "evidence": [evidence("store.py", *lines)]} for value, *lines in options],
+              "evidence": []}
+    base, record, _ = _run(root, _reply("db_candidates", answer), db_candidates=found)
+    errors = [error for error in record["errors"] if error not in base["errors"]]
+    return record["fields"]["db_candidates"], errors
+
+
+REFUSED = [{"code": "llm_field_rejected", "path": None, "field": "db_candidates"}]
+
+
+@pytest.mark.parametrize("options", [[("postgres", 1), ("redis", 2)], [("postgres", 2)], [("postgres", 1, 2)], [("postgres", 3), ("redis", 2)]])
+def test_repeating_the_driver_line_does_not_confirm_a_database(tmp_path, options):
+    """규칙이 이미 본 줄은 후보였던 이유를 없애지 못한다. 하나라도 그런 DB가 있으면 목록 전체를 확정하지 않고, 규칙의 후보도 잃지 않는다."""
+    got, errors = _database(tmp_path, *options)
+    assert (got["status"], got["reason"], errors) == ("candidate", "declared_dependency_only", REFUSED)
+    assert {option["value"] for option in got["candidates"]} == {"postgres", "redis"}
+
+
+@pytest.mark.parametrize("options", [[("postgres", 3), ("redis", 4)], [("postgres", 3)], [("postgres", 1, 3)], [("mongodb", 4)]])
+def test_a_new_line_can_confirm_a_database(tmp_path, options):
+    got, errors = _database(tmp_path, *options)
+    assert (got["status"], got["reason"], errors) == ("confirmed", "llm", [])
+    assert [option["value"] for option in got["candidates"]] == [value for value, *_ in options]
+
+
+def test_a_line_the_rules_could_not_judge_can_still_confirm(tmp_path):
+    """규칙이 후보를 내지 못한 필드는 모델이 같은 줄을 읽고 판단할 수 있다."""
+    root = _case(tmp_path)
+    (root / "store.py").write_text("psycopg.connect(URL)\n", encoding="utf-8")
+    answer = {"status": "confirmed", "value": None, "candidates": [{"value": "postgres"}], "evidence": [evidence("store.py", 1)]}
+    _, record, _ = _run(root, _reply("db_candidates", answer), db_candidates=field("unknown", None, [evidence("store.py", 1)], reason="x"))
+    assert record["fields"]["db_candidates"]["status"] == "confirmed"
+
+
+def test_keeping_the_candidate_is_not_a_refusal(tmp_path):
+    got, errors = _database(tmp_path, ("postgres", 1), status="candidate")
+    assert (got["status"], got["reason"], errors) == ("candidate", "llm", [])
 
 
 def test_both_runners_know_the_same_lock_files():
@@ -221,6 +279,40 @@ def test_a_lost_completion_line_is_an_audit_failure_even_when_the_budget_stopped
     chat.budget.reserve = forget
     base, record = _spent(tmp_path, chat)
     assert (record["stop_reason"], record["errors"]) == ("error", [*base["errors"], {"code": "audit_failed", "path": None}])
+
+
+@pytest.mark.parametrize("lost", ["", "{}"])
+@pytest.mark.parametrize("sends", [0, 1])
+def test_a_lost_earlier_call_is_an_audit_failure_when_the_budget_stops_the_run(tmp_path, monkeypatch, lost, sends):
+    """앞 사례의 호출 줄만 사라지고 이번 사례의 줄은 남았다. 승인받은 전체 호출 수를 믿을 수 없으므로 예산 때문에 멈춘 것으로 적지 않는다."""
+    chat = _with(_real_chat(tmp_path, monkeypatch), _budget())
+    chat.json_call("x")
+    first, path = chat.call_ids[0], Path(chat.audit_path)
+    chat.budget = _budget(calls=1)
+    if not sends:                                                            # 이번 사례의 첫 요청부터 막는다
+        chat.budget.reserve()
+        chat.budget.record(None)
+    _real_chat(tmp_path, monkeypatch, 503)                                    # 다음 요청은 503으로 끝난다
+    reserve = chat.budget.reserve
+
+    def forget():
+        if len(chat.call_ids) == 1 + sends:
+            lines = path.read_text(encoding="utf-8").splitlines()             # 이번 사례의 줄은 자리까지 그대로 둔다
+            path.write_text("".join(f"{lost.ljust(len(line)) if first in line else line}\n" for line in lines), encoding="utf-8")
+        reserve()
+    chat.budget.reserve = forget
+    base, record = _spent(tmp_path, chat)
+    assert (record["stop_reason"], record["errors"]) == ("error", [*base["errors"], {"code": "audit_failed", "path": None}])
+    assert len(chat.call_ids) == 1 + sends
+
+
+def test_checking_the_audit_file_writes_nothing(tmp_path, monkeypatch):
+    chat = _with(_real_chat(tmp_path, monkeypatch), _budget(calls=1))
+    chat.json_call("x")
+    before = Path(chat.audit_path).read_bytes()
+    base, record = _spent(tmp_path, chat)
+    assert (record["stop_reason"], record["errors"]) == ("calls", base["errors"])
+    assert Path(chat.audit_path).read_bytes() == before
 
 
 def test_every_field_has_a_place_in_the_shown_result(tmp_path):

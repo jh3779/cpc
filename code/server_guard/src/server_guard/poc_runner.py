@@ -24,7 +24,7 @@ import fcntl
 import json
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -361,18 +361,27 @@ def _lock_tool(path: str) -> str | None:
     return _LOCK_FILES.get(path.rsplit("/", 1)[-1])
 
 
-def _proof(given: Any, lines: tuple[Lines, set[str]], tool: Any = None) -> list[dict[str, Any]]:
-    """보여 준 줄을 가리키는 근거만 남긴다. 구간은 모든 줄을 보여 주었을 때만 인정한다. 본문을 보내지 않은 잠금 파일은 그 파일을 쓰는 빌드 도구(`tool`)의 근거로만 인정한다."""
+def _proof(given: Any, lines: tuple[Lines, set[str]], tools: Sequence[Any] = ()) -> list[dict[str, Any]]:
+    """보여 준 줄을 가리키는 근거만 남긴다. 구간은 모든 줄을 보여 주었을 때만 인정한다. 본문을 보내지 않은 잠금 파일은 그 파일을 쓰는 빌드 도구(`tools`)의 근거로만 인정한다."""
     shown, locks = lines
     kept = []
     for entry in given if isinstance(given, list) else ():
         if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
             continue
         path, start, end = entry["path"], entry.get("line_start"), entry.get("line_end")
-        known = shown.get(path, set()) | ({1} if path in locks and _lock_tool(path) == tool else set())
+        known = shown.get(path, set()) | ({1} if path in locks and _lock_tool(path) in tools else set())
         if type(start) is int and type(end) is int and 0 <= end - start < len(known) and known.issuperset(range(start, end + 1)):
             kept.append({"path": path, "line_start": start, "line_end": end})
     return kept
+
+
+def _repeats_rules(option: dict[str, Any], ruled: dict[str, Any]) -> bool:
+    """규칙이 후보로 둔 DB의 근거가 모두 규칙이 이미 준 줄인지. 규칙은 그 줄을 보고도 확정하지 않았으므로, 새 줄이 없으면 후보였던 이유가 그대로다."""
+    if ruled["status"] != "candidate":
+        return False
+    known = {(entry["path"], n) for holder in (ruled, *ruled["candidates"]) for entry in holder["evidence"]
+             for n in range(entry["line_start"], entry["line_end"] + 1)}
+    return known.issuperset((entry["path"], n) for entry in option["evidence"] for n in range(entry["line_start"], entry["line_end"] + 1))
 
 
 def _accept(name: str, item: Any, lines: tuple[Lines, set[str]], ruled: dict[str, Any], case_paths: set[str]) -> dict[str, Any] | None:
@@ -383,7 +392,11 @@ def _accept(name: str, item: Any, lines: tuple[Lines, set[str]], ruled: dict[str
     if status not in ("confirmed", "candidate", "not_applicable"):
         return None
     given, value, options = item.get("evidence"), item.get("value"), item.get("candidates")
-    proof = _proof(given, lines, value if name == "build_tool" else None)
+
+    def own(*values: Any) -> tuple[Any, ...]:                    # 잠금 파일은 빌드 도구의 근거로만 쓴다
+        return values if name == "build_tool" else ()
+
+    proof = _proof(given, lines, own(value))
     if status == "not_applicable":
         return field(status, evidence=proof, reason="llm") if proof and name in NOT_APPLICABLE_FIELDS else None
     known = [_option_value(name, option) for option in ruled["candidates"]]
@@ -401,11 +414,15 @@ def _accept(name: str, item: Any, lines: tuple[Lines, set[str]], ruled: dict[str
         if not isinstance(option, dict):
             continue
         value = _option_value(name, option)
-        own = _proof(option.get("evidence", given), lines, value if name == "build_tool" else None)
-        if own and fits(value):
-            kept.append({**(value if name == "start_command" else {"value": value}), "evidence": own})
+        found = _proof(option.get("evidence", given), lines, own(value))
+        if found and fits(value):
+            kept.append({**(value if name == "start_command" else {"value": value}), "evidence": found})
     if not kept:
         return None
+    proof = _proof(given, lines, own(*(option.get("value") for option in kept)))
+    if status == "confirmed" and any(_repeats_rules(option, ruled) for option in kept):
+        kept += [option for option in ruled["candidates"] if option["value"] not in [other["value"] for other in kept]]
+        return field("candidate", candidates=kept, evidence=proof or ruled["evidence"], reason=ruled["reason"])
     return field(status, candidates=kept, evidence=proof or [line for option in kept for line in option["evidence"]], reason="llm")
 
 
@@ -584,7 +601,8 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
         accepted = _accept(name, item, lines, record["fields"][name], case_paths) if name in targets else None
         if accepted is not None:
             record["fields"][name] = accepted
-        elif not (isinstance(item, dict) and item.get("status") == "unknown"):
+        refused = not (isinstance(item, dict) and item.get("status") == "unknown") if accepted is None else accepted["status"] != item["status"]
+        if refused:                                              # 확정을 후보로 낮춘 것도 남긴다
             record["errors"].append({"code": "llm_field_rejected", "path": None, "field": name if name in FIELD_NAMES else None})
     return record
 
