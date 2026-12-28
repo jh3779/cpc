@@ -4,20 +4,23 @@
 
 ## 방법
 
-- 코드와 사례: 커밋 `40892c97`(PR #586의 브랜치에 `main` `5aa9543f`를 합친 것). 결과의 `commit`은 실행 스크립트가 체크아웃한 커밋을 직접 적은 값이다. 사례는 01·02·04·05(`code/server_guard/tests/data/poc/cases`)다.
+- 코드와 사례: 커밋 `9bd7fcb9`(PR #586의 브랜치에 `main` `5aa9543f`를 합친 것). 결과의 `commit`은 실행 스크립트가 체크아웃한 커밋을 직접 적은 값이다. 사례는 01·02·04·05(`code/server_guard/tests/data/poc/cases`)다.
 - 두 설정으로 돌렸다.
   - **연결**: ① `analyze_stack`과 ④ `detect_build`를 끼운 0안. 이것을 기준선으로 쓴다.
   - **기본**: 아무 도구도 끼우지 않은 0안(`poc_runner`의 기본값). 도구를 연결한 효과를 보려는 비교용이다.
 - 사례마다 새 프로세스로 돌리고, 채점과 표는 `poc_collect`로 만들었다.
 
-다시 재는 명령. 코드나 사례에 커밋하지 않은 변경이 있거나 결과 폴더에 같은 결과가 있으면 돌지 않는다.
+다시 재는 명령. 저장소 맨 위 폴더에서 그대로 붙여 넣는다. 커밋하지 않은 코드·사례 변경이 있거나 결과 폴더에 같은 결과가 있으면 돌지 않는다.
 
 ```bash
-git fetch origin refs/pull/586/head && git switch --detach 40892c97
+git fetch origin refs/pull/586/head && git switch --detach 9bd7fcb9
 cd code/server_guard
-python scripts/run_poc_arms.py arm0 --out <연결 폴더> --cases 01 02 04 05
-python scripts/run_poc_arms.py arm0 --plain --out <기본 폴더> --cases 01 02 04 05
-PYTHONPATH=src python -m server_guard.poc_collect --runs <연결 또는 기본 폴더> --answers tests/data/poc/answers --cases 01 02 04 05 --out <채점 폴더>
+out="$(mktemp -d)"
+python scripts/run_poc_arms.py arm0 --out "$out/connected" --cases 01 02 04 05
+python scripts/run_poc_arms.py arm0 --plain --out "$out/plain" --cases 01 02 04 05
+for kind in connected plain; do
+  PYTHONPATH=src python -m server_guard.poc_collect --runs "$out/$kind" --answers tests/data/poc/answers --cases 01 02 04 05 --out "$out/$kind-score"
+done
 ```
 
 ## 결과

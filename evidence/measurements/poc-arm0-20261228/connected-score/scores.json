@@ -102,7 +102,7 @@
       "unmeasured_calls": 0,
       "elapsed_ms": 4,
       "cpu_ms": 4,
-      "max_memory_mb": 36.2
+      "max_memory_mb": 34.7
     },
     {
       "case": "02",
@@ -204,9 +204,9 @@
       "output_tokens": 0,
       "cost_usd": 0,
       "unmeasured_calls": 0,
-      "elapsed_ms": 5,
-      "cpu_ms": 5,
-      "max_memory_mb": 36.5
+      "elapsed_ms": 4,
+      "cpu_ms": 4,
+      "max_memory_mb": 35.0
     },
     {
       "case": "04",
@@ -310,7 +310,7 @@
       "unmeasured_calls": 0,
       "elapsed_ms": 4,
       "cpu_ms": 4,
-      "max_memory_mb": 36.4
+      "max_memory_mb": 34.8
     },
     {
       "case": "05",
@@ -414,7 +414,7 @@
       "unmeasured_calls": 0,
       "elapsed_ms": 7,
       "cpu_ms": 7,
-      "max_memory_mb": 36.2
+      "max_memory_mb": 34.9
     }
   ],
   "excluded": [],
