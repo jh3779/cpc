@@ -1,6 +1,6 @@
 """① 판정의 네 필드. 찾은 근거로 확정·후보·미확인을 정한다. 언어 이름은 모르고 `stack_base._Language`의 자리만 부른다.
 
-- `_is_server`: 시작하는 방법이 모두 서버를 띄울 때만 확정한다.
+- `_is_server`: 시작하는 방법이 모두 서버를 띄울 때만 확정한다. 시작 명령이 아예 없으면 흔한 이름의 진입 파일로 확정하고, 해석하지 못한 명령이 있으면 후보다.
 - `_language`: 시작 명령과 선언 파일이 가리키는 언어.
 - `_version_field`: 선언한 값끼리, 그리고 Docker 이미지 태그와 맞는지.
 - `_framework`: 진입 파일이 가져온 것, 없으면 실행 의존성 하나.
@@ -55,9 +55,9 @@ def _is_server(files: _Files, runtime: _Runtime, language: _Language, ways: list
             return field("confirmed", True, _unique(proofs))
     else:
         line = language.guessed(files, guessed) if guessed else None
-        if line:
+        if line and runtime.no_command:
             return field("confirmed", True, [line])
-        proofs = []
+        proofs = [line] if line else []                          # 해석하지 못한 명령이 이 파일을 띄우는지는 모른다
     compiled = [item for way in ways if (lines := language.compiled_source(files, way.argv)) for item in way.proof + lines]
     if compiled and not proofs:                                  # 확인할 자리가 빌드 원본뿐이다
         return _candidates({True: _unique(compiled)}, "compiled_entry_unverified")

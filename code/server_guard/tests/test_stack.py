@@ -185,7 +185,8 @@ def _docker(*argv):
     ({"a.py": "import uvicorn\nuvicorn.run('app:app')\n", "app.py": FLASK, **_docker("python", "a.py")}, ("a.py", 2)),
     ({"app.py": FLASK, **_docker("flask", "run", "--host=0.0.0.0")}, ("Dockerfile", 4)),
     ({"app.py": FLASK, **_docker("python", "-m", "flask", "run")}, ("Dockerfile", 4)),
-    ({"app.py": FLASK, "start.sh": "x\n", **_docker("./start.sh")}, ("app.py", 1)),                     # 시작 명령을 모른다
+    ({"app.py": FLASK}, ("app.py", 1)),                                                                # 시작 명령이 없다
+    ({"app.py": FLASK, "Dockerfile": "FROM python:3.12\nCOPY . .\n"}, ("app.py", 1)),                 # Dockerfile에도 시작 명령이 없다
 ])
 def test_python_servers(tmp_path, files, line):
     item = _stack(tmp_path, {"requirements.txt": "flask\n", **files})["fields"]["is_server"]
@@ -1519,3 +1520,53 @@ def test_a_start_command_still_reads_the_file_it_names_in_a_skipped_folder(tmp_p
     (tmp_path / "Dockerfile").write_text('FROM python:3.12\nWORKDIR /app\nCOPY . .\nCMD ["python", "build/main.py"]\n', encoding="utf-8")
     server = analyze_stack(tmp_path)["fields"]["is_server"]
     assert server["value"] is True and "build/main.py" in {e["path"] for e in server["evidence"]}, server
+
+
+# ---- 해석하지 못한 시작 명령(#526) ----
+SPRING_BUILD = "dependencies {\n    implementation 'org.springframework.boot:spring-boot-starter-web'\n}\n"
+SPRING_MAIN = "package com.example;\n\n@SpringBootApplication\npublic class App {\n}\n"
+PYTHON_APP = ({"requirements.txt": "flask\n", "app.py": FLASK}, ("app.py", 1))
+NODE_APP = ({"package.json": '{"dependencies": {"express": "^4"}}\n', "server.js": SERVER_JS}, ("server.js", 3))
+JAVA_APP = ({"build.gradle": SPRING_BUILD, "src/main/java/com/example/App.java": SPRING_MAIN}, ("build.gradle", 2))
+
+
+def _cmd(line):
+    return {"Dockerfile": f"FROM scratch\nCOPY . .\n{line}\n"}
+
+
+def _guessed(tmp_path, app, files, status, reason=None):
+    """흔한 이름의 진입 파일이 근거로 남는지와 확정 여부."""
+    base, line = app
+    item = _stack(tmp_path, {**base, **files})["fields"]["is_server"]
+    _check(item, status, True if status == "confirmed" else [True], reason)
+    proof = item["evidence"] if status == "confirmed" else item["candidates"][0]["evidence"]
+    assert [(e["path"], e["line_start"]) for e in proof] == [line]
+
+
+@pytest.mark.parametrize("app", [PYTHON_APP, NODE_APP, JAVA_APP])
+def test_without_a_start_command_the_usual_entry_file_still_confirms(tmp_path, app):
+    _guessed(tmp_path, app, {}, "confirmed")
+
+
+@pytest.mark.parametrize("app", [PYTHON_APP, NODE_APP, JAVA_APP])
+@pytest.mark.parametrize("command", [
+    "CMD python migrate.py && python worker.py", 'CMD ["./start.sh"]', 'ENTRYPOINT ["sh", "-c", "exec run-it"]', "CMD python $APP",
+])
+def test_a_start_command_that_cannot_be_read_leaves_the_server_a_candidate(tmp_path, app, command):
+    """그 명령이 옆에 있는 앱 파일을 띄우는지는 알 수 없다. 앱 파일의 줄은 근거로 남긴다."""
+    _guessed(tmp_path, app, _cmd(command), "candidate", "server_code_unverified")
+
+
+def test_a_package_script_with_two_steps_leaves_the_server_a_candidate(tmp_path):
+    _guessed(tmp_path, NODE_APP, {"package.json": _package("node migrate.js && node worker.js")}, "candidate", "server_code_unverified")
+
+
+def test_an_unread_dockerfile_may_hide_a_start_command(tmp_path):
+    """시작 명령이 적히는 파일을 읽지 못하면 명령이 없다고 볼 수 없다."""
+    _guessed(tmp_path, PYTHON_APP, {"Dockerfile": "#" * 3_000_000}, "candidate", "server_code_unverified")
+
+
+def test_an_unread_command_beside_an_app_only_in_a_skipped_folder_uses_the_dependency(tmp_path):
+    fields = _stack(tmp_path, {"requirements.txt": "flask\n", "tests/app.py": FLASK, **_cmd('CMD ["./start.sh"]')})["fields"]
+    _check(fields["is_server"], "candidate", [True], "server_code_unverified")
+    assert {e["path"] for e in fields["is_server"]["candidates"][0]["evidence"]} == {"requirements.txt"}

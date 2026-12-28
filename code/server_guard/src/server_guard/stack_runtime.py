@@ -86,6 +86,7 @@ class _Runtime:
         # 무엇을 띄우는지 모르는 시작 방식이 따로 있거나, 명령 앞의 `이름=값`이 동작을 바꿀 수 있으면 확정하지 않는다
         self.settled = not start["errors"] and (start["field"]["status"] == "confirmed"
                                                 or start["field"]["reason"] == "execution_condition_not_selected")
+        self.no_command = start["field"]["reason"] == "no_run_command"      # 명령은 있는데 해석하지 못했거나 파일을 읽지 못한 것과 구분한다
         used = [(_command_runtime(argv, condition), proof) for argv, condition, proof in self.commands]
         at_root = {runtime for path, runtime in self.manifests.items() if "/" not in path}
         by_command = {runtime for runtime, _ in used if runtime}
