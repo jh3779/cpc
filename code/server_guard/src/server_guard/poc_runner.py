@@ -66,11 +66,13 @@ _FILE_BEFORE = re.compile(r"(?i)(?<![\w+./-])file:$")                          #
 # `PATH=/bin:"/a b":$(pwd)`처럼 콜론으로 나눈 폴더 목록. 따옴표나 `$( )`로 감싼 조각도 한 값이다
 _LIST_NAME = r"(?:PATH|NODE_PATH|PYTHONPATH|CLASSPATH|LD_LIBRARY_PATH)\+?="
 _IN_DOUBLE, _IN_SINGLE = r'"(?:\\.|[^"\\])*"', r"'[^']*'"
-_LIST_PART = r"\\.|\$\([^()]*\)|\$\{[^{}]*\}|`[^`]*`|[^\s\"'`;&|]"
+_COMMAND = r"\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|`[^`]*`"                  # 값을 만들려고 따로 실행하는 명령
+_LIST_PART = rf"""\\.|{_COMMAND}|\$\{{[^{{}}]*\}}|[^\s"'`;&|]"""
 _ANY_PART = rf"(?:{_IN_DOUBLE}|{_IN_SINGLE}|{_LIST_PART})*"
 _PATH_LIST = re.compile(rf"""(?<![\w"']){_LIST_NAME}{_ANY_PART}"""
                         rf"""|(?<="){_LIST_NAME}(?:{_IN_SINGLE}|{_LIST_PART})*(?:"{_ANY_PART})?"""         # `"PATH=…"`: 이름 앞에서 연 따옴표는 값에서 닫힌다
                         rf"""|(?<='){_LIST_NAME}(?:{_IN_DOUBLE}|{_LIST_PART})*(?:'{_ANY_PART})?""")
+_FILE_IN_LIST = re.compile(rf"(?s:{_COMMAND}|\$\(.*|`.*)|(?i:file:)")          # 명령은 통째로 건너뛴다. 끝을 찾지 못하면 나머지를 명령으로 본다
 _ESCAPED = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
 _KEPT_ESCAPED = re.compile(rf"{_PATH_EDGE}|[%/]")                            # 풀면 경로가 거기서 끝나거나 나뉜 것처럼 보이는 글자
 _STEP_BACK = re.compile(rf"/(?:(?!{_PATH_EDGE})[^/])+/\.\.(?=/|$|{_PATH_EDGE})")
@@ -309,8 +311,10 @@ def _option_value(name: str, option: dict[str, Any]) -> Any:
 
 
 def _usable(name: str, values: list, known: list) -> bool:
-    """하나씩 본 값이 모두 받을 수 있는 것인지. 규칙이 이미 후보로 낸 값(`known`)은 경로를 보지 않는다 — 0안의 후보가 1안에서만 빠지지 않게."""
-    return all(valid_value(name, [value] if name in SET_FIELDS else value) and (value in known or not _carries_local_path(name, value))
+    """하나씩 본 값이 모두 받을 수 있는 것인지. 규칙이 이미 후보로 낸 값(`known`)은 경로를 보지 않는다 — 0안의 후보가 1안에서만 빠지지 않게.
+    규칙이 후보로 낸 언어(`kotlin`)도 후보로는 남긴다. 확정은 부르는 쪽이 `valid_value`로 먼저 봐서 네 언어만 된다."""
+    return all((name == "language" and value in known)
+               or valid_value(name, [value] if name in SET_FIELDS else value) and (value in known or not _carries_local_path(name, value))
                for value in values)
 
 
@@ -350,8 +354,9 @@ def _unescaped(match: re.Match[str]) -> str:
 def _path_spellings(text: str) -> list[str]:
     """경로를 돌려 쓴 표기(`//`·`/./`·`/x/..`)를 푼 글자. `..`은 풀기 전과 뒤를 모두 본다.
     `file:` 주소는 호스트를 떼고 `%68`처럼 바꿔 적은 글자를 푼다. 리눅스의 Node는 다른 호스트의 `file:` 주소를 열지 않아 호스트 이름은 가리지 않는다.
-    `PATH=file:/tmp/…`의 `file`은 주소가 아니라 목록에 든 폴더 이름이므로 풀지 않는다."""
-    text = _PATH_LIST.sub(lambda listed: re.sub("(?i)file:", "file;", listed[0]), text)
+    `PATH=file:/tmp/…`의 `file`은 주소가 아니라 목록에 든 폴더 이름이므로 풀지 않는다.
+    목록 안에서 실행되는 명령(`$(node --import=file:/…)`)의 `file:`은 주소이므로 푼다."""
+    text = _PATH_LIST.sub(lambda listed: _FILE_IN_LIST.sub(lambda m: m[0] if m[0][0] in "$`" else "file;", listed[0]), text)
     text = _FILE_URL.sub(lambda url: _ESCAPED.sub(_unescaped, url[0]), _FILE_HOST.sub("file://", text))
     text = _URL_HOST.sub("url-", text)                                          # 주소의 `//host`를 경로로 풀지 않는다
     spellings = [re.sub(r"/(?:\.?/)+", "/", text)]

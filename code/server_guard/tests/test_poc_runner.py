@@ -1198,6 +1198,14 @@ def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, arg
     ("/tmp/a%20b", "PATH=$(echo /bin):file:/tmp/a%20b node boot.mjs", True), ("/tmp/my case", "PATH=/bin:\"file:/tmp/my%20case\" node boot.mjs", False),
     ("/tmp/a%20b", "env 'PATH=/bin' node '--import=file:///tmp/a%20b/boot.mjs'", False), ("/tmp/a%20b", "PATH=\"/bin\" node \"--import=file:///tmp/a%20b/boot.mjs\"", False),
     ("/tmp/my case", "env 'PATH=/bin' node '--import=file:///tmp/my%20case/boot.mjs'", True), ("/tmp/my case", "PATH=\"/bin\" node \"--import=file:///tmp/my%20case/boot.mjs\"", True),
+    ("/tmp/poc-case", "PATH=$(node --import=file://localhost/tmp/poc-case/setup.mjs -p process.env.PATH) node boot.mjs", True),      # 목록 안의 명령은 따로 실행된다
+    ("/tmp/poc-case", "PATH=\"$(node -p 'f()' --import=file://localhost/tmp/poc-case/setup.mjs):/bin\" node boot.mjs", True),
+    ("/tmp/poc-case", "PATH=`node --import=file://localhost/tmp/poc-case/setup.mjs` node boot.mjs", True),
+    ("/tmp/my case", "PATH=$(node --import=file:///tmp/my%20case/setup.mjs):/bin node boot.mjs", True),
+    ("/tmp/poc-case", "PATH=$(node --import=file://localhost/tmp/poc-case-old/setup.mjs) node boot.mjs", False),
+    ("/tmp/a%20b", "PATH=$(node --import=file:///srv/setup.mjs):\"file:/tmp/a%20b\" node boot.mjs", True),                       # 명령 밖의 `file:`은 그대로 목록이다
+    ("/tmp/my case", "PATH=$(node --import=file:///srv/setup.mjs):\"file:/tmp/my%20case\" node boot.mjs", False),
+    ("/tmp/a%20b", "PATH=`node -p 1`:file:/tmp/a%20b node boot.mjs", True), ("/tmp/my case", "PATH=`node -p 1`:file:/tmp/my%20case node boot.mjs", False),
     ("/tmp/my case", "CONFIG_PATH=file:///tmp/my%20case/config.json", True),                 # 이름이 비슷해도 목록이 아닌 변수는 주소로 읽는다
 ])
 def test_a_case_folder_with_letters_a_file_url_must_escape_is_found(folder, argument, found):
@@ -1214,6 +1222,20 @@ def test_only_a_supported_language_is_taken_from_the_model(tmp_path, value, stat
     options = [{"value": name, "evidence": _PROOF} for name in ("java", value)]
     record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", {"status": "candidate", "candidates": options})), synthetic_case=True)
     assert _values(record, "language") == ["java", value][:1 if status == "unknown" else 2]
+
+
+def test_a_language_the_tool_offered_stays_a_candidate(tmp_path):
+    """0안이 낸 `kotlin` 후보가 1안에서만 빠지지 않게 한다. 확정은 네 언어만 된다."""
+    root = _case(tmp_path)
+    options = [{"value": name, "evidence": _PROOF} for name in ("java", "kotlin")]
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000",
+                               inspect_stack=_stack(language=field("candidate", candidates=options, evidence=_PROOF, reason="kotlin_present")))
+    given = options + [{"value": "go", "evidence": _PROOF}]
+    record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", {"status": "candidate", "candidates": given})), synthetic_case=True)
+    assert _values(record, "language") == ["java", "kotlin"] and "llm_field_rejected" not in [error["code"] for error in record["errors"]]
+    record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", {"status": "confirmed", "value": "kotlin", "evidence": _PROOF})), synthetic_case=True)
+    assert record["fields"]["language"]["status"] == "candidate" and _values(record, "language") == ["java", "kotlin"]
+    assert "llm_field_rejected" in [error["code"] for error in record["errors"]]
 
 
 # ---- 보낸 요청의 감사 기록이 사라졌을 때 ----
