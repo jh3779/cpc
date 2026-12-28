@@ -36,6 +36,7 @@ from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES
 from .poc_scoring import score_record
 from .secret_values import SECRET_VALUE
 from .start_command import has_secret_sign
+from .utf8_json import json_text, writable
 
 CASES = ("01", "02", "03", "04", "05", "06")
 ARMS = (0, 1, 2, 3)
@@ -349,9 +350,9 @@ def write_report(out_dir: str | Path, result: dict[str, Any]) -> tuple[Path, Pat
     if scores.exists() or report.exists():
         raise FileExistsError(str(directory))
     with scores.open("x", encoding="utf-8") as handle:
-        handle.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+        handle.write(json_text(result, indent=2) + "\n")
     with report.open("x", encoding="utf-8") as handle:
-        handle.write(_markdown(result))
+        handle.write(writable(_markdown(result)))
     return scores, report
 
 
