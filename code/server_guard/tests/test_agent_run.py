@@ -228,7 +228,8 @@ def test_the_case_folder_is_never_in_a_new_value(run):
 
 
 @pytest.mark.parametrize("argument, taken", [("{case}-old/boot.js", True), ("/srv{case}/boot.js", True), ("{case}/boot.js", False), ("{case}", False),
-                                             ("file://localhost{case}/boot.js", False), ("file://localhost{case}-old/boot.js", True)])
+                                             ("file://localhost{case}/boot.js", False), ("file://localhost{case}-old/boot.js", True),
+                                             ("file://local%68ost{case}/boot.js", False), ("file://local%68ost{case}-old/boot.js", True)])
 def test_a_folder_whose_name_only_continues_the_case_folder_is_another_folder(run, argument, taken):
     """1안과 같은 기준이다. 자세한 경우는 `test_poc_runner.py`가 본다."""
     value = START | {"argv": ["run", argument.format(case=(run.path / "case").resolve())]}
