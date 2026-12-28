@@ -282,8 +282,8 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
         line, closed = _walk(kind, _merge(events, as_of, cuts), ends)
         if closed == cuts:
             return line
-        if closed in tried:                              # 판단이 되풀이해서 뒤집힌다. 서버가 지워진 시각마다 나누고 미확정으로 둔다
-            line, _ = _walk(kind, _merge(events, as_of, {e.at for e in ends}), ends)
+        if closed in tried:                              # 판단이 뒤집히기를 되풀이한다. 그동안 디스크를 끝낸 시각에서만 나누고 미확정으로 둔다
+            line, _ = _walk(kind, _merge(events, as_of, cuts.union(*tried[tried.index(closed):])), ends)
             return replace(line, missing=tuple(sorted({*line.missing, DISK_END_UNKNOWN})))
         tried.append(cuts)
         cuts = closed

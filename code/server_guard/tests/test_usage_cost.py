@@ -716,6 +716,23 @@ def test_a_judgement_that_keeps_flipping_is_unconfirmed_and_drops_no_time():
     assert line.missing == (uc.DELETE_MISSING, uc.DISK_END_UNKNOWN)
 
 
+def test_an_earlier_disk_never_changes_the_time_or_size_of_a_later_one():
+    """무작위: 09:20에 끝난 앞 디스크의 판단이 뒤집혀도, 같은 이름으로 만든 뒤 디스크의 구간과 크기는 그대로다."""
+    rnd = random.Random(580)
+    flipping = [with_disk(at(9)), made(at(9), size_gb=8), made(at(9, 6), source=uc.CPC_RECORD), ev("deleted", at(9, 8)),
+                made(at(9, 11), source=uc.RESOURCE_READ, size_gb=8), ev("deleted", at(9, 20), DISK)]
+    for _ in range(400):
+        later = [made(at(9, 31), source=uc.RESOURCE_READ, size_gb=8)]
+        for _ in range(rnd.randint(2, 8)):
+            when, source = at(9, rnd.randint(31, 45)), rnd.choice([uc.CLOUD_AUDIT, uc.RESOURCE_READ, uc.CPC_RECORD])
+            key = rnd.choice([RESTORED, DISK])
+            later.append(ev("deleted", when, key, source) if rnd.random() < 0.35 else made(when, source=source, size_gb=rnd.choice([None, 8]))
+                         if key == DISK else with_disk(when, rnd.choice([True, False, None]), key, source))
+        both, alone = ([(i.start, i.end, i.size_gb, i.reasons) for i in uc.timelines(events, as_of=at(10))[DISK].intervals if i.start >= at(9, 31)]
+                       for events in (flipping + later, later))
+        assert both == alone, later
+
+
 def test_records_that_can_be_read_only_once_give_the_same_answer():
     records, ends = [made(at(9)), ev("deleted", at(9, 20), DISK)], [uc.DiskEnd(at(9, 2), uc.CLOUD_AUDIT, at(9), None)]
     expected = rebuild(uc.VOLUME, records, as_of=at(10), server_ends=ends)
