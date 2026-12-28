@@ -140,13 +140,14 @@ class InMemoryBudgetLedger(_Base):
             yield self._records
 
 
-class FileBudgetLedger(_Base):
-    """파일 원장. 바꿀 때마다 잠금(`<경로>.lock`, `flock`) 안에서 최신 내용을 다시 읽고, `fsync` 뒤 `os.replace`로 바꾼다 — 쓰다 죽어도 반쯤 쓰인 파일이 남지 않는다."""
+class DurableRecords:
+    """파일에 저장하는 기록 목록. 바꿀 때마다 잠금(`<경로>.lock`, `flock`) 안에서 최신 내용을 다시 읽고, `fsync` 뒤 `os.replace`로 바꾼다 — 쓰다 죽어도 반쯤 쓰인 파일이 남지 않는다."""
     _thread_lock = threading.Lock()
+    REQUIRED_KEYS = frozenset({"seq", "check_id", "day", "account", "region", "state"})
 
     def __init__(self, path: str | Path) -> None:
         if fcntl is None:
-            raise RuntimeError("파일 잠금(fcntl)을 지원하지 않는 환경에서는 FileBudgetLedger를 쓸 수 없다 — 여러 프로세스가 같은 상한을 함께 통과할 수 있다")
+            raise RuntimeError(f"파일 잠금(fcntl)을 지원하지 않는 환경에서는 {type(self).__name__}를 쓸 수 없다 — 여러 프로세스가 같은 상한을 함께 통과할 수 있다")
         self.path = Path(path)
 
     @contextlib.contextmanager
@@ -178,7 +179,7 @@ class FileBudgetLedger(_Base):
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise RestoreCheckBudget("ledger_unreadable") from exc
-        if not isinstance(data, list) or not all(isinstance(r, dict) and {"seq", "check_id", "day", "account", "region", "state"} <= r.keys() for r in data):
+        if not isinstance(data, list) or not all(isinstance(r, dict) and self.REQUIRED_KEYS <= r.keys() for r in data):
             raise RestoreCheckBudget("ledger_unreadable")
         return data
 
@@ -198,3 +199,7 @@ class FileBudgetLedger(_Base):
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+class FileBudgetLedger(DurableRecords, _Base):
+    """파일 원장."""
