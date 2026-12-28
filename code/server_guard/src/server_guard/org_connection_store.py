@@ -7,21 +7,31 @@
   보인다 — 옛 DB에서 옮긴 연결(점검 기록이 없다)도 새 점검을 통과해야 쓴다.
 - 끊을 때는 달라진 칸만 쓴다. 지금 규칙으로 읽지 못하는 행의 역할 ARN과 점검 결과도 남고, 다시 열 때 비운다.
 
-아직 하지 않는 것: 삭제하는 동안 연결 해제를 막는 임대(`org_session.OrgCloud`의 `hold_connection`)는 소속·계획 표까지 함께 봐야 해서 없다.
+`binding`·`hold`는 `org_session.OrgCloud`의 `resolve_plan`·`hold_connection` 자리에 넣는다. 둘 다 같은 표(소속·계획·연결·기관)를 읽는다.
+`hold`는 그 행들의 공유 잠금이라, 잡고 있는 동안 연결 해제·재연결·소속 회수는 저장되지 않고 기다린다. 오래 걸리면 기다리던 쪽이 실패한다.
+DB 접속이 끊기면 잠금도 풀린다. 그 순간 이미 보낸 삭제 호출은 되돌리지 못한다.
+SQLite는 시험과 로컬용이다. 잡고 있는 동안 `Database.transaction()`은 읽기만 해도 끝나지 못해, 허가까지 같은 SQLite에 두면 삭제가 거부된다.
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime
 from typing import Any
 
-from .db import Database, Duplicate
+from .db import Database, Duplicate, Transaction
 from .discord_delivery_shared import timestamp
 from .org_aws import PURPOSES, CloudAccountConflict, OrgAwsError, OrgCloudAccount
+from .org_read_guard import ReadBinding
 from .org_registration import Connection, ConnectionNotFound, ConnectionStateError
 
 _SELECT = ("SELECT c.*, i.tag_prefix FROM cloud_accounts c JOIN institutions i ON i.institution_id = c.institution_id "
            "WHERE c.provider = 'aws' AND c.institution_id = ?")          # 같은 표에 다른 클라우드의 연결도 있다
 _WAITING = " AND c.account_ref IS NULL AND c.disconnected_at IS NULL"    # 계정이 묶인 적 없는 등록 대기
+_BINDING = ("SELECT c.*, i.tag_prefix, m.member_id, m.membership_version, p.plan_id FROM plan_owners p "
+            "JOIN cloud_accounts c ON c.cloud_account_id = p.cloud_account_id JOIN institutions i ON i.institution_id = c.institution_id "
+            "JOIN members m ON m.institution_id = c.institution_id "
+            "WHERE p.plan_id = ? AND m.member_id = ? AND m.status = 'active' AND c.institution_id = ? AND c.provider = 'aws'")
 
 _PASSED = "passed"                                                       # `check_result`의 「통과」. 이 모듈은 다른 값을 적지 않는다
 
@@ -86,6 +96,37 @@ class SharedConnectionStore:
             raise OrgAwsError("이 기관에 연결된 계정이 아니다")
         return found.account
 
+    # ---- 요청 한 건의 소속·연결·계획 ----
+    def binding(self, member: str, org_ref: str, account_id: str | None, plan_id: str) -> ReadBinding:
+        """지금 그 기관의 활성 회원이고, 계획이 그 기관의 쓸 수 있는 연결에 속할 때만 준다. 처음 묶을 때는 `account_id`를 None으로 둔다."""
+        with self._reading() as tx:
+            return _binding(tx.one(_BINDING, (plan_id, member, org_ref)), member, org_ref, account_id, plan_id)
+
+    @contextmanager
+    def hold(self, expected: ReadBinding, plan_id: str) -> Iterator[None]:
+        """`expected`가 지금도 그대로일 때만 열린다. 열려 있는 동안 소속·계획·연결·기관 행의 변경은 저장되지 않고 기다린다."""
+        with self._reading() as tx:
+            if not self._database.mysql and tx.one("PRAGMA journal_mode")["journal_mode"] == "wal":
+                raise PermissionError("WAL에서는 읽는 동안의 저장을 막지 못한다")
+            for_share = " FOR SHARE" if self._database.mysql else ""
+            # 쓰는 쪽처럼 기관 행부터 잠근다 — 순서가 다르면 연결 해제와 서로를 기다린다.
+            tx.one("SELECT institution_id FROM institutions WHERE institution_id = ?" + for_share, (expected.org,))
+            row = tx.one(_BINDING + for_share, (plan_id, expected.member, expected.org))
+            if _binding(row, expected.member, expected.org, expected.account.account_id, plan_id) != expected:
+                raise PermissionError("inactive binding")
+            yield
+
+    @contextmanager
+    def _reading(self) -> Iterator[Transaction]:
+        if self._database.mysql:
+            with self._database.transaction() as tx:
+                yield tx
+            return
+        # SQLite의 `transaction()`은 쓰기 잠금이라 서로를 막는다. 읽기 트랜잭션은 다른 읽기는 두고 저장만 막는다.
+        with closing(self._database._connect()) as connection, closing(connection.cursor()) as cursor:
+            cursor.execute("BEGIN")
+            yield Transaction(cursor, False)
+
     @staticmethod
     def _lock_institution(tx: Any, org_ref: str) -> str | None:
         row = tx.one("SELECT tag_prefix FROM institutions WHERE institution_id = ?" + tx.for_update, (org_ref,))
@@ -108,6 +149,16 @@ def _connection(row: dict[str, Any]) -> Connection:
                       template_version=row["template_version"], external_id=row["external_id"], version=row["connection_version"],
                       account_id=row["account_ref"], account=_account(row), region=row["region"],
                       checked_at=_time(row["checked_at"]), disconnected_at=_time(row["disconnected_at"]))
+
+
+def _binding(row: dict[str, Any] | None, member: str, org_ref: str, account_id: str | None, plan_id: str) -> ReadBinding:
+    connection = None if row is None else _connection(row)
+    if (connection is None or connection.state != "usable" or not connection.region
+            or (row["member_id"], connection.org_ref, row["plan_id"]) != (member, org_ref, plan_id)      # MySQL은 끝의 빈칸을 무시하고 찾는다
+            or account_id not in (None, connection.account_id)):
+        raise PermissionError("no binding")
+    return ReadBinding(member, org_ref, row["membership_version"], connection.version, connection.account, frozenset({connection.region}),
+                       connection.template_version)
 
 
 def _account(row: dict[str, Any]) -> OrgCloudAccount | None:
