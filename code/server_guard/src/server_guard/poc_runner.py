@@ -309,15 +309,12 @@ def _names_case_folder(value: Any, case_paths: set[str]) -> bool:
 
 
 def _points_to(text: str, path: str) -> bool:
-    """`text`에 `path`나 그 안을 가리키는 경로가 있는지. `%20`은 `file:` 주소에서는 공백이고, 일반 경로에서는 이름에 든 글자 세 개다."""
+    """`text`에 `path`나 그 안을 가리키는 경로가 있는지. `%20`은 `file:` 주소에서는 공백이고, 일반 경로에서는 이름에 든 글자 세 개다.
+    `file:` 뒤에서는 두 표기를 모두 막는다. `PATH=file:/tmp/…`처럼 주소가 아니라 목록일 수도 있기 때문이다."""
     in_url = "/".join(_KEPT_ESCAPED.sub(lambda m: quote(m[0], safe=""), part) for part in path.split("/"))
     for written in {path, in_url}:
         for match in re.finditer(re.escape(written), text):
-            if _FILE_BEFORE.search(text[:match.start()]):
-                same = written == in_url or "%" not in path      # 주소에 공백을 그대로 적기도 한다
-            else:
-                same = written == path
-            if same and _is_whole_path(text, match):
+            if (written == path or _FILE_BEFORE.search(text[:match.start()])) and _is_whole_path(text, match):
                 return True
     return False
 
