@@ -36,7 +36,7 @@ PYTHONPATH=src python -m server_guard.poc_collect --runs <연결 또는 기본 �
 | 04 Express | 환경변수, DB, 버전·빌드 도구(정답도 미확인이라 맞게 보류) |
 | 05 Spring Boot | 환경변수, DB |
 
-판정 시간은 사례마다 10ms 아래였고, 최대 메모리는 약 47MB였다(Python 프로세스 전체, 한 번씩 잰 값).
+판정 시간은 사례마다 10ms 아래였고, 최대 메모리는 약 37MB였다(Python 프로세스 전체, 한 번씩 잰 값).
 
 ## 읽을 때 알아 둘 것
 
