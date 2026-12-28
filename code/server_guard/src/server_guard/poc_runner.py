@@ -32,11 +32,13 @@ from .analyzer_rules import analyze_rules
 from .build_run import BUILD_FIELDS, VERSION_PATH, has_local_path, run_part
 from .entry_port import analyze_entry_port
 from .llm_arm import AuditFailed, CallCapReached
+from .poc_field_rules import field_rules
 from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, field
 from .poc_measure import measure
 from .secret_values import SECRET_VALUE, redact_secrets
 from .service_root import service_root_in
 from .start_command import analyze_start_command, has_secret_sign, program_argv
+from .utf8_json import json_text
 from .web_auth import restrict_demo_tools
 
 ENV_FIELDS = ("env_names", "db_candidates")
@@ -250,7 +252,8 @@ def _prompt(targets: list[str], sent: dict[str, str]) -> str:
         "value 모양: is_server=true/false, port=정수, env_names=문자열 목록, "
         'start_command={"argv": ["..."], "condition": "docker|package_script"}, 그 밖=문자열. '
         'db_candidates는 confirmed여도 value를 비우고 candidates에 하나씩 담는다.\n'
-        "새로 찾은 값에 절대 경로를 적지 않는다. start_command에는 컨테이너 안의 경로를 적어도 된다.\n\n" + files)
+        "새로 찾은 값에 절대 경로를 적지 않는다. start_command에는 컨테이너 안의 경로를 적어도 된다.\n\n"
+        + field_rules(targets) + "\n" + files)
 
 
 def valid_value(name: str, value: Any) -> bool:
@@ -545,7 +548,7 @@ def write_record(out_dir: str | Path, record: dict[str, Any]) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{record['case_id']}_arm{int(record['arm'])}.json"
     with path.open("x", encoding="utf-8") as handle:
-        handle.write(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+        handle.write(json_text(record, indent=2) + "\n")
     return path
 
 
