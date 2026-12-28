@@ -4,7 +4,7 @@ field_rules(names) -> str     상태의 뜻과, 고른 필드의 값 표기·확
 
 - 방식마다 기준이 다르면 지시문의 차이가 모델의 차이처럼 보인다. 예를 들어 DB를 `PostgreSQL`로 적으면 찾고도 틀린 확정이 된다.
 - 상태의 뜻과 ②·④ 필드는 3안의 역할 지시문(`poc_role_prompts`)에서 **꺼내 쓴다**. 그 글을 고치면 여기도 함께 바뀐다.
-- ①·③ 필드는 여기에 둔다. 2안(`poc_arm2`)도 여기의 `STACK_DUTY`·`ENV_DB_DUTY`를 가져다 쓴다.
+- ①·③ 필드는 여기에 둔다.
 """
 from __future__ import annotations
 

@@ -5,7 +5,7 @@ run_arm2(case_dir, *, case_id, commit, service_root=".", budget, model, syntheti
 - 에이전트 하나가 필드 11개를 모두 맡아 분석 도구 네 개와 파일 도구를 쓴다. 답 검사와 멈추는 조건은 `agent_run.run_agent`에 있다.
 - `build`·`inspect_env`·`inspect_stack`에는 0안(`run_arm0`)에 넘긴 것과 **같은 함수**를 넘긴다. 그래야 방식끼리 비교할 수 있다.
 - 기록은 `docs/02_technical-design/PoC-결과기록-형식-20261224.md`를 따르고 `poc_runner.write_record`로 저장한다. 사례마다 새 프로세스와 새 `budget`으로 부른다.
-- 지시문의 순서·오류 안내·상태·②④의 필드 설명은 3안의 역할 지시문(`poc_role_prompts`)을 그대로 쓴다. ①③의 설명은 1안과 같은 글(`poc_field_rules`)을 쓴다.
+- 지시문의 순서·오류 안내·상태·②④의 필드 설명은 3안의 역할 지시문(`poc_role_prompts`)을 그대로 쓴다. ①③의 설명은 여기에 있다.
 """
 from __future__ import annotations
 
@@ -16,12 +16,34 @@ from typing import Any
 from . import poc_role_prompts as prompts
 from .agent_run import run_agent
 from .poc_agent_tools import Part, analysis_tools, file_tools
-from .poc_field_rules import ENV_DB_DUTY, STACK_DUTY
 from .poc_fields import FIELD_NAMES
 from .poc_measure import measure
 from .service_root import service_root_in
 
 __all__ = ["ENV_DB_DUTY", "INSTRUCTIONS", "STACK_DUTY", "run_arm2"]
+
+STACK_DUTY = """
+담당 필드
+- is_server: 시작 명령으로 띄우면 요청을 기다리는 서버인지(true/false). 웹 프레임워크를 가져오거나 의존성에 적은 것만으로는 candidate다.
+  서버를 띄우는 명령(uvicorn, flask run)이나, 시작 파일에서 실제로 실행되는 서버 시작 코드가 있어야 confirmed다.
+- language: python, javascript, typescript, java 중 하나. 시작 명령과 선언 파일이 서로 다른 런타임을 가리키면 candidate다.
+  tsconfig.json이 있으면 javascript와 typescript를 candidate로 둔다.
+- version: 저장소가 선언한 언어 버전을 적힌 대로 쓴다(.python-version, engines.node, requires-python, Gradle·Maven 설정).
+  Docker 이미지 태그만 있거나 선언끼리 어긋나면 candidate다. 프레임워크의 버전이 아니다.
+- framework: 시작 파일이 가져오는 웹 프레임워크의 이름(소문자, 예: fastapi, express. Spring Boot는 spring).
+  개발 의존성에만 있거나 둘 이상이면 candidate다.
+이 네 필드에는 not_applicable을 쓰지 않는다.
+"""
+
+ENV_DB_DUTY = """
+담당 필드
+- env_names: 코드와 설정이 읽는 환경변수의 이름 목록. 값과 기본값은 적지 않는다. candidate면 candidates의 value 하나에 이름 하나를 담는다.
+  테스트와 빌드 산출물 폴더의 코드는 세지 않는다. 이름을 알 수 없는 접근(process.env[key])이 있거나 읽지 못한 파일이 있으면 confirmed로 두지 않는다.
+- db_candidates: 서비스가 쓰는 DB의 소문자 이름(예: postgres, mysql, mongodb, redis). candidates의 value 하나에 DB 하나를 담는다.
+  드라이버를 의존성에 적은 것만으로는 candidate다. 실제로 연결하는 코드나 설정이 있어야 confirmed다.
+  PostgreSQL은 postgres로 적는다. 찾지 못했으면 unknown이다.
+이 두 필드에는 not_applicable을 쓰지 않는다.
+"""
 
 
 def _instructions() -> str:
