@@ -177,6 +177,11 @@ def test_only_the_committed_cases_and_code_run(tmp_path, monkeypatch):
     for name in ("real.local", "../../projects", "/tmp", "."):
         with pytest.raises(SystemExit, match="커밋에 없는 사례"):
             arms._cases(root, ["01", name])
+    ran = []
+    monkeypatch.setattr(arms, "_in_new_process", lambda args, arm, root, case, commit: ran.append((case, root)) or arms.run_case(
+        args, arm, root, case, commit) is None)
+    assert arms.main(["arm0", "--out", str(tmp_path / "out")]) == 0     # 전체 실행도 꺼낸 사례를 쓴다
+    assert [case for case, _ in ran] == ["01"] and repo not in ran[0][1].parents
 
     for name in ("src/rule.py", f"{arms.CASES}/01/new.py", "scripts/run_poc_arms.py"):
         (repo / name).write_text("3\n", encoding="utf-8")
