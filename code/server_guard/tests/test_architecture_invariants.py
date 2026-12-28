@@ -55,6 +55,8 @@ SPLIT_FAMILIES = (
     {"provision", "provision_recognition", "provision_plan", "provision_intent", "provision_audit_gap", "provision_expiry"},
     {"boto3_cloud", "boto3_common", "boto3_compute", "boto3_logs", "boto3_access", "boto3_db", "boto3_block_check"},
     {"webapp", "webapp_flow", "webapp_render"},
+    {"stack", "stack_base", "stack_runtime", "stack_languages", "stack_python", "stack_node", "stack_java", "stack_js", "stack_js_web",
+     "stack_is_server", "stack_language", "stack_version", "stack_framework"},
 )
 
 
@@ -162,6 +164,15 @@ def test_shared_helper_modules_do_not_depend_on_their_users(name):
     users = {s for s, d, _, _ in _imports() if d == name}
     deps = {d for s, d, _, _ in _imports() if s == name}
     assert not (deps & users), sorted(deps & users)
+
+
+@pytest.mark.parametrize("name", ["stack_is_server", "stack_language", "stack_version", "stack_framework"])
+def test_a_stack_field_module_does_not_know_which_languages_exist(name):
+    """언어를 더할 때 필드 판정을 고치지 않게 한다. 언어마다 다른 것은 `_Language`의 자리로 받는다."""
+    source = (PKG / f"{name}.py").read_text(encoding="utf-8")
+    texts = {node.value for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    assert not texts & {"python", "node", "java"}
+    assert not {d for _, d, _, _ in _imports_in(source, name)} & {"stack_python", "stack_node", "stack_java", "stack_js", "stack_js_web"}
 
 
 # ---- 불변 시험 자체의 시험(자동 리뷰 #139: 사각지대 방지) ----

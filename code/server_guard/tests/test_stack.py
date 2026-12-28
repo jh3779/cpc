@@ -10,7 +10,10 @@ import pytest
 from server_guard.build_run_mock import TOOL as BUILD_TOOL
 from server_guard.poc_runner import STACK_FIELDS, run_arm0
 from server_guard.poc_scoring import score_field
-from server_guard.stack import MAX_THEN_FILES, TOOL, _Files, _node_serve_line, analyze_stack
+from server_guard.stack import TOOL, analyze_stack
+from server_guard.stack_base import _Files
+from server_guard.stack_js_web import MAX_THEN_FILES
+from server_guard.stack_node import _node_serve_line
 
 POC = Path(__file__).parent / "data" / "poc"
 FASTAPI = "from fastapi import FastAPI\n\napp = FastAPI()\n"
