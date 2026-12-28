@@ -174,14 +174,15 @@ class WebAuth:
             self._require_moved(plans)
 
     def _require_moved(self, plans: SharedPlanOwners) -> None:
-        """옮기지 않은 계획이 있으면 시작하지 않는다 — 그 계획은 주인에게도 404가 되고, 공용 DB에 새 행이 생긴 뒤에는 옮길 수 없다."""
-        old = [row[0] for row in self._run(lambda db: db.execute("SELECT plan_id FROM plan_owners").fetchall())]
+        """옮기지 않은 계획이 있으면 시작하지 않는다 — 그 계획은 주인에게도 404가 된다."""
+        old = self._run(lambda db: db.execute("SELECT plan_id, github_id FROM plan_owners").fetchall())
         try:
             left = plans.not_moved(old)
         except Exception as exc:                                     # 드라이버 문구에는 접속 정보가 들어 있을 수 있다
             raise AuthConfigError(f"{ENV_DB}의 계획 표를 읽지 못했다({type(exc).__name__})") from None
         if left:
-            raise AuthConfigError(f"{ENV_WEB_DB}에 공용 DB로 옮기지 않은 계획이 {left}개 있다 — `python -m server_guard.db_migrate`로 먼저 옮긴다")
+            raise AuthConfigError(f"{ENV_WEB_DB}에 공용 DB로 옮기지 않은 계획이 {left}개 있다 — `python -m server_guard.db_migrate`로 먼저 옮긴다"
+                                  "(공용 DB를 이미 쓴 적이 있으면 `--add-plans`를 붙인다)")
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, *, github: GitHubClient | None = None) -> "WebAuth":

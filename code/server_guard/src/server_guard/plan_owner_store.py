@@ -1,6 +1,6 @@
 """계획을 만든 사람을 공용 DB의 `plan_owners`에 적고 읽는다(D-131 ①⑤, D-144). `web_auth.WebAuth`가 `SERVER_GUARD_DB`가 있을 때 쓴다.
 
-로그인 세션은 옮기지 않아 `users` 행도 여기서 함께 적는다(`plan_owners.github_id`가 가리킨다).
+로그인 세션은 옮기지 않아 `users` 행도 여기서 함께 적는다(`plan_owners.github_id`가 가리킨다). 로그인 시각은 모르므로 적지 않는다.
 기관 계획은 회원 번호와 클라우드 계정 번호를 함께 받는다. 외래 키는 각 행이 있는지만 보므로, 본인인지와 같은 기관인지는 여기서 본다.
 """
 from __future__ import annotations
@@ -23,11 +23,11 @@ class SharedPlanOwners:
     def __init__(self, database: Database) -> None:
         self._database = database
 
-    def not_moved(self, plan_ids: Iterable[str]) -> int:
-        """옛 DB의 계획 가운데 공용 DB로 옮기지 않은 것의 수."""
+    def not_moved(self, plans: Iterable[tuple[str, int]]) -> int:
+        """옛 DB의 (계획, 주인) 가운데 공용 DB에 같은 주인으로 있지 않은 것의 수."""
         with self._database.transaction() as tx:
-            moved = {row["plan_id"] for row in tx.all("SELECT plan_id FROM plan_owners WHERE is_migrated = 1")}
-        return len(set(plan_ids) - moved)
+            moved = {(row["plan_id"], row["github_id"]) for row in tx.all("SELECT plan_id, github_id FROM plan_owners")}
+        return len(set(plans) - moved)
 
     def set_owner(self, plan_id: str, github_id: int, login: str, now: datetime, *,
                   member_id: str | None = None, cloud_account_id: str | None = None) -> None:
@@ -50,9 +50,9 @@ class SharedPlanOwners:
 
     def _write(self, tx, plan_id, github_id, login, at, member_id, cloud_account_id):
         if tx.one("SELECT github_id FROM users WHERE github_id = ?", (github_id,)) is None:
-            tx.insert("users", github_id=github_id, login=login, first_seen=at, last_seen=at, revoke_epoch=0, link_version=0)
+            tx.insert("users", github_id=github_id, login=login, revoke_epoch=0, link_version=0)
         else:
-            tx.execute("UPDATE users SET login = ?, last_seen = ? WHERE github_id = ?", (login, at, github_id))
+            tx.execute("UPDATE users SET login = ? WHERE github_id = ?", (login, github_id))
         team_id = None if member_id is None else self._team(tx, github_id, member_id, cloud_account_id)
         old = _plan(tx, plan_id)
         if old is None:

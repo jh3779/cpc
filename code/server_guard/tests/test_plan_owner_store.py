@@ -8,7 +8,7 @@ import pytest
 
 from server_guard import web_auth as wa
 from server_guard.db import Database, Duplicate
-from server_guard.db_migrate import migrate
+from server_guard.db_migrate import add_plans, main, migrate
 from server_guard.plan_owner_store import PlanOwnerRefused, SharedPlanOwners
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 
@@ -54,17 +54,17 @@ def test_a_plan_is_recorded_with_its_person(db):  # noqa: F811
     _set(db)
     assert _all(db) == [dict(plan_id="p1", github_id=ALICE, created_at=AT, member_id=None, team_id=None, cloud_account_id=None, is_migrated=0)]
     user, = _all(db, "users")
-    assert (user["github_id"], user["login"], user["first_seen"], user["last_seen"]) == (ALICE, "alice", AT, AT)
+    assert (user["github_id"], user["login"], user["first_seen"], user["last_seen"]) == (ALICE, "alice", None, None)   # 로그인 시각은 모른다
     owners = SharedPlanOwners(db)
     assert owners.owns(ALICE, "p1") and not owners.owns(BOB, "p1") and not owners.owns(ALICE, "p2") and not owners.owns(ALICE, "p1 ")
 
 
 def test_a_known_person_keeps_the_rest_of_the_row(db):  # noqa: F811
     with db.transaction() as tx:
-        tx.insert("users", github_id=ALICE, login="old-name", first_seen="2026-01-01", revoke_epoch=3, link_version=4)
+        tx.insert("users", github_id=ALICE, login="old-name", first_seen="2026-01-01", last_seen="2026-01-02", revoke_epoch=3, link_version=4)
     _set(db)
     user, = _all(db, "users")
-    assert (user["login"], user["first_seen"], user["last_seen"], user["revoke_epoch"], user["link_version"]) == ("alice", "2026-01-01", AT, 3, 4)
+    assert (user["login"], user["first_seen"], user["last_seen"], user["revoke_epoch"], user["link_version"]) == ("alice", "2026-01-01", "2026-01-02", 3, 4)
 
 
 def test_an_org_plan_takes_the_team_of_that_moment(org):
@@ -245,6 +245,60 @@ def test_the_server_starts_only_after_the_old_plans_are_moved(tmp_path, db):  # 
     auth.set_owner("p-new", wa.User(BOB, "bob"))
     assert auth.owns(wa.User(ALICE, "alice"), "p-old")
     _auth(tmp_path, db)                                  # 새 계획이 생긴 뒤에도 다시 켜진다
+
+
+def _turned_off_and_on(tmp_path, database):
+    """공용 DB를 켜서 쓰다가(p-old·p-shared), 설정을 뺀 동안 옛 파일에 계획(p-local)이 생긴 상태."""
+    from server_guard.web_history import HistoryStore
+    HistoryStore(tmp_path / "web.db")
+    local = wa.WebAuth(enabled=True, db_path=tmp_path / "web.db")
+    local.set_owner("p-old", wa.User(ALICE, "alice"))
+    migrate(database, tmp_path / "web.db")
+    _auth(tmp_path, database).set_owner("p-shared", wa.User(ALICE, "alice"))
+    local._run(lambda source: source.execute("INSERT INTO users VALUES (?, 'bob', '2027-01-01', '2027-01-02')", (BOB,)))
+    local.set_owner("p-local", wa.User(BOB, "bob"))
+
+
+def test_plans_made_while_the_shared_db_was_off_are_added(tmp_path, db):  # noqa: F811
+    _turned_off_and_on(tmp_path, db)
+    with pytest.raises(wa.AuthConfigError, match="1개.*--add-plans"):
+        _auth(tmp_path, db)
+    before = {row["plan_id"]: row for row in _all(db)}
+    assert add_plans(db, tmp_path / "web.db") == {"added_plans": 1, "already_there": 1}
+    after = {row["plan_id"]: row for row in _all(db)}
+    added = after.pop("p-local")
+    assert after == before and (added["github_id"], added["is_migrated"], added["member_id"]) == (BOB, 1, None)
+    bob, = [row for row in _all(db, "users") if row["github_id"] == BOB]
+    assert (bob["login"], bob["first_seen"], bob["last_seen"]) == ("bob", "2027-01-01", "2027-01-02")
+    auth = _auth(tmp_path, db)
+    assert auth.owns(wa.User(BOB, "bob"), "p-local") and auth.owns(wa.User(ALICE, "alice"), "p-shared")
+    assert add_plans(db, tmp_path / "web.db") == {"added_plans": 0, "already_there": 2}      # 다시 실행해도 같다
+
+
+def test_nothing_is_added_when_an_owner_differs(tmp_path, db):  # noqa: F811
+    _turned_off_and_on(tmp_path, db)
+    _set(db, "p-bob", BOB, "bob")
+    _run(db, f"UPDATE plan_owners SET github_id = {BOB} WHERE plan_id = 'p-old'")
+    before = _all(db)
+    with pytest.raises(RuntimeError, match="1개의 주인이"):
+        add_plans(db, tmp_path / "web.db")
+    assert _all(db) == before
+    with pytest.raises(wa.AuthConfigError, match="2개"):
+        _auth(tmp_path, db)
+
+
+def test_adding_is_only_for_a_shared_db_already_in_use(tmp_path, capsys):
+    from server_guard.web_history import HistoryStore
+    HistoryStore(tmp_path / "web.db")
+    wa.WebAuth(enabled=True, db_path=tmp_path / "web.db").set_owner("p1", wa.User(ALICE, "alice"))
+    env, web = {"SERVER_GUARD_DB": f"sqlite:///{tmp_path / 'cpc.db'}"}, ["--web", str(tmp_path / "web.db")]
+    shared = Database(env["SERVER_GUARD_DB"])
+    shared.initialize_schema()
+    assert main([*web, "--add-plans"], env) == 1 and "비어 있다" in capsys.readouterr().err and _all(shared) == []
+    with pytest.raises(SystemExit):
+        main([*web, "--add-plans", "--org", "x"], env)
+    _set(shared, "p2")
+    assert main([*web, "--add-plans"], env) == 0 and '"added_plans": 1' in capsys.readouterr().out and len(_all(shared)) == 2
 
 
 @pytest.mark.parametrize("url", ["postgres://root:secret@db/x", "sqlite:///{tmp}/no-tables.db"])
