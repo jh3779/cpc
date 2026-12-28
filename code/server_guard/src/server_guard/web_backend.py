@@ -889,21 +889,21 @@ class DeployBackend:
 
 # ---------------------------------------------------------------- 정리
 class _WebChannel:
-    """웹 승인 채널: **승인할 때 화면에 보인 대상**(`approved`)이면 승인, 아니면 보류로 **즉시** 답한다(실제 시계에서 무응답 대기로 잠들지 않게)."""
+    """웹 승인 채널: **승인할 때 화면에 보인 (대상, 조치)**(`approved`)이면 승인, 아니면 보류로 **즉시** 답한다(실제 시계에서 무응답 대기로 잠들지 않게)."""
 
     def __init__(self) -> None:
-        self.approved: frozenset[str] = frozenset()
+        self.approved: frozenset[tuple[str, str]] = frozenset()   # (자원 ID, 조치)
         self.approver = WEB_APPROVER                       # 승인한 사람(로그인을 켠 서버는 로그인 사용자)
         self.asked: list[ApprovalRequest] = []
-        self._rid: dict[str, str] = {}
+        self._requests: dict[str, ApprovalRequest] = {}
 
     def ask(self, req: ApprovalRequest) -> None:
         self.asked.append(req)
-        self._rid[req.request_id] = req.resource_id
+        self._requests[req.request_id] = req
 
     def answer(self, request_id: str) -> tuple[str, str] | None:
-        rid = self._rid.get(request_id)
-        return ("approve", self.approver) if rid is not None and rid in self.approved else ("hold", self.approver)
+        req = self._requests.get(request_id)
+        return ("approve", self.approver) if req is not None and (req.resource_id, req.action) in self.approved else ("hold", self.approver)
 
 
 def v03_allows(item: Item, resource: Any) -> bool:
@@ -949,15 +949,26 @@ class _ScopedProposer:
         return out
 
 
-class _OnlyTargets:
-    """승인 뒤 실행에서 쓰는 제안자: 바탕 제안자의 결과 중 **승인한 대상**만 넘긴다."""
+ShownActions = Mapping[tuple[str, str], str]     # 승인 화면에 보인 (자원 ID, 종류) → 조치
+ACTION_CHANGED = "action_changed_since_approval"
 
-    def __init__(self, inner: Any, targets: frozenset[str] | set[str]) -> None:
-        self.inner, self.targets = inner, frozenset(targets)
+
+def _action_changed(it: Item, shown: ShownActions) -> bool:
+    """화면에 보인 대상의 정리 제안인데 조치가 달라졌는가(만료된 서버는 멈추면 제안이 「중지」에서 「삭제」로 바뀐다)."""
+    return it.label == "cleanup" and shown.get((it.resource_id, it.kind), it.action) != it.action
+
+
+class _OnlyTargets:
+    """승인 뒤 실행에서 쓰는 제안자: 바탕 제안자의 결과 중 **승인한 대상**만 넘긴다.
+    조치가 승인 때와 달라진 대상은 사람 확인으로 낮춘다 — 실행은 물론 백업도 승인 요청도 만들지 않는다."""
+
+    def __init__(self, inner: Any, targets: ShownActions) -> None:
+        self.inner, self.targets = inner, dict(targets)
         self.idle_for = getattr(inner, "idle_for", None)
 
     def propose(self, cloud: Any, now: datetime, active: set[str]) -> list[Item]:
-        return [it for it in self.inner.propose(cloud, now, active) if it.resource_id in self.targets]
+        return [dataclasses.replace(it, label="ask_owner", action="none", reason=ACTION_CHANGED) if _action_changed(it, self.targets) else it
+                for it in self.inner.propose(cloud, now, active) if (it.resource_id, it.kind) in self.targets]
 
 
 KIND_KO = {"instance": "서버 (EC2)", "volume": "디스크 (EBS)", "log_group": "로그 그룹", "db_instance": "DB (RDS)",
@@ -1453,16 +1464,20 @@ class CleanupBackend:
             blocked = self.blocked_reason()
             if blocked:
                 raise WebActionError(409, f"{blocked} — 확정한 뒤 다시 승인해 주세요.")
+            shown = {(it.resource_id, it.kind): it.action for it in s.items if it.label == "cleanup"}
             if context == "retry":
-                targets = {rid for rid, r in s.results.items() if r.outcome != "EXECUTED"}
+                targets = {rid for rid, _ in shown if (r := s.results.get(rid)) is not None and r.outcome != "EXECUTED"}
                 if not targets:
                     raise WebActionError(409, "다시 시도할 항목이 없어요.")
             else:
                 if s.approval == "approved":
                     raise WebActionError(409, "이미 승인한 정리예요 — 실패 항목은 재검토에서 다시 승인해 주세요.")
-                targets = {it.resource_id for it in s.items if it.label == "cleanup"} - self.stopped_by_us(s)   # 운영 화면 등에서 이미 멈춘 서버는 다시 다루지 않는다
+                targets = {rid for rid, _ in shown} - self.stopped_by_us(s)   # 운영 화면 등에서 이미 멈춘 서버는 다시 다루지 않는다
+            shown = {key: act for key, act in shown.items() if key[0] in targets}
             self._guard()
-            s.channel.approved = frozenset(targets)
+            if context != "retry":                               # 재시도는 목록을 바꾸지 않는다 — 조치가 달라진 대상은 실행이 보류한다
+                self._refuse_changed_actions(s, shown)
+            s.channel.approved = frozenset((rid, act) for (rid, _), act in shown.items())
             s.channel.approver = approver
             s.pipeline.approvers = frozenset({approver})     # 게이트가 확인하는 승인자도 같은 사람
             s.approved_by = approver_label
@@ -1473,7 +1488,7 @@ class CleanupBackend:
                 # 이번 실행은 **승인한 대상만** 다룬다: 그 사이 새로 나타난 후보는 제안하지도 않는다. 파이프라인은 승인을 묻기 전에
                 # 삭제 후보의 백업부터 만들므로, 새 후보를 넘기면 기록 없는 스냅샷(과금 호출)이 생긴다(#200 2차 리뷰 ①).
                 base = s.pipeline.proposer
-                s.pipeline.proposer = _OnlyTargets(base, targets)
+                s.pipeline.proposer = _OnlyTargets(base, shown)
                 start = len(s.pipeline.results)
                 try:
                     s.pipeline.run()
@@ -1484,6 +1499,21 @@ class CleanupBackend:
                         s.results[r.resource_id] = r
             self._run(s, work)
         return s
+
+    def _refuse_changed_actions(self, s: CleanupSession, shown: ShownActions) -> None:
+        """승인 직전에 다시 제안해 조치가 달라진 대상이 있으면 목록을 새 조치로 바꾸고 승인을 거절한다 — 새 조치는 다시 보고 따로 승인한다(D-099).
+        삭제가 새로 생겼으면 끝난 백업도 처음으로 되돌린다(이전 백업이 새 대상을 덮는다고 보지 않는다)."""
+        try:
+            now = s.pipeline.proposer.propose(s.cloud, s.pipeline.clock.now(), s.pipeline.active_functions)
+        except CloudError as exc:
+            raise WebActionError(503, f"대상을 다시 읽지 못했어요({type(exc).__name__}) — 승인하지 않았어요.") from None
+        changed = {(it.resource_id, it.kind): it for it in now if _action_changed(it, shown)}
+        if not changed:
+            return
+        s.items = [changed.get((it.resource_id, it.kind), it) for it in s.items]
+        if any(it.action == "delete" for it in changed.values()):
+            s.backup = "idle"
+        raise WebActionError(409, "화면을 연 뒤 조치가 바뀐 대상이 있어요 — 화면을 새로 고쳐 바뀐 목록을 확인한 뒤 다시 승인해 주세요.")
 
     # -- 결과 --
     def is_running(self, s: CleanupSession) -> bool:
@@ -1644,7 +1674,7 @@ class CleanupBackend:
             if resource_id in self.stopped_by_us(s):
                 raise WebActionError(409, OPS_ALREADY_STOPPED)
             self._guard()
-            r = self._run_ops(s, resource_id, approver, lambda p: next((x for x in p.run() if x.resource_id == resource_id), None))
+            r = self._run_ops(s, resource_id, "instance", "stop", approver, lambda p: next((x for x in p.run() if x.resource_id == resource_id), None))
             if r is None:                                       # 실행 직전 다시 제안했을 때 빠졌다(다시 쓰기 시작함 등) — 아무것도 바꾸지 않았다
                 raise WebActionError(409, OPS_NO_LONGER_PROPOSED)
             return self._ops_outcome(s, r)
@@ -1660,7 +1690,7 @@ class CleanupBackend:
             if code is not None:
                 raise WebActionError(409, f"{OPS_NOT_RESTART_TARGET} ({ops_reason(code)})")
             self._guard()
-            return self._ops_outcome(s, self._run_ops(s, resource_id, approver, lambda p: p.run_start(resource_id)))
+            return self._ops_outcome(s, self._run_ops(s, resource_id, "instance", "start", approver, lambda p: p.run_start(resource_id)))
 
     def retention_targets(self, s: CleanupSession) -> list[Item]:
         """보존 기간을 정할 수 있는 로그 그룹(되돌릴 수 없는 조치, D-089 ④): `_retention_refusal`을 통과한 이 세션의 정리 제안."""
@@ -1696,19 +1726,19 @@ class CleanupBackend:
             if code is not None:
                 raise WebActionError(409, OPS_NOT_RETENTION_TARGET)
             self._guard()
-            return self._ops_outcome(s, self._run_ops(s, resource_id, approver, lambda p: p.run_retention(resource_id)))
+            return self._ops_outcome(s, self._run_ops(s, resource_id, "log_group", RETENTION_ACTION, approver, lambda p: p.run_retention(resource_id)))
 
     def _refuse_if_blocked(self, s: CleanupSession, action: OpsAction) -> None:
         reason = self.ops_blocked_reason(s, action)
         if reason:
             raise WebActionError(409, reason)
 
-    def _run_ops(self, s: CleanupSession, resource_id: str, approver: str, run: Callable[[Pipeline], _Result]) -> _Result:
-        """세션 파이프라인의 사본으로 **이 서버 하나만** 다룬다: 제안은 이 서버만(`_OnlyTargets`), 채널은 이 서버만 승인한다.
+    def _run_ops(self, s: CleanupSession, resource_id: str, kind: str, action: str, approver: str, run: Callable[[Pipeline], _Result]) -> _Result:
+        """세션 파이프라인의 사본으로 **이 자원의 이 조치 하나만** 다룬다: 제안은 이 자원만(`_OnlyTargets`), 채널은 이 조치만 승인한다.
         클라우드·감사·의도 기록·장부는 세션 것을 그대로 써(감사 체인이 하나로 이어진다) 세션의 채널·제안자·승인 상태는 건드리지 않는다."""
         channel = _WebChannel()
-        channel.approved, channel.approver = frozenset({resource_id}), approver
-        p = dataclasses.replace(s.pipeline, channel=channel, proposer=_OnlyTargets(s.pipeline.proposer, {resource_id}),
+        channel.approved, channel.approver = frozenset({(resource_id, action)}), approver
+        p = dataclasses.replace(s.pipeline, channel=channel, proposer=_OnlyTargets(s.pipeline.proposer, {(resource_id, kind): action}),
                                 expected_plan_id=s.plan_id,
                                 approvers=frozenset({approver}), results=[])
         try:
@@ -1760,6 +1790,7 @@ OPS_CODE_KO = {                                        # 거부·보류 사유 �
     "unauthorized_approver": "승인한 사람이 허용된 승인자가 아니에요.",
     "resource_mismatch": "승인한 대상과 실행 대상이 달라요.",
     "action_mismatch": "승인한 조치와 실행할 조치가 달라요.",
+    ACTION_CHANGED: "그사이 서버 상태가 바뀌어 필요한 조치가 달라졌어요 — 실행하지 않았어요.",
     "approval_expired": "승인이 만료됐어요.",
     "target_unavailable": "대상을 다시 읽지 못했어요 — 상태를 모르니 실행하지 않았어요.",
     "out_of_scope": "시험 태그(env=test) 범위의 자원이 아니에요.",
