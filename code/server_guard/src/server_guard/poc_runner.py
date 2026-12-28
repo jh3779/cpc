@@ -334,12 +334,14 @@ def _unescaped(match: re.Match[str]) -> str:
 
 def _path_spellings(text: str) -> list[str]:
     """경로를 돌려 쓴 표기(`//`·`/./`·`/x/..`)를 푼 글자. `..`은 풀기 전과 뒤를 모두 본다.
-    `file:` 주소는 호스트를 떼고 `%68`처럼 바꿔 적은 글자를 푼다. 리눅스의 Node는 다른 호스트의 `file:` 주소를 열지 않아 호스트 이름은 가리지 않는다."""
-    text = _FILE_URL.sub(lambda url: _ESCAPED.sub(_unescaped, url[0]), _FILE_HOST.sub("file://", text))
-    text = _URL_HOST.sub("url-", text)                                          # 주소의 `//host`를 경로로 풀지 않는다
-    spellings = [re.sub(r"/(?:\.?/)+", "/", text)]
-    while (shorter := _STEP_BACK.sub("", spellings[-1], count=1)) != spellings[-1]:
-        spellings.append(shorter)
+    `file:` 주소는 호스트를 떼고, `%68`처럼 바꿔 적은 글자는 그대로 둔 것과 푼 것을 모두 본다. 리눅스의 Node는 다른 호스트의 `file:` 주소를 열지 않아 호스트 이름은 가리지 않는다."""
+    text = _FILE_HOST.sub("file://", text)
+    spellings = []
+    for written in (text, _FILE_URL.sub(lambda url: _ESCAPED.sub(_unescaped, url[0]), text)):
+        written = _URL_HOST.sub("url-", written)                                # 주소의 `//host`를 경로로 풀지 않는다
+        spellings.append(re.sub(r"/(?:\.?/)+", "/", written))
+        while (shorter := _STEP_BACK.sub("", spellings[-1], count=1)) != spellings[-1]:
+            spellings.append(shorter)
     return spellings
 
 

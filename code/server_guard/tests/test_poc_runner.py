@@ -1129,7 +1129,7 @@ def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, arg
     ("/tmp/my case", "/tmp/my%20case/boot.mjs", False), ("/tmp/my case", "--dir=/tmp/my%20case", False),      # 일반 경로의 `%20`은 다른 폴더 이름이다
     ("/tmp/my case", "file:///tmp/my case/boot.mjs", True), ("/tmp/my case", "file:///tmp/x/../my%20case/boot.mjs", True),
     ("/tmp/a%20b", "/tmp/a%20b/boot.mjs", True), ("/tmp/a%20b", "file:///tmp/a%2520b/boot.mjs", True), ("/tmp/a%20b", "file:///tmp/a%20b/boot.mjs", True),
-    ("/tmp/a%20b", "PATH=file:/tmp/a%20b:/usr/bin node boot.mjs", True),      # `file:` 뒤가 주소가 아니라 목록이어도 놓치지 않는다
+    ("/tmp/a%20b", "PATH=file:/tmp/a%20b:/usr/bin node boot.mjs", True), ("/tmp/a%41", "PATH=file:/tmp/a%41:/usr/bin node boot.mjs", True),      # `file:` 뒤가 주소가 아니라 목록이어도 놓치지 않는다
 ])
 def test_a_case_folder_with_letters_a_file_url_must_escape_is_found(folder, argument, found):
     assert poc_runner.names_case_folder({"argv": ["node", argument], "condition": "docker"}, {folder}) is found
