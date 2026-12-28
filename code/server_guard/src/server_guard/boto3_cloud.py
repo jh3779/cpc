@@ -352,6 +352,9 @@ def _translate(exc: Exception) -> Exception | None:
     return mapped
 
 
+translate_error = _translate                        # `boto3_*` 밖의 모듈이 쓰는 이름
+
+
 def _translate_kind(exc: Exception) -> Exception | None:
     if isinstance(exc, ClientError):
         code = exc.response.get("Error", {}).get("Code", "")

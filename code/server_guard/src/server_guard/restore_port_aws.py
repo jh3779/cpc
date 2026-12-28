@@ -56,7 +56,7 @@ class AwsIsolatedRestore(AwsTemps):
         # 루트 디스크에는 요청 태그를 붙이지 않는다. 서버와 함께 지워지며, 붙이면 기록에 없는 임시 볼륨으로 보인다.
         checker = self._create("instance", tags, lambda token, named: self._ec2.run_instances(
             ImageId=self._network.image_id, InstanceType=INSTANCE_TYPE, MinCount=1, MaxCount=1, ClientToken=token,
-            UserData=user_data(volume_id, nonce), InstanceInitiatedShutdownBehavior="terminate",
+            UserData=user_data(volume_id, nonce),
             MetadataOptions={"HttpTokens": "required", "HttpPutResponseHopLimit": 1},
             CreditSpecification={"CpuCredits": "standard"},
             NetworkInterfaces=[{"DeviceIndex": 0, "SubnetId": self._network.subnet_id, "Groups": [self._network.security_group_id],

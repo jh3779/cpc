@@ -130,7 +130,7 @@ def test_a_check_reads_the_backup_and_leaves_only_the_original(world):
 def test_the_checker_has_no_role_no_address_and_ends_itself(world):
     world.check()
     kw = world.made("run_instances")
-    assert "IamInstanceProfile" not in kw and kw["InstanceInitiatedShutdownBehavior"] == "terminate" and kw["InstanceType"] == "t3.micro"
+    assert "IamInstanceProfile" not in kw and "InstanceInitiatedShutdownBehavior" not in kw and kw["InstanceType"] == "t3.micro"
     assert (kw["MinCount"], kw["MaxCount"], kw["MetadataOptions"]["HttpTokens"]) == (1, 1, "required")
     net, = kw["NetworkInterfaces"]
     assert net["AssociatePublicIpAddress"] is False and net["Groups"] == [world.group]

@@ -16,8 +16,8 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .boto3_cloud import _translate
-from .boto3_common import _THROTTLE
+from .boto3_cloud import translate_error
+from .boto3_common import THROTTLE_CODES
 from .port import CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted
 from .restore_journal import CreationJournal
 
@@ -50,9 +50,9 @@ def aws_errors() -> Iterator[None]:
     except CloudError:
         raise
     except ClientError as exc:
-        raise (_translate(exc) or CloudUnavailable(exc.response.get("Error", {}).get("Code", "unknown"))) from exc
+        raise (translate_error(exc) or CloudUnavailable(exc.response.get("Error", {}).get("Code", "unknown"))) from exc
     except BotoCoreError as exc:
-        raise (_translate(exc) or CloudUnavailable(type(exc).__name__)) from exc
+        raise (translate_error(exc) or CloudUnavailable(type(exc).__name__)) from exc
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise CloudUnavailable(f"unexpected_response:{type(exc).__name__}") from exc
 
@@ -62,7 +62,7 @@ def _surely_refused(exc: Exception) -> bool:
     if not isinstance(exc, ClientError):
         return False
     status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
-    return 400 <= status < 500 and exc.response.get("Error", {}).get("Code") not in _THROTTLE
+    return 400 <= status < 500 and exc.response.get("Error", {}).get("Code") not in THROTTLE_CODES
 
 
 def tag_spec(resource_type: str, tags: dict[str, str]) -> dict[str, Any]:

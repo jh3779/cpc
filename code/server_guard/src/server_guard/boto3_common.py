@@ -38,6 +38,7 @@ _EXISTS = {"ResourceAlreadyExistsException", "EntityAlreadyExists", "EntityAlrea
            "DBInstanceAlreadyExists", "DBSnapshotAlreadyExists"}
 _THROTTLE = {"Throttling", "ThrottlingException", "RequestLimitExceeded", "ServiceUnavailable", "InternalError",
              "InternalFailure", "RequestThrottled", "LimitExceededException"}
+THROTTLE_CODES = frozenset(_THROTTLE)              # `boto3_*` 밖의 모듈이 쓰는 이름
 
 
 class _CommonMixin:
