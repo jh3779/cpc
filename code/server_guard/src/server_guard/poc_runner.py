@@ -62,6 +62,7 @@ _URL_HOST = re.compile(r"(?<![\w+./-])[A-Za-z][\w+.-]*://(?=[^/])")        # `ht
 _FILE_HOST = re.compile(r"(?i)(?<![\w+./-])file://[\w.%-]*(?=/)")            # `file://localhost/…`는 `file:///…`과 같은 파일이다
 _FILE_URL = re.compile(r"(?i)(?<![\w+./-])file:/[^\s\"'`]*")
 _FILE_BEFORE = re.compile(r"(?i)(?<![\w+./-])file:$")                          # 바로 뒤의 경로가 `file:` 주소의 것이다
+_PATH_LIST = re.compile(r"""(?<!\w)(?:PATH|NODE_PATH|PYTHONPATH|CLASSPATH|LD_LIBRARY_PATH)\+?=(?:"[^"]*"|'[^']*')?[^\s"'`;&|]*""")     # 콜론으로 나눈 폴더 목록
 _ESCAPED = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
 _KEPT_ESCAPED = re.compile(rf"{_PATH_EDGE}|[%/]")                            # 풀면 경로가 거기서 끝나거나 나뉜 것처럼 보이는 글자
 _STEP_BACK = re.compile(rf"/(?:(?!{_PATH_EDGE})[^/])+/\.\.(?=/|$|{_PATH_EDGE})")
@@ -309,12 +310,15 @@ def _names_case_folder(value: Any, case_paths: set[str]) -> bool:
 
 
 def _points_to(text: str, path: str) -> bool:
-    """`text`에 `path`나 그 안을 가리키는 경로가 있는지. `%20`은 `file:` 주소에서는 공백이고, 일반 경로에서는 이름에 든 글자 세 개다.
-    `file:` 뒤에서는 두 표기를 모두 막는다. `PATH=file:/tmp/…`처럼 주소가 아니라 목록일 수도 있기 때문이다."""
+    """`text`에 `path`나 그 안을 가리키는 경로가 있는지. `%20`은 `file:` 주소에서는 공백이고, 일반 경로에서는 이름에 든 글자 세 개다."""
     in_url = "/".join(_KEPT_ESCAPED.sub(lambda m: quote(m[0], safe=""), part) for part in path.split("/"))
     for written in {path, in_url}:
         for match in re.finditer(re.escape(written), text):
-            if (written == path or _FILE_BEFORE.search(text[:match.start()])) and _is_whole_path(text, match):
+            if _FILE_BEFORE.search(text[:match.start()]):
+                same = written == in_url or "%" not in path      # 주소에 공백을 그대로 적기도 한다
+            else:
+                same = written == path
+            if same and _is_whole_path(text, match):
                 return True
     return False
 
@@ -334,14 +338,14 @@ def _unescaped(match: re.Match[str]) -> str:
 
 def _path_spellings(text: str) -> list[str]:
     """경로를 돌려 쓴 표기(`//`·`/./`·`/x/..`)를 푼 글자. `..`은 풀기 전과 뒤를 모두 본다.
-    `file:` 주소는 호스트를 떼고, `%68`처럼 바꿔 적은 글자는 그대로 둔 것과 푼 것을 모두 본다. 리눅스의 Node는 다른 호스트의 `file:` 주소를 열지 않아 호스트 이름은 가리지 않는다."""
-    text = _FILE_HOST.sub("file://", text)
-    spellings = []
-    for written in (text, _FILE_URL.sub(lambda url: _ESCAPED.sub(_unescaped, url[0]), text)):
-        written = _URL_HOST.sub("url-", written)                                # 주소의 `//host`를 경로로 풀지 않는다
-        spellings.append(re.sub(r"/(?:\.?/)+", "/", written))
-        while (shorter := _STEP_BACK.sub("", spellings[-1], count=1)) != spellings[-1]:
-            spellings.append(shorter)
+    `file:` 주소는 호스트를 떼고 `%68`처럼 바꿔 적은 글자를 푼다. 리눅스의 Node는 다른 호스트의 `file:` 주소를 열지 않아 호스트 이름은 가리지 않는다.
+    `PATH=file:/tmp/…`의 `file`은 주소가 아니라 목록에 든 폴더 이름이므로 풀지 않는다."""
+    text = _PATH_LIST.sub(lambda listed: re.sub("(?i)file:", "file;", listed[0]), text)
+    text = _FILE_URL.sub(lambda url: _ESCAPED.sub(_unescaped, url[0]), _FILE_HOST.sub("file://", text))
+    text = _URL_HOST.sub("url-", text)                                          # 주소의 `//host`를 경로로 풀지 않는다
+    spellings = [re.sub(r"/(?:\.?/)+", "/", text)]
+    while (shorter := _STEP_BACK.sub("", spellings[-1], count=1)) != spellings[-1]:
+        spellings.append(shorter)
     return spellings
 
 

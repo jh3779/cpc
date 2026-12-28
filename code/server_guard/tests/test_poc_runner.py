@@ -1125,11 +1125,15 @@ def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, arg
 @pytest.mark.parametrize("folder, argument, found", [
     ("/tmp/my case", "--import=file:///tmp/my%20case/boot.mjs", True), ("/tmp/my case", "file:///tmp/my%20case-old/boot.mjs", False),
     ("/tmp/my case", "node '/tmp/my case/boot.js'", True), ("/tmp/사례", "file:///tmp/%EC%82%AC%eb%a1%80/boot.mjs", True),
-    ("/tmp/a%41", "file:///tmp/a%2541/boot.mjs", True), ("/tmp/a%41", "file:///tmp/a%41/boot.mjs", True),
+    ("/tmp/a%41", "file:///tmp/a%2541/boot.mjs", True), ("/tmp/a%41", "file:///tmp/a%41/boot.mjs", False),
     ("/tmp/my case", "/tmp/my%20case/boot.mjs", False), ("/tmp/my case", "--dir=/tmp/my%20case", False),      # 일반 경로의 `%20`은 다른 폴더 이름이다
     ("/tmp/my case", "file:///tmp/my case/boot.mjs", True), ("/tmp/my case", "file:///tmp/x/../my%20case/boot.mjs", True),
-    ("/tmp/a%20b", "/tmp/a%20b/boot.mjs", True), ("/tmp/a%20b", "file:///tmp/a%2520b/boot.mjs", True), ("/tmp/a%20b", "file:///tmp/a%20b/boot.mjs", True),
-    ("/tmp/a%20b", "PATH=file:/tmp/a%20b:/usr/bin node boot.mjs", True), ("/tmp/a%41", "PATH=file:/tmp/a%41:/usr/bin node boot.mjs", True),      # `file:` 뒤가 주소가 아니라 목록이어도 놓치지 않는다
+    ("/tmp/a%20b", "/tmp/a%20b/boot.mjs", True), ("/tmp/a%20b", "file:///tmp/a%2520b/boot.mjs", True), ("/tmp/a%20b", "file:///tmp/a%20b/boot.mjs", False),      # 주소의 `a%20b`는 `a b` 폴더다
+    ("/tmp/a%20b", "PATH=file:/tmp/a%20b:/usr/bin node boot.mjs", True), ("/tmp/a%41", "PATH=file:/tmp/a%41:/usr/bin node boot.mjs", True),      # 목록에서는 `file`도 폴더 이름이다
+    ("/tmp/a%20b", "NODE_PATH=\"/x y:file:/tmp/a%20b\" node boot.mjs", True), ("/tmp/a%20b", "PATH=\"$PATH\":file:/tmp/a%20b node boot.mjs", True),
+    ("/tmp/a%20b", "PATH=/bin node --import=file:///tmp/a%20b/boot.mjs", False), ("/tmp/a%20b", "PATH=/bin node --import=file:///tmp/a%2520b/boot.mjs", True),
+    ("/tmp/my case", "PATH=/bin node --import=file:///tmp/my%20case/boot.mjs", True), ("/tmp/my case", "PATH=file:/tmp/my%20case:/bin node boot.mjs", False),
+    ("/tmp/my case", "CONFIG_PATH=file:///tmp/my%20case/config.json", True),                 # 이름이 비슷해도 목록이 아닌 변수는 주소로 읽는다
 ])
 def test_a_case_folder_with_letters_a_file_url_must_escape_is_found(folder, argument, found):
     assert poc_runner.names_case_folder({"argv": ["node", argument], "condition": "docker"}, {folder}) is found
