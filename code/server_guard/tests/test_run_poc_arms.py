@@ -105,7 +105,8 @@ def test_the_model_run_starts_from_the_rule_results_and_stops_at_the_cap(arms, r
 
 
 def test_an_unusable_audit_file_stops_at_the_first_case(arms, ran, sent, tmp_path):
-    assert arms.main(_once(tmp_path, **{"audit-log": tmp_path})) == 1                # 파일 자리에 폴더
+    (tmp_path / "folder.jsonl").mkdir()                                               # 파일 자리에 폴더
+    assert arms.main(_once(tmp_path, **{"audit-log": tmp_path / "folder.jsonl"})) == 1
     assert ran[-1] == (1, "01") and sent == []
     assert [e["code"] for e in _read(tmp_path / "once", "01_arm1.json")["errors"]] == ["audit_failed"]
 
@@ -124,9 +125,10 @@ def test_the_audit_file_cannot_be_inside_the_output_folder(arms, ran, sent, tmp_
     assert ran == [] and sent == [] and list(out.iterdir()) == []
 
 
-@pytest.mark.parametrize("text", ['{\n  "case_id": "01"\n}\n', '{"case_id": "01"}\n', "[]\n", "메모\n", "\n", b"\xff\n"])
+@pytest.mark.parametrize("text", ['{\n  "case_id": "01"\n}\n', '{"case_id": "01"}\n', "[]\n", "메모\n", "\n", b"\xff\n",
+                                  '{"project": {"name": "a"},\n "mode": "b"}\n'])
 def test_a_file_that_is_not_an_audit_log_is_left_alone(arms, ran, sent, tmp_path, text):
-    other = tmp_path / "other.json"                                                  # 예: 이전 측정의 결과
+    other = tmp_path / "other.jsonl"
     before = text if isinstance(text, bytes) else text.encode()
     other.write_bytes(before)
     with pytest.raises(SystemExit, match="감사 파일"):
@@ -134,9 +136,26 @@ def test_a_file_that_is_not_an_audit_log_is_left_alone(arms, ran, sent, tmp_path
     assert ran == [] and sent == [] and other.read_bytes() == before
 
 
+@pytest.mark.parametrize("name", ["01_arm0.json", "scores.json", "report.md", "audit"])
+@pytest.mark.parametrize("state", ["missing", "empty", "linked"])
+def test_only_a_jsonl_file_can_hold_the_audit_log(arms, ran, sent, tmp_path, name, state):
+    """다른 실행이 결과 파일을 만들고 본문을 쓰기 전이면 비어 있어, 내용으로는 새 감사 파일과 구별할 수 없다."""
+    other = tmp_path / name
+    if state != "missing":
+        other.touch()
+    given = tmp_path / "audit.jsonl" if state == "linked" else other
+    if state == "linked":
+        given.symlink_to(other)
+    with pytest.raises(SystemExit, match="jsonl"):
+        arms.main(_once(tmp_path, **{"audit-log": given}))
+    with pytest.raises(llm_arm.AuditFailed, match="jsonl"):                          # 스크립트를 거치지 않아도 같다
+        llm_arm.Chat("k", "m", audit_path=str(given)).json_call("p")
+    assert ran == sent == [] and (not other.exists() if state == "missing" else other.read_bytes() == b"")
+
+
 def test_a_result_saved_there_after_the_start_is_left_alone(arms, ran, sent, tmp_path, monkeypatch):
     """시작할 때는 없던 파일이 규칙을 돌리는 사이에 생긴다(다른 실행이 저장한 결과)."""
-    other, run_case = tmp_path / "other.json", arms.run_case
+    other, run_case = tmp_path / "other.jsonl", arms.run_case
 
     def save_first(*args):
         run_case(*args)

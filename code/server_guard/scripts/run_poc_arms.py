@@ -131,7 +131,7 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     once.add_argument("--model", required=True, type=_filled)
     once.add_argument("--max-calls", required=True, type=_positive, help="승인받은 전체 요청 수(재시도 포함)")
     once.add_argument("--max-output-tokens", type=_positive, default=4000)
-    once.add_argument("--audit-log", required=True, type=_filled, help="요청을 세는 파일. 결과 폴더 밖에 두고, 다시 돌릴 때도 같은 파일을 쓴다")
+    once.add_argument("--audit-log", required=True, type=_filled, help="요청을 세는 .jsonl 파일. 결과 폴더 밖에 두고, 다시 돌릴 때도 같은 파일을 쓴다")
     return parser.parse_args(argv)
 
 
@@ -169,8 +169,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.arm == "arm1" and _inside(args.audit_log, args.out):  # 결과 파일과 같은 이름이면 요청 기록이 결과를 망가뜨린다
                 raise SystemExit(f"{args.audit_log}: 감사 파일은 결과 폴더 밖에 둔다")
             if args.arm == "arm1" and not is_audit_file(args.audit_log):
-                raise SystemExit(f"{args.audit_log}: 요청 기록이 한 줄도 없어 감사 파일로 이어 쓰지 않는다. 앞선 요청을 적은 파일이면 그대로 두고, "
-                                 "새 경로와 앞선 요청 수를 뺀 --max-calls로 실행한다")
+                raise SystemExit(f"{args.audit_log}: 감사 파일은 .jsonl이어야 하고, 이미 있으면 요청 기록이 들어 있어야 한다. 앞선 요청을 적은 파일이면 "
+                                 "그대로 두고, 새 경로와 앞선 요청 수를 뺀 --max-calls로 실행한다")
             return _run_all(args, root, cases, commit)
         except BlockingIOError:
             raise SystemExit(f"{args.out}: 다른 실행이 쓰고 있다") from None

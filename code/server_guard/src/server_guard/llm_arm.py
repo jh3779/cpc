@@ -110,26 +110,37 @@ def _read_calls(f: Any) -> tuple[int, set[str]]:
     return n + len(reserved - released) + len(completed - reserved), reserved | released | completed | {f"line {i}" for i in range(n)}
 
 
+def _audit_name(path: str) -> bool:
+    """감사 기록은 `.jsonl` 파일에만 쓴다. 다른 실행이 저장하는 중인 결과(`.json`·`.md`)는 아직 비어 있을 수 있어 내용으로는 가릴 수 없다."""
+    return os.path.realpath(path).lower().endswith(".jsonl")
+
+
 def _is_audit(f: Any) -> bool:
     """이어 써도 되는 감사 기록인가: 비었거나, 요청 줄이 하나라도 있다. 쓰다가 끊겨 읽을 수 없는 `{…` 줄도 요청 줄로 본다.
-    여러 줄로 쓴 JSON(PoC 결과 등)의 첫 줄은 `{`뿐이라 여기에 들지 않는다."""
+    다만 파일 전체가 JSON 문서 하나로 읽히면 그 줄은 끊긴 것이 아니라 여러 줄로 쓴 문서의 첫 줄이다."""
     f.seek(0)
-    empty = True
-    for line in f:
-        empty = False
+    text, broken = f.read(), False
+    for line in text.split("\n"):
         try:
             entry = json.loads(line)
         except ValueError:
-            if line.startswith("{") and line.strip() != "{":
-                return True
+            broken = broken or line.startswith("{")
         else:
             if isinstance(entry, dict) and entry.get("status") in ("reserved", "ok", "error"):
                 return True
-    return empty
+    if not broken:
+        return not text
+    try:
+        json.loads(text)
+    except ValueError:
+        return True
+    return False
 
 
 def is_audit_file(path: str) -> bool:
-    """`_is_audit`과 같다. 없는 파일은 새로 만들 수 있으므로 참이다(폴더 등은 예약할 때 열지 못해 멈춘다). 글로 읽을 수 없으면 거짓이다."""
+    """이 경로에 감사 기록을 써도 되는가(`_audit_name`과 `_is_audit`). 없는 파일은 새로 만들 수 있으므로 참이다(폴더 등은 예약할 때 열지 못해 멈춘다). 글로 읽을 수 없으면 거짓이다."""
+    if not _audit_name(path):
+        return False
     if not os.path.isfile(path):
         return True
     try:
@@ -250,7 +261,7 @@ class Chat:
     max_calls(없으면 환경 변수 SG_LLM_MAX_CALLS)를 주면 **실제 요청 수**가 그 값에 닿았을 때 **다음 요청 전에** 중단한다(소유자 승인 상한, 초과는 재승인).
     audit_path(없으면 환경 변수 SG_LLM_AUDIT_LOG)를 주면 상한은 **그 파일에 기록된 요청 수**로 세고, 요청마다(재시도 포함) 그 파일의 OS 잠금 안에서
     「상한 확인 → 예약 줄(status=reserved, call_id) 기록·디스크 확정」을 한 번에 한 뒤에만 요청한다 — 재실행·여러 프로세스에서도 합계가 유지된다.
-    예약을 못 쓰면 요청하지 않고 멈춘다. 결과(프롬프트·출력·메타, 실패는 status=error)는 같은 call_id로 바로 덧붙인다.
+    이 파일은 `.jsonl`이어야 한다. 예약을 못 쓰면 요청하지 않고 멈춘다. 결과(프롬프트·출력·메타, 실패는 status=error)는 같은 call_id로 바로 덧붙인다.
     예약은 서버가 4xx(408·429 제외)로 거절했을 때만 돌려준다 — 그 밖의 HTTP 상태(408·429·5xx·3xx 등)·응답 뒤 기록 실패·시간 초과·연결 오류·강제 종료는 요청이 처리됐을 수 있어 계속 센다(재시작해도).
     감사 기록이 없으면 상한은 이 프로세스 안에서만 센다.
     budget은 사례별 예산이다(#417 PoC). `reserve()`와 `record(usage)`가 있는 객체면 되고, 요청마다(재시도 포함) 감사 기록 예약보다 먼저 `reserve()`를,
@@ -287,6 +298,8 @@ class Chat:
                 self.call_ids.append(cid)
                 return cid
             file = os.path.realpath(self.audit_path)
+            if not _audit_name(file):
+                raise AuditFailed(f"감사 기록은 .jsonl 파일에만 씁니다. {self.audit_path}에는 쓰지 않고, 요청도 보내지 않고 멈춥니다")
             try:
                 os.makedirs(os.path.dirname(file), exist_ok=True)
                 f = open(file, "a+", encoding="utf-8")
