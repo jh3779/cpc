@@ -35,6 +35,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
+from .poc_budget import ROLES
 from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES
 from .poc_scoring import score_record
 from .secret_values import SECRET_VALUE
@@ -225,14 +226,15 @@ def _note(case: str, arm: int, record: dict[str, Any], problems: list[dict[str, 
 
 def _budget_stop(record: dict[str, Any], errors: list[dict[str, Any]]) -> str | None:
     """사례별 예산 상한으로 멈춘 이유. 3안은 뒤 역할이 실행을 끝내면 사례의 `stop_reason`이 바뀌므로 역할에서 읽는다.
-    실행을 끝낸 역할부터는 보지 않는다. 그 역할의 `calls`는 전체 호출 상한이고, 시작하지 않은 역할에는 같은 이유가 복사돼 있다."""
+    실행을 끝낸 역할부터는 보지 않는다. 그 역할의 `calls`는 전체 호출 상한이고, 시작하지 않은 역할에는 같은 이유가 복사돼 있다.
+    역할은 실행 순서(`ROLES`)로 읽는다. 결과 파일에 적힌 순서는 다를 수 있다."""
     halts = [error.get("role") for error in errors if error.get("code") in ("llm_call_cap", "audit_failed")]
     roles = record.get("roles")
     if not isinstance(roles, dict):
         stops = [] if any(error.get("code") == "llm_call_cap" for error in errors) else [record.get("stop_reason")]
     else:
-        ended = next((i for i, name in enumerate(roles) if name in halts), len(roles))
-        stops = [role.get("stop_reason") for role in list(roles.values())[:ended] if isinstance(role, dict)]
+        ended = next((i for i, name in enumerate(ROLES) if name in halts), len(ROLES))
+        stops = [roles[name].get("stop_reason") for name in ROLES[:ended] if isinstance(roles.get(name), dict)]
     return next((stop for stop in stops if stop in BUDGET_STOPS), None)
 
 

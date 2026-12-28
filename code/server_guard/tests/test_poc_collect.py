@@ -275,11 +275,14 @@ def test_results_that_are_not_scored_are_still_counted_as_stopped(tmp_path):
     ({"language": "tokens_limit", "entrypoint": "call_cap"}, "tokens", True), ({"language": "tokens_limit", "entrypoint": "audit_failed"}, "tokens", False),
     ({"entrypoint": "call_cap"}, None, True), ({"entrypoint": "audit_failed"}, None, False), ({"build_run": "cost_limit"}, "cost", False), ({}, None, False),
 ])
-def test_a_role_out_of_budget_is_counted_even_when_a_later_role_ends_the_run(tmp_path, scenes, budget_stop, call_cap):
+@pytest.mark.parametrize("name_order", [False, True])      # 역할 이름순으로 다시 저장한 결과도 같게 센다
+def test_a_role_out_of_budget_is_counted_even_when_a_later_role_ends_the_run(tmp_path, scenes, budget_stop, call_cap, name_order):
     from server_guard.agent_run_mock import mock_run_agent
     from server_guard.poc_arm3 import run_arm3
     record = run_arm3(tmp_path, case_id="01", commit="c", budget=None, model="m", synthetic_confirmed=True,
                       agent=lambda role, **_: mock_run_agent(role, scenes.get(role, "success")))
+    if name_order:
+        record["roles"] = dict(sorted(record["roles"].items()))
     _save(tmp_path / "runs", record)
     (note,) = collect([tmp_path / "runs"], ANSWERS, ["01"])["notes"]
     assert (note["budget_stop"], note["call_cap"]) == (budget_stop, call_cap)
