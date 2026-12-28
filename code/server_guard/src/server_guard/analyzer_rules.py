@@ -798,7 +798,6 @@ NODE_ONLY_DB_MARKERS = _NODE_ONLY_DB_MARKERS
 XML_COMMENT = _XML_COMMENT
 blank_matches = _blank_matches
 java_runtime_dependencies = _java_runtime_dependencies
-list_files = _list_files
 mask_js_noncode = _mask_js_noncode
 package_name = _package_name
 pep621_dependencies = _pep621_dependencies

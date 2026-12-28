@@ -66,7 +66,7 @@ _NODE_MARKERS = {**{m: e for e, ms in NODE_ONLY_DB_MARKERS.items() for m in ms},
 TOOL: dict[str, Any] = {
     "name": "analyze_env_db",
     "description": "서비스 루트에서 쓰는 환경변수 이름과 DB 후보를 근거와 함께 돌려준다. 환경변수 값은 읽어도 돌려주지 않는다.",
-    "parameters": {  # 인자 이름은 임시다. 도구 공통 인자 규칙이 정해지면 맞춘다.
+    "parameters": {
         "type": "object",
         "properties": {"project_root": {"type": "string", "description": "허용된 범위 안의 서비스 루트"}},
         "required": ["project_root"],
