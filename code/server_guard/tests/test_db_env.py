@@ -302,18 +302,40 @@ def test_a_name_in_a_config_comment_changes_nothing(tmp_path, config, text):
     assert (_env(analyze_env_db(root))["status"], _env(analyze_env_db(root))["value"]) == ("confirmed", ["APP_MODE", "APP_PORT"])
 
 
+def _yaml(tmp_path, text):
+    return _env(analyze_env_db(_project(tmp_path, {
+        "application.yml": text, "A.java": 'class A { String p = System.getenv("APP_PORT"); }\n'})))
+
+
 @pytest.mark.parametrize(("text", "names"), [
-    ("note: |-\n  Build # ${APP_MODE}\n", ["APP_MODE", "APP_PORT"]),
-    ("a:\n  - note: >  # 설명 ${NO}\n\n      # ${APP_MODE}\n    x: 1 # ${NO}\n", ["APP_MODE", "APP_PORT"]),
-    ("a:\n  - |\n    # ${APP_MODE}\n  - 1 # ${NO}\n", ["APP_MODE", "APP_PORT"]),
     ("note: Build # ${APP_MODE}\n", ["APP_PORT"]),
-    ("note: a |\n  # ${APP_MODE}\n", ["APP_PORT"]),                 # 끝의 `|`가 여러 줄 글의 시작이 아니다
-    ("note: '$\\{APP_MODE}'\n", ["APP_PORT"]),                       # YAML의 역슬래시는 글자 그대로다
+    ("note: 'it''s' # ${APP_MODE}\n", ["APP_PORT"]),
+    ("note: 'a # ${APP_MODE}'\n", ["APP_MODE", "APP_PORT"]),
+    ("note: '$\\{APP_MODE}'\n", ["APP_PORT"]),                       # YAML의 역슬래시는 글자 그대로일 수 있다
+    ("note: |-\n  Build ${APP_MODE} # 설명\nx: don't\n", ["APP_MODE", "APP_PORT"]),     # `#` 앞에도 있으면 가릴 필요가 없다
 ])
 def test_yaml_text_is_read_by_yaml_rules(tmp_path, text, names):
-    root = _project(tmp_path, {"application.yml": text, "A.java": 'class A { String p = System.getenv("APP_PORT"); }\n'})
-    field = _env(analyze_env_db(root))
+    field = _yaml(tmp_path, text)
     assert (field["status"], field["value"]) == ("confirmed", names)
+
+
+@pytest.mark.parametrize("text", [
+    "note: |-\n  Build # ${APP_MODE}\n",                               # 글이다
+    "note: |-\n    Build\n  # ${APP_MODE}\n",                          # 주석이다
+    "a:\n  - >2-  # 설명\n      Build\n    # ${APP_MODE}\n",
+    "note: \"a\n  # ${APP_MODE}\"\n",
+    "note: don't # ${APP_MODE}\n",
+])
+def test_yaml_text_that_may_be_a_comment_keeps_the_list_open(tmp_path, text):
+    field = _yaml(tmp_path, text)
+    assert (field["status"], field["reason"]) == ("candidate", "dynamic_name")
+    assert [item["value"] for item in field["candidates"]] == ["APP_PORT"]
+
+
+@pytest.mark.parametrize("key", ['"\\u0041PP_MODE"', '"\\x41PP_MODE"', '"\\U00000041PP_MODE"', '"APP_\\\n  MODE"'])
+def test_an_escaped_yaml_key_supplies_the_name(tmp_path, key):
+    field = _yaml(tmp_path, "mode: ${APP_MODE}\n? " + key + "\n: local\n")
+    assert (field["status"], field["reason"]) == ("candidate", "config_key")
 
 
 @pytest.mark.parametrize(("config", "text"), [("application.properties", "url=${KNOWN}\napp.mode=${APP_\\\n  MODE}\n"),
