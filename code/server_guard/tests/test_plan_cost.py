@@ -183,8 +183,20 @@ def test_a_deleted_disk_that_may_be_in_the_bin_is_unconfirmed(world):
 def test_each_reason_counts_resources_not_intervals(world):
     world.own(SNAP)
     world.own(replace(SNAP, resource_id="snap-2"))
-    world.save(*(created_snapshot(k, at(9), READ, size_gb=8) for k in (SNAP, replace(SNAP, resource_id="snap-2"))))
-    assert world.cost().unconfirmed == {"no_price": 2}
+    world.save(*(created_snapshot(k, at(9), READ, size_gb=None) for k in (SNAP, replace(SNAP, resource_id="snap-2"))))
+    assert world.cost().unconfirmed == {"bad_size": 2}
+
+
+def test_a_backup_is_a_confirmed_upper_estimate_told_apart_from_the_disks(world):
+    """디스크 8GB와 그 스냅샷 둘. 스냅샷도 하나마다 디스크 전체 크기로 센다."""
+    second = replace(SNAP, resource_id="snap-2")
+    for key in (DISK, SNAP, second):
+        world.own(key)
+    world.save(created_volume(DISK, at(9), READ, size_gb=8, volume_type="gp3"), created_snapshot(SNAP, at(10), READ, size_gb=8),
+               created_snapshot(second, at(13), READ, size_gb=8))
+    found, disk, snapshot = world.cost(), D("0.096") * 8 / 730 * 6, D("0.055") * 8 / 730 * 7
+    assert (round(found.snapshot, 9), round(found.storage, 9)) == (round(snapshot, 9), round(disk + snapshot, 9))
+    assert (found.total, found.unconfirmed) == (found.storage, {})
 
 
 @pytest.mark.parametrize("volume_type, reason", [("gp2", "no_price"), (None, "disk_type_unknown")])
@@ -221,14 +233,23 @@ def test_only_the_owner_of_a_plan_sees_its_cost(world, site, monkeypatch):  # no
 
 
 def test_the_answer_says_what_the_amount_is(world, monkeypatch):
-    world.own(SNAP)
-    world.save(created_snapshot(SNAP, at(9), READ, size_gb=8))
+    world.own(DISK)
+    world.save(created_volume(DISK, at(9), READ, size_gb=8, volume_type="gp2"))
     monkeypatch.setattr(api, "PLAN_COSTS", world.source())
     body = TestClient(api.app, base_url="http://127.0.0.1").get("/api/ops/p1/cost").json()
     assert body == {
         "plan_id": "p1", "calculated_at": "2026-12-27T15:00:00+00:00", "collected_until": "2026-12-27T14:40:00+00:00", "confirmed": False,
         "total_usd": "0.000000", "server_usd": "0.000000", "public_ipv4_usd": "0.000000", "storage_usd": "0.000000", "recycle_bin_usd": "0.000000",
-        "resources": 1, "unconfirmed": [{"reason": "no_price", "resources": 1, "message": pc.REASONS["no_price"]}], "note": plan_cost_api.NOTE}
+        "snapshot_usd": "0.000000", "resources": 1, "unconfirmed": [{"reason": "no_price", "resources": 1, "message": pc.REASONS["no_price"]}], "note": plan_cost_api.NOTE}
+
+
+def test_a_snapshot_amount_is_said_to_be_the_most_it_can_be(world, monkeypatch):
+    world.own(SNAP)
+    world.save(created_snapshot(SNAP, at(9), READ, size_gb=8))
+    monkeypatch.setattr(api, "PLAN_COSTS", world.source())
+    body = TestClient(api.app, base_url="http://127.0.0.1").get("/api/ops/p1/cost").json()
+    assert (body["snapshot_usd"], body["storage_usd"], body["confirmed"]) == ("0.003616", "0.003616", True)
+    assert body["note"] == "사용 기록에 공개 단가를 곱한 예상 비용이에요. 실제 청구 금액과 다를 수 있어요. 스냅샷은 원본 디스크 전체 크기로 계산한 최대 추정이에요."
 
 
 def test_a_failure_to_read_is_not_an_amount(world, monkeypatch, caplog):

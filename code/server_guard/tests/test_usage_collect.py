@@ -435,7 +435,7 @@ def test_storage_made_and_deleted_between_rounds_is_complete(run, aws):
     run(at(12))
     _, by_key = run.cost()
     assert {k: hours(r, at(12)) for k, r in by_key.items()} == {DISK: 2, SNAP: 2}
-    assert by_key[DISK].confirmed and by_key[SNAP].uncosted == ("no_price",)
+    assert by_key[DISK].confirmed and by_key[SNAP].confirmed
 
 
 def test_a_snapshot_is_seen_with_its_size(aws):

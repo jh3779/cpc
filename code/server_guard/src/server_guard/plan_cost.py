@@ -57,6 +57,7 @@ class PlanCost:
     public_ipv4: Decimal
     storage: Decimal
     recycle_bin: Decimal                                  # `storage`에 들어 있는, 지운 뒤 휴지통에 있던 동안의 금액
+    snapshot: Decimal                                     # `storage`에 들어 있는 스냅샷 금액. 원본 디스크 전체 크기로 계산한 최대 추정(D-121 ②)
     unconfirmed: dict[str, int]                           # 이유 → 자원 수. 비어 있으면 확정이다. 자원 하나가 여러 이유에 셀 수 있다
     resources: int
 
@@ -98,6 +99,7 @@ class PlanCosts:
                         *(reason for reason in (DISKS_UNKNOWN, CREATE_MISSING) if (cost.key, reason) in unseen)})
         return PlanCost(now, None if None in scopes.values() else min(scopes.values(), default=None),
                         *(sum((getattr(c, part) for c in costs), Decimal(0)) for part in ("server", "public_ipv4", "storage", "recycle_bin")),
+                        sum((c.storage for c in costs if c.key.kind == SNAPSHOT), Decimal(0)),
                         {reason: n for reason, n in sorted(why.items()) if n}, len(costs) + why[NOT_MEASURED])
 
     @staticmethod

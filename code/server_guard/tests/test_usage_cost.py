@@ -2,6 +2,7 @@
 
 import itertools
 import random
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
 
@@ -91,8 +92,17 @@ def test_a_restored_server_and_a_snapshot_have_their_own_intervals():
     assert result.server == D("0.0264")
 
 
+@pytest.mark.parametrize("region,monthly", [(SYDNEY, "0.055"), ("ap-northeast-2", "0.05")])
+def test_a_snapshot_costs_the_whole_size_of_its_disk_until_it_is_deleted(region, monthly):
+    snap = replace(SNAP, location=region)
+    events = [ev("created", at(10), snap), replace(ev("deleted", at(12), snap), kept_until=at(13))]
+    result = usage_cost(events, {snap: Resource(region, size_gb=730)}, as_of=at(15), collected_until={("acct", region): at(15)})
+    assert (result.storage, result.resources[0].recycle_bin, result.confirmed) == (D(monthly) * 3, D(monthly), True)
+
+
 def test_a_snapshot_without_a_price_is_left_out_of_the_amount_and_never_confirmed():
-    result = cost([ev("created", at(10), SNAP)], {SNAP: DISK_8}, at(12))
+    snap = replace(SNAP, location="global")
+    result = usage_cost([ev("created", at(10), snap)], {snap: Resource("asia-northeast3", size_gb=8)}, as_of=at(12), collected_until={("acct", "global"): at(12)})
     assert (result.subtotal, result.confirmed, result.resources[0].uncosted) == (D("0"), False, ("no_price",))
 
 

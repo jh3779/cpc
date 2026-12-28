@@ -568,7 +568,7 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
                 uncosted.add("disk_type_unknown")
             if not (sized and typed):
                 continue
-            # 스냅샷과, 단가를 받아 둔 종류가 아닌 디스크는 아직 단가가 없다. 다른 종류의 단가를 대신 쓰지 않는다
+            # 단가를 받아 둔 종류가 아닌 디스크와 GCP 스냅샷은 아직 단가가 없다. 다른 종류의 단가를 대신 쓰지 않는다
             monthly = price("snapshot") if key.kind == SNAPSHOT else price("disk") if disk_type == PRICED_DISK_TYPE.get(cloud) else None
             if monthly is None:
                 uncosted.add("no_price")
