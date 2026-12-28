@@ -1105,6 +1105,8 @@ def test_a_new_value_may_not_name_the_case_folder(tmp_path, link):
     ("case $M in\n a) x;;\ndev){case}/boot.sh;; esac", False), ("case $M i\\\nn a) x;; dev){case}/boot.sh;; esac", False), ("ca\\\nse $M in dev){case}/boot.sh;; esac", False),
     ("case\t$M\tin\tdev){case}/boot.sh;;esac", False), ("node $(dirname x){case}/boot.js", False), ("-C$(root){case}", True), ("$(-a){case}/boot.js", True),
     ("$((1)){case}/boot.js", True), ("$(case $M in dev){case}/boot.sh;; esac)", False),
+    ("file://localhost{case}/boot.js", False), ("--import=FILE://LocalHost{case}/boot.mjs", False), ("file://localhost{case}", False),
+    ("file://localhost{case}-old/boot.js", True), ("file://localhost/srv{case}/boot.js", True), ("file://files{case}/boot.js", True), ("http://localhost{case}/boot.js", True),
     ("cd {case} && node boot.js", False), ("cd '{case}'; node boot.js", False), ("node {case}/*.js", False), ("ls {case}*", False),
 ])
 def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, argument, taken):

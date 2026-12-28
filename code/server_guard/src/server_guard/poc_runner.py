@@ -58,6 +58,7 @@ _META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage")
 _PATH_START = r"[\s\"'`;&|<>({\[:,=*?$]"                 # 경로 앞에 올 수 있는 글자. 닫는 중괄호 뒤는 `${ROOT}/사례`처럼 이어진 경로다
 _PATH_EDGE = r"[\s\"'`;&|<>(){}\[\]:,=*?$]"               # 셸 문장이나 옵션 안에서 경로가 끝나는 글자
 _URL_HOST = re.compile(r"(?<![\w+./-])[A-Za-z][\w+.-]*://(?=[^/])")        # `https://host`. `file:///…`은 파일 경로라 뺀다
+_LOCAL_FILE = re.compile(r"(?i)(?<![\w+./-])file://localhost(?=/)")           # `file:///…`과 같은 파일이다
 _STEP_BACK = re.compile(rf"/(?:(?!{_PATH_EDGE})[^/])+/\.\.(?=/|$|{_PATH_EDGE})")
 NOT_APPLICABLE_FIELDS = frozenset({"build_command"})     # 1안이 「해당 없음」을 낼 수 있는 필드. 다른 필드의 「없음」은 근거 줄로 보일 수 없다
 # 개인 컴퓨터 경로. 시작 명령에는 `/app/…` 같은 컨테이너 경로가 정상이라 절대 경로를 모두 막지 않는다(`/home/node/…`도 걸리는 어림 검사다).
@@ -314,7 +315,8 @@ def _joined_before(text: str) -> str:
 
 def _path_spellings(text: str) -> list[str]:
     """경로를 돌려 쓴 표기(`//`·`/./`·`/x/..`)를 푼 글자. `..`은 풀기 전과 뒤를 모두 본다."""
-    spellings = [re.sub(r"/(?:\.?/)+", "/", _URL_HOST.sub("url-", text))]       # 주소의 `//host`를 경로로 풀지 않는다
+    text = _URL_HOST.sub("url-", _LOCAL_FILE.sub("file://", text))              # 주소의 `//host`를 경로로 풀지 않는다
+    spellings = [re.sub(r"/(?:\.?/)+", "/", text)]
     while (shorter := _STEP_BACK.sub("", spellings[-1], count=1)) != spellings[-1]:
         spellings.append(shorter)
     return spellings
