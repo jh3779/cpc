@@ -463,10 +463,12 @@ def test_the_approved_cap_is_not_hidden_when_the_audit_file_disappears(run, cap,
 def test_a_place_another_run_gave_back_is_not_counted_as_used(run, monkeypatch, released, stop, seen):
     """다른 실행이 첫 자리를, 이 실행이 마지막 자리를 잡았다. 다른 실행이 과금 없이 거절되면 승인받은 호출이 하나 남는다."""
     from server_guard import llm_arm
-    path = run.path / "a.jsonl"
-    path.write_text(json.dumps({"status": "reserved", "call_id": "other"}) + "\n", encoding="utf-8")
+    path, sent = run.path / "a.jsonl", []
+    other = {"status": "reserved", "call_id": "other", "ts": "2026-01-01T00:00:00+00:00", "prompt_sha256": "a" * 64}
+    path.write_text(json.dumps(other) + "\n", encoding="utf-8")
 
     def last():
+        sent.append(1)
         if released:
             with path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps({"status": "error", "call_id": "other", "billed": False}) + "\n")
@@ -476,7 +478,7 @@ def test_a_place_another_run_gave_back_is_not_counted_as_used(run, monkeypatch, 
     def lost(*_):
         raise OSError("disk")
     result = run(last, max_calls=2)
-    assert (result["stop_reason"], set(codes(result))) == (stop, seen)
+    assert (sent, result["stop_reason"], set(codes(result))) == ([1], stop, seen)      # 요청을 보내기 전에 멈춘 것이 아니다
 
 
 def test_the_last_approved_call_that_ends_well_is_a_success(run):
