@@ -675,6 +675,24 @@ def test_a_disk_still_there_after_its_server_is_gone_keeps_costing(run, aws):
     assert hours(by_key[DISK], at(14)) == 4 and result.confirmed
 
 
+def test_a_disk_left_behind_next_to_an_unclear_one_does_not_stop_the_reading(run, aws):
+    """첫 디스크의 설정을 끈 것은 읽었고, 둘째는 서버를 지우기 직전에 꺼서 못 읽었다."""
+    aws.run(disks=(("vol-1", 8, True), ("vol-2", 8, True), ("vol-3", 8, False)))
+    run(at(9, 10))
+    keep_the_disk(aws)
+    run(at(9, 30))
+    assert disks_of_the_server(run) == {("vol-1", None), ("vol-2", True), ("vol-3", False)}
+    keep_the_disk(aws, 1)
+    aws.now = at(10)
+    aws.terminate()
+    for minute in (10, 20):
+        run(at(10, minute))
+        assert run.collector.collected_until(ACCT, REGION) == at(10, minute) - AUDIT_DELAY
+        assert disks_of_the_server(run) == {("vol-1", None), ("vol-2", None), ("vol-3", False)}
+    by_key = run.cost()[1]
+    assert [hours(by_key[replace(DISK, resource_id=f"vol-{n}")], at(10, 20)) for n in (1, 2, 3)] == [pytest.approx(4 / 3)] * 3
+
+
 @pytest.mark.parametrize("minutes,left", [(5, False), (6, True)])
 def test_a_disk_on_its_way_out_is_not_left_behind(run, aws, minutes, left):
     aws.run()
@@ -933,6 +951,21 @@ def test_a_disk_restored_after_its_server_took_it_is_not_left_behind(run, aws):
     assert disks_of_the_server(run) == {("vol-1", True)}
     total_hours, unknown, _, reasons = bin_state(run)
     assert (total_hours, unknown, reasons) == (4, False, (uc.WEAK_SOURCE,))
+
+
+def test_the_deletion_of_another_disk_does_not_hide_the_one_left_behind(run, aws):
+    aws.run(disks=(("vol-1", 8, True), ("vol-2", 8, True)))
+    run(at(9, 10))
+    keep_the_disk(aws)
+    keep_the_disk(aws, 1)
+    aws.now = at(10)
+    aws.terminate()
+    aws.now = at(10, 2)
+    aws.drop("vol-2")
+    aws.record("DeleteVolume", None, {"volumeId": "vol-2"})
+    run(at(10, 10))
+    assert disks_of_the_server(run) == {("vol-1", None), ("vol-2", True)}
+    assert hours(run.cost()[1][DISK], at(11)) == 2
 
 
 def test_a_disk_left_behind_is_not_written_as_made_again(run, aws):
