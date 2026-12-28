@@ -1,0 +1,112 @@
+"""모델이 DB를 확정할 때 댄 줄이 그 DB의 연결 코드나 설정인지(`poc_db_evidence.connects`)."""
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from server_guard.poc_db_evidence import connects
+
+
+def _shows(engine, path, text, *lines, alone=False):
+    return connects(engine, path, text, lines or range(1, text.count("\n") + 2), alone=alone)
+
+
+@pytest.mark.parametrize("engine, path, text, line", [
+    ("postgres", "a.py", "import psycopg\nwith psycopg.connect(URL) as conn:", 2),
+    ("postgres", "a.py", "import asyncpg\napp.pool = await asyncpg.create_pool(\n    URL)", 2),
+    ("postgres", "a.py", "from psycopg2 import connect as go\ngo(URL)", 2),
+    ("postgres", "a.py", "from psycopg_pool import (\n    ConnectionPool,\n)\npool = ConnectionPool(URL)", 4),
+    ("postgres", "server.js", "var express = require('express'),\n    { Pool } = require('pg');\nvar pool = new Pool({", 3),
+    ("postgres", "db.ts", "import pg from 'pg';\nconst pool = new pg.Pool()", 2),
+    ("postgres", "db.ts", "import { Pool as P } from \"pg\";\nconst pool = new P()", 2),
+    ("postgres", "db.ts", "import postgres from 'postgres';\nconst sql = postgres(url)", 2),
+    ("postgres", "x.properties", "spring.datasource.url=jdbc:postgresql://${DB_HOST}:5432/inventory", 1),
+    ("postgres", "docker-compose.yml", "environment:\n  DB: \"postgresql+asyncpg://u@db/x\"", 2),
+    ("postgres", "schema.prisma", "datasource db {\n  provider = \"postgresql\"", 2),
+    ("postgres", "settings.py", "DATABASES = {'default': {\n 'ENGINE': 'django.db.backends.postgresql',", 2),
+    ("postgres", "main.go", "db, err := sql.Open(\"postgres\", dsn)", 1),
+    ("mysql", "db.js", "const mysql = require('mysql2/promise');\nconst db = mysql.createPool(cfg)", 2),
+    ("mysql", "a.py", "import mysql.connector\nmysql.connector.connect(host=H)", 2),
+    ("mysql", "app.yml", "url: jdbc:mysql://localhost/x", 1),
+    ("mongodb", "db.ts", "import mongoose, { ConnectOptions } from 'mongoose';\nmongoose.connect(this.url)", 2),
+    ("mongodb", "server.ts", "const c = new SafeMongooseConnection({\n  mongoUrl: process.env.MONGO_URL ?? '',", 2),
+    ("mongodb", "a.py", "from motor.motor_asyncio import AsyncIOMotorClient\nAsyncIOMotorClient(URL)", 2),
+    ("mongodb", "x.properties", "spring.data.mongodb.uri=${MONGO}", 1),
+    ("redis", "app.py", "from redis import Redis\ng.redis = Redis(host=\"redis\", db=0)", 2),
+    ("redis", "a.py", "import redis\ncache = redis.Redis.from_url(os.environ[\"REDIS_URL\"])", 2),
+    ("redis", "a.py", "import redis.asyncio as aioredis\naioredis.from_url(u)", 2),
+    ("redis", "a.js", "const Redis = require('ioredis');\nconst r = new Redis(6379)", 2),
+    ("redis", "A.java", "JedisPool pool = new JedisPool(host);", 1),
+    ("redis", "Dockerfile", "ENV REDIS_HOST=cache", 1),
+    ("h2", "x.properties", "spring.datasource.url=jdbc:h2:mem:x", 1),
+    ("cassandra", "app.yml", "cassandra_hosts: a\ncassandra_host: b", 2),                        # 표에 없는 DB도 이름이 든 접속 설정이면 받는다
+])
+def test_a_connection_of_that_database_is_shown(engine, path, text, line):
+    assert _shows(engine, path, text, line)
+
+
+POOL = "const { Pool } = require('pg');\nconst mysql = require('mysql2');\nnew Pool(cfg);\nmysql.createPool(cfg);"
+
+
+@pytest.mark.parametrize("engine, path, text, line", [
+    ("postgres", "Dockerfile", "FROM eclipse-temurin:21-jdk", 1),
+    ("postgres", "docker-compose.yml", "db:\n  image: postgres:16", 2),
+    ("postgres", "docker-compose.yml", "environment:\n  POSTGRES_USER: app", 2),
+    ("postgres", "docker-compose.yml", "environment:\n  POSTGRES_HOST_AUTH_METHOD: trust", 2),
+    ("postgres", "a.py", "import psycopg", 1),
+    ("redis", "a.py", "from redis import Redis", 1),
+    ("redis", "a.py", "from app.config import redis_url", 1),
+    ("redis", "a.ts", "import { redisUrl } from './config'", 1),
+    ("postgres", "server.js", "const { Pool } = require('pg');", 1),
+    ("postgres", "db.js", POOL, 4),                                                                 # 다른 DB의 연결
+    ("mysql", "db.js", POOL, 3),
+    ("redis", "x.properties", "spring.datasource.url=jdbc:postgresql://db/x", 1),
+    ("postgres", "a.js", "const { Pool } = require('./workers');\nnew Pool(4)", 2),                  # 드라이버에서 온 이름이 아니다
+    ("postgres", "a.py", "import psycopg\nraise psycopg.OperationalError()", 2),
+    ("postgres", "a.py", "import psycopg\nprint('psycopg.connect(URL) failed')", 2),                    # 글자로만 적은 호출
+    ("postgres", "a.js", "const pg = require('pg');\nlog(`use pg.connect(url)`)", 2),
+    ("mongodb", "a.ts", "import mongoose from 'mongoose';\nexport default mongoose.model('B', S)", 2),
+    ("postgres", "a.py", "import psycopg\n# psycopg.connect(URL)", 2),
+    ("postgres", "a.py", "\"\"\"\npostgres://u@db/x\n\"\"\"", 2),
+    ("postgres", "a.js", "const pg = require('pg');\n// new pg.Pool()\n/* postgres://db */", 0),
+    ("postgres", "app.yml", "# url: postgres://db/x", 1),
+    ("postgres", "pom.xml", "<url>jdbc:postgresql://db/x</url>", 1),
+    ("postgres", "README.md", "DATABASE_URL=postgres://db/x", 1),
+    ("postgres", "requirements.txt", "psycopg[binary] @ postgres://x", 1),
+    ("postgres", "tests/conftest.py", "import psycopg\npsycopg.connect(URL)", 2),
+    ("redis", "package.json", "\"redis\": \"^4\"", 1),
+])
+def test_a_line_that_is_not_its_connection_is_not_enough(engine, path, text, line):
+    assert not _shows(engine, path, text, *([line] if line else []))
+    assert not _shows(engine, path, text, *([line] if line else []), alone=True)
+
+
+@pytest.mark.parametrize("path, line", [
+    ("x.properties", "spring.datasource.url=${DB_URL}"), ("a.py", "engine = create_engine(url)"), ("a.py", "engine = sa.create_async_engine(url)"),
+    ("a.py", "str(settings.database_url),"), ("A.java", "DriverManager.getConnection(url)"), ("a.js", "new Sequelize(process.env.DATABASE_URL)"),
+])
+def test_a_line_that_does_not_name_the_database_counts_only_for_the_one_declared(path, line):
+    assert _shows("postgres", path, line, alone=True)
+    assert not _shows("postgres", path, line)
+    assert not _shows("redis", path, line, alone=True)                                               # SQL 연결이다
+
+
+@pytest.mark.parametrize("line", ["create_engine('mysql://db/x')", "create_engine('sqlite:///x.db')"])
+def test_a_line_that_names_another_database_never_counts(line):
+    assert not _shows("postgres", "a.py", line, alone=True)
+
+
+def test_only_the_cited_lines_are_judged():
+    text = "import psycopg\nPORT = 1\npsycopg.connect(URL)"
+    assert [_shows("postgres", "a.py", text, n) for n in (1, 2, 3, 99)] == [False, False, True, False]
+    assert _shows("postgres", "a.py", text, 1, 2, 3)
+
+
+@pytest.mark.parametrize("piece", ["redis", "import ", "import\n", "{", "from x import (", "a.", "a = ", "\"\"\"", "/*", "'", "redis url", "a (", " "])
+def test_a_long_file_is_judged_quickly(piece):
+    text = piece * (64 * 1024 // len(piece))
+    start = time.perf_counter()
+    for path in ("a.py", "a.js", "a.yml"):
+        _shows("redis", path, text)
+    assert time.perf_counter() - start < 5

@@ -205,6 +205,13 @@ def test_arm1_refuses_a_case_not_declared_synthetic(tmp_path):
 
 
 # ---- 결과 형식 초안(#459)과 맞추기 ----
+def _connected(tmp_path: Path) -> Path:
+    """redis 연결이 main.py 1번 줄에 있는 사례. DB를 확정하려면 근거 줄에 연결 코드나 설정이 있어야 한다."""
+    root = _case(tmp_path)
+    (root / "main.py").write_text('CACHE = "redis://cache:6379"\n', encoding="utf-8")
+    return root
+
+
 def _reply(name: str, item: dict) -> dict:
     return {"fields": {name: {"evidence": [{"path": "requirements.txt", "line_start": 1, "line_end": 1}], **item}}}
 
@@ -226,7 +233,7 @@ def test_arm1_db_answers_go_into_candidates_with_evidence(tmp_path, item):
     root = _case(tmp_path)
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     got = poc_runner.run_arm1(base, root, FakeChat(_reply("db_candidates", item)), synthetic_case=True)["fields"]["db_candidates"]
-    assert (got["status"], got["value"]) == (item["status"], None)
+    assert (got["status"], got["value"]) == ("candidate", None)               # 의존성 선언 줄로는 확정하지 못한다
     assert [c["value"] for c in got["candidates"]] == ["postgresql", "redis"]
     assert all(c["evidence"] == got["evidence"] for c in got["candidates"])
 
@@ -903,6 +910,7 @@ def test_a_usage_that_is_not_an_object_is_unmeasured(tmp_path, monkeypatch):
 
 # ---- 1안이 받는 값 ----
 _PROOF = [{"path": "requirements.txt", "line_start": 1, "line_end": 1}]
+_CONNECTION = [{"path": "main.py", "line_start": 1, "line_end": 1}]                            # `_connected`의 redis 연결
 
 
 @pytest.mark.parametrize("name", [name for name in FIELD_NAMES if name not in ("is_server", "language", "framework")])
@@ -999,7 +1007,7 @@ def test_a_path_already_in_the_rule_candidates_is_kept(tmp_path, item):
     base["fields"]["db_candidates"] = field("candidate", candidates=[{"value": "/data/app.db", "evidence": []}], reason="x")
     record = poc_runner.run_arm1(base, root, FakeChat(_reply("db_candidates", item)), synthetic_case=True)
     assert [c["value"] for c in record["fields"]["db_candidates"]["candidates"]] == ["/data/app.db"]
-    assert record["fields"]["db_candidates"]["reason"] == "llm"
+    assert record["fields"]["db_candidates"]["reason"] == ("x" if item["status"] == "confirmed" else "llm")     # 확정은 후보로 내려간다
 
 
 def test_a_start_command_candidate_of_the_tool_keeps_its_home_path(tmp_path):
@@ -1017,7 +1025,7 @@ _BAD_PROOF = [{"path": "requirements.txt", "line_start": 1, "line_end": 99}, {"p
 
 @pytest.mark.parametrize("name,item", [
     ("version", {"status": "confirmed", "value": "3.12"}), ("env_names", {"status": "confirmed", "value": ["PORT"]}),
-    ("db_candidates", {"status": "confirmed", "value": ["redis"]}), ("entry", {"status": "candidate", "candidates": [{"value": "main:app"}]}),
+    ("db_candidates", {"status": "candidate", "candidates": [{"value": "redis"}]}), ("entry", {"status": "candidate", "candidates": [{"value": "main:app"}]}),
     ("build_command", {"status": "not_applicable"}),
 ])
 def test_only_the_wrong_evidence_is_dropped(tmp_path, name, item):
@@ -1046,16 +1054,17 @@ def test_only_the_wrong_candidates_are_dropped(tmp_path, name, candidates, kept)
 
 
 def test_a_confirmed_db_list_loses_only_the_wrong_names(tmp_path):
-    _, record = _arm1(tmp_path, FakeChat(_reply("db_candidates", {"status": "confirmed", "value": ["redis", "/var/lib/app.db", 5]})))
+    answer = {"status": "confirmed", "value": ["redis", "/var/lib/app.db", 5], "evidence": _CONNECTION}
+    _, record = _arm1(tmp_path, FakeChat(_reply("db_candidates", answer)), _connected(tmp_path))
     assert (record["fields"]["db_candidates"]["status"], _values(record, "db_candidates")) == ("confirmed", ["redis"])
 
 
 def test_a_confirmed_db_answer_may_list_candidates_like_the_other_arms(tmp_path):
     """2안·3안의 지시문은 확정한 DB도 `candidates`에 담게 한다. 1안도 그 모양으로 묻고, `value` 목록도 받는다."""
-    options = [{"value": "redis", "evidence": _PROOF}, {"value": "mysql", "evidence": _BAD_PROOF}]
+    options = [{"value": "redis", "evidence": _CONNECTION}, {"value": "mysql", "evidence": _BAD_PROOF}]
     chat = FakeChat({"fields": {"db_candidates": {"status": "confirmed", "value": None, "candidates": options}}})
-    _, record = _arm1(tmp_path, chat)
-    assert record["fields"]["db_candidates"] == field("confirmed", candidates=[{"value": "redis", "evidence": _PROOF}], evidence=_PROOF, reason="llm")
+    _, record = _arm1(tmp_path, chat, _connected(tmp_path))
+    assert record["fields"]["db_candidates"] == field("confirmed", candidates=[{"value": "redis", "evidence": _CONNECTION}], evidence=_CONNECTION, reason="llm")
     assert "db_candidates는 confirmed여도 value를 비우고 candidates에 하나씩" in chat.prompts[0]
     chat.reply["fields"]["db_candidates"]["value"] = ["postgres"]             # 둘 다 있으면 근거를 따로 적을 수 있는 `candidates`를 쓴다
     record = poc_runner.run_arm1(poc_runner.run_arm0(tmp_path / "case", case_id="01", commit="0000000"), tmp_path / "case", chat, synthetic_case=True)

@@ -10,6 +10,7 @@ write_record(out_dir, record) -> Path             <case_id>_arm<N>.json, 이미 
 
 - 기록의 모양과 `run_status` 기준은 `docs/02_technical-design/PoC-결과기록-형식-20261224.md`를 따른다.
 - 1안은 규칙이 확정하지 못한 필드만 묻고, 규칙 확정값은 덮지 않는다. **보낸 파일의 실제 줄이나 규칙이 준 줄**이 아닌 근거와 받을 수 없는 후보는 그것만 빼고, 남는 것이 없으면 필드를 버린다.
+- DB는 근거 줄에 **그 DB의 연결 코드나 접속 설정**이 있을 때만 확정한다(`poc_db_evidence`). 없으면 규칙의 후보와 함께 후보로 두고 `llm_field_rejected`를 남긴다.
 - 모델은 규칙 결과(확정값·후보·이유·근거)도 본다. 2안·3안의 모델이 분석 도구에서 받는 것과 같다(#595).
 - 사례별 예산은 `chat.budget`에 넣는다(사례마다 새 `Budget`). 상한에 닿으면 그 이유를 `stop_reason`에 적고, 비용은 예산 객체에서 읽는다. 예산이 없으면 비용은 null이다.
 - 파일 본문은 키 파일을 빼고, 비밀 이름이 있는 줄은 통째로 가려 보내고, 그 값이 여러 줄일 수 있는 파일은 보내지 않는다. 실제 LLM 호출은 작업별 예산 승인(D-032) 뒤에만 한다.
@@ -35,6 +36,7 @@ from .build_run import BUILD_FIELDS, VERSION_PATH, has_local_path, run_part
 from .entry_port import analyze_entry_port
 from .llm_arm import AuditFailed, CallCapReached
 from .poc_budget import BudgetExceeded
+from .poc_db_evidence import SQL_ENGINES, connects
 from .poc_field_rules import field_rules
 from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, field
 from .poc_measure import measure
@@ -375,16 +377,19 @@ def _proof(given: Any, lines: tuple[Lines, set[str]], tools: Sequence[Any] = ())
     return kept
 
 
-def _repeats_rules(option: dict[str, Any], ruled: dict[str, Any]) -> bool:
-    """규칙이 후보로 둔 DB의 근거가 모두 규칙이 이미 준 줄인지. 규칙은 그 줄을 보고도 확정하지 않았으므로, 새 줄이 없으면 후보였던 이유가 그대로다."""
-    if ruled["status"] != "candidate":
-        return False
-    known = {(entry["path"], n) for holder in (ruled, *ruled["candidates"]) for entry in holder["evidence"]
-             for n in range(entry["line_start"], entry["line_end"] + 1)}
-    return known.issuperset((entry["path"], n) for entry in option["evidence"] for n in range(entry["line_start"], entry["line_end"] + 1))
+def _unproven(options: list[dict[str, Any]], ruled: dict[str, Any], root: Path) -> bool:
+    """근거 줄 어디에도 자기 DB의 연결 코드나 접속 설정이 없는 후보가 있는지. 가리기 전의 파일을 읽는다(결과는 참·거짓뿐이다)."""
+    declared = {option["value"] for option in ruled["candidates"]} & SQL_ENGINES
+
+    def shown(engine: str, entry: dict[str, Any]) -> bool:
+        cited = range(entry["line_start"], entry["line_end"] + 1)
+        return connects(engine, entry["path"], _text(root, entry["path"]) or "", cited, alone=declared == {engine})
+
+    return any(not any(shown(option["value"], entry) for entry in option["evidence"]) for option in options)
 
 
-def _accept(name: str, item: Any, lines: tuple[Lines, set[str]], ruled: dict[str, Any], case_paths: set[str]) -> dict[str, Any] | None:
+def _accept(name: str, item: Any, lines: tuple[Lines, set[str]], ruled: dict[str, Any], case_paths: set[str],
+            root: Path) -> dict[str, Any] | None:
     """LLM이 낸 필드 하나를 검사한다. `ruled`는 같은 필드의 0안 결과다. 받아들일 수 없으면 None.
 
     근거와 후보는 틀린 것만 뺀다. 하나 때문에 필드를 버리면 2안·3안(#517 4절)보다 1안의 누락만 늘어난다."""
@@ -420,10 +425,11 @@ def _accept(name: str, item: Any, lines: tuple[Lines, set[str]], ruled: dict[str
     if not kept:
         return None
     proof = _proof(given, lines, own(*(option.get("value") for option in kept)))
-    if status == "confirmed" and any(_repeats_rules(option, ruled) for option in kept):
+    proof = proof or [line for option in kept for line in option["evidence"]]
+    if status == "confirmed" and _unproven(kept, ruled, root):     # 여기까지 온 확정은 DB뿐이다
         kept += [option for option in ruled["candidates"] if option["value"] not in [other["value"] for other in kept]]
-        return field("candidate", candidates=kept, evidence=proof or ruled["evidence"], reason=ruled["reason"])
-    return field(status, candidates=kept, evidence=proof or [line for option in kept for line in option["evidence"]], reason="llm")
+        return field("candidate", candidates=kept, evidence=proof, reason=ruled["reason"] if ruled["status"] == "candidate" else "llm")
+    return field(status, candidates=kept, evidence=proof, reason="llm")
 
 
 @contextmanager
@@ -598,7 +604,7 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     case_paths = {os.path.abspath(case_root), os.path.realpath(case_root)} - {os.sep}
     lines = _shown_lines(sent, record["fields"])
     for name, item in reply["fields"].items():
-        accepted = _accept(name, item, lines, record["fields"][name], case_paths) if name in targets else None
+        accepted = _accept(name, item, lines, record["fields"][name], case_paths, root) if name in targets else None
         if accepted is not None:
             record["fields"][name] = accepted
         refused = not (isinstance(item, dict) and item.get("status") == "unknown") if accepted is None else accepted["status"] != item["status"]

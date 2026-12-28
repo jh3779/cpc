@@ -162,28 +162,62 @@ def _database(tmp_path, *options, status="confirmed"):
 REFUSED = [{"code": "llm_field_rejected", "path": None, "field": "db_candidates"}]
 
 
-@pytest.mark.parametrize("options", [[("postgres", 1), ("redis", 2)], [("postgres", 2)], [("postgres", 1, 2)], [("postgres", 3), ("redis", 2)]])
-def test_repeating_the_driver_line_does_not_confirm_a_database(tmp_path, options):
-    """규칙이 이미 본 줄은 후보였던 이유를 없애지 못한다. 하나라도 그런 DB가 있으면 목록 전체를 확정하지 않고, 규칙의 후보도 잃지 않는다."""
+@pytest.mark.parametrize("options", [[("postgres", 1), ("redis", 2)], [("postgres", 2)], [("postgres", 1, 2)], [("postgres", 3), ("redis", 2)],
+                                     [("postgres", 4)], [("postgres", 4), ("redis", 3)]])
+def test_a_line_that_is_not_its_connection_does_not_confirm_a_database(tmp_path, options):
+    """드라이버를 불러오는 줄과 다른 DB의 연결은 근거가 아니다. 하나라도 그런 DB가 있으면 목록 전체를 확정하지 않고, 규칙의 후보도 잃지 않는다."""
     got, errors = _database(tmp_path, *options)
     assert (got["status"], got["reason"], errors) == ("candidate", "declared_dependency_only", REFUSED)
     assert {option["value"] for option in got["candidates"]} == {"postgres", "redis"}
 
 
-@pytest.mark.parametrize("options", [[("postgres", 3), ("redis", 4)], [("postgres", 3)], [("postgres", 1, 3)], [("mongodb", 4)]])
-def test_a_new_line_can_confirm_a_database(tmp_path, options):
+@pytest.mark.parametrize("options", [[("postgres", 3), ("redis", 4)], [("postgres", 3)], [("postgres", 1, 3)]])
+def test_a_connection_line_can_confirm_a_database(tmp_path, options):
     got, errors = _database(tmp_path, *options)
     assert (got["status"], got["reason"], errors) == ("confirmed", "llm", [])
     assert [option["value"] for option in got["candidates"]] == [value for value, *_ in options]
 
 
-def test_a_line_the_rules_could_not_judge_can_still_confirm(tmp_path):
-    """규칙이 후보를 내지 못한 필드는 모델이 같은 줄을 읽고 판단할 수 있다."""
+def _alone(tmp_path, name, text, *lines, ruled):
     root = _case(tmp_path)
-    (root / "store.py").write_text("psycopg.connect(URL)\n", encoding="utf-8")
-    answer = {"status": "confirmed", "value": None, "candidates": [{"value": "postgres"}], "evidence": [evidence("store.py", 1)]}
-    _, record, _ = _run(root, _reply("db_candidates", answer), db_candidates=field("unknown", None, [evidence("store.py", 1)], reason="x"))
-    assert record["fields"]["db_candidates"]["status"] == "confirmed"
+    (root / name).write_text(text, encoding="utf-8")
+    proof = [evidence(name, *lines)]
+    answer = {"status": "confirmed", "value": None, "candidates": [{"value": "postgres"}], "evidence": proof}
+    base, record, _ = _run(root, _reply("db_candidates", answer), db_candidates=ruled, version=field("unknown", None, [evidence(name, 1)], reason="x"))
+    assert record["fields"]["db_candidates"]["evidence"] == proof                                  # 근거는 받았고, 확정할지만 다르다
+    return record["fields"]["db_candidates"], [error for error in record["errors"] if error not in base["errors"]]
+
+
+def _declared(*names):
+    return field("candidate", candidates=[{"value": name, "evidence": [evidence("requirements.txt", 1)]} for name in names], reason="declared_dependency_only")
+
+
+def test_a_database_the_rules_did_not_find_needs_a_connection_too(tmp_path):
+    """규칙이 후보를 내지 못했어도 같은 기준이다. 확정하지 못하면 모델이 낸 후보로 둔다."""
+    unknown = field("unknown", None, [evidence("store.py", 1)], reason="no_signal")
+    got, errors = _alone(tmp_path, "store.py", "import psycopg\npsycopg.connect(URL)\n", 2, ruled=unknown)
+    assert (got["status"], errors) == ("confirmed", [])
+    (tmp_path / "other").mkdir()
+    got, errors = _alone(tmp_path / "other", "store.py", "import psycopg\npsycopg.connect(URL)\n", 1, ruled=unknown)
+    assert (got["status"], got["reason"], got["evidence"], errors) == ("candidate", "llm", [evidence("store.py", 1)], REFUSED)
+
+
+@pytest.mark.parametrize("names, status", [(("postgres",), "confirmed"), (("postgres", "redis"), "confirmed"), (("postgres", "mysql"), "candidate"),
+                                           (("mysql",), "candidate"), ((), "candidate")])
+def test_an_unnamed_connection_confirms_only_the_one_declared_sql_database(tmp_path, names, status):
+    got, _ = _alone(tmp_path, "store.py", "engine = create_engine(url)\n", 1, ruled=_declared(*names))
+    assert got["status"] == status
+
+
+def test_a_container_image_does_not_confirm_a_database(tmp_path):
+    got, errors = _alone(tmp_path, "Dockerfile", "FROM eclipse-temurin:21-jdk\n", 1, ruled=_declared("postgres"))
+    assert (got["status"], errors) == ("candidate", REFUSED)
+
+
+def test_a_masked_connection_line_still_counts(tmp_path):
+    """비밀 이름이 있어 모델에게는 가린 줄도 원본으로 본다."""
+    got, errors = _alone(tmp_path, "store.py", "import psycopg\npsycopg.connect(password=PASSWORD)\n", 2, ruled=_declared("postgres"))
+    assert (got["status"], errors) == ("confirmed", [])
 
 
 def test_keeping_the_candidate_is_not_a_refusal(tmp_path):
