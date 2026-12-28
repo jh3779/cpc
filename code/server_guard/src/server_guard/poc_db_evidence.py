@@ -11,6 +11,7 @@ connects(engine, path, text, lines, *, alone=False) -> bool
 - 그래서 불러오기 줄, 의존성 선언 파일, 컨테이너 이미지, 주석, 로그·오류 문구, 시험·빌드 폴더, 다른 DB의 연결은 인정하지 않는다. 주석 규칙을 모르는 파일도 인정하지 않는다.
 - **설정 파일은 한 줄이 「이름 하나와 값 하나」로 끝까지 읽힐 때만 본다.** 여러 값을 한 줄에 쓴 JSON, 값 안에 적힌 설정 모양(`tip: value=postgres://…`),
   여러 줄 글 안의 줄은 인정하지 않는다. 이름이 무엇이든 값 전체가 접속 주소이면 접속 설정으로 본다.
+  XML·JSON·TOML·INI는 표준 파서로도 읽어 **그 이름과 값이 실제 항목일 때만** 인정하고, 해석되지 않는 파일은 인정하지 않는다. YAML은 들여쓰기로 묶음을 따라간다.
 - 안내용 이름(`help`·`label`·`placeholder`)에 넣은 값, `example`·`help` 아래에 적은 설정, 접속 설정 이름에 넣은 문장(공백이 든 글)은 인정하지 않는다.
   **값을 받는 이름은 줄의 글자 배치가 아니라 구조로 찾는다.** `name="url" value="…"`처럼 이름과 값을 나란히 적으면 `url`이 그 이름이다.
 - 주소에 공백이나 따옴표가 있으면 값을 끼워 넣는 자리(Python `f"{…}"`, JavaScript `` `${…}` ``) 안일 때만 받는다.
@@ -21,11 +22,16 @@ connects(engine, path, text, lines, *, alone=False) -> bool
 """
 from __future__ import annotations
 
+import configparser
+import json
 import re
+import tomllib
 from bisect import bisect_right
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import NamedTuple
+from typing import Any, NamedTuple
+from xml.parsers import expat
 
 from .analyzer_rules import JAVA_DEP_FILES
 from .poc_fields import SKIPPED_DIRS
@@ -88,7 +94,7 @@ _TRIPLE = r'"""(?:.*?"""|.*)|\'\'\'(?:.*?\'\'\'|.*)'
 _PY_TOKEN = re.compile(rf"(?P<drop>{_TRIPLE}|#[^\n]*)|{_QUOTED}", re.DOTALL)              # 세 따옴표 글은 설명문이 많아 함께 지운다
 _PY_COMMENT = re.compile(rf"(?P<drop>#[^\n]*)|{_TRIPLE}|{_QUOTED}", re.DOTALL)            # 다른 DB의 이름을 찾을 때는 세 따옴표 글도 본다
 _C_TOKEN = re.compile(rf"(?P<drop>//[^\n]*|/\*(?:.*?\*/|.*))|{_QUOTED}|`(?:\\.|[^`\\])*`", re.DOTALL)
-_XML_TOKEN = re.compile(r"(?P<drop><!--(?:.*?-->|.*)|<!\[CDATA\[(?:.*?\]\]>|.*))", re.DOTALL)
+_XML_TOKEN = re.compile(r"(?P<drop><!--(?:.*?-->|.*))", re.DOTALL)
 _HASH_TOKEN = re.compile(r"(?P<drop>(?<!\S)#[^\n]*)")
 _LINE_TOKEN = re.compile(r"(?P<drop>^[ \t]*[#!;][^\n]*)", re.MULTILINE)
 _JS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx")
@@ -98,25 +104,26 @@ _CONFIG = {".properties": _LINE_TOKEN, ".ini": _LINE_TOKEN, ".cfg": _LINE_TOKEN,
 _KEY = r"(?!jdbc:)(?P<quote>['\"]?)(?P<key>[\w.-]{1,200})(?P=quote)"                          # `jdbc:…`만 적은 줄은 이름이 아니라 주소다
 _COLON_OR_EQUALS = re.compile(rf"{_KEY}\s{{0,9}}[:=](?P<value>.*)")
 _YAML = (".yml", ".yaml")
-_PAIR = {                                                        # 파일마다 한 줄에 이름과 값을 적는 모양. 줄 전체가 맞아야 한다
+_PAIR = {                                                        # YAML 말고는 파일마다 한 줄에 이름과 값을 적는 모양. 줄 전체가 맞아야 한다
     ".json": re.compile(r'"(?P<key>[\w.-]{1,200})"\s{0,9}:\s{0,9}(?P<value>"(?:[^"\\]|\\.)*"),?'),
     ".properties": re.compile(rf"{_KEY}(?:\s{{0,9}}[:=]|\s)(?P<value>.*)"),
     ".ini": _COLON_OR_EQUALS, ".cfg": _COLON_OR_EQUALS,
     ".toml": re.compile(rf"{_KEY}\s{{0,9}}=(?P<value>.*)"),
-    **dict.fromkeys(_YAML, re.compile(rf"(?:-\s{{1,9}})?{_KEY}\s{{0,9}}:\s(?P<value>.*)")),
 }
 _YAML_ITEM = re.compile(r"-\s{1,9}(?P<quote>['\"]?)(?P<key>[\w.-]{1,200})=(?P<value>[^'\"]*)(?P=quote)")   # compose의 `- REDIS_URL=…`
 _DOCKER_PAIR = re.compile(rf"(?:ENV|ARG)\s{{1,9}}{_KEY}(?:=|\s)(?P<value>.*)", re.IGNORECASE)
-_XML_TAG = re.compile(r"<(?P<tag>[\w:.-]{1,200})")
+_XML_TAG = re.compile(r"<[^\s/>]{1,200}")
 _XML_ATTRIBUTE = re.compile(r"\s{0,99}(?P<key>[\w:.-]{1,200})\s{0,9}=\s{0,9}(?P<value>\"[^\"<]*\"|'[^'<]*')")
 _WHOLE_QUOTED = re.compile(r"(['\"])((?:(?!\1)[^\\]|\\.)*)\1,?")
-_YAML_BLOCK = re.compile(r"(?:^|\s)[|>][-+\d]{0,2}$")
+_YAML_BLOCK = re.compile(r"(?:[!&]\S{1,200}\s{1,9}){0,2}[|>][-+\d]{0,2}")
 _YAML_DASHES = re.compile(r" *(?:- +)*")
 _YAML_KEY = re.compile(r"(?P<quote>['\"]?)(?P<key>[\w.-]{1,200})(?P=quote)\s{0,9}:(?=\s|$)")
-_JSON_TOKEN = re.compile(r'"(?P<text>(?:[^"\\]|\\.)*)"|[{}\[\],]')
+_YAML_DOCUMENT = re.compile(r"(?:---|\.\.\.)(?:\s|$)")
+_YAML_COMMENT = re.compile(r"(?:^|\s)#")
 _REST_OF_QUOTED = {'"': re.compile(r'(?:[^"\\]|\\.)*"'), "'": re.compile(r"(?:[^']|'')*'(?!')")}
-_SECTION = re.compile(r"\[{1,2}([^\[\]]{1,200})\]{1,2}")
-_HEREDOC = re.compile(r"<<-?['\"]?(\w{1,99})")
+_JSON_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s{0,999}[}\]])')      # 설정 파일의 JSON은 주석과 마지막 쉼표를 허용하기도 한다
+_DOCKER_SHELL = re.compile(r"(?:RUN|COPY|ADD)\s", re.IGNORECASE)
+_HEREDOC = re.compile(r"\"(?:\\.|[^\"\\])*\"|'[^']*'|(?<!\S)\d?<<-?(['\"]?)(?P<ending>\w{1,99})\1(?!\S)")
 _MANIFESTS = frozenset({"package.json", "package-lock.json", "pyproject.toml", "pipfile", "setup.py", "setup.cfg", *(name.lower() for name in JAVA_DEP_FILES)})
 Binding = tuple[str, str | None]                                 # (이 파일에서 쓰는 이름, 드라이버 안의 이름. 드라이버 자체면 None)
 
@@ -136,126 +143,195 @@ def connects(engine: str, path: str, text: str, lines: Collection[int], *, alone
         code = _uncommented(_PY_COMMENT, text) if suffix == ".py" else source.imports
     else:
         code = _uncommented(_HASH_TOKEN if docker else _CONFIG[suffix], text)
-        pairs = list(_pairs("dockerfile" if docker else suffix, text if suffix == ".toml" else code, set(lines)))
+        pairs = list(_pairs("dockerfile" if docker else suffix, text, set(lines)))
         shown = any(_is_setting(known.names, key, value) for key, value in pairs)
         unnamed = unnamed and not shown and any(re.fullmatch(rf"[\w.-]{{0,80}}?{_UNNAMED}", key, re.IGNORECASE) for key, _ in pairs)
     return shown or unnamed and not any(re.search(other.names, code, re.IGNORECASE) for key, other in _ENGINES.items() if key in SQL_ENGINES and key != engine)
 
 
 # ---- 설정 파일: 한 줄에 이름 하나와 값 하나 ----
-def _pairs(kind: str, code: str, wanted: Collection[int]) -> Iterator[tuple[str, str]]:
-    """댄 줄에 적힌 (값을 받는 이름, 따옴표를 뗀 값). 줄 전체가 그 모양으로 읽히지 않거나 값이 비면 내지 않는다."""
+def _pairs(kind: str, text: str, wanted: Collection[int]) -> Iterator[tuple[str, str]]:
+    """댄 줄에 적힌 (값을 받는 이름, 따옴표를 뗀 값). 줄 전체가 그 모양으로 읽히지 않거나 실제 항목이 아니면 내지 않는다."""
     if kind == ".xml":
-        yield from _xml_pairs(code, wanted)
+        yield from _xml_pairs(text, wanted)
         return
-    if kind == ".toml":
-        code = _uncommented(_PY_TOKEN, code)                     # 여러 줄 글도 지운다
-    lines = _settings_only(kind, code.split("\n"))
-    for number in sorted(wanted):
-        if pair := _pair(kind, lines, number - 1):
-            yield _beside(kind, lines, number - 1) or pair[0] if pair[0].lower() in _VALUE_OF else pair[0], pair[1]
-
-
-def _pair(kind: str, lines: list[str], at: int) -> tuple[str, str] | None:
-    line = lines[at].strip() if 0 <= at < len(lines) else ""
-    if kind == "dockerfile":
-        found = _DOCKER_PAIR.fullmatch(line)
-    else:
-        found = _PAIR[kind].fullmatch(line) or (_YAML_ITEM.fullmatch(line) if kind in _YAML else None)
-    value = _unquoted(found["value"].strip()) if found else ""
-    return (found["key"], value) if found and value else None
-
-
-def _beside(kind: str, lines: list[str], at: int) -> str:
-    """`value: …` 바로 앞이나 뒤의 줄에 적은 `name: …`. `- `로 시작하는 줄은 다른 항목의 처음이다."""
-    def starts(number: int) -> bool:
-        return number < len(lines) and lines[number].lstrip().startswith("- ")
-    for near in [number for number, apart in ((at - 1, starts(at)), (at + 1, starts(at + 1))) if not apart]:
-        pair = _pair(kind, lines, near)
-        if pair and pair[0].lower() in ("name", "key"):
-            return pair[1]
-    return ""
-
-
-def _xml_pairs(code: str, wanted: Collection[int]) -> Iterator[tuple[str, str]]:
-    """태그 안의 속성만 읽는다. 태그 사이의 글과 예시 태그 안에 든 것은 읽지 않는다."""
-    starts, at, unclosed = [0, *(found.end() for found in re.finditer("\n", code))], 0, set()
-    while tag := _XML_TAG.search(code, at):
-        at, attributes = tag.end(), []
-        while found := _XML_ATTRIBUTE.match(code, at):
-            attributes.append(found)
-            at = found.end()
-        named = next((found["value"][1:-1] for found in attributes if found["key"].lower() in ("name", "key")), "")
-        if _shown(tag["tag"]) and tag["tag"] not in unclosed and not re.compile(r"\s{0,99}/").match(code, at):
-            end = code.find(f"</{tag['tag']}", at)
-            unclosed |= {tag["tag"]} if end < 0 else set()
-            at = max(at, end)
-        for found in attributes:
-            if found["value"][1:-1] and bisect_right(starts, found.start("key")) in wanted:
-                yield (named or tag["tag"]) if found["key"].lower() in _VALUE_OF else found["key"], found["value"][1:-1]
-
-
-def _settings_only(kind: str, lines: list[str]) -> list[str]:
-    """설정이 아닌 줄을 비운다: 여러 줄 글의 안쪽, 앞줄에서 이어진 줄, 예시로 적은 부분."""
     if kind in _YAML:
-        return _yaml_settings(lines)
+        settings = _yaml_settings(text.split("\n"))
+        yield from (settings[number] for number in sorted(wanted) if number in settings)
+        return
+    items = None
+    if kind in (".properties", "dockerfile"):
+        lines = _logical_lines(text.split("\n"), docker=kind == "dockerfile")
+    else:
+        text = _uncommented({".json": _C_TOKEN, ".toml": _PY_TOKEN}.get(kind), text)
+        lines, items = text.split("\n"), _items(kind, text)
+    for number in sorted(wanted):
+        line = lines[number - 1].strip() if 0 < number <= len(lines) else ""
+        found = (_DOCKER_PAIR if kind == "dockerfile" else _PAIR[kind]).fullmatch(line)
+        value = _unquoted(found["value"].strip()) if found else ""
+        if not found or not value:
+            continue
+        if items is None:
+            yield found["key"], value
+            continue
+        last = found["key"].rsplit(".", 1)[-1] if kind == ".toml" and not found["quote"] else found["key"]
+        for name in items.get((last, value), ()):
+            yield (found["key"] if name == last else name), value
+
+
+def _items(kind: str, text: str) -> dict[tuple[str, str], set[str]]:
+    """파서가 읽은 (이름, 글자 값)마다 그 값을 받는 이름. `example`·`help` 아래의 것은 넣지 않는다."""
+    items: dict[tuple[str, str], set[str]] = {}
+    try:
+        left: list[Any] = [_parsed(kind, text)]
+    except (ValueError, RecursionError, configparser.Error):
+        return items
+    while left:
+        node = left.pop()
+        if isinstance(node, list):
+            left.extend(node)
+        elif isinstance(node, Mapping):
+            named = _named({name: value for name, value in node.items() if isinstance(value, str)})
+            for name, value in node.items():
+                if _shown(name):
+                    continue
+                if isinstance(value, str):
+                    items.setdefault((name, _unquoted(value) if kind in (".ini", ".cfg") else value), set()).add(named if named and name.lower() in _VALUE_OF else name)
+                else:
+                    left.append(value)
+    return items
+
+
+def _parsed(kind: str, text: str) -> Any:
     if kind == ".json":
-        return _json_settings(lines)
-    out, shown, option, ending, continued = [], False, None, "", False
+        return json.loads(_JSON_COMMA.sub(lambda found: found[1] or "", text))
+    if kind == ".toml":
+        return tomllib.loads(text)
+    parser = configparser.RawConfigParser(strict=False, allow_no_value=True, default_section="")
+    parser.optionxform = str                                     # 이름의 대소문자를 그대로 둔다
+    parser.read_string(f"[.]\n{text}")                           # 구역 없이 시작하는 파일도 읽는다
+    return {section: dict(parser.items(section)) for section in parser.sections()}
+
+
+def _named(values: Mapping[str, str]) -> str:
+    """`value`와 나란히 적은 `name`이나 `key`의 값."""
+    return next((value for name, value in values.items() if name.lower() in ("name", "key")), "")
+
+
+class _Entity(ValueError):
+    pass
+
+
+def _xml_pairs(text: str, wanted: Collection[int]) -> Iterator[tuple[str, str]]:
+    """실제 요소의 속성만 읽는다. 글·주석·안내 문자열(`<?…?>`)과 예시 요소 안에 든 것은 파서가 요소로 알리지 않거나 건너뛴다."""
+    data = text.encode("utf-8", "replace")
+    parser = expat.ParserCreate("utf-8")
+    starts, elements, example = [0, *(found.end() for found in re.finditer("\n", text))], [], [False]
+    byte = char = 0
+
+    def opened(tag: str, values: dict[str, str]) -> None:
+        nonlocal byte, char
+        char += len(data[byte:parser.CurrentByteIndex].decode("utf-8", "replace"))
+        byte = parser.CurrentByteIndex
+        example.append(example[-1] or _shown(tag))
+        if not example[-1]:
+            elements.append((char, tag, values))
+
+    def declared(*_: Any) -> None:
+        raise _Entity                                            # 파일 안에서 정의한 이름을 펼치지 않는다
+
+    parser.StartElementHandler, parser.EndElementHandler, parser.EntityDeclHandler = opened, lambda tag: example.pop(), declared
+    try:
+        parser.Parse(data, True)
+    except (expat.ExpatError, _Entity):
+        pass                                                     # 그 앞까지 읽은 요소는 실제 요소다
+    for start, tag, values in elements:
+        found, at = _XML_TAG.match(text, start), start
+        while found:
+            at = found.end()
+            found = _XML_ATTRIBUTE.match(text, at)
+            if found and values.get(found["key"]) and bisect_right(starts, found.start("key")) in wanted:
+                yield (_named(values) or tag) if found["key"].lower() in _VALUE_OF else found["key"], values[found["key"]]
+
+
+def _logical_lines(lines: list[str], *, docker: bool) -> list[str]:
+    """앞줄에서 이어진 줄(줄 끝의 `\\`)과 주석, Dockerfile의 `RUN cat <<EOF` 안쪽을 비운다."""
+    out: list[str] = []
+    endings: list[str] = []
+    continued = shell = False
     for line in lines:
-        indent, skip = len(line) - len(line.lstrip()), shown or continued or bool(ending)
-        if ending:                                               # Dockerfile의 `RUN cat <<EOF`
-            ending = "" if line.strip() == ending else ending
-        elif kind in ("dockerfile", ".properties"):
-            continued = (len(line) - len(line.rstrip("\\"))) % 2 == 1
-            heredoc = _HEREDOC.search(line) if kind == "dockerfile" else None
-            ending = heredoc[1] if heredoc else ""
-        elif section := _SECTION.fullmatch(line.strip()):
-            shown, option = _shown(section[1]), None
-        elif line.strip() and kind != ".toml":                   # ini는 더 들여 쓴 줄을 앞 값에 이어 붙인다
-            skip = skip or option is not None and indent > option
-            option = indent if option is None else min(option, indent)
+        words, skip = line.strip(), continued or bool(endings)
+        if endings:
+            endings = endings[1:] if words == endings[0] else endings
+        elif words.startswith("#" if docker else ("#", "!")) and (docker or not continued) or docker and not words:
+            skip = True                                          # Dockerfile에서는 이어 쓰는 중간에도 주석과 빈 줄이 올 수 있다
+        else:
+            shell = docker and (shell if continued else bool(_DOCKER_SHELL.match(words)))
+            endings = [found["ending"] for found in _HEREDOC.finditer(line) if found["ending"]] if shell else []
+            whole = line.rstrip() if docker else line
+            continued = (len(whole) - len(whole.rstrip("\\"))) % 2 == 1
         out.append("" if skip else line)
     return out
 
 
-def _yaml_settings(lines: list[str]) -> list[str]:
-    out: list[str] = []
-    block, shown, quote = None, None, ""                         # 글이나 예시가 달린 자리의 들여쓰기, 닫히지 않은 따옴표
-    for line in lines:
+@dataclass
+class _Mapping:
+    column: int
+    example: bool                                                # `example`·`help` 아래인지
+    below: bool                                                  # 마지막으로 적은 이름의 아래가 예시인지
+    values: dict[str, str]
+
+
+def _yaml_settings(lines: list[str]) -> dict[int, tuple[str, str]]:
+    """줄 번호마다 (값을 받는 이름, 값). 여러 줄 글의 안쪽과 예시로 적은 부분은 넣지 않는다."""
+    found: dict[int, tuple[dict[str, str], str, str]] = {}
+    opened: list[_Mapping] = []
+    block, quote = None, ""                                      # 여러 줄 글이 달린 자리의 들여쓰기, 닫히지 않은 따옴표
+    for number, line in enumerate(lines, 1):
         indent = len(line) - len(line.lstrip(" "))
-        if quote or not line.strip() or block is not None and indent > block:
-            quote = "" if quote and _REST_OF_QUOTED[quote].match(line) else quote
-            out.append("")
+        if quote:
+            quote = "" if _REST_OF_QUOTED[quote].match(line) else quote
+            continue
+        if not line.strip() or block is not None and indent > block or line.startswith(("#", "{{"), indent):
+            continue
+        if _YAML_DOCUMENT.match(line):
+            opened, block = [], None
             continue
         column = _YAML_DASHES.match(line).end()                  # `- note: |`에서 글이 달린 자리는 `-`가 아니라 `note`다
         key = _YAML_KEY.match(line, column)
-        value = line[key.end() if key else column:].strip()
-        block = (column if key else line.rfind("-", 0, column)) if _YAML_BLOCK.search(value[-4:]) else None
-        shown = shown if shown is not None and column > shown else None
-        out.append(line if shown is None else "")
-        if shown is None and key and _shown(key["key"]):
-            shown = column
-        if value[:1] in _REST_OF_QUOTED and not _REST_OF_QUOTED[value[0]].match(value, 1):
-            quote = value[0]
-    return out
+        value, quote = _yaml_value(line[key.end() if key else column:].strip())
+        block = (column if key else line.rfind("-", 0, column)) if _YAML_BLOCK.fullmatch(value) else None
+        value = "" if block is not None or value.lower() in ("~", "null") else value
+        while opened and opened[-1].column > indent:
+            opened.pop()
+        inside = opened[-1] if opened else None
+        if not key:
+            item = _YAML_ITEM.fullmatch(f"- {value}") if column > indent else None
+            if item and not (inside and inside.below):
+                found[number] = {}, item["key"], item["value"]
+            continue
+        if inside is None or inside.column != column:
+            example = inside is not None and inside.below
+            inside = _Mapping(column, example, example, {})
+            opened.append(inside)
+        inside.below = inside.example or _shown(key["key"])
+        if value[:1] in _REST_OF_QUOTED:
+            value = value[1:-1]
+        if value and not inside.below:
+            inside.values[key["key"]] = value
+            found[number] = inside.values, key["key"], value
+    return {number: (_named(values) or name if name.lower() in _VALUE_OF else name, value) for number, (values, name, value) in found.items()}
 
 
-def _json_settings(lines: list[str]) -> list[str]:
-    out, opened, key = [], [False], ""                           # `opened`: 열린 괄호마다 예시 안인지
-    for line in lines:
-        out.append("" if opened[-1] else line)
-        for found in _JSON_TOKEN.finditer(line):
-            if found["text"] is not None:
-                key = found["text"]
-            elif found[0] in "{[":
-                opened.append(opened[-1] or _shown(key))
-                key = ""
-            else:
-                key = ""
-                if found[0] != "," and len(opened) > 1:
-                    opened.pop()
-    return out
+def _yaml_value(text: str) -> tuple[str, str]:
+    """(주석을 뗀 값, 이 줄에서 닫히지 않은 따옴표)."""
+    if text[:1] not in _REST_OF_QUOTED:
+        return _YAML_COMMENT.split(text, maxsplit=1)[0].strip(), ""
+    shut = _REST_OF_QUOTED[text[0]].match(text, 1)
+    if not shut:
+        return "", text[0]
+    after = text[shut.end():]
+    return (text[:shut.end()] if not after or after[0].isspace() and after.lstrip().startswith("#") else ""), ""
 
 
 def _unquoted(value: str) -> str:
@@ -328,7 +404,9 @@ class _Source:
                 before = self.blank[max(0, at - 120):at].rstrip()
                 callee = re.search(r"[\w$]+(?:\s?\??\.\s?[\w$]+){0,9}$", before) if mark == "(" else None
                 block = mark == "{" and re.search(r"(?:\)|=>|\w)$", before) and not re.search(r"\breturn$", before)
-                now = _Frame(now, mark, re.sub(r"\s", "", callee[0]) if callee else "", "" if callee else self._holder(slot, at), at, bool(block))
+                name = re.sub(r"\s", "", callee[0]) if callee else ""
+                holder = "" if name else self._holder(slot, at) or (now.holder if now and now.bracket != "{" else "")
+                now = _Frame(now, mark, name, holder, at, bool(block))
                 outer.append(slot)
                 slot = at + 1
             elif mark != "\n" or (now is None or now.block) and not self._goes_on(at):
@@ -360,7 +438,7 @@ class _Source:
         while frame is not None and not frame.block:
             nearest = nearest or frame.callee
             depth += 1
-            if _SAYS.search(frame.callee) or _shown(frame.holder) or depth > 50:     # 너무 깊으면 알 수 없는 것으로 본다
+            if _SAYS.search(frame.callee) or frame.bracket != "(" and _shown(frame.holder) or depth > 50:     # 너무 깊으면 알 수 없는 것으로 본다
                 return inside, nearest, True
             frame = frame.outer
         return inside, nearest, False
@@ -400,14 +478,12 @@ class _Source:
             if not self._cited(at) or not re.compile(rf"{_address(names)}(?:{_PLAIN}|{self._inserts(at)})", re.IGNORECASE).fullmatch(self.code, at + 1, end - 1):
                 continue
             inside, callee, says = self._around(at)
-            if says or _is_label(self._received(at, end, inside)):
+            name = self._received(at, end, inside)
+            if says or _is_label(name):
                 continue
-            start = max(0, at - 120)
-            before = _PREFIX.sub("", self.blank[start:at]).rstrip()
-            put = re.search(r"(?:(?<![=!<>])=|:|\|\||\?\?|\b(?:or|else))(?:\s*\()?$", before)
-            named = re.search(rf"{_PLACE}['\"]?\s{{0,9}}[:=]$", _PREFIX.sub("", self.code[start:at]).rstrip(), re.IGNORECASE)
+            put = re.search(r"(?:(?<![=!<>])=|:|\|\||\?\?|\b(?:or|else))[\s(]{0,99}$", _PREFIX.sub("", self.blank[max(0, at - 120):at]))
             last = callee.rsplit(".", 1)[-1]
-            if (_TAKES_ADDRESS.fullmatch(last) or _reads(callee) or named or (not callee and put)):
+            if _TAKES_ADDRESS.fullmatch(last) or _reads(callee) or put and (not callee or re.search(rf"{_PLACE}$", name, re.IGNORECASE)):
                 return True
         return False
 
