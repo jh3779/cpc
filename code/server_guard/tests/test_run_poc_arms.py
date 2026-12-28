@@ -3,7 +3,6 @@ import fcntl
 import io
 import json
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -25,12 +24,12 @@ def arms(monkeypatch):
 
 @pytest.fixture
 def ran(arms, monkeypatch):
-    """새 프로세스를 띄우지 않고 같은 함수를 부른다. 부른 사례를 남긴다."""
+    """새 프로세스를 띄우지 않고 같은 함수를 부른다. 부른 (방식, 사례)를 남긴다."""
     seen = []
 
-    def run(args, case, commit):
-        seen.append(case)
-        arms.run_case(args, case, commit)
+    def run(args, arm, root, case, commit):
+        seen.append((arm, case))
+        arms.run_case(args, arm, root, case, commit)
         return True
     monkeypatch.setattr(arms, "_in_new_process", run)
     return seen
@@ -53,18 +52,9 @@ def sent(monkeypatch):
     return bodies
 
 
-@pytest.fixture
-def rules(arms, ran, tmp_path):
-    """0안을 돌려 둔 폴더."""
-    folder = tmp_path / "rules"
-    assert arms.main(["arm0", "--out", str(folder)]) == 0
-    ran.clear()
-    return folder
-
-
-def _once(rules, tmp_path, *extra, **changed):
-    options = {"arm0": rules, "out": tmp_path / "once", "model": "m", "max-calls": 9, "audit-log": tmp_path / "audit.jsonl"} | changed
-    return ["arm1", *(str(part) for name, value in options.items() for part in (f"--{name}", value)), *extra]
+def _once(tmp_path, **changed):
+    options = {"out": tmp_path / "once", "model": "m", "max-calls": 9, "audit-log": tmp_path / "audit.jsonl"} | changed
+    return ["arm1", "--cases", "01", "02", "04", *(str(part) for name, value in options.items() for part in (f"--{name}", value))]
 
 
 def _read(folder, name):
@@ -78,39 +68,23 @@ def test_rules_run_in_a_new_process(arms, tmp_path):
     assert record["fields"]["build_tool"]["value"] == "pip"
 
 
-def test_a_failed_process_stops_the_run(arms, tmp_path, capsys):
-    tmp_path.chmod(0o500)                                              # 결과를 쓰지 못한다
-    try:
-        assert arms.main(["arm0", "--out", str(tmp_path)]) == 1
-    finally:
-        tmp_path.chmod(0o700)
+def test_a_failed_process_stops_the_run(arms, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(arms, "_cases", lambda root, wanted: ["01", "zz/zz", "02"])       # 결과를 쓰지 못하는 사례
+    assert arms.main(["arm0", "--out", str(tmp_path)]) == 1
     err = capsys.readouterr().err
-    assert "01: 실행하지 못해 멈춘다" in err and "02:" not in err
+    assert "zz/zz 0안: 실행하지 못해 멈춘다" in err and "02 0안" not in err and not (tmp_path / "02_arm0.json").exists()
 
 
 def test_every_case_runs_and_plain_leaves_the_new_tools_out(arms, ran, tmp_path):
     assert arms.main(["arm0", "--out", str(tmp_path), "--plain"]) == 0
-    assert ran == sorted(path.name for path in arms.CASE_ROOT.iterdir() if path.is_dir()) and len(ran) >= 4
+    assert {(0, "01"), (0, "02"), (0, "04"), (0, "05")} <= set(ran) and len(ran) == len(set(ran))
     assert _read(tmp_path, "01_arm0.json")["fields"]["build_tool"]["status"] == "unknown"
 
 
-@pytest.mark.parametrize("name", ["../../projects", "/tmp", ".", "linked"])
-def test_only_the_registered_case_folders_run(arms, ran, tmp_path, monkeypatch, name):
-    cases = tmp_path / "cases"
-    (tmp_path / "elsewhere").mkdir()
-    shutil.copytree(arms.CASE_ROOT / "01", cases / "01")
-    (cases / "linked").symlink_to(tmp_path / "elsewhere")
-    monkeypatch.setattr(arms, "CASE_ROOT", cases)
-    with pytest.raises(SystemExit, match="없는 사례"):
-        arms.main(["arm0", "--out", str(tmp_path / "out"), "--cases", "01", name])
-    assert ran == []
-    assert arms.main(["arm0", "--out", str(tmp_path / "out")]) == 0 and ran == ["01"]
-
-
-@pytest.mark.parametrize("option", ["max-calls", "audit-log", "model", "arm0", "out"])
+@pytest.mark.parametrize("option", ["max-calls", "audit-log", "model", "out"])
 @pytest.mark.parametrize("value", [None, "", " "])
-def test_the_model_run_needs_every_option_filled(arms, ran, rules, sent, tmp_path, option, value):
-    command = _once(rules, tmp_path, **({} if value is None else {option: value}))
+def test_the_model_run_needs_every_option_filled(arms, ran, sent, tmp_path, option, value):
+    command = _once(tmp_path, **({} if value is None else {option: value}))
     if value is None:
         at = command.index(f"--{option}")
         del command[at:at + 2]
@@ -119,67 +93,68 @@ def test_the_model_run_needs_every_option_filled(arms, ran, rules, sent, tmp_pat
     assert ran == sent == []
 
 
-def test_the_model_run_starts_from_the_rule_results_and_stops_at_the_cap(arms, ran, rules, sent, tmp_path):
-    assert arms.main(_once(rules, tmp_path, **{"max-calls": 1})) == 1
-    assert ran == ["01", "02"]                                         # 상한 1회: 둘째 사례에서 멈추고 나머지는 돌리지 않는다
+def test_the_model_run_starts_from_the_rule_results_and_stops_at_the_cap(arms, ran, sent, tmp_path):
+    assert arms.main(_once(tmp_path, **{"max-calls": 1})) == 1
+    assert ran == [(0, "01"), (0, "02"), (0, "04"), (1, "01"), (1, "02")]     # 상한 1회: 둘째 사례에서 멈추고 나머지는 돌리지 않는다
     assert [(body["model"], body["max_completion_tokens"]) for body in sent] == [("m", 4000)]
     assert "=== app/main.py ===\n1: import os" in sent[0]["messages"][0]["content"]
-    first, second = _read(tmp_path / "once", "01_arm1.json"), _read(tmp_path / "once", "02_arm1.json")
-    assert first["usage"]["calls"] == 1 and first["run_status"] == "success"
-    assert first["fields"]["entry"] == _read(rules, "01_arm0.json")["fields"]["entry"]
+    rules, first, second = (_read(tmp_path / "once", name) for name in ("01_arm0.json", "01_arm1.json", "02_arm1.json"))
+    assert first["usage"]["calls"] == 1 and first["run_status"] == "success" and first["commit"] == rules["commit"]
+    assert first["fields"]["entry"] == rules["fields"]["entry"] and rules["fields"]["build_tool"]["value"] == "pip"
     assert second["stop_reason"] == "calls" and [e["code"] for e in second["errors"]] == ["llm_call_cap"]
 
 
-def test_an_unusable_audit_file_stops_at_the_first_case(arms, ran, rules, sent, tmp_path):
-    assert arms.main(_once(rules, tmp_path, **{"audit-log": tmp_path})) == 1        # 파일 자리에 폴더
-    assert ran == ["01"] and sent == []
+def test_an_unusable_audit_file_stops_at_the_first_case(arms, ran, sent, tmp_path):
+    assert arms.main(_once(tmp_path, **{"audit-log": tmp_path})) == 1                # 파일 자리에 폴더
+    assert ran[-1] == (1, "01") and sent == []
     assert [e["code"] for e in _read(tmp_path / "once", "01_arm1.json")["errors"]] == ["audit_failed"]
 
 
-def test_an_existing_result_stops_the_run_before_any_request(arms, ran, rules, sent, tmp_path):
-    once = tmp_path / "once"
-    once.mkdir()
-    (once / "05_arm1.json").write_text("옛 결과", encoding="utf-8")
-    with pytest.raises(SystemExit, match="05_arm1.json"):
-        arms.main(_once(rules, tmp_path))
-    assert ran == sent == [] and (once / "05_arm1.json").read_text(encoding="utf-8") == "옛 결과"
+@pytest.mark.parametrize("name", ["04_arm0.json", "04_arm1.json"])
+def test_an_existing_result_stops_the_run_before_any_request(arms, ran, sent, tmp_path, name):
+    old = tmp_path / "once" / name
+    old.parent.mkdir()
+    old.write_text("옛 결과", encoding="utf-8")
+    with pytest.raises(SystemExit, match=name):
+        arms.main(_once(tmp_path))
+    assert ran == sent == [] and old.read_text(encoding="utf-8") == "옛 결과"
 
 
-def test_two_runs_do_not_share_an_output_folder(arms, ran, rules, sent, tmp_path):
+def test_a_folder_that_cannot_be_written_stops_the_run_before_any_request(arms, ran, sent, tmp_path, monkeypatch):
+    def refuse(*_):
+        raise PermissionError
+    monkeypatch.setattr(arms, "write_record", refuse)
+    with pytest.raises(PermissionError):
+        arms.main(_once(tmp_path))
+    assert ran == [(0, "01")] and sent == []
+
+
+def test_two_runs_do_not_share_an_output_folder(arms, ran, sent, tmp_path):
     (tmp_path / "once").mkdir()
     other = os.open(tmp_path / "once", os.O_RDONLY)
     try:
         fcntl.flock(other, fcntl.LOCK_EX)
         with pytest.raises(SystemExit, match="다른 실행"):
-            arms.main(_once(rules, tmp_path))
+            arms.main(_once(tmp_path))
     finally:
         os.close(other)
     assert ran == sent == []
 
 
-@pytest.mark.parametrize("change", [{"case_id": "02"}, {"arm": 1}, {"commit": "0" * 40}, {"commit": "--output=x"}, None])
-def test_a_rule_result_that_does_not_match_stops_the_run_before_any_request(arms, ran, rules, sent, tmp_path, change):
-    path = rules / "05_arm0.json"                                       # 마지막 사례여도 첫 사례의 요청 전에 막는다
-    path.write_text("{" if change is None else json.dumps(_read(rules, path.name) | change), encoding="utf-8")
-    with pytest.raises(SystemExit, match="05_arm0.json"):
-        arms.main(_once(rules, tmp_path))
-    assert ran == sent == []
-
-
-def test_without_a_key_nothing_is_written(arms, ran, rules, sent, tmp_path, monkeypatch):
+def test_without_a_key_nothing_is_written(arms, ran, sent, tmp_path, monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY")
     with pytest.raises(SystemExit, match="OPENAI_API_KEY"):
-        arms.main(_once(rules, tmp_path))
+        arms.main(_once(tmp_path))
     assert ran == [] and not (tmp_path / "once").exists() and not (tmp_path / "audit.jsonl").exists()
 
 
-def test_the_recorded_commit_is_the_code_that_ran(tmp_path, monkeypatch):
+def test_only_the_committed_cases_and_code_run(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(SCRIPTS))
     import run_poc_arms as arms
     repo = tmp_path / "repo"
-    for name in ("src/rule.py", "tests/data/poc/cases/01/app.py", "scripts/run_poc_arms.py", "README.md"):
+    for name in ("src/rule.py", f"{arms.CASES}/01/app.py", "scripts/run_poc_arms.py", ".gitignore"):
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo / name).write_text("1\n", encoding="utf-8")
+        (repo / name).write_text("*.local\n", encoding="utf-8")
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 
     def git(*args):
@@ -190,19 +165,22 @@ def test_the_recorded_commit_is_the_code_that_ran(tmp_path, monkeypatch):
     git("commit", "-qm", "a")
     monkeypatch.setattr(arms, "ROOT", repo)
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "nowhere"))            # 훅 안에서 돌 때처럼
-    measured = arms._commit()
-    assert measured == git("rev-parse", "HEAD")
+    ignored = repo / arms.CASES / "real.local"                          # Git이 무시해 변경으로 보이지 않는 실제 프로젝트 사본
+    ignored.mkdir()
+    (ignored / "app.py").write_text("private\n", encoding="utf-8")
+    (repo / arms.CASES / "01" / "note.local").write_text("private\n", encoding="utf-8")
+    commit = arms._commit()
+    assert commit == git("rev-parse", "HEAD")
 
-    record = {"case_id": "01", "arm": 0, "commit": measured}
-    (tmp_path / "01_arm0.json").write_text(json.dumps(record), encoding="utf-8")
-    (repo / "README.md").write_text("2\n", encoding="utf-8")
-    git("commit", "-qam", "문서만")
-    assert arms._rule_record(tmp_path, "01", arms._commit()) == record  # 규칙과 사례가 같으면 이어서 쓴다
-    for name in ("src/rule.py", "tests/data/poc/cases/01/new.py"):
+    root = arms._export(commit, tmp_path / "export")
+    assert arms._cases(root, None) == ["01"] and [path.name for path in (root / "01").iterdir()] == ["app.py"]
+    for name in ("real.local", "../../projects", "/tmp", "."):
+        with pytest.raises(SystemExit, match="커밋에 없는 사례"):
+            arms._cases(root, ["01", name])
+
+    for name in ("src/rule.py", f"{arms.CASES}/01/new.py", "scripts/run_poc_arms.py"):
         (repo / name).write_text("3\n", encoding="utf-8")
         with pytest.raises(SystemExit, match="커밋하지 않은 변경"):
             arms._commit()
         git("add", "-A")
         git("commit", "-qm", "b")
-        with pytest.raises(SystemExit, match="규칙·사례가 다르다"):
-            arms._rule_record(tmp_path, "01", arms._commit())
