@@ -55,6 +55,10 @@ def _shows(engine, path, text, *lines, alone=False):
     ("postgres", "x.json", "{\n  \"url\": \"postgres://db/x\"", 2),
     ("redis", "a.py", "url = os.environ[\"REDIS_URL\"]", 1),
     ("redis", "a.py", "REDIS_HOST = 'cache'", 1),
+    ("redis", "a.py", "REDIS_URL: str = f\"redis://{os.getenv('HOST', 'cache')}\"", 1),
+    ("redis", "a.py", "REDIS_URL = build(HOST, PORT)", 1),
+    ("redis", "a.py", "REDIS_HOST = f\"{os.getenv('HOST', 'cache')}\"", 1),
+    ("postgres", "a.py", "context_url = 'postgres://db/x'", 1),
     ("redis", "A.java", "@Value(\"${spring.data.redis.host}\") String host;", 1),
     ("postgres", "x.properties", "spring.datasource.url jdbc:postgresql://db/x", 1),                       # 공백도 구분자다
     ("postgres", "x.properties", "spring.datasource.url : jdbc:postgresql://db/x", 1),
@@ -66,9 +70,22 @@ def _shows(engine, path, text, *lines, alone=False):
     ("postgres", "a.py", "engine = create_engine(f\"postgresql://{os.environ['DB_HOST']}/x\")", 1),
     ("postgres", "a.js", "const url = `postgres://${process.env['DB_HOST'] || \"db\"}/x`", 1),
     ("postgres", "a.js", "const url = `postgres://${pick({ a: 'x' })}/x`", 1),
-    ("postgres", "a.py", "url = 'postgres://{{ host }}/x'", 1),
+    ("postgres", "a.kt", "val url = \"postgres://${cfg.host}/x\"", 1),
     ("postgres", "a.py", "url = 'postgres://{host/x'", 1),
     ("h2", "x.properties", "spring.datasource.url=jdbc:h2:mem:x", 1),
+    ("postgres", "x.json", "{\n  \"redis\": 1,\n  \"db.type\": \"postgres\",\n}", 3),
+    ("redis", "x.json", "{\n  \"redis_url\": \"cache\"\n}", 2),
+    ("postgres", "x.yml", "  - DATABASE_URL=postgres://db/x", 1),
+    ("postgres", "x.yml", "  - \"DATABASE_URL=postgres://db/x\"", 1),
+    ("postgres", "x.yml", "\"url\": 'postgres://db/x'   # 운영", 1),
+    ("redis", "x.yml", "url: ${REDIS_URL:?REDIS_URL is required}", 1),
+    ("redis", "x.yml", "url: ${REDIS_URL:-redis://${HOST:-cache}:6379}", 1),
+    ("postgres", "x.yml", "db:\n  type: postgres", 2),
+    ("postgres", "x.yml", "steps: |\n  echo\nurl: postgres://db/x", 3),                                     # 여러 줄 글이 끝난 뒤
+    ("postgres", "x.toml", "url = \"postgres://db/x\"", 1),
+    ("postgres", "x.xml", "<property name=\"url\" value=\"jdbc:postgresql://db/x\"/>", 1),
+    ("postgres", "x.xml", "<property name=\"url\"\n    value='jdbc:postgresql://db/x'/>", 2),
+    ("postgres", "x.xml", "<dataSource url=\"jdbc:postgresql://db/x\">", 1),
     ("cassandra", "app.yml", "cassandra_hosts: a\ncassandra_host: b", 2),                        # 표에 없는 DB도 이름이 든 접속 설정이면 받는다
 ])
 def test_a_connection_of_that_database_is_shown(engine, path, text, line):
@@ -128,25 +145,74 @@ POOL = "const { Pool } = require('pg');\nconst mysql = require('mysql2');\nnew P
     ("postgres", "Dockerfile", "RUN echo postgres://db/x", 1),
     ("postgres", "Dockerfile", "url=postgres://db/x", 1),
     ("postgres", "pyproject.toml", "url = 'postgres://db/x'", 1),
-    ("postgres", "a.py", "tip = \"Try url='postgres://db/x'\"\nprint(tip)", 1),                            # 안내 문구 안의 설정 모양
-    ("postgres", "a.py", "tip = \"Try 'postgres://db/x'\"", 1),
-    ("postgres", "a.js", "const tip = `Try { url: 'postgres://db/x' }`", 1),
-    ("postgres", "a.js", "const tip = \"set type: 'postgres'\"", 1),
-    ("postgres", "a.go", "tip := `sql.Open(\"postgres\", dsn)`", 1),
-    ("redis", "a.py", "tip = \"use os.environ['REDIS_URL']\"", 1),
-    ("redis", "a.js", "const tip = \"add 'REDIS_URL': 'x'\"", 1),
-    ("postgres", "x.json", "{\"tip\": \"postgres://db/x 형식으로 적습니다\"}", 1),                            # 여러 값을 한 줄에 쓴 JSON은 후보로 남긴다
+    ("postgres", "a.py", "start = \"Try url='postgres://db/x'\"\nprint(start)", 1),                            # 안내 문구 안의 설정 모양
+    ("postgres", "a.py", "start = \"Try 'postgres://db/x'\"", 1),
+    ("postgres", "a.js", "const start = `Try { url: 'postgres://db/x' }`", 1),
+    ("postgres", "a.js", "const start = \"set type: 'postgres'\"", 1),
+    ("postgres", "a.go", "start := `sql.Open(\"postgres\", dsn)`", 1),
+    ("redis", "a.py", "start = \"use os.environ['REDIS_URL']\"", 1),
+    ("redis", "a.js", "const start = \"add 'REDIS_URL': 'x'\"", 1),
+    ("postgres", "x.json", "{\"start\": \"postgres://db/x 형식으로 적습니다\"}", 1),                            # 여러 값을 한 줄에 쓴 JSON은 후보로 남긴다
     ("postgres", "x.json", "{\"db\": {\"url\": \"postgres://db/x\"}, \"port\": 1}", 1),
     ("redis", "x.json", "{\"a\": 1, \"redis_url\": \"cache\"}", 1),
-    ("postgres", "a.py", "tip = f\"postgresql://{os.getenv('DB_HOST')}/x 형식으로 적습니다\"", 1),
-    ("postgres", "a.py", "tip = f\"{name}: postgresql://{os.getenv('DB_HOST')}/x\"", 1),
+    ("postgres", "a.py", "start = f\"postgresql://{os.getenv('DB_HOST')}/x 형식으로 적습니다\"", 1),
+    ("postgres", "a.py", "start = f\"{name}: postgresql://{os.getenv('DB_HOST')}/x\"", 1),
     ("postgres", "a.py", "logger.info(f\"postgresql://{os.getenv('DB_HOST')}/x\")", 1),
-    ("postgres", "a.js", "const tip = `postgres://${process.env['DB_HOST']}/x 를 씁니다`", 1),
-    ("postgres", "x.json", "{\"tip\": \"use {\\\"url\\\": \\\"postgres://db/x\\\"}\"}", 1),
-    ("postgres", "x.yml", "tip: \"Try url=postgres://db/x\"", 1),
+    ("postgres", "a.js", "const start = `postgres://${process.env['DB_HOST']}/x 를 씁니다`", 1),
+    ("postgres", "x.json", "{\"start\": \"use {\\\"url\\\": \\\"postgres://db/x\\\"}\"}", 1),
+    ("postgres", "x.json", "{\"start\":\"예시는 value=postgres://db/x\",\"port\":1}", 1),                     # 값 안에 적힌 설정 모양은 어느 파일에서도 받지 않는다
+    ("postgres", "x.json", "{\n  \"start\": \"value=postgres://db/x\"\n}", 2),
+    ("postgres", "x.json", "{\n  \"start\": \"type: postgres\"\n}", 2),
+    ("postgres", "x.yml", "start: 예시는 value=postgres://db/x", 1),
+    ("postgres", "x.yml", "start: \"set type: postgres\"", 1),
+    ("postgres", "x.yml", "start: value=postgres://db/x", 1),
+    ("redis", "x.yml", "start: ${REDIS_URL} 를 적습니다", 1),
+    ("postgres", "x.yml", "start: |\n  url: postgres://db/x", 2),                                           # 여러 줄 글 안의 줄
+    ("postgres", "x.yml", "a:\n  - start: >-\n      예시\n\n      url: postgres://db/x", 5),
+    ("postgres", "x.toml", "start = \"\"\"\nurl = 'postgres://db/x'\n\"\"\"", 2),
+    ("postgres", "x.toml", "start = \"set value=postgres://db/x\"", 1),
+    ("postgres", "x.toml", "db = { url = \"postgres://db/x\" }", 1),
+    ("postgres", "x.properties", "start=value=postgres://db/x", 1),
+    ("postgres", "x.properties", "start=type=postgres", 1),
+    ("postgres", "x.xml", "<note>value=postgres://db/x</note>", 1),
+    ("postgres", "x.xml", "<note start=\"value='postgres://db/x'\"/>", 1),
+    ("postgres", "Dockerfile", "ENV START=\"value=postgres://db/x\"", 1),
+    ("postgres", "x.json", "{\n  \"url\": \"postgres://db/x\", \"a\": 1\n}", 2),
+    ("postgres", "x.xml", "예시 value=\"jdbc:postgresql://db/x\"", 1),
+    ("postgres", "x.properties", "jdbc:postgresql://db/x", 1),                                             # 이름 없이 주소만 적은 줄
+    ("postgres", "x.yml", "url: \"postgres://db/x", 1),                                                     # 닫히지 않은 따옴표
+    ("postgres", "x.yml", "start: postgres", 1),
+    ("redis", "x.properties", "redis.url.max=3", 1),
+    ("redis", "x.properties", "redis.url=", 1),
+    ("redis", "x.yml", "redis_url: \"\"", 1),
+    ("postgres", "a.go", "start := `postgres://${여기에 주소}/x`", 1),
+    ("postgres", "a.jsx", "<input placeholder='postgres://db/x' />", 1),                                    # 안내용 이름에 넣은 값
+    ("postgres", "a.py", "help = 'postgres://db/x'", 1),
+    ("postgres", "a.py", "tip = 'postgres://db/x'", 1),
+    ("postgres", "a.py", "urlHelp: str = 'postgres://db/x'", 1),
+    ("postgres", "a.py", "x = Field(description='postgres://db/x')", 1),
+    ("postgres", "a.py", "x = Field(examples=['postgres://db/x'])", 1),
+    ("postgres", "x.yml", "example: postgres://db/x", 1),
+    ("postgres", "x.xml", "<field title=\"jdbc:postgresql://db/x\"/>", 1),
+    ("redis", "a.py", "REDIS_URL_HELP = '주소'", 1),
+    ("redis", "a.py", "ERRORS = {'REDIS_URL': 'REDIS_URL이 없습니다'}", 1),                                 # 값이 문장이다
+    ("redis", "a.js", "const messages = { redis_url: '주소를 적으세요' }", 1),
+    ("redis", "a.py", "REDIS_URL = 'Set the address first'", 1),
+    ("redis", "x.yml", "redis_url: 주소를 적으세요", 1),
+    ("redis", "x.yml", "redis_url:", 1),                                                                    # 값이 없다
+    ("postgres", "x.sh", "cat <<EOF\nDATABASE_URL=postgres://db/x\nEOF", 2),
+    ("postgres", "a.py", "start = 'postgresql://{여기에 서버 주소를 입력하세요}/x'", 1),                       # 값을 끼워 넣는 문자열이 아니다
+    ("postgres", "a.py", "start = r'postgresql://{여기에 주소}/x'", 1),
+    ("postgres", "a.py", "start = f'postgresql://{{여기에 주소}}/x'", 1),
+    ("postgres", "a.py", "url = 'postgres://{{ host }}/x'", 1),
+    ("postgres", "a.js", "const start = 'postgres://${여기에 주소}/x'", 1),
+    ("postgres", "a.js", "const start = `postgres://{여기에 주소}/x`", 1),
+    ("postgres", "a.js", "const start = `postgres://\\${여기에 주소}/x`", 1),
+    ("postgres", "A.java", "String start = \"postgres://${여기에 주소}/x\";", 1),
+    ("postgres", "x.yml", "start: \"Try url=postgres://db/x\"", 1),
     ("postgres", "x.yml", "use postgres://db/x", 1),                                                        # 공백으로 가르지 않는 파일
-    ("postgres", "x.yml", "tip: 'x, \"url\": \"postgres://db/x\"'", 1),
-    ("postgres", "x.properties", "tip Try url=postgres://db/x", 1),
+    ("postgres", "x.yml", "start: 'x, \"url\": \"postgres://db/x\"'", 1),
+    ("postgres", "x.properties", "start Try url=postgres://db/x", 1),
     ("postgres", "x.yml", "name: a\nurl: postgres://db/x", 1),
     ("postgres", "a.js", "throw 'postgres://db/x'", 1),
     ("redis", "a.py", "usage = 'run with redis_url=x'", 1),
@@ -206,8 +272,9 @@ def test_only_the_cited_lines_are_judged():
 
 
 @pytest.mark.parametrize("piece", ["redis", "import ", "import\n", "{", "from x import (", "a.", "a = ", "\"\"\"", "/*", "'", "redis url", "a (", " ", "(", "{", "f({", "redis_url=", ',"a', "['redis_url']",
-                                   "'redis://{", "'redis://{a'", "'redis://{{", "'redis://{a}' ", "{a}", "{{a}"])
-@pytest.mark.parametrize("before", ["", "x = 'redis://"], ids=["file", "address"])
+                                   "'redis://{", "'redis://{a'", "'redis://{{", "'redis://{a}' ", "{a}", "{{a}", "${a}", "${", "\\\\", "\"a\": \"b\", ", "<a b='c' ", " b='c'"])
+@pytest.mark.parametrize("before", ["", "x = 'redis://", "x = f'redis://", "x = `redis://", "url: ${REDIS_URL:-", "- url: |\n"],
+                         ids=["file", "address", "f_string", "template", "default", "block"])
 def test_a_long_file_is_judged_quickly(piece, before):
     text = before + piece * (64 * 1024 // len(piece))
     start = time.perf_counter()
