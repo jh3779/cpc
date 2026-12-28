@@ -244,6 +244,20 @@ def test_a_reply_that_utf8_cannot_hold_still_leaves_its_usage(tmp_path, monkeypa
     assert place == "unreadable" or line["output"] == json.loads(body["choices"][0]["message"]["content"])
 
 
+def test_the_replay_and_result_files_are_complete_when_utf8_cannot_hold_a_reply(tmp_path, monkeypatch, fresh_counter, capsys):
+    odd = "끝\ud800"
+    body = {"model": "m-1", "usage": {"total_tokens": 3}, "choices": [{"finish_reason": odd, "message": {"content": json.dumps({"v": odd})}}]}
+    monkeypatch.setattr(llm_arm, "_open", lambda req, timeout=0: _FakeResp(json.dumps(body).encode()))
+    monkeypatch.setattr(llm_arm, "load_key", lambda: KEY)
+    monkeypatch.setattr(llm_arm, "experiment_s05", lambda chat: chat.json_call("문장"))
+    monkeypatch.setattr(llm_arm, "experiment_judgement", lambda chat: {})
+    monkeypatch.setattr("sys.argv", ["llm_arm", "--out", str(tmp_path / "arm.json"), "--audit-log", str(tmp_path / "audit.jsonl")])
+    llm_arm.main()
+    saved, replay = (json.loads((tmp_path / name).read_text(encoding="utf-8")) for name in ("arm.json", "record.json"))
+    assert saved["s05"] == {"v": odd} and [(r["finish_reason"], r["output"]) for r in replay] == [(odd, {"v": odd})]
+    assert json.loads(capsys.readouterr().out)["s05"] == {"v": odd}
+
+
 def test_call_limit_stops_before_the_next_call_and_counts_across_chats(monkeypatch, fresh_counter):
     sent = []
     monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))

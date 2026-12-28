@@ -26,6 +26,7 @@ from .detectors import Finding, find_idle_instances, find_leftovers, verify_evid
 from .fake_cloud import FakeCloud
 from .interpreters import GOLD_DRAFT, MON, Reply, RuleInterpreter, llm_prompt, score
 from .llm_prompts import inventory_facts
+from .utf8_json import json_text, save_json
 
 URL = "https://api.openai.com/v1/chat/completions"
 
@@ -151,11 +152,6 @@ class _Billed(Exception):
 
 class _AuditLost(_Billed):
     """응답은 읽었는데 완료 줄을 쓰지 못했다."""
-
-
-def json_text(value: Any, **options: Any) -> str:
-    """UTF-8 파일에 쓸 수 있는 JSON. 짝이 없는 대리 문자만 `\\ud800`처럼 이스케이프한다 — 읽으면 같은 값이다."""
-    return json.dumps(value, ensure_ascii=False, **options).encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _append_line(f: Any, entry: dict[str, Any]) -> None:
@@ -553,9 +549,9 @@ def main() -> None:
     result = {"model": a.model, "s05": experiment_s05(chat), "judgement": experiment_judgement(chat), "api_calls": chat.calls}
     def default(o):
         return o.isoformat() if hasattr(o, "isoformat") else str(o)
-    json.dump(result, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=2, default=default)
-    json.dump(chat.record, open(a.out.replace("arm", "record"), "w", encoding="utf-8"), ensure_ascii=False, indent=2, default=default)
-    print(json.dumps(result, ensure_ascii=False, indent=2, default=default))
+    save_json(a.out, result, indent=2, default=default)
+    save_json(a.out.replace("arm", "record"), chat.record, indent=2, default=default)
+    print(json_text(result, indent=2, default=default))
 
 
 if __name__ == "__main__":

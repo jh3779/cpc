@@ -31,13 +31,14 @@ from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import analyze_rules
 from .build_run import BUILD_FIELDS, VERSION_PATH, has_local_path, run_part
 from .entry_port import analyze_entry_port
-from .llm_arm import AuditFailed, CallCapReached, json_text
+from .llm_arm import AuditFailed, CallCapReached
 from .poc_field_rules import field_rules
 from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, field
 from .poc_measure import measure
 from .secret_values import SECRET_VALUE, redact_secrets
 from .service_root import service_root_in
 from .start_command import analyze_start_command, has_secret_sign, program_argv
+from .utf8_json import json_text
 from .web_auth import restrict_demo_tools
 
 ENV_FIELDS = ("env_names", "db_candidates")
