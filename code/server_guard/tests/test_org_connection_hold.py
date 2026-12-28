@@ -136,7 +136,7 @@ def test_permits_in_the_same_database_can_be_read_while_it_is_held_only_on_mysql
     """실행기는 붙잡은 동안 허가를 다시 읽는다. SQLite에서는 그 읽기가 실패해 삭제하지 않는 쪽으로 끝난다."""
     if not db.mysql:
         db._connect = connector(f"sqlite:///{_file(db)}", 0.1)[0]       # 기다리는 시간만 줄인다
-    permits = SharedPermitStore(db, cloud_account_id=CONNECTION, location=REGION)
+    permits = SharedPermitStore(db, cloud_account_id=CONNECTION, location=REGION, intent_log_id="this-server")
     with store.hold(MINE, PLAN):
         if db.mysql:
             assert permits.get("req-1") is None
