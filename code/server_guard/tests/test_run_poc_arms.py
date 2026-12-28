@@ -128,7 +128,11 @@ def test_the_audit_file_cannot_be_inside_the_output_folder(arms, ran, sent, tmp_
 @pytest.mark.parametrize("text", ['{\n  "case_id": "01"\n}\n', '{"case_id": "01"}\n', "[]\n", "메모\n", "\n", b"\xff\n",
                                   '{"project": {"name": "a"},\n "mode": "b"}\n', '{"project": {"name": "a"},\n', '{\n  "case_id": "01",\n', '{ "a": 1,\n',
                                   '[\n{"status": "ok"},\n{"status": "ok", "call_id": "a"}\n]\n', '[\n{"status": "ok", "call_id": "a"}\n', '{"status": "ok"}\n',
-                                  '{"status": "draft",\n "a": 1}\n', '{"status": "ok",\n "a": 1}\n', '{"status": "ok"}\n{"status": "reserved", "call_id": "a"}\n'])
+                                  '{"status": "draft",\n "a": 1}\n', '{"status": "ok",\n "a": 1}\n', '{"status": "ok"}\n{"status": "reserved", "call_id": "a"}\n',
+                                  '{"status": "ok", "call_id": "job-42", "result": "ready"}\n', '{"status": "draft",\n', '{"status": "ok",\n', '{"sta', "{메모\n",
+                                  '{"status": "reserved", "call_id": "job-42", "ts": "x"', '{"status": "ok", "ts": "2026-01-01T00:00:00+00:00", "prompt_sha256": "abc"}\n',
+                                  '{"status": "ok", "call_id": "job-42", "prompt_sha256": "' + "a" * 64 + '"}\n',
+                                  '{"status": "done", "ts": "2026-01-01T00:00:00+00:00", "prompt_sha256": "' + "a" * 64 + '"}\n'])
 def test_a_file_that_is_not_an_audit_log_is_left_alone(arms, ran, sent, tmp_path, text):
     other = tmp_path / "other.jsonl"
     before = text if isinstance(text, bytes) else text.encode()
@@ -136,6 +140,17 @@ def test_a_file_that_is_not_an_audit_log_is_left_alone(arms, ran, sent, tmp_path
     with pytest.raises(SystemExit, match="감사 파일"):
         arms.main(_once(tmp_path, **{"audit-log": other}))
     assert ran == [] and sent == [] and other.read_bytes() == before
+
+
+@pytest.mark.parametrize("cut", [None, 45, 73, 90, 200])
+def test_an_audit_log_we_wrote_is_continued(tmp_path, cut):
+    """요청 기록은 언제나 예약 줄로 시작한다. 그 줄을 쓰다가 끊겨도 요청 번호까지 적혔으면 알아본다."""
+    log = tmp_path / "audit.jsonl"
+    with log.open("a", encoding="utf-8") as f:
+        llm_arm._append_line(f, {"status": "reserved", "call_id": "0f" * 16, "ts": "2026-01-01T00:00:00+00:00", "model_requested": "m", "prompt_sha256": "a" * 64})
+    log.write_bytes(log.read_bytes()[:cut])
+    assert llm_arm.is_audit_file(str(log))
+    assert llm_arm.is_audit_file(str(Path(llm_arm.__file__).parents[2] / "evaluation/results/llm-audit.jsonl"))     # 예약 줄이 없던 예전 형식
 
 
 @pytest.mark.parametrize("name", ["01_arm0.json", "scores.json", "report.md", "audit"])
@@ -169,10 +184,11 @@ def test_a_result_saved_there_after_the_start_is_left_alone(arms, ran, sent, tmp
     assert [e["code"] for e in _read(tmp_path / "once", "01_arm1.json")["errors"]] == ["audit_failed"]
 
 
-RESERVED = '{"status": "reserved", "call_id": "earlier"}\n'
+RESERVED = '{"status": "reserved", "call_id": "earlier", "ts": "2026-01-01T00:00:00+00:00", "prompt_sha256": "' + "a" * 64 + '"}\n'
+CUT = '{"status": "reserved", "call_id": "0f0f'
 
 
-@pytest.mark.parametrize("text, used", [('{"status": "res\n' + RESERVED, 2), ('{"status": "res', 1), (RESERVED + "{\n", 2)],
+@pytest.mark.parametrize("text, used", [(CUT + "\n" + RESERVED, 2), (CUT, 1), (RESERVED + "{\n", 2)],
                          ids=["first", "only", "last"])
 def test_a_broken_line_does_not_lock_out_the_audit_file(arms, ran, sent, tmp_path, text, used):
     """쓰다가 끊긴 줄도 호출 1회로 세고 이어 쓴다."""

@@ -116,30 +116,30 @@ def _audit_name(path: str) -> bool:
     return os.path.realpath(path).lower().endswith(".jsonl")
 
 
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_CUT_RESERVATION = re.compile(r'\{"status": "reserved", "call_id": "(?:[0-9a-f]{1,31}|[0-9a-f]{32}(?:"(?:, ?)?|", "ts.*)?)')
+
+
 def _is_entry(value: Any) -> bool:
-    """요청 기록 한 줄의 모양인가. `call_id`는 예약을 남기기 전의 예전 줄에 없어 `prompt_sha256`으로도 알아본다."""
-    return isinstance(value, dict) and value.get("status") in ("reserved", "ok", "error") and ("call_id" in value or "prompt_sha256" in value)
+    """`_append_line`이 남긴 요청 기록 한 줄인가. 상태·시각·프롬프트 해시는 예약·완료·오류 줄과, 예약 줄이 없던 예전 줄에도 모두 있다."""
+    return (isinstance(value, dict) and value.get("status") in ("reserved", "ok", "error") and isinstance(value.get("ts"), str)
+            and isinstance(sha := value.get("prompt_sha256"), str) and _SHA256.fullmatch(sha) is not None)
 
 
-def _is_audit(f: Any) -> bool:
+def _is_audit(f: Any, *, known: bool) -> bool:
     """이어 써도 되는 감사 기록인가: 비었거나 **첫 줄**이 요청 기록이다. 이 파일은 첫 줄부터 `_append_line`만 쓰므로 뒤에 비슷한 줄이 있는 다른 문서는 받지 않는다.
-    쓰다가 끊겨 읽을 수 없는 첫 줄도 받되, `{` 다음이 다른 이름이거나 비어 있으면 JSON 문서의 시작이고, 전체가 JSON 하나로 읽히면 끊긴 줄이 아니다."""
+    첫 줄이 쓰다가 끊겼으면 요청 번호까지 적힌 예약 줄일 때만 받는다(그 앞에서 끊긴 예약은 요청이 나가지 않았으므로 새 파일을 써도 잃는 기록이 없다).
+    `known`은 실행기가 이어 쓰는 경로다. 예전 완료 줄이 끊겼을 수 있어, 글자열 도중에 끊긴 상태 줄과 JSON일 수 없는 `{…` 줄도 받는다."""
     f.seek(0)
-    text = f.read()
-    if not text:
+    first = f.readline()
+    if not first:
         return True
-    first = text.split("\n", 1)[0]
     try:
         return _is_entry(json.loads(first))
     except ValueError:
-        pass
-    if not re.match(r'\{(?:[^"\s]|"(?:s?t?a?t?u?s?$|status"))', first):
-        return False
-    try:
-        json.loads(text)
-    except ValueError:
-        return True
-    return False
+        line = first.rstrip("\n")
+        cut = re.match(r'\{[^"\s]', line) is not None or (line.startswith('{"status": "') and line.count('"') % 2 == 1)
+        return _CUT_RESERVATION.fullmatch(line) is not None or (known and cut)
 
 
 def is_audit_file(path: str) -> bool:
@@ -150,7 +150,7 @@ def is_audit_file(path: str) -> bool:
         return True
     try:
         with open(path, encoding="utf-8") as f:
-            return _is_audit(f)
+            return _is_audit(f, known=False)
     except UnicodeDecodeError:
         return False
 
@@ -315,7 +315,7 @@ class Chat:
                 if not _opens(self.audit_path, f):
                     raise AuditFailed(f"감사 기록 {self.audit_path}이 여는 동안 다른 파일로 바뀌어 요청을 보내지 않고 멈춥니다")
                 try:
-                    ours = _is_audit(f)                          # 시작할 때 확인했어도 그사이 다른 실행이 결과를 저장했을 수 있다
+                    ours = _is_audit(f, known=True)                          # 시작할 때 확인했어도 그사이 다른 실행이 결과를 저장했을 수 있다
                 except UnicodeDecodeError:
                     ours = False
                 if not ours:
