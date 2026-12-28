@@ -43,7 +43,7 @@ from .natural_language import Choice, Hint, Interpretation
 from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
 from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
 from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
-from . import course_budget_api, ops_watch_api, plan_cost_api
+from . import course_budget_api, course_settings_api, ops_watch_api, plan_cost_api
 from .ops_connect import OpsConnect
 from .ops_watch import OpsWatchStore
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
@@ -1786,3 +1786,8 @@ app.include_router(plan_cost_api.router(lambda: PLAN_COSTS, lambda r, p: _own(r,
 COURSE_BUDGETS: course_budget_api.CourseBudgets | None = None
 MANAGES_ORG: Callable[[int, str], bool] | None = None                      # (GitHub 숫자 ID, 기관 ID) → 지금 그 기관의 담당인가
 app.include_router(course_budget_api.router(lambda: COURSE_BUDGETS, lambda: MANAGES_ORG, _uid, _require_current))
+
+
+# ---- 담당 기관이 교육 과정의 기간·예산을 정하는 경로(`course_settings_api`). 위와 같은 이유로 409로 답한다 ----
+COURSE_SETTINGS: course_settings_api.CourseSettings | None = None
+app.include_router(course_settings_api.router(lambda: COURSE_SETTINGS, lambda: MANAGES_ORG, _uid, _require_current))

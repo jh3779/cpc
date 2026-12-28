@@ -1,4 +1,4 @@
-"""교육 과정의 사용액과 남은 예산을 담당 기관에 주는 경로(D-121 ①). 계산은 `course_budget`이 한다. 예산을 정하거나 바꾸는 경로는 없다."""
+"""교육 과정의 사용액과 남은 예산을 담당 기관에 주는 경로(D-121 ①). 계산은 `course_budget`이 한다. 예산을 정하는 경로는 `course_settings_api`다."""
 from __future__ import annotations
 
 import logging
