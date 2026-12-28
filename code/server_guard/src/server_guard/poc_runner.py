@@ -51,6 +51,7 @@ _VALUE_LINE = re.compile(r"(?i)^\s*(?:-\s*)?(?:<value\b|[\"']?value[\"']?\s*[=:]
 _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 _META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage")
 _PATH_EDGE = r"[\s\"'`;&|<>(){}\[\]:,=*?$]"               # 셸 문장이나 옵션 안에서 경로가 끝나는 글자
+_STEP_BACK = re.compile(rf"/(?:(?!{_PATH_EDGE})[^/])+/\.\.(?=/|$|{_PATH_EDGE})")
 NOT_APPLICABLE_FIELDS = frozenset({"build_command"})     # 1안이 「해당 없음」을 낼 수 있는 필드. 다른 필드의 「없음」은 근거 줄로 보일 수 없다
 # 개인 컴퓨터 경로. 시작 명령에는 `/app/…` 같은 컨테이너 경로가 정상이라 절대 경로를 모두 막지 않는다(`/home/node/…`도 걸리는 어림 검사다).
 _PERSONAL_PATH = re.compile(r"(?:^|[=\s\"':,(;|&<>]|(?:^|[\s\"'=])-[A-Za-z])(?:/+(?:Users|home)/|~|[A-Za-z]:[\\/])")
@@ -295,7 +296,16 @@ def _usable(name: str, values: list, known: list) -> bool:
 def _names_case_folder(value: Any, case_paths: set[str]) -> bool:
     """실행한 컴퓨터의 사례 폴더가 값에 들어 있는지. `value`는 `valid_value`를 통과한 것이다."""
     texts = value["argv"] if isinstance(value, dict) else [value] if isinstance(value, str) else []
-    return any(_is_whole_path(text, match) for text in texts for path in case_paths for match in re.finditer(re.escape(path), text))
+    return any(_is_whole_path(text, match) for given in texts for text in _path_spellings(given) for path in case_paths
+               for match in re.finditer(re.escape(path), text))
+
+
+def _path_spellings(text: str) -> list[str]:
+    """경로를 돌려 쓴 표기(`//`·`/./`·`/x/..`)를 푼 글자. `..`은 풀기 전과 뒤를 모두 본다."""
+    spellings = [re.sub(r"/(?:\.?/)+", "/", text)]
+    while (shorter := _STEP_BACK.sub("", spellings[-1], count=1)) != spellings[-1]:
+        spellings.append(shorter)
+    return spellings
 
 
 def _is_whole_path(text: str, match: re.Match[str]) -> bool:

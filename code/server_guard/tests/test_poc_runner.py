@@ -984,12 +984,14 @@ def test_a_new_value_may_not_name_the_case_folder(tmp_path, link):
     ("{case}-data/boot.js", True), ("{case}.old/boot.js", True), ("{case}+data/boot.js", True), ("{case}@2/boot.js", True),
     ("/srv{case}/boot.js", True), ("--dir=/srv{case}", True), ("-C/srv{case}", True), ("$HOME{case}/boot.js", True),
     ("{case}", False), ("{case}/boot.js", False), ("--dir={case}", False), ("-C{case}", False), ("{case}:/app", False),
+    ("//{case}/boot.js", False), ("{above}//case/boot.js", False), ("{above}/./case", False), ("{above}/x/../case/boot.js", False),
+    ("{case}/../case-data", False), ("//srv{case}/boot.js", True), ("{above}//case+data", True),
     ("cd {case} && node boot.js", False), ("cd '{case}'; node boot.js", False), ("node {case}/*.js", False), ("ls {case}*", False),
 ])
 def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, argument, taken):
     """이름의 앞이나 뒤가 이어진 경로는 컨테이너 안의 다른 폴더다."""
     root = _case(tmp_path)
-    option = {"argv": ["run", argument.format(case=root.resolve())], "condition": "docker"}
+    option = {"argv": ["run", argument.format(case=root.resolve(), above=root.resolve().parent)], "condition": "docker"}
     reply = _reply("start_command", {"status": "candidate", "candidates": [option]})
     record = poc_runner.run_arm1(poc_runner.run_arm0(root, case_id="01", commit="0000000"), root, FakeChat(reply), synthetic_case=True)
     assert (option["argv"] in _values(record, "start_command")) is taken
@@ -1105,3 +1107,27 @@ def test_a_request_known_only_by_its_error_line_still_counts_and_may_be_retried(
     _, record = _arm1(tmp_path, chat)
     assert len(chat.call_ids) == 2 and [call["status"] for call in record["llm_calls"]] == ["error", "ok"]
     assert record["errors"] == []
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["same_path", "through_a_link"])
+def test_a_new_chat_on_the_same_audit_file_remembers_what_was_sent(tmp_path, monkeypatch, linked):
+    """실행기는 반복마다 `Chat`을 새로 만든다. 그 사이에 파일이 비워져도 승인 1회를 다시 쓰지 않는다."""
+    from server_guard import llm_arm
+    first = _real_chat(tmp_path, monkeypatch, max_calls=1)
+    first.json_call("a")
+    os.truncate(first.audit_path, 0)
+    path = tmp_path / "link.jsonl" if linked else Path(first.audit_path)
+    if linked:
+        path.symlink_to(first.audit_path)
+    second = llm_arm.Chat("not-a-key", "m", audit_path=str(path), max_calls=1)
+    with pytest.raises(llm_arm.AuditFailed):
+        second.json_call("b")
+    assert second.call_ids == [] and path.read_text(encoding="utf-8") == ""
+
+
+def test_another_audit_file_starts_its_own_count(tmp_path, monkeypatch):
+    from server_guard import llm_arm
+    _real_chat(tmp_path, monkeypatch, max_calls=1).json_call("a")
+    other = llm_arm.Chat("not-a-key", "m", audit_path=str(tmp_path / "other.jsonl"), max_calls=1)
+    other.json_call("b")
+    assert len(other.call_ids) == 1
