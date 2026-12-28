@@ -13,6 +13,7 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
 - 탐색이 잘렸거나 환경변수를 볼 폴더·파일을 읽지 못했으면 `env_names`를 확정하지 않는다. 찾은 이름이 있으면 `candidate`, 없으면 `unknown`이고 이유는 `incomplete_scan`이다.
 - 이름을 읽을 수 없는 접근(`os.getenv(f"P_{x}")`, `process.env[key]`)이 있으면 `env_names`를 확정하지 않는다. 이유는 `dynamic_name`이다.
 - Spring의 `${이름}`은 설정 파일이 값을 줄 수도 있다. 같은 이름이 설정 파일의 `${…}` 밖에도 나오고 코드가 환경변수로 직접 읽지도 않으면 `env_names`를 확정하지 않는다. 이유는 `config_key`다. `application`·`bootstrap`이 아닌 설정 파일이 주는 값은 가리지 못한다.
+- YAML에서 따옴표로 감싼 글을 여러 줄에 나눠 쓰면, `#`로 시작하는 줄을 주석으로 본다.
 - 신호가 없으면 `unknown`이다. 못 찾은 것이지 없다고 확인한 것이 아니다.
 - 응답 모양은 `build_run_mock`(④)과 같고, 결과 기록 형식(docs/02_technical-design/PoC-결과기록-형식-20261224.md)을 따른다.
 - `test`·`build`·`dist`·`target` 같은 폴더는 서비스 실행에 쓰는 코드가 아니라고 보고 건너뛴다(②와 같은 목록).
@@ -59,6 +60,9 @@ _SPRING_CONFIG = re.compile(r"^(?:application|bootstrap)(?:-[\w.-]+)?\.(?:proper
 _SPRING_NAME = re.compile(r"\b[A-Z_][A-Z0-9_]*\b")
 _SPRING_ESCAPE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|\n[ \t\f]*)?")          # 다음 줄로 이은 자리, `\u0041`, 그 밖의 역슬래시
 _YAML_COMMENT = re.compile(r"""^((?:[^"']|"(?:\\.|[^"\\])*"|'[^']*')*?)(?<!\S)#.*""")       # 따옴표 안의 `#`는 주석이 아니다
+# `키: |`나 `키: >`로 끝나는 줄. 다음에 오는 더 들여 쓴 줄은 여러 줄 글이다
+_YAML_BLOCK = re.compile(r"^( *(?:- +)*)(?:-|[^\s|>-].*:)[ \t]+(?:[!&]\S+[ \t]+)*[|>][-+1-9]{0,2}[ \t]*$")
+_YAML_JOIN = re.compile(r"\\\n[ \t]*")
 _SPRING_PLACEHOLDER = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?=[:}])")     # 점이 있는 이름은 다른 설정 키 참조라 뺀다
 
 _PY_MARKERS = {**{m: e for e, ms in DB_ENGINE_MARKERS.items() for m in ms if m != "mysql2"},
@@ -173,10 +177,13 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
             continue
         if scan is _spring_env:
             text = _without_spring_comments(name, text)
+            joined = _spring_joined(name, text)
         try:
             hits = scan(text)
             if scan is _spring_env:
-                supplied |= _spring_names(text)
+                supplied |= _spring_names(text) | _spring_names(joined)
+                if set(_SPRING_PLACEHOLDER.findall(joined)) - {env for env, _ in hits}:
+                    unnamed = True                                       # 줄을 나눠 쓴 이름은 근거 줄을 댈 수 없다
             else:
                 direct |= {env for env, _ in hits if env is not None}
             if scan is _java_env:
@@ -318,25 +325,31 @@ def _without_spring_comments(name: str, text: str) -> str:
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     if name.endswith(".properties"):
         return "\n".join("" if line.lstrip().startswith(("#", "!")) else line for line in lines)
-    return "\n".join(_YAML_COMMENT.sub(r"\1", line) for line in lines)
+    out: list[str] = []
+    block: int | None = None                                             # 여러 줄 글(`|`·`>`)을 연 키의 들여쓰기
+    for line in lines:
+        if block is None or (line.strip() and len(line) - len(line.lstrip(" ")) <= block):
+            line = _YAML_COMMENT.sub(r"\1", line)
+            opened = _YAML_BLOCK.match(line)
+            block = len(opened.group(1)) if opened else None
+        out.append(line)                                                 # 여러 줄 글 안의 `#`는 주석이 아니라 글이다
+    return "\n".join(out)
 
 
-def _spring_unescaped(text: str) -> str:
-    """역슬래시로 이은 줄을 붙이고 `\\u0041`을 글자로 바꾼다. 줄 번호가 달라져 근거에는 쓰지 않는다."""
+def _spring_joined(name: str, text: str) -> str:
+    """나눠 쓴 줄을 붙인 설정. `.properties`는 `\\u0041`도 글자로 바꾸고 남은 역슬래시를 지운다. 줄 번호가 달라져 근거에는 쓰지 않는다."""
+    if not name.endswith(".properties"):                                 # YAML의 다른 역슬래시는 글자 그대로일 수 있다
+        return _YAML_JOIN.sub("", text)
     return _SPRING_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)) if m.group(1) else "", text)
 
 
 def _spring_env(text: str) -> list[tuple[str | None, int]]:
-    hits: list[tuple[str | None, int]] = [(m.group(1), number) for number, line in enumerate(text.split("\n"), 1)
-                                          for m in _SPRING_PLACEHOLDER.finditer(line)]
-    if set(_SPRING_PLACEHOLDER.findall(_spring_unescaped(text))) - {name for name, _ in hits}:
-        hits.append((None, 1))                                        # 줄을 나눠 쓴 이름은 근거 줄을 댈 수 없다
-    return hits
+    return [(m.group(1), number) for number, line in enumerate(text.split("\n"), 1) for m in _SPRING_PLACEHOLDER.finditer(line)]
 
 
 def _spring_names(text: str) -> set[str]:
     """`${…}` 밖에 나오는 대문자 이름. 값을 주는 모양(`A=x`·`A x`·`{A: x}`)이 여럿이라 가리지 않고 나오는지만 본다."""
-    return {name for shape in (text, _spring_unescaped(text)) for name in _SPRING_NAME.findall(_SPRING_PLACEHOLDER.sub(" ", shape))}
+    return set(_SPRING_NAME.findall(_SPRING_PLACEHOLDER.sub(" ", text)))
 
 
 def _find_db_candidates(root: Path, paths: list[Path], errors: list[dict[str, Any]]) -> dict[str, Any]:

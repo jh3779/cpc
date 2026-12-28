@@ -302,8 +302,24 @@ def test_a_name_in_a_config_comment_changes_nothing(tmp_path, config, text):
     assert (_env(analyze_env_db(root))["status"], _env(analyze_env_db(root))["value"]) == ("confirmed", ["APP_MODE", "APP_PORT"])
 
 
-def test_a_placeholder_split_over_lines_keeps_the_list_open(tmp_path):
-    root = _project(tmp_path, {"application.properties": "url=${KNOWN}\napp.mode=${APP_\\\n  MODE}\n"})
+@pytest.mark.parametrize(("text", "names"), [
+    ("note: |-\n  Build # ${APP_MODE}\n", ["APP_MODE", "APP_PORT"]),
+    ("a:\n  - note: >  # 설명 ${NO}\n\n      # ${APP_MODE}\n    x: 1 # ${NO}\n", ["APP_MODE", "APP_PORT"]),
+    ("a:\n  - |\n    # ${APP_MODE}\n  - 1 # ${NO}\n", ["APP_MODE", "APP_PORT"]),
+    ("note: Build # ${APP_MODE}\n", ["APP_PORT"]),
+    ("note: a |\n  # ${APP_MODE}\n", ["APP_PORT"]),                 # 끝의 `|`가 여러 줄 글의 시작이 아니다
+    ("note: '$\\{APP_MODE}'\n", ["APP_PORT"]),                       # YAML의 역슬래시는 글자 그대로다
+])
+def test_yaml_text_is_read_by_yaml_rules(tmp_path, text, names):
+    root = _project(tmp_path, {"application.yml": text, "A.java": 'class A { String p = System.getenv("APP_PORT"); }\n'})
+    field = _env(analyze_env_db(root))
+    assert (field["status"], field["value"]) == ("confirmed", names)
+
+
+@pytest.mark.parametrize(("config", "text"), [("application.properties", "url=${KNOWN}\napp.mode=${APP_\\\n  MODE}\n"),
+                                              ("application.yml", 'url: ${KNOWN}\nmode: "${APP_\\\n  MODE}"\n')])
+def test_a_placeholder_split_over_lines_keeps_the_list_open(tmp_path, config, text):
+    root = _project(tmp_path, {config: text})
     field = _env(analyze_env_db(root))
     assert (field["status"], field["reason"], [item["value"] for item in field["candidates"]]) == ("candidate", "dynamic_name", ["KNOWN"])
 
