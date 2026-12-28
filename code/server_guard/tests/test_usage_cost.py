@@ -1,6 +1,7 @@
 """사용 구간 복원과 누적 비용. 기록은 모두 가상이고, 기대 금액은 단가표의 시드니 단가로 손으로 계산했다."""
 
 import itertools
+import random
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
 
@@ -636,3 +637,78 @@ def test_a_quick_replacement_with_the_same_names_is_two_disks():
     events = [with_disk(at(9)), *HOLD[:1], ev("deleted", at(10)), ev("deleted", at(10, 0, 20), DISK), with_disk(at(10, 0, 10)),
               ev("created", at(10, 0, 30), DISK), ev("deleted", at(12))]
     assert disk_of(events)[:2] == ([(at(9), at(10)), (at(10, 0, 30), at(12))], ())
+
+
+def test_two_servers_deleted_at_the_same_instant_give_one_answer_in_any_order():
+    """리뷰에서 찾은 경우(#580): A의 기록끼리는 디스크도 지워지는지 다르고, 같은 이름의 새 디스크는 B의 것이 확실하다."""
+    events = [with_disk(at(9)), with_disk(at(9), False, source=uc.RESOURCE_READ), ev("deleted", at(12)),
+              with_disk(at(9, 2), key=RESTORED), ev("deleted", at(12), RESTORED)]
+    disks = [ev("created", at(9), DISK), ev("deleted", at(9, 1), DISK), ev("created", at(9, 2), DISK)]
+    expected = ([(at(9), at(9, 1)), (at(9, 2), at(12))], ())
+    for order in itertools.permutations(events):
+        assert disk_of([*order, *disks])[:2] == expected
+
+
+@pytest.mark.parametrize("sources", [(uc.CLOUD_AUDIT, uc.RESOURCE_READ), (uc.RESOURCE_READ, uc.CLOUD_AUDIT)])
+@pytest.mark.parametrize("together", [None, True])
+def test_only_a_deletion_that_took_the_disk_splits_its_creation_records(sources, together):
+    """리뷰에서 찾은 경우(#580): 09:02의 서버 삭제가 디스크도 지웠는지 모르면 09:00과 09:04의 생성 기록은 한 디스크다."""
+    events = [with_disk(at(9), together), RUN[1], ev("deleted", at(9, 2)), made(at(9), source=sources[0], size_gb=8),
+              made(at(9, 4), source=sources[1]), ev("deleted", at(12), DISK)]
+    disk = next(r for r in cost(events, {SERVER: MICRO, DISK: Resource(SYDNEY)}, at(15)).resources if r.key == DISK)
+    start = at(9) if sources[0] == uc.CLOUD_AUDIT else at(9, 4)
+    if together:
+        assert [(i.start, i.end) for i in disk.intervals] == [(at(9), at(9, 2)), (at(9, 4), at(12))]
+    else:
+        assert ([(i.start, i.end) for i in disk.intervals], disk.reasons, disk.uncosted) == ([(start, at(12))], (), ())
+    still = disk_of(events[:-1])
+    assert still[1] == (() if together else (uc.DISK_END_UNKNOWN,))
+
+
+def test_the_server_of_an_earlier_disk_raises_no_doubt_between_two_creation_records():
+    events = [with_disk(at(8)), ev("created", at(8), DISK), ev("deleted", at(8, 30), DISK), ev("deleted", at(9, 2)),
+              made(at(9), source=uc.RESOURCE_READ), made(at(9, 4))]
+    assert disk_of(events)[:2] == ([(at(8), at(8, 30)), (at(9, 4), None)], ())
+
+
+@pytest.mark.parametrize("gone", [at(9), at(9, 2), at(9, 4)])
+def test_a_server_deleted_between_two_creation_records_leaves_a_doubt(gone):
+    events = [with_disk(at(8, 58), None), ev("deleted", gone), made(at(9), source=uc.RESOURCE_READ), made(at(9, 4))]
+    assert disk_of(events)[:2] == ([(at(9, 4), None)], (uc.DISK_END_UNKNOWN,))
+
+
+def test_an_earlier_doubt_survives_a_sure_deletion_at_the_same_instant_as_another_doubt():
+    third = ResourceKey(*SCOPE, uc.INSTANCE, "i-3")
+    servers = [with_disk(at(9), None), ev("deleted", at(11, 59)), with_disk(at(9), None, RESTORED), ev("deleted", at(12), RESTORED),
+               with_disk(at(9), True, third), ev("deleted", at(12), third)]
+    for order in itertools.permutations(servers):
+        assert disk_of([*order, *HOLD[:1]])[:2] == ([(at(9), at(12))], (uc.DISK_END_UNKNOWN,))
+
+
+def test_a_deletion_that_may_be_another_disks_does_not_split_the_creation_records():
+    events = [with_disk(at(9)), ev("deleted", at(9, 3)), *HOLD[:1], ev("deleted", at(9, 1), DISK),
+              made(at(9, 2), size_gb=8), made(at(9, 4), source=uc.RESOURCE_READ), ev("deleted", at(12), DISK)]
+    line = uc.timelines(events, as_of=at(15))[DISK]
+    assert [(i.start, i.end, i.size_gb, i.reasons) for i in line.intervals] == [(at(9), at(9, 1), None, ()), (at(9, 2), at(12), 8, ())]
+
+
+@pytest.mark.parametrize("own,end,reasons", [(at(11, 59), at(11, 59), ()), (at(12, 5), at(12), ()), (at(12, 6), at(12), (uc.CREATE_MISSING,))])
+def test_when_the_server_surely_took_the_disk_the_earlier_time_ends_it(own, end, reasons):
+    assert disk_of([with_disk(at(9)), *HOLD[:1], ev("deleted", at(12)), ev("deleted", own, DISK)])[:2] == ([(at(9), end)], reasons)
+
+
+def test_neither_the_order_of_records_nor_later_records_change_the_answer():
+    """무작위: 서버 둘이 같은 이름의 디스크를 만들고 지운다."""
+    rnd = random.Random(580)
+    for _ in range(400):
+        events = []
+        for _ in range(rnd.randint(3, 10)):
+            when, source = at(9, rnd.randint(0, 12)), rnd.choice([uc.CLOUD_AUDIT, uc.RESOURCE_READ, uc.CPC_RECORD])
+            key = rnd.choice([SERVER, RESTORED, DISK])
+            events.append(ev("deleted", when, key, source) if rnd.random() < 0.4 else made(when, source=source, size_gb=rnd.choice([None, 8]))
+                          if key == DISK else with_disk(when, rnd.choice([True, True, False, None]), key, source))
+        now = at(9, rnd.randint(0, 14))
+        expected = uc.timelines([e for e in events if e.occurred_at <= now], as_of=now)
+        rnd.shuffle(events)
+        found = uc.timelines(events, as_of=now)
+        assert {key: found[key] for key in expected} == expected, events

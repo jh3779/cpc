@@ -225,8 +225,8 @@ def _next_volumes(before: tuple[AttachedVolume, ...] | None, now: tuple[Attached
 def _merge(events: Iterable[UsageEvent], as_of: datetime, deletions: Iterable[datetime] = ()) -> list[UsageEvent]:
     """`as_of`까지의 기록에서 출처가 다른 같은 사건을 하나로 합친다.
 
-    앞선 출처의 기록 하나는 다른 출처마다 가장 가까운 기록 하나만 흡수한다. `deletions`는 디스크와 함께 생긴 서버가 지워진 시각이며,
-    그 앞뒤의 생성 기록은 합치지 않는다.
+    앞선 출처의 기록 하나는 다른 출처마다 가장 가까운 기록 하나만 흡수한다. `deletions`는 디스크가 서버와 함께 지워진
+    시각이며, 그 앞뒤의 생성 기록은 합치지 않는다.
     """
     same: dict[tuple[str, datetime, str], UsageEvent] = {}
     for e in events:
@@ -270,13 +270,25 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
             server_ends: Iterable[DiskEnd] = ()) -> Timeline:
     """자원 하나의 기록을 발생 시각 순으로 이어 구간을 만든다. `as_of` 뒤의 기록은 아직 없는 것으로 본다.
 
-    `server_ends`는 디스크에만 준다: 그 디스크와 함께 생긴 서버들이 지워진 일. 이 디스크도 함께 지워졌는지 모르면 구간을 닫지
-    않고 「미확정」으로 둔다. 디스크 자체의 삭제 기록이 있으면 그 시각을 쓴다.
+    `server_ends`는 디스크에만 준다: 그 디스크와 함께 생긴 서버들이 지워진 일. 이 디스크도 함께 지워진 것이 확실하면 서버가 지워진
+    시각에 끝내고, 그 뒤 `SAME_EVENT_WINDOW` 안의 디스크 삭제 기록은 같은 일로 본다. 함께 지워졌는지 모르면 구간을 닫지 않고
+    「미확정」으로 두되, 디스크 자체의 삭제 기록이 있으면 그 시각에 끝낸다.
     """
     as_of = _utc(as_of, "as_of")
     ends = [e for e in server_ends if e.at <= as_of]
+    # 생성 기록은 이 디스크를 정말 끝낸 서버 삭제의 앞뒤에서만 나눈다. 모두 나눠 본 뒤 끝내지 않은 것을 빼며 다시 잇는다
+    cuts = {e.at for e in ends}
+    while True:
+        line, closed = _walk(kind, _merge(events, as_of, cuts), ends)
+        if cuts <= closed:
+            return line
+        cuts &= closed
+
+
+def _walk(kind: str, events: list[UsageEvent], ends: list[DiskEnd]) -> tuple[Timeline, set[datetime]]:
+    """합친 기록을 시각 순으로 잇는다. 구간과, 디스크를 끝낸 서버 삭제의 시각을 돌려준다."""
     entries: list[tuple[datetime, str, str, UsageEvent | DiskEnd]] = [
-        (e.occurred_at, e.event_type, e.source, e) for e in _merge(events, as_of, [e.at for e in ends])]
+        (e.occurred_at, e.event_type, e.source, e) for e in events]
     entries += [(e.at, _WITH_SERVER, e.source, e) for e in ends]
     by_time: dict[datetime, list[tuple[str, str, UsageEvent | DiskEnd]]] = {}
     for at, event_type, source, event in entries:
@@ -299,6 +311,7 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
     volumes: tuple[AttachedVolume, ...] | None = None    # 지금 서버와 함께 생긴 디스크
     server_ended: list[ServerEnd] = []
     end_unknown = False                                  # 지금 디스크가 이미 서버와 함께 지워졌을 수 있는가
+    closed: set[datetime] = set()
 
     def open_(at: datetime, source: str, *reasons: str) -> None:
         nonlocal open_at, notes, opened
@@ -311,6 +324,11 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
             weak = {WEAK_SOURCE} if source == CPC_RECORD else set()
             intervals.append(Interval(open_at, at, tuple(sorted(notes | weak | set(reasons))), **opened))
             open_at = None
+
+    def taken(end: DiskEnd) -> bool | None:
+        """그 서버가 지금 디스크를 데려갔는가. None은 모름. 서버를 만든 뒤에 끝난 앞 디스크가 있고 지금 디스크가 뒤늦게 생겼으면 앞 디스크의 일이다."""
+        late, another = last_made > end.made + SAME_EVENT_WINDOW, gone_at is not None and gone_at > end.made
+        return False if late and another else True if end.together and not late and not another else None
 
     for at in sorted(by_time):
         group = by_time[at]
@@ -326,10 +344,12 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
                     close(at, source, DELETE_MISSING)
                     missing.add(DELETE_MISSING)
                     gone_at = at
-                volumes, end_unknown = _next_volumes(volumes, event.volumes), False
+                volumes = _next_volumes(volumes, event.volumes)
                 server_made = at if kind == INSTANCE else None
                 life, spec = life + used, {f: getattr(event, f) for f in (*_SPEC, "disputed")}
                 last_made = event.first_seen or at
+                # 생성 기록끼리 시각이 달라 그 사이에 서버가 지워졌으면, 어느 쪽이 먼저인지 모른다
+                end_unknown = any(last_made <= e.at < at and taken(e) is not False for e in ends)
                 alive, gone, started_once = True, False, kind != INSTANCE
                 if kind != INSTANCE:
                     open_(at, source)
@@ -347,14 +367,12 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
                     close(at, source)
                 alive, started_once = not gone, True
             elif event_type == _WITH_SERVER:
-                if alive:
-                    # 그 서버와 함께 생긴 것이 이 디스크인가. 서버를 만든 뒤에 끝난 앞 디스크가 있고 이 디스크가 뒤늦게 생겼으면 앞 디스크다
-                    late, another = last_made > event.made + SAME_EVENT_WINDOW, gone_at is not None and gone_at > event.made
-                    if event.together and not late and not another:
-                        close(at, source, *((DISK_END_UNKNOWN,) if end_unknown else ()))
-                        alive, gone, closed_with_server = False, True, at
-                    elif not (late and another):
-                        end_unknown = True
+                if alive and taken(event):
+                    close(at, source, *((DISK_END_UNKNOWN,) if end_unknown else ()))
+                    alive, gone, closed_with_server = False, True, at
+                    closed.add(at)
+                elif alive and taken(event) is None:     # 같은 시각에 확실한 삭제가 있으면 그것이 끝낸다
+                    end_unknown = end_unknown or not any(taken(e) for t, _, e in group if t == _WITH_SERVER)
             else:                                        # DELETED
                 if alive or open_at is not None:
                     if not started_once:
@@ -377,7 +395,7 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
         intervals.append(Interval(open_at, None, tuple(sorted(notes)), **opened))
     if alive and not started_once:
         missing.add(START_MISSING)
-    return Timeline(tuple(intervals), tuple(sorted(missing)), alive or not seen, life, last_made, tuple(server_ended))
+    return Timeline(tuple(intervals), tuple(sorted(missing)), alive or not seen, life, last_made, tuple(server_ended)), closed
 
 
 def timelines(events: Iterable[UsageEvent], *, as_of: datetime) -> dict[ResourceKey, Timeline]:
