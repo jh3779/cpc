@@ -10,13 +10,13 @@ import pytest
 from conftest import World
 from permit_helpers import HOUR, T0, gate_permit, make_store, reach
 from server_guard.audit import AuditLog
-from server_guard.executor import DurableIntentLog, IntentLog, execute_delete
+from server_guard.executor import DurableIntentLog, IntentLog, execute_delete, resume
 from server_guard.gate import Ledger
 from server_guard.permit import DELETE_CAP, PermitCode, PermitState
 from server_guard.port import AccessDenied, CloudTimeout
 
 DAY = timedelta(hours=24)
-SPENT = [PermitState.CONFIRMED, PermitState.DONE, PermitState.UNKNOWN]
+SPENT = [PermitState.CONFIRMED, PermitState.DONE, PermitState.UNKNOWN, PermitState.ABORTED_BEFORE_CALL]
 
 
 def _fill(store, count, state=PermitState.DONE, *, tmp_path=None, start=0, **over):
@@ -50,7 +50,7 @@ def test_the_last_delete_under_the_cap_is_allowed(store):
     assert store.confirm("new", T0).ok
 
 
-@pytest.mark.parametrize("state", [PermitState.ISSUED, PermitState.EXPIRED, PermitState.ABORTED_BEFORE_CALL])
+@pytest.mark.parametrize("state", [PermitState.ISSUED, PermitState.EXPIRED])
 def test_a_permit_that_never_deleted_is_not_counted(store, state):
     _fill(store, DELETE_CAP * 2, state)
     _issue(store)
@@ -152,6 +152,29 @@ def test_losing_only_the_permit_file_does_not_reset_the_count(tmp_path):
     assert held.decision.code == "delete_cap_reached" and len(runs.sent) == DELETE_CAP
 
 
+def test_losing_only_the_intent_file_does_not_reset_the_count(tmp_path):
+    """호출이 나간 뒤 확정을 저장하지 못하고 멈췄고 의도 파일까지 잃은 경우. 복구는 허가를 `호출 전 중단`으로 닫지만 삭제는 이미 됐다."""
+    runs, path = _Runs(DELETE_CAP + 1), tmp_path / "intents.json"
+    for vid in runs.volumes[:DELETE_CAP - 1]:
+        assert runs.delete(vid, DurableIntentLog(path)).status == "EXECUTED"
+
+    class Stopped(BaseException):
+        pass
+    last, delete = runs.volumes[DELETE_CAP - 1], runs.w.cloud.delete
+
+    def delete_then_stop(rid, **kw):
+        delete(rid, **kw)
+        raise Stopped
+    runs.w.cloud.delete = delete_then_stop
+    with pytest.raises(Stopped):
+        runs.delete(last, DurableIntentLog(path))
+    runs.w.cloud.delete = delete
+    path.unlink()
+    resume(runs.w.cloud, Ledger(), DurableIntentLog(path))
+    assert runs.delete(runs.volumes[-1], DurableIntentLog(path)).decision.code == "delete_cap_reached"
+    assert runs.sent == runs.volumes[:DELETE_CAP]
+
+
 @pytest.mark.parametrize("at, counted", [(None, 1), ("?", 1), ((T0 - DAY + HOUR).isoformat(), 1), ((T0 - DAY).isoformat(), 0)])
 def test_a_sent_delete_without_a_permit_counts_until_its_day_is_over(at, counted):
     entry = {"request_id": "x", "action": "delete", "resource_id": "r", "phase": "done", "dispatching": "1"}
@@ -160,7 +183,7 @@ def test_a_sent_delete_without_a_permit_counts_until_its_day_is_over(at, counted
     assert IntentLog([entry]).deletes_without_permit(T0) == counted
 
 
-@pytest.mark.parametrize("state, counted", [(s, 0) for s in SPENT] + [(PermitState.ISSUED, 1), (PermitState.EXPIRED, 1), (PermitState.ABORTED_BEFORE_CALL, 1)])
+@pytest.mark.parametrize("state, counted", [(s, 0) for s in SPENT] + [(PermitState.ISSUED, 1), (PermitState.EXPIRED, 1)])
 def test_a_sent_delete_counts_exactly_once_whatever_its_permit_says(state, counted):
     """백업에서 되살아난 허가는 `발급됨`·`만료됨`일 수 있다. 상한이 그 상태를 세지 않으므로 의도 기록 쪽에서 세어야 한다."""
     log = IntentLog([{"request_id": "x", "action": "delete", "resource_id": "r", "phase": "done", "dispatching": "1", "dispatched_at": T0.isoformat()}])

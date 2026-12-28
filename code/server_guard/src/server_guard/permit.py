@@ -51,8 +51,9 @@ HOLDING_STATES = frozenset({PermitState.CONFIRMED, PermitState.DELETING, PermitS
 # 삭제 상한(D-149 ③): 최근 24시간에 확정된 삭제가 이 수에 닿으면 새 확정을 거부한다. 올리는 설정은 없다(낮추기만).
 DELETE_CAP = 10
 DELETE_CAP_WINDOW = timedelta(hours=24)
-# 이미 지웠거나 지웠을 수 있는 상태. `발급됨`·`만료됨`·`호출 전 중단`과, 거부돼 `발급됨`으로 돌아온 표는 세지 않는다.
-DELETE_SPENT_STATES = HOLDING_STATES | {PermitState.DONE}
+# 이미 지웠거나 지웠을 수 있는 상태. `발급됨`·`만료됨`과, 거부돼 `발급됨`으로 돌아온 표는 세지 않는다.
+# `호출 전 중단`도 센다: 의도 기록만 잃으면 복구가 이미 나간 호출도 이 상태로 닫는다(표만 보고는 구분하지 못한다).
+DELETE_SPENT_STATES = HOLDING_STATES | {PermitState.DONE, PermitState.ABORTED_BEFORE_CALL}
 
 
 class PermitCode(StrEnum):
