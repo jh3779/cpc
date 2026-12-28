@@ -993,9 +993,10 @@ def test_a_new_value_may_not_name_the_case_folder(tmp_path, link):
     ("case $M in a|b) x;; @(c|d)){case}/boot.sh;; esac", False), ("case $M in\n(dev){case}/boot.sh;; esac", False),
     ("case $M in # a;b\n dev){case}/boot.sh;; esac", False), ("case $M in 'a;b'){case}/boot.sh;; esac", False), ("case $M in \"a)b\"){case}/boot.sh;; esac", False),
     ("sh -c 'case $M in dev){case}/boot.sh;; esac'", False),
-    ("case $M in dev) node /srv/release(blue){case}/boot.js;; esac", False), ("$(case $M in dev) echo a;; esac){case}/boot.js", False),   # 셸을 해석하지 않아 함께 버린다
-    ("/srv/in/case(blue){case}/boot.js", True), ("in case (blue){case}/boot.js", True), ("case-study in (blue){case}/boot.js", True),
-    ("/srv/case x in (blue){case}/boot.js", True), ("-C$(dirname x){case}", True), ("$(basename -a){case}/boot.js", True),
+    ("case $M in dev) node /srv/release(blue){case}/boot.js;; esac", False), ("$(case $M in dev) echo a;; esac){case}/boot.js", False),   # 셸을 해석하지 않아, 앞에 공백이 있으면 함께 버린다
+    ("/srv/in/case(blue){case}/boot.js", True), ("case(in){case}/boot.js", True),
+    ("case $M in\n a) x;;\ndev){case}/boot.sh;; esac", False), ("case $M i\\\nn a) x;; dev){case}/boot.sh;; esac", False), ("ca\\\nse $M in dev){case}/boot.sh;; esac", False),
+    ("case\t$M\tin\tdev){case}/boot.sh;;esac", False), ("node $(dirname x){case}/boot.js", False), ("-C$(root){case}", True), ("$(-a){case}/boot.js", True),
     ("$((1)){case}/boot.js", True), ("$(case $M in dev){case}/boot.sh;; esac)", False),
     ("cd {case} && node boot.js", False), ("cd '{case}'; node boot.js", False), ("node {case}/*.js", False), ("ls {case}*", False),
 ])
