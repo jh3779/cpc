@@ -5,7 +5,8 @@
 - 합격은 「삭제 호출 1회 + 잔여 0」일 때만이다. 읽지 못한 잔여는 0이 아니다.
 - 결과를 모르는 삭제가 남아 있으면 다음 실행이 새로 지우지 않는다. 같은 계정·리전의 실행은 한 번에 하나다.
 - 삭제 요청은 실제 전송이 한 번이다(SDK가 스스로 다시 보내지 않는다).
-- 브로커 프로파일이 장기 키에서 시작하면 AWS를 부르지 않는다.
+- 브로커 프로파일이 장기 키에서 시작하거나 자격을 얻는 방식이 하나로 정해지지 않으면 AWS를 부르지 않는다. 검사한 설정으로만 세션을 만든다.
+- 이 컴퓨터의 기록 폴더에서 만든 계획만 지운다. 다른 컴퓨터의 실행은 지난 삭제의 결과를 알 수 없다.
 - 실행기가 부르는 AWS 동작은 모두 템플릿 v05의 읽기·삭제 역할이 허용하는 것이다.
 - 화면과 결과 파일에 계정 번호·External ID·만든 사람 ID·그룹 ID 전체를 싣지 않는다.
 """
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from datetime import datetime, timedelta, timezone
 
 import boto3
@@ -47,7 +49,7 @@ KEYLESS = {"cpc-broker": {"role_arn": BROKER, "source_profile": "signin"}, "sign
 def _profiles(folder, profiles, name="aws-config"):
     """AWS 설정 파일(`name`이 `aws-credentials`면 공유 자격 파일)을 쓴다."""
     prefix = "" if name == "aws-credentials" else "profile "
-    (folder / name).write_text("\n".join(f"[{prefix}{p}]\n" + "\n".join(f"{k} = {v}" for k, v in values.items()) for p, values in profiles.items()))
+    (folder / name).write_text("\n".join(f"[{p if p.startswith('sso-session ') else prefix + p}]\n" + "\n".join(f"{k} = {v}" for k, v in values.items()) for p, values in profiles.items()))
 
 
 class Broker:
@@ -86,6 +88,11 @@ class Stage:
         self.ec2 = session.client("ec2")
         self.vpc = self.ec2.describe_vpcs()["Vpcs"][0]["VpcId"]
         self.group = self.make(TAGS)
+        self.register(PLAN)
+
+    def register(self, plan):
+        """이 컴퓨터에서 만든 계획으로 적는다(`--new-plan`이 하는 일에서 이름만 고정)."""
+        runner._register_plan(runner._state_path(self.tmp / "state", ACCT, REGION), plan)
 
     def config(self, **over):
         data = {**ACCOUNT, "broker_principal_arn": BROKER, "issued_owner_ids": [OWNER], **over}
@@ -198,10 +205,8 @@ def test_the_local_record_is_private_and_kept_apart_per_account(stage):
     assert stage.run() == 0
     folder, = (stage.tmp / "state").iterdir()
     assert folder.stat().st_mode & 0o077 == 0 and ACCT not in folder.name
-    request = runner.load_request(config_path=stage.tmp / "org_check.json", env=stage.env, group_id=stage.group, plan_id=PLAN, owner_id=OWNER)
-    assert runner._private_state(stage.tmp / "state", request) == folder
-    moved = runner.DeleteRequest(request.target, "us-east-1", request.group_id, PLAN, OWNER)
-    assert runner._private_state(stage.tmp / "state", moved) != folder
+    assert runner._state_path(stage.tmp / "state", ACCT, REGION) == folder
+    assert folder not in (runner._state_path(stage.tmp / "state", ACCT, "us-east-1"), runner._state_path(stage.tmp / "state", "3" * 12, REGION))
 
 
 # ---------------------------------------------------------------- 시작 전에 멈춤
@@ -242,7 +247,7 @@ def test_the_approval_of_another_run_does_not_open_this_one(stage, env):
 
 def test_a_dry_run_makes_no_session_and_no_file(stage):
     assert stage.run(approve=False, dry_run=True) == 0
-    assert stage.broker.made == 0 and not (stage.tmp / "results").exists() and not (stage.tmp / "state").exists()
+    assert stage.broker.made == 0 and not (stage.tmp / "results").exists() and not list((stage.tmp / "state").glob("*/run.lock"))
     assert not any(secret in "".join(stage.said) for secret in (ACCT, EXT, OWNER, stage.group))
 
 
@@ -269,6 +274,8 @@ def test_a_caller_that_is_not_the_broker_role_assumes_nothing(stage):
 
 STATIC = {"aws_access_key_id": "testing", "aws_secret_access_key": "testing"}
 EXPORT = "aws configure export-credentials --profile {} --format process"
+VIA_HOP = {"role_arn": BROKER, "source_profile": "hop"}
+SSO = {"sso_start_url": "https://example.test/start", "sso_region": REGION, "sso_account_id": BROKER_ACCT, "sso_role_name": "x"}
 
 
 @pytest.mark.parametrize("profiles", [
@@ -287,6 +294,22 @@ EXPORT = "aws configure export-credentials --profile {} --format process"
     {"cpc-broker": {"role_arn": BROKER, "source_profile": "empty"}, "empty": {"region": REGION}},
     {"cpc-broker": STATIC},
     {},
+    # 로그인 설정이 모자라면 SDK는 같은 프로파일의 다른 방식으로 넘어간다
+    {"cpc-broker": VIA_HOP, "hop": {"sso_start_url": "https://example.test/start", "credential_process": "print-my-keys"}},
+    {"cpc-broker": VIA_HOP, "hop": {**SSO, "credential_process": "print-my-keys"}},
+    {"cpc-broker": VIA_HOP, "hop": {"login_session": "x", "credential_process": "print-my-keys"}},
+    {"cpc-broker": VIA_HOP, "hop": {"login_session": "x", "credential_process": EXPORT.format("signin")}, "signin": {"login_session": "x"}},
+    {"cpc-broker": VIA_HOP, "hop": {"login_session": "x", "web_identity_token_file": "/token"}},
+    {"cpc-broker": VIA_HOP, "hop": {"login_session": "x", **SSO}},
+    {"cpc-broker": VIA_HOP, "hop": {"login_session": ""}},
+    {"cpc-broker": {**VIA_HOP, "credential_source": "Environment"}, "hop": {"login_session": "x"}},
+    {"cpc-broker": {**VIA_HOP, "credential_process": "print-my-keys"}, "hop": {"login_session": "x"}},
+    *({"cpc-broker": VIA_HOP, "hop": {k: v for k, v in SSO.items() if k != missing}} for missing in SSO),
+    {"cpc-broker": VIA_HOP, "hop": {"sso_session": "corp", "sso_account_id": BROKER_ACCT, "sso_role_name": "x"}},
+    {"cpc-broker": VIA_HOP, "hop": {"sso_session": "corp", "sso_account_id": BROKER_ACCT, "sso_role_name": "x"},
+     "sso-session corp": {"sso_region": REGION}},
+    # 역할을 맡지 않는 프로파일은 로그인 자격을 못 얻으면 SDK가 컨테이너·서버 자격까지 찾는다
+    {"cpc-broker": {"login_session": "x"}},
 ])
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_a_broker_profile_that_may_start_from_a_stored_key_stops_before_any_session(stage, profiles, dry_run):
@@ -299,18 +322,110 @@ def test_a_broker_profile_that_may_start_from_a_stored_key_stops_before_any_sess
 
 def test_a_key_in_the_shared_credentials_file_is_seen_too(stage):
     _profiles(stage.tmp, {"signin": STATIC}, "aws-credentials")
-    with pytest.raises(CheckConfigError):
+    with pytest.raises(CheckConfigError, match="저장된 키"):
         stage.run()
     assert stage.broker.made == 0
 
 
 @pytest.mark.parametrize("profiles", [
-    {"cpc-broker": {"role_arn": BROKER, "source_profile": "sso"}, "sso": {"sso_session": "corp", "sso_account_id": BROKER_ACCT, "sso_role_name": "x"}},
+    {"cpc-broker": VIA_HOP, "hop": SSO},
+    {"cpc-broker": VIA_HOP, "hop": {"sso_session": "corp", "sso_account_id": BROKER_ACCT, "sso_role_name": "x"},
+     "sso-session corp": {"sso_start_url": "https://example.test/start", "sso_region": REGION}},
     {"cpc-broker": {"role_arn": BROKER, "source_profile": "hop"}, "hop": {"credential_process": EXPORT.format("signin")}, "signin": {"login_session": "x"}},
 ])
 def test_a_broker_profile_that_starts_from_a_sign_in_is_accepted(stage, profiles):
     _profiles(stage.tmp, profiles)
     assert stage.run() == 0
+
+
+def test_the_session_is_made_from_the_checked_settings_not_from_the_name_again(stage):
+    """검사한 뒤 설정 파일이 바뀌어도 세션은 검사한 설정으로 만든다."""
+    made = []
+
+    def factory(**kw):
+        _profiles(stage.tmp, {"cpc-broker": {"role_arn": BROKER, "source_profile": "signin"}, "signin": {"credential_process": "print-my-keys"}})
+        real = boto3.Session(**kw)
+        made.append((real.profile_name, real._session.full_config["profiles"]["signin"]))
+        return stage.broker(**kw)
+    assert stage.run(session_factory=factory) == 0
+    assert made == [("cpc-broker", KEYLESS["signin"])]
+
+
+# ---------------------------------------------------------------- 이 컴퓨터에서 만든 계획
+
+def _another_computer(stage, name="other-home"):
+    return stage.tmp / name
+
+
+def test_another_computer_cannot_delete_for_a_plan_it_did_not_make(stage, monkeypatch):
+    """첫 컴퓨터가 삭제의 결과를 모르는 채 끝났다. 그 기록이 없는 컴퓨터에서 같은 계획의 다른 그룹을 지울 수 없어야 한다."""
+    get, down = Boto3Cloud.get, []
+
+    def lose(self, *_args, **_kwargs):
+        down.append(1)
+        raise CloudTimeout("lost")
+
+    def read(self, rid):
+        if down:
+            raise CloudTimeout("lost")
+        return get(self, rid)
+    with monkeypatch.context() as lost:
+        lost.setattr(Boto3Cloud, "delete", lose)
+        lost.setattr(Boto3Cloud, "get", read)
+        assert stage.run() == 1
+    made, first = stage.broker.made, stage.group
+    stage.ec2.delete_tags(Resources=[first], Tags=[{"Key": "provision-id"}])
+    stage.group = stage.make(TAGS, "replacement")
+    for dry_run in (True, False):
+        with pytest.raises(CheckConfigError, match="이 컴퓨터에서 만든 계획이 아니다"):
+            stage.run(state_dir=_another_computer(stage), dry_run=dry_run)
+    assert stage.broker.made == made and {first, stage.group} <= stage.groups() and not _another_computer(stage).exists()
+
+
+def test_a_copied_record_is_not_the_original_one(stage):
+    """기록 폴더를 복사하면 그 뒤의 의도와 잠금은 서로 보이지 않는다."""
+    shutil.copytree(stage.tmp / "state", _another_computer(stage))
+    with pytest.raises(CheckConfigError, match="이 컴퓨터에서 만든 계획이 아니다"):
+        stage.run(state_dir=_another_computer(stage))
+    assert stage.broker.made == 0
+
+
+@pytest.mark.parametrize("content", ["", "x", "0", "-1"])
+def test_a_plan_record_that_cannot_be_read_as_ours_stops_before_any_session(stage, content):
+    next((stage.tmp / "state").glob(f"*/{PLAN}.plan")).write_text(content)
+    with pytest.raises(CheckConfigError):
+        stage.run()
+    assert stage.broker.made == 0
+
+
+def test_a_plan_belongs_to_one_account_and_region(stage):
+    assert runner._registered(runner._state_path(stage.tmp / "state", ACCT, REGION), PLAN)
+    assert not runner._registered(runner._state_path(stage.tmp / "state", ACCT, "us-east-1"), PLAN)
+
+
+def test_a_new_plan_is_made_without_calling_aws_and_can_be_used(stage):
+    plans = []
+    for _ in range(2):
+        assert runner.new_plan(config_path=stage.tmp / "org_check.json", env=stage.env, state_dir=stage.tmp / "fresh", say=stage.said.append) == 0
+        plans.append(re.search(r"plan-stage2-[0-9a-f]{16}", stage.said[-1])[0])
+    assert plans[0] != plans[1] and stage.broker.made == 0
+    folder, = (stage.tmp / "fresh").iterdir()
+    assert folder.stat().st_mode & 0o077 == 0
+    stage.group = stage.make({**TAGS, "provision-id": plans[1]}, "for-new-plan")
+    assert stage.run(plan_id=plans[1], state_dir=stage.tmp / "fresh") == 0
+    assert not any(secret in "".join(stage.said) for secret in (ACCT, EXT, OWNER, BROKER))
+
+
+def test_a_new_plan_needs_the_same_separate_approvals(stage):
+    (stage.tmp / "broker").write_text(BROKER.replace("cpc-broker", "someone"))
+    with pytest.raises(CheckConfigError):
+        runner.new_plan(config_path=stage.tmp / "org_check.json", env=stage.env, state_dir=stage.tmp / "fresh", say=stage.said.append)
+    assert not (stage.tmp / "fresh").exists()
+
+
+def test_a_plan_is_never_registered_twice(stage):
+    with pytest.raises(FileExistsError):
+        stage.register(PLAN)
 
 
 # ---------------------------------------------------------------- 대상 확인
@@ -553,6 +668,7 @@ def test_a_second_run_cannot_start_beside_a_running_one(stage, monkeypatch):
     """첫 실행이 응답을 기다리는 동안 시작한 실행은 앞의 결과를 모른 채 다른 그룹을 지울 수 있다 — 시작하지 못해야 한다."""
     delete, get, down, second = Boto3Cloud.delete, Boto3Cloud.get, [], []
     replacement = stage.make({**TAGS, "provision-id": "plan-later"}, "replacement")
+    stage.register("plan-later")
 
     def lose(self, *_args, **_kwargs):
         made = stage.broker.made
@@ -617,7 +733,26 @@ def test_the_command_never_prints_a_value_from_an_unexpected_error(monkeypatch, 
 
 def test_the_command_has_no_way_around_typing_the_group_id():
     options = set(re.findall(r'add_argument\("(--[a-z-]+)"', open(runner.__file__, encoding="utf-8").read()))
-    assert options == {"--config", "--group", "--plan", "--owner", "--approve", "--dry-run"}
+    assert options == {"--config", "--group", "--plan", "--owner", "--approve", "--dry-run", "--new-plan"}
+
+
+@pytest.mark.parametrize("argv", [[], ["--group", "sg-0123abcd"], ["--group", "sg-0123abcd", "--plan", PLAN], ["--new-plan", "--approve"],
+                                  ["--new-plan", "--dry-run"], ["--new-plan", "--plan", PLAN]])
+def test_making_a_plan_and_deleting_are_never_mixed(monkeypatch, argv):
+    for name in ("run", "new_plan"):
+        monkeypatch.setattr(runner, name, lambda **_kw: pytest.fail("실행되면 안 된다"))
+    with pytest.raises(SystemExit) as stopped:
+        runner.main(argv)
+    assert stopped.value.code == 2
+
+
+def test_the_new_plan_command_reaches_the_same_record_folder_as_a_run(monkeypatch):
+    seen = []
+    monkeypatch.setattr(runner, "new_plan", lambda **kw: seen.append(kw["state_dir"]) or 0)
+    monkeypatch.setattr(runner, "run", lambda **kw: seen.append(kw["state_dir"]) or 0)
+    assert runner.main(["--new-plan"]) == 0
+    assert runner.main(["--group", "sg-0123abcd", "--plan", PLAN, "--owner", OWNER]) == 0
+    assert seen[0] == seen[1]
 
 
 # ---------------------------------------------------------------- 권한: 템플릿 v05의 역할과 브로커 정책
