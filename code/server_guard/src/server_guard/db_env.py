@@ -22,6 +22,8 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
 - 놓치는 모양: `import os as o`의 `o.getenv`, `"X" in os.environ`, `process?.env?.X`, `import.meta.env.X`, `globalThis.process.env.X`(앞에 점이 붙은 `process`는 자체 설정 객체일 수 있어 읽지 않는다).
 - Java에서는 `environment.getProperty("X")`와, 설정 파일에 없이 환경변수로만 주는 점 있는 키(`@Value("${a.b}")`)도 놓친다.
 - 환경 전체를 읽는 `os.environ.items()`·`dict(os.environ)`·`Object.keys(process.env)`는 이름을 알 수 없는데도 확정을 막지 않는다.
+- 덜 확정하는 모양: 여러 줄 글이나 짝이 맞지 않는 따옴표가 있는 YAML에서 다른 줄의 따옴표 안에 `# ${이름}`이 있으면 `env_names`가 `candidate`로 내려가고, 그 이름은 후보에서도 빠진다.
+- 덜 확정하는 모양: YAML의 작은따옴표 안에 `\\u0041`처럼 적은 설정 이름을 `A`로 바꿔 읽어 `env_names`가 `candidate`로 내려갈 수 있다.
 """
 from __future__ import annotations
 
