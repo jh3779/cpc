@@ -17,10 +17,9 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .db import Database
+from .db import ENV_DB, Database
 from .discord_delivery_shared import alert_key, channel_alert_id, timestamp
 
-ENV_DB = "SERVER_GUARD_DB"
 _WEB_COPIED = ("users", "oauth_states", "plan_owners", "history")
 _ORG_COPIED = ("orgs", "members", "plans")
 # 이 명령이 행을 넣는 새 표. 옮겨졌는지는 이 표를 모두 봐야 안다(history만 있는 원본도 있다)
