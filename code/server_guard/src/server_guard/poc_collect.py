@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import re
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -58,6 +57,7 @@ _NAME = re.compile(r"^(?P<case>[A-Za-z0-9][A-Za-z0-9_-]*?)_arm(?P<arm>[0-3])\.js
 _USAGE = ("calls", "input_tokens", "output_tokens", "cost_usd", "unmeasured_calls")
 _MEASURES = ("elapsed_ms", "cpu_ms", "max_memory_mb")
 _SPENT = ("calls", "elapsed_ms", "cpu_ms")
+_MOST = 10 ** 12                                          # 모듈 하나의 횟수나 시간(ms)으로 볼 수 없는 수(약 31년). 더하다가 넘치는 값도 거른다
 
 
 def _problem(code: str, **where: Any) -> dict[str, Any]:
@@ -250,7 +250,7 @@ def _modules(case: str, arm: int, record: dict[str, Any], problems: list[dict[st
         return []
 
     def number(value: Any) -> bool:
-        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+        return type(value) in (int, float) and 0 <= value < _MOST        # NaN과 무한대도 거짓이다
 
     rows = [row for row in given if isinstance(row, dict) and row.get("module") in MODULES and type(row.get("calls")) is int
             and all(number(row.get(key)) for key in _SPENT)] if isinstance(given, list) else []
@@ -411,8 +411,9 @@ def _module_times(modules: list[dict[str, Any]]) -> list[str]:
                      round(elapsed / len(own), 1), f"{slowest['elapsed_ms']} ({slowest['case']})", round(sum(row["cpu_ms"] for row in own), 1)])
     return ["## 모듈별 시간", "",
             "방식마다 오래 걸린 모듈부터 적는다. 「비율」은 잰 모듈의 시간을 모두 더한 것에서 차지하는 몫이다. 모델의 응답을 기다린 시간은 CPU 시간에 들어가지 않는다.",
-            "`llm`에는 재시도를 기다린 시간도 들어간다. 요청 하나하나의 응답 시간은 원본의 `llm_calls`에 있다.", "",
-            *(_table(("안", "모듈", "사례 수", "횟수", "시간 합계(ms)", "비율", "사례당 평균(ms)", "가장 오래 걸린 사례(ms)", "CPU 합계(ms)"), body)
+            "`llm`에는 재시도를 기다린 시간도 들어간다. 요청 하나하나의 응답 시간은 원본의 `llm_calls`에 있다.",
+            "「부른 횟수」는 함수를 부른 횟수다. `llm`은 재시도를 따로 세지 않고, 예산에 막혀 요청을 보내지 못한 것도 1회다. 실제로 보낸 요청 수는 「시간·자원·비용」의 `calls`를 본다.", "",
+            *(_table(("안", "모듈", "사례 수", "부른 횟수", "시간 합계(ms)", "비율", "사례당 평균(ms)", "가장 오래 걸린 사례(ms)", "CPU 합계(ms)"), body)
               if body else ["모듈별 시간이 적힌 결과 없음", ""])]
 
 

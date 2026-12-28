@@ -747,6 +747,33 @@ def test_the_waiting_time_of_every_request_is_kept(tmp_path, monkeypatch):
     assert [type(call["elapsed_ms"]) for call in record["llm_calls"]] == [int, int]      # 실패한 요청도 잰다
 
 
+def test_waiting_for_the_body_of_an_error_is_counted_too(tmp_path, monkeypatch):
+    from server_guard import llm_arm
+    chat, answer, clock = _real_chat(tmp_path, monkeypatch), llm_arm._open, [0.0]
+
+    class SlowBody(io.BytesIO):
+        def read(self, *size):
+            clock[0] += 2
+            return super().read(*size)
+
+    def busy_once(request, timeout):
+        monkeypatch.setattr(llm_arm, "_open", answer)
+        clock[0] += 0.125
+        raise llm_arm.urllib.error.HTTPError("u", 429, "busy", None, SlowBody(b"busy"))
+    monkeypatch.setattr(llm_arm, "_open", busy_once)
+    monkeypatch.setattr(llm_arm.time, "perf_counter", lambda: clock[0])
+    _, record = _arm1(tmp_path, chat)
+    assert [(call["status"], call["elapsed_ms"]) for call in record["llm_calls"]] == [("error", 2125), ("ok", 0)]
+
+
+def test_the_waiting_time_is_kept_when_there_is_no_audit_file(tmp_path, monkeypatch):
+    monkeypatch.delenv("SG_LLM_AUDIT_LOG", raising=False)
+    chat = _real_chat(tmp_path, monkeypatch)
+    chat.audit_path = chat.max_calls = None
+    _, record = _arm1(tmp_path, chat)
+    assert [type(call["elapsed_ms"]) for call in record["llm_calls"]] == [int]
+
+
 def test_arm0_and_arm1_say_where_the_time_went(tmp_path):
     zero, one = _arm1(tmp_path, FakeChat({"fields": {}}))
     names = ["analyze_start_command", "analyze_entry_port", "analyze_stack", "analyze_build_run", "analyze_env_db"]

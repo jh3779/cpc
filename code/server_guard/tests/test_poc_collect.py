@@ -321,10 +321,11 @@ def test_module_times_are_summed_per_arm_with_the_slowest_first(tmp_path):
     _, report = write_report(tmp_path / "out", result)
     section = report.read_text(encoding="utf-8").split("## 모듈별 시간")[1].split("## 필드별")[0]
     assert section.index("| 3 | llm | 2 | 7 | 390.0 | 0.97 | 195.0 | 240.0 (02) | 3.0 |") < section.index("| 3 | analyze_stack | 1 | 1 | 10.0 | 0.03 | 10.0 | 10.0 (01) | 1.0 |")
-    assert "| 0 |" not in section
+    assert "| 0 |" not in section and "부른 횟수" in section
 
 
-@pytest.mark.parametrize("modules", ["PLACEHOLDER", [_spent("PLACEHOLDER", 1.0)], [_spent("llm", "PLACEHOLDER")], [_spent("llm", -1)], [_spent("llm", True)], ["PLACEHOLDER"]])
+@pytest.mark.parametrize("modules", ["PLACEHOLDER", [_spent("PLACEHOLDER", 1.0)], [_spent("llm", "PLACEHOLDER")], [_spent("llm", -1)], [_spent("llm", True)], ["PLACEHOLDER"],
+                                     [_spent("llm", 10 ** 400)], [_spent("llm", 1.0, 10 ** 400)], [_spent("llm", 1e308), _spent("llm", 1e308)]])
 def test_a_module_line_that_is_not_ours_is_reported_without_its_text(tmp_path, modules):
     _save(tmp_path / "runs", _record("01", 2, measurements={"elapsed_ms": 5, "modules": modules}))
     result = collect([tmp_path / "runs"], ANSWERS, ["01"])

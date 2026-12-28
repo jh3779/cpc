@@ -436,18 +436,21 @@ class Chat:
             payload["max_completion_tokens"] = self.max_output_tokens
         req = urllib.request.Request(URL, data=json.dumps(payload).encode(), headers={
             "Authorization": f"Bearer {self._key}", "Content-Type": "application/json"})
-        data = None
+        data, refusal = None, b""
         self._elapsed_ms, started = None, time.perf_counter()
         try:
             try:
                 with _open(req, timeout=60) as r:
                     data = json.load(r)
+            except urllib.error.HTTPError as e:
+                refusal = e.read()[:200]                         # 오류 본문이 늦게 오기도 해서, 다 읽을 때까지 잰다
+                raise
             finally:
                 self._elapsed_ms = round((time.perf_counter() - started) * 1000)
         except urllib.error.HTTPError as e:
             if 400 <= e.code < 500 and e.code not in (408, 429):        # 확실한 거절(4xx, 408·429 제외)만 예약을 돌려준다
-                raise _Rejected(f"API 오류 {e.code}: {e.read()[:200]!r}")
-            raise _Uncertain(e.code, repr(e.read()[:200]))               # 그 밖(408·429·5xx·3xx 등)은 처리 여부를 알 수 없다 — 다시 시도는 _RETRY_CODES만
+                raise _Rejected(f"API 오류 {e.code}: {refusal!r}")
+            raise _Uncertain(e.code, repr(refusal))               # 그 밖(408·429·5xx·3xx 등)은 처리 여부를 알 수 없다 — 다시 시도는 _RETRY_CODES만
         except BaseException as e:
             if data is None:
                 raise
@@ -457,12 +460,11 @@ class Chat:
             out = read(data["choices"][0]["message"])
             entry = {"prompt": prompt, "output": out, "usage": data.get("usage", {}),
                      "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
-                     "model_actual": data.get("model"), "prompt_sha256": sha}
+                     "model_actual": data.get("model"), "prompt_sha256": sha, "elapsed_ms": self._elapsed_ms}
             self.calls += 1
             self.record.append(entry)
             kind = _AuditLost
-            self._append_result(cid, {"status": "ok", "call_id": cid, **entry, "finish_reason": _finish_reason(data),
-                                      "elapsed_ms": self._elapsed_ms})
+            self._append_result(cid, {"status": "ok", "call_id": cid, **entry, "finish_reason": _finish_reason(data)})
         except BaseException as e:
             raise kind(e, data) from None
         return out, data.get("usage")
