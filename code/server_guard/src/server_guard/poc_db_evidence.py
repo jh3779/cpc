@@ -9,6 +9,7 @@ connects(engine, path, text, lines, *, alone=False) -> bool
   - DB 이름이 든 접속 설정(`REDIS_URL`·`spring.data.mongodb.uri`)에 값을 넣거나 환경변수에서 읽는 것
   - 연결 도구에 적은 DB 종류(`provider = "postgresql"`)
 - 그래서 불러오기 줄, 의존성 선언 파일, 컨테이너 이미지, 주석, 로그·오류 문구, 시험·빌드 폴더, 다른 DB의 연결은 인정하지 않는다. 주석 규칙을 모르는 파일도 인정하지 않는다.
+- 한 줄에 여러 값을 적은 JSON은 인정하지 않는다. 어느 값이 접속 설정인지 줄 모양으로 가를 수 없어 후보로 남긴다.
 - DB 이름이 없는 연결(`create_engine(url)`·`spring.datasource.url=${DB_URL}`)은 저장소가 선언한 SQL DB가 그 하나뿐이고(`alone`),
   **주석을 뺀 그 파일 어디에도 다른 SQL DB의 이름이 없을 때만** 인정한다. 호출의 첫 줄만 대도 다음 줄의 주소를 놓치지 않는다.
 - 글자 모양으로 보는 어림이다. 그 줄이 실제로 실행되는지는 보지 않고, 직접 만든 연결 함수나 표에 없는 드라이버의 호출은 놓칠 수 있다.
@@ -59,6 +60,7 @@ _SAYS = re.compile(r"(?:^|\.)(?:print\w*|\w*log(?:ger|ging)?|console|debug|info|
                    r"|panic|abort|exit|assert\w*|expect|\w+(?:Error|Exception))(?=\.|$)", re.IGNORECASE)          # 안내·오류 문구를 받는 호출
 
 _CALL = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)((?:\s{0,9}\.\s{0,9}[\w$]+){0,9})\s{0,9}\(")
+_REST = r"(?:[^\s\"'`]*|(?:[^\s\"'`{]|\{(?:[^{}\n]|\{[^{}\n]*\})*\})*)"          # 주소의 나머지. 끼워 넣은 값(`{os.getenv('DB_HOST')}`) 안에는 따옴표와 공백이 올 수 있다
 _PREFIX = re.compile(r"(?<![\w$])[A-Za-z]{1,2}$")                      # `f"…"`의 `f`
 _IMPORT_LINE = re.compile(r"^[ \t]*(?:import|from)\b[^\n]*", re.MULTILINE)
 _PY_IMPORT = re.compile(r"^[ \t]*import[ \t]+([^\n]+)", re.MULTILINE)
@@ -100,20 +102,19 @@ def connects(engine: str, path: str, text: str, lines: Collection[int], *, alone
         wanted = set(lines)
         cited = [line for number, line in enumerate(code.split("\n"), 1) if number in wanted and (not docker or re.match(r"\s*(?:ENV|ARG)\s", line, re.IGNORECASE))]
         spaced = docker or suffix == ".properties"               # 이름과 값을 공백으로도 가른다
-        shown = any(_config(known.names, spaced, suffix == ".json").search(line) for line in cited)
+        shown = any(_config(known.names, spaced).search(line) for line in cited)
         unnamed = unnamed and not shown and any(_config_key(rf"[\w.-]{{0,80}}?{_UNNAMED}", spaced).search(line) for line in cited)
     return shown or unnamed and not any(re.search(other.names, code, re.IGNORECASE) for key, other in _ENGINES.items() if key in SQL_ENGINES and key != engine)
 
 
 # ---- 설정 파일: 한 줄에 이름과 값이 있다 ----
 @lru_cache(maxsize=64)
-def _config(names: str, spaced: bool, json: bool) -> re.Pattern[str]:
+def _config(names: str, spaced: bool) -> re.Pattern[str]:
     setting = rf"[\w.-]{{0,80}}?(?:{names})[\w.-]{{0,40}}?{_PLACE}"
     any_key = _config_key(r"[\w.-]{1,80}", spaced).pattern
     value = rf"(?:{any_key}|\bvalue=)\s{{0,9}}['\"]?(?:{_address(names)}\S*\s*$|\$\{{{setting})"
     kind = rf"(?<![\w-]){_KIND}['\"]?\s{{0,9}}[:=]\s{{0,9}}['\"]?(?:{names})['\"]?,?\s*$"
-    inline = rf"|[{{,]\s{{0,9}}\"(?:[\w.-]{{1,80}}\"\s{{0,9}}:\s{{0,9}}\"{_address(names)}|{setting}\"\s{{0,9}}:)" if json else ""     # 한 줄에 쓴 JSON
-    return re.compile(rf"{_config_key(setting, spaced).pattern}|{value}|{kind}{inline}", re.IGNORECASE)
+    return re.compile(rf"{_config_key(setting, spaced).pattern}|{value}|{kind}", re.IGNORECASE)
 
 
 @lru_cache(maxsize=64)
@@ -195,14 +196,15 @@ class _Source:
         return False
 
     def _addresses(self, names: str) -> bool:
-        for found in re.finditer(rf"[\"'`]{_address(names)}[^\s\"'`]*[\"'`]", self.code, re.IGNORECASE):
-            if self.strings.get(found.start()) != found.end() or not self._cited(found.start()):    # 더 큰 문구 안에 적힌 주소는 값이 아니다
+        whole = re.compile(_address(names) + _REST, re.IGNORECASE)
+        for at, end in self.strings.items():                     # 문자열 전체가 주소여야 한다. 더 큰 문구 안에 적힌 주소는 값이 아니다
+            if not self._cited(at) or not whole.fullmatch(self.code, at + 1, end - 1):
                 continue
-            _, callee, says = self._around(found.start())
-            start = max(0, found.start() - 120)
-            before = _PREFIX.sub("", self.blank[start:found.start()]).rstrip()
+            _, callee, says = self._around(at)
+            start = max(0, at - 120)
+            before = _PREFIX.sub("", self.blank[start:at]).rstrip()
             put = re.search(r"(?:(?<![=!<>])=|:|\|\||\?\?|\b(?:or|else))(?:\s*\()?$", before)
-            named = re.search(rf"{_PLACE}['\"]?\s{{0,9}}[:=]$", _PREFIX.sub("", self.code[start:found.start()]).rstrip(), re.IGNORECASE)
+            named = re.search(rf"{_PLACE}['\"]?\s{{0,9}}[:=]$", _PREFIX.sub("", self.code[start:at]).rstrip(), re.IGNORECASE)
             last = callee.rsplit(".", 1)[-1]
             if not says and (_TAKES_ADDRESS.fullmatch(last) or _reads(callee) or named or (not callee and put)):
                 return True

@@ -61,7 +61,13 @@ def _shows(engine, path, text, *lines, alone=False):
     ("redis", "x.properties", "spring.data.redis.host\tcache", 1),
     ("redis", "Dockerfile", "ENV REDIS_HOST cache", 1),
     ("postgres", "Dockerfile", "ENV DATABASE_URL postgres://db/x", 1),
-    ("postgres", "x.json", "{\"db\": {\"url\": \"postgres://db/x\"}, \"port\": 1}", 1),
+    ("postgres", "a.py", "url = f\"postgresql://{os.getenv('DB_HOST')}/x\"", 1),                              # 끼워 넣은 값 안의 따옴표와 공백
+    ("postgres", "a.py", "url = f\"postgresql://{os.getenv('DB_USER', 'app')}@{cfg['db']['host']}/x\"", 1),
+    ("postgres", "a.py", "engine = create_engine(f\"postgresql://{os.environ['DB_HOST']}/x\")", 1),
+    ("postgres", "a.js", "const url = `postgres://${process.env['DB_HOST'] || \"db\"}/x`", 1),
+    ("postgres", "a.js", "const url = `postgres://${pick({ a: 'x' })}/x`", 1),
+    ("postgres", "a.py", "url = 'postgres://{{ host }}/x'", 1),
+    ("postgres", "a.py", "url = 'postgres://{host/x'", 1),
     ("h2", "x.properties", "spring.datasource.url=jdbc:h2:mem:x", 1),
     ("cassandra", "app.yml", "cassandra_hosts: a\ncassandra_host: b", 2),                        # 표에 없는 DB도 이름이 든 접속 설정이면 받는다
 ])
@@ -129,6 +135,13 @@ POOL = "const { Pool } = require('pg');\nconst mysql = require('mysql2');\nnew P
     ("postgres", "a.go", "tip := `sql.Open(\"postgres\", dsn)`", 1),
     ("redis", "a.py", "tip = \"use os.environ['REDIS_URL']\"", 1),
     ("redis", "a.js", "const tip = \"add 'REDIS_URL': 'x'\"", 1),
+    ("postgres", "x.json", "{\"tip\": \"postgres://db/x 형식으로 적습니다\"}", 1),                            # 여러 값을 한 줄에 쓴 JSON은 후보로 남긴다
+    ("postgres", "x.json", "{\"db\": {\"url\": \"postgres://db/x\"}, \"port\": 1}", 1),
+    ("redis", "x.json", "{\"a\": 1, \"redis_url\": \"cache\"}", 1),
+    ("postgres", "a.py", "tip = f\"postgresql://{os.getenv('DB_HOST')}/x 형식으로 적습니다\"", 1),
+    ("postgres", "a.py", "tip = f\"{name}: postgresql://{os.getenv('DB_HOST')}/x\"", 1),
+    ("postgres", "a.py", "logger.info(f\"postgresql://{os.getenv('DB_HOST')}/x\")", 1),
+    ("postgres", "a.js", "const tip = `postgres://${process.env['DB_HOST']}/x 를 씁니다`", 1),
     ("postgres", "x.json", "{\"tip\": \"use {\\\"url\\\": \\\"postgres://db/x\\\"}\"}", 1),
     ("postgres", "x.yml", "tip: \"Try url=postgres://db/x\"", 1),
     ("postgres", "x.yml", "use postgres://db/x", 1),                                                        # 공백으로 가르지 않는 파일
@@ -189,11 +202,14 @@ def test_only_the_cited_lines_are_judged():
     text = "import psycopg\nPORT = 1\npsycopg.connect(URL)"
     assert [_shows("postgres", "a.py", text, n) for n in (1, 2, 3, 99)] == [False, False, True, False]
     assert _shows("postgres", "a.py", text, 1, 2, 3)
+    assert not _shows("postgres", "a.py", "URL = 'postgres://db/x'\nPORT = 1", 2)
 
 
-@pytest.mark.parametrize("piece", ["redis", "import ", "import\n", "{", "from x import (", "a.", "a = ", "\"\"\"", "/*", "'", "redis url", "a (", " ", "(", "{", "f({", "redis_url=", ',"a', "['redis_url']"])
-def test_a_long_file_is_judged_quickly(piece):
-    text = piece * (64 * 1024 // len(piece))
+@pytest.mark.parametrize("piece", ["redis", "import ", "import\n", "{", "from x import (", "a.", "a = ", "\"\"\"", "/*", "'", "redis url", "a (", " ", "(", "{", "f({", "redis_url=", ',"a', "['redis_url']",
+                                   "'redis://{", "'redis://{a'", "'redis://{{", "'redis://{a}' ", "{a}", "{{a}"])
+@pytest.mark.parametrize("before", ["", "x = 'redis://"], ids=["file", "address"])
+def test_a_long_file_is_judged_quickly(piece, before):
+    text = before + piece * (64 * 1024 // len(piece))
     start = time.perf_counter()
     for path in ("a.py", "a.js", "a.yml", "a.properties", "a.json"):
         _shows("redis", path, text)
