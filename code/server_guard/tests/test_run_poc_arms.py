@@ -1,12 +1,13 @@
 """`scripts/run_poc_arms.py`. 실제 LLM은 부르지 않는다."""
 import importlib.util
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from server_guard.llm_arm import CallCapReached
+from server_guard import llm_arm
 
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("run_poc_arms", ROOT / "scripts" / "run_poc_arms.py")
@@ -63,44 +64,28 @@ def test_the_model_run_needs_every_limit(tmp_path, inline, missing):
     assert inline == []
 
 
-class FakeChat:
-    """감사 기록까지 흉내 낸 `Chat`. 요청은 보내지 않는다."""
-    made: list = []
-
-    def __init__(self, key, model, max_calls, audit_path, *, max_output_tokens):
-        self.model, self.max_calls, self.audit_path, self.record, self.call_ids = model, max_calls, audit_path, [], []
-        FakeChat.made.append((model, max_calls, audit_path, max_output_tokens))
-
-    def json_call(self, prompt, **_):
-        path = Path(self.audit_path)
-        used = path.read_text(encoding="utf-8").count('"ok"') if path.exists() else 0
-        if used >= self.max_calls:
-            raise CallCapReached("cap")
-        call = f"call-{used}"
-        self.call_ids.append(call)
-        usage = {"prompt_tokens": 10, "completion_tokens": 5}
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"status": "ok", "call_id": call, "usage": usage}) + "\n")
-        return {"fields": {"env_names": {"status": "unknown"}}}
-
-
-
-
-
 def test_the_model_run_starts_from_the_rule_results_and_stops_at_the_cap(tmp_path, inline, monkeypatch):
-    FakeChat.made = []
-    monkeypatch.setattr(arms, "Chat", FakeChat)
-    monkeypatch.setattr(arms, "load_key", lambda: "k")
+    sent = []
+
+    def answer(request, timeout):
+        sent.append(json.loads(request.data))
+        message = {"content": json.dumps({"fields": {"env_names": {"status": "unknown"}}})}
+        return io.BytesIO(json.dumps({"model": "m-1", "choices": [{"message": message}],
+                                      "usage": {"prompt_tokens": 10, "completion_tokens": 5}}).encode())
+    monkeypatch.setattr(llm_arm, "_open", answer)                       # `Chat`은 진짜를 쓰고 통신만 바꾼다
+    monkeypatch.setattr(llm_arm, "_PROCESS_CALLS", 0)
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
     rules, out, audit = tmp_path / "rules", tmp_path / "once", tmp_path / "audit.jsonl"
     assert arms.main(["arm0", "--commit", "abc1234", "--out", str(rules)]) == 0
     inline.clear()
     assert arms.main(["arm1", "--arm0", str(rules), "--out", str(out), "--audit-log", str(audit), *LLM]) == 1
     assert inline == ["01", "02"]                                      # 상한 1회: 둘째 사례에서 멈추고 나머지는 돌리지 않는다
+    assert [(body["model"], body["max_completion_tokens"]) for body in sent] == [("m", 4000)]
+    assert "=== app/main.py ===\n1: import os" in sent[0]["messages"][0]["content"]
     first, second = _read(out, "01_arm1.json"), _read(out, "02_arm1.json")
     assert first["usage"]["calls"] == 1 and first["run_status"] == "success" and first["commit"] == "abc1234"
     assert first["fields"]["entry"] == _read(rules, "01_arm0.json")["fields"]["entry"]
     assert second["stop_reason"] == "calls" and [e["code"] for e in second["errors"]] == ["llm_call_cap"]
-    assert set(FakeChat.made) == {("m", 1, str(audit), 4000)}
 
 
 def test_without_a_key_nothing_is_written(tmp_path, inline, monkeypatch):
