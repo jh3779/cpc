@@ -25,6 +25,7 @@ from __future__ import annotations
 import configparser
 import json
 import re
+import secrets
 import tomllib
 from bisect import bisect_right
 from collections.abc import Collection, Iterator, Mapping
@@ -173,9 +174,7 @@ def _pairs(kind: str, text: str, wanted: Collection[int]) -> Iterator[tuple[str,
 
 def _parsed_pairs(kind: str, text: str, wanted: Collection[int]) -> Iterator[tuple[str, str]]:
     """댄 줄의 값을 줄마다 다른 표시로 바꾼 뒤 파일을 읽어, **그 표시가 항목의 값으로 나온 줄만** 낸다. 같은 이름과 값이 다른 곳에 또 있어도 섞이지 않는다."""
-    lines, cited, mark = text.split("\n"), {}, "cited-line"
-    while mark in text:
-        mark += "-"
+    lines, cited, mark = text.split("\n"), {}, secrets.token_hex(16)     # 파일에 미리 적어 둘 수 없는 글자
     for number in sorted(wanted):
         line = lines[number - 1] if 0 < number <= len(lines) else ""
         found = _PAIR[kind].fullmatch(_uncommented(_PY_COMMENT, line).rstrip() if kind == ".toml" else line.rstrip(), len(line) - len(line.lstrip()))
@@ -183,7 +182,7 @@ def _parsed_pairs(kind: str, text: str, wanted: Collection[int]) -> Iterator[tup
         value = _value(kind, written)
         if not found or not value:
             continue
-        start, name = line.index(written, found.start("value")), f"{mark}{number}"
+        start, name = line.index(written, found.start("value")), f"{mark}-{number}"
         cited[name] = found["key"], value
         lines[number - 1] = line[:start] + (name if kind in _INI else f'"{name}"') + line[start + len(written):]
     try:
@@ -210,7 +209,7 @@ def _value(kind: str, written: str) -> str:
     """파일에 적은 글자가 뜻하는 값. 따옴표로 다 감싸지 않은 글이나 숫자·목록이면 빈 글자."""
     if kind in _INI:
         return _unquoted(written)
-    if not _WHOLE_QUOTED.fullmatch(written):
+    if not _WHOLE_QUOTED.fullmatch(written) or '"""' in written or "'''" in written:     # 세 따옴표는 앞에서 시작한 여러 줄 글을 닫는 것일 수 있다
         return ""
     try:
         return json.loads(written) if kind == ".json" else tomllib.loads(f"value = {written}")["value"]

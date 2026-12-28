@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+from server_guard import poc_db_evidence
 from server_guard.poc_db_evidence import connects
 
 
@@ -467,6 +468,10 @@ def test_an_unnamed_connection_counts_next_to_a_cache_or_a_comment(path, text):
     ("a.ini", "note = 예시\n  url = postgres://db/x\nurl = postgres://db/x", 2, 3),
     ("a.cfg", "[live]\nurl = postgres://db/x\n[example]\nurl = postgres://db/x", 4, 2),
     ("a.json", '{"example": {\n"url": "postgres://db/x"\n},\n"url": "cited-line2",\n"dsn": "postgres://db/x"\n}', 2, 5),   # 안에서 쓰는 표시와 같은 글자
+    ("a.json", '{"example": {\n"url": "postgres://db/x"\n},\n"url": "\\u0063ited-line2",\n"dsn": "postgres://db/x"\n}', 2, 5),
+    ("a.toml", '[example]\nurl = "postgres://db/x"\n[live]\nurl = "\\u0063ited-line2"\ndsn = "postgres://db/x"', 2, 5),
+    ("a.toml", 'start = """\n글\nurl = \'x""" # it\'\n[database]\nurl = "postgres://db/x"', 3, 5),                 # 설명을 닫는 따옴표가 값처럼 보이는 줄
+    ("a.toml", "start = \'\'\'\n글\nurl = \"x\'\'\' # it\"\n[database]\nurl = \"postgres://db/x\"", 3, 5),
 ])
 def test_a_shown_line_does_not_borrow_the_live_item_with_the_same_value(path, text, shown, live):
     assert [_shows("postgres", path, text, *lines) for lines in ([shown], [live], [shown, live])] == [False, True, True]
@@ -481,6 +486,13 @@ def test_a_shown_line_does_not_borrow_the_live_item_with_the_same_value(path, te
 ])
 def test_an_address_after_a_long_text_is_still_shown(path, text, line):
     assert _shows("postgres", path, text, line)
+
+
+def test_the_mark_cannot_be_written_in_the_file_beforehand(monkeypatch):
+    read, parsed = [], poc_db_evidence._parsed
+    monkeypatch.setattr(poc_db_evidence, "_parsed", lambda kind, text: read.append(text) or parsed(kind, text))
+    assert all(_shows("postgres", "a.ini", "url = postgres://db/x", 1) for _ in range(2))
+    assert len(set(read)) == 2
 
 
 def test_the_whole_dotted_name_is_judged():
