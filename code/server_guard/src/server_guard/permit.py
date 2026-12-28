@@ -52,7 +52,7 @@ HOLDING_STATES = frozenset({PermitState.CONFIRMED, PermitState.DELETING, PermitS
 DELETE_CAP = 10
 DELETE_CAP_WINDOW = timedelta(hours=24)
 # 이미 지웠거나 지웠을 수 있는 상태. `발급됨`·`만료됨`·`호출 전 중단`과, 거부돼 `발급됨`으로 돌아온 표는 세지 않는다.
-_DELETE_SPENT_STATES = HOLDING_STATES | {PermitState.DONE}
+DELETE_SPENT_STATES = HOLDING_STATES | {PermitState.DONE}
 
 
 class PermitCode(StrEnum):
@@ -269,7 +269,7 @@ def _deletes_in_window(recs: Records, now: datetime) -> int:
     확정은 만료 전에만 되므로 24시간 안에 확정된 표는 하나도 빠지지 않는다. 대신 승인 유효 시간만큼 더 오래 셀 수 있다(엄격한 쪽)."""
     since = now - DELETE_CAP_WINDOW
     return sum(len(r.permit.resource_ids) for r in recs.values()
-               if r.permit.action == "delete" and r.state in _DELETE_SPENT_STATES and r.permit.expires_at > since)
+               if r.permit.action == "delete" and r.state in DELETE_SPENT_STATES and r.permit.expires_at > since)
 
 
 def _confirm(recs: Records, permit_id: str, now: datetime, bound_generation: int | None, delete_cap: int, unrecorded: int) -> Outcome:

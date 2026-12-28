@@ -159,6 +159,31 @@ def test_two_servers_confirming_different_resources_never_pass_the_delete_cap(db
     assert codes.count(PermitCode.OK) == DELETE_CAP and codes.count(PermitCode.DELETE_CAP_REACHED) == 6
 
 
+def test_the_delete_cap_is_counted_per_account_and_region(db):
+    """상한의 범위는 저장소의 범위와 같은 계정·리전이다(D-149 ③의 설계). 다른 리전의 삭제는 따로 센다."""
+    _seed(db, "i-1", "i-2")
+    with db.transaction() as tx:
+        tx.insert("resources", cloud_account_id="acc", location="r2", resource_type="instance", resource_id="i-3", response_gen=0)
+    other = SharedPermitStore(db, cloud_account_id="acc", location="r2", intent_log_id="a")
+    for store, name in ((_store(db), "i-1"), (_store(db), "i-2"), (other, "i-3")):
+        assert store.issue_or_get(_permit(permit_id=name, request_id=name, resource_ids=(name,))).ok
+    assert _store(db).confirm("i-1", T0, delete_cap=1).ok
+    assert _store(db).confirm("i-2", T0, delete_cap=1).code is PermitCode.DELETE_CAP_REACHED
+    assert other.confirm("i-3", T0, delete_cap=1).ok
+
+
+def test_a_restored_permit_does_not_hide_a_delete_that_was_sent(db):
+    """삭제 뒤에 백업(그때 `발급됨`)으로 되돌리면 허가는 `만료됨`으로 닫힌다. 나간 삭제는 의도 기록으로 계속 센다."""
+    _seed(db, "i-1")
+    assert _store(db).issue_or_get(_permit()).ok
+    _epoch(db, ready=0)
+    void_restored_permits(db, now=T0)
+    log = IntentLog([{"request_id": "p1", "action": "delete", "resource_id": "i-1", "phase": "done", "dispatching": "1", "dispatched_at": T0.isoformat()}])
+    log.permits = _store(db)
+    assert log.permits.get("p1").state is PermitState.EXPIRED
+    assert log.deletes_without_permit(T0) == 1
+
+
 def _world(db):
     world = World()
     instance, volume = world.instance_with_volume()

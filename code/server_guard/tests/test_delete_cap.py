@@ -160,6 +160,14 @@ def test_a_sent_delete_without_a_permit_counts_until_its_day_is_over(at, counted
     assert IntentLog([entry]).deletes_without_permit(T0) == counted
 
 
+@pytest.mark.parametrize("state, counted", [(s, 0) for s in SPENT] + [(PermitState.ISSUED, 1), (PermitState.EXPIRED, 1), (PermitState.ABORTED_BEFORE_CALL, 1)])
+def test_a_sent_delete_counts_exactly_once_whatever_its_permit_says(state, counted):
+    """백업에서 되살아난 허가는 `발급됨`·`만료됨`일 수 있다. 상한이 그 상태를 세지 않으므로 의도 기록 쪽에서 세어야 한다."""
+    log = IntentLog([{"request_id": "x", "action": "delete", "resource_id": "r", "phase": "done", "dispatching": "1", "dispatched_at": T0.isoformat()}])
+    reach(log.permits, gate_permit("x", "r"), state)
+    assert log.deletes_without_permit(T0) == counted
+
+
 def test_an_intent_that_was_never_sent_is_not_counted():
     entries = [{"request_id": "a", "action": "delete", "resource_id": "r", "phase": "closed"},
                {"request_id": "b", "action": "create_snapshot", "resource_id": "r", "phase": "done", "dispatching": "not_started"}]

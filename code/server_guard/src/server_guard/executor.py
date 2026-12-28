@@ -21,7 +21,7 @@ except ImportError:                                               # pragma: no c
 from .detectors import function_of_log_group
 from .gate import Approval, Decision, Ledger, Verdict, decide_delete, delete_permit, evaluate_delete, in_scope
 from .model import LogGroup, OldestLogEvent
-from .permit import DELETE_CAP, DELETE_CAP_WINDOW, DurablePermitStore, MemoryPermitStore, Permit, PermitCode, PermitKind, PermitRecord, PermitState, PermitStore, ReconcileAction, reconcile_action
+from .permit import DELETE_CAP, DELETE_CAP_WINDOW, DELETE_SPENT_STATES, DurablePermitStore, MemoryPermitStore, Permit, PermitCode, PermitKind, PermitRecord, PermitState, PermitStore, ReconcileAction, reconcile_action
 from .port import AccessDenied, ClaimingDeletePort, CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported, ResourceInUse
 from .provider_profile import AWS, ProviderProfile
 from .safety_nets import DeletePlan, is_going_away, is_pending_check, plan_delete, protection_hold, recheck_after_delete
@@ -170,7 +170,7 @@ class IntentLog:
                 if e["phase"] in ("intent", "resolving", "recovering") and e["action"] == "delete" and e.get("dispatching") and e["resource_id"] == resource_id]   # 해제·확정 중인 것도 대상을 계속 막는다
 
     def deletes_without_permit(self, now: datetime) -> int:
-        """호출이 나갔을 수 있는데 허가 기록이 없는 최근 삭제 수 — 허가 파일만 잃었을 때 삭제 상한이 0부터 다시 세지 않게 더한다(D-149 ③).
+        """호출이 나갔을 수 있는데 허가 저장소가 삭제로 세지 않는 최근 삭제 수 — 허가 파일을 잃었거나 백업으로 되돌려 허가가 `발급됨`·`만료됨`일 때도 상한이 이어진다(D-149 ③).
         호출 시각을 읽을 수 없으면 계속 센다."""
         def recent(entry: dict[str, str]) -> bool:
             try:
@@ -181,8 +181,8 @@ class IntentLog:
         sent = [e for e in self.to_list() if e["action"] == "delete" and e.get("dispatching") and recent(e)]
         if not sent:
             return 0
-        known = {r.permit.permit_id for r in self.permits.records()}
-        return sum(e["request_id"] not in known for e in sent)
+        counted = {r.permit.permit_id for r in self.permits.records() if r.state in DELETE_SPENT_STATES}
+        return sum(e["request_id"] not in counted for e in sent)
 
     # ---- 승인 선점(D-067 ①) ----------------------------------------------------------------------------
     # 「이 승인이 아직 쓰이지 않았는지 확인 + 선점 저장」을 한 번에 한다. 같은 요청 ID의 항목이 이미 있으면(진행 중 intent·
