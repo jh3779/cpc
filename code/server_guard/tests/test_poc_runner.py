@@ -1106,7 +1106,11 @@ def test_a_new_value_may_not_name_the_case_folder(tmp_path, link):
     ("case\t$M\tin\tdev){case}/boot.sh;;esac", False), ("node $(dirname x){case}/boot.js", False), ("-C$(root){case}", True), ("$(-a){case}/boot.js", True),
     ("$((1)){case}/boot.js", True), ("$(case $M in dev){case}/boot.sh;; esac)", False),
     ("file://localhost{case}/boot.js", False), ("--import=FILE://LocalHost{case}/boot.mjs", False), ("file://localhost{case}", False),
-    ("file://localhost{case}-old/boot.js", True), ("file://localhost/srv{case}/boot.js", True), ("file://files{case}/boot.js", True), ("http://localhost{case}/boot.js", True),
+    ("file://localhost{case}-old/boot.js", True), ("file://localhost/srv{case}/boot.js", True), ("file://files{case}/boot.js", False), ("http://localhost{case}/boot.js", True),
+    ("file://local%68ost{case}/boot.mjs", False), ("--import=file://%6cocalhost{case}/boot.mjs", False), ("file://local%68ost{case}-old/boot.mjs", True),
+    ("file://{above}/%63ase/boot.js", False), ("file://{above}/x/%2e%2e/case/boot.js", False), ("file:{above}/%63ase", False),
+    ("file://{above}/%63ase-old/boot.js", True), ("file://{case}%2Dold/boot.js", True), ("file://{case}%20old/boot.js", True),
+    ("{above}/%63ase/boot.js", True), ("https://local%68ost{case}/boot.js", True), ("file://${{HOST}}{case}/boot.js", True),
     ("cd {case} && node boot.js", False), ("cd '{case}'; node boot.js", False), ("node {case}/*.js", False), ("ls {case}*", False),
 ])
 def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, argument, taken):
@@ -1116,6 +1120,15 @@ def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, arg
     reply = _reply("start_command", {"status": "candidate", "candidates": [option]})
     record = poc_runner.run_arm1(poc_runner.run_arm0(root, case_id="01", commit="0000000"), root, FakeChat(reply), synthetic_case=True)
     assert (option["argv"] in _values(record, "start_command")) is taken
+
+
+@pytest.mark.parametrize("folder, argument, found", [
+    ("/tmp/my case", "--import=file:///tmp/my%20case/boot.mjs", True), ("/tmp/my case", "file:///tmp/my%20case-old/boot.mjs", False),
+    ("/tmp/my case", "node '/tmp/my case/boot.js'", True), ("/tmp/사례", "file:///tmp/%EC%82%AC%eb%a1%80/boot.mjs", True),
+    ("/tmp/a%41", "file:///tmp/a%2541/boot.mjs", True), ("/tmp/a%41", "file:///tmp/a%41/boot.mjs", False),
+])
+def test_a_case_folder_with_letters_a_file_url_must_escape_is_found(folder, argument, found):
+    assert poc_runner.names_case_folder({"argv": ["node", argument], "condition": "docker"}, {folder}) is found
 
 
 # ---- 보낸 요청의 감사 기록이 사라졌을 때 ----

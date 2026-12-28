@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, BinaryIO
+from urllib.parse import quote, unquote
 
 from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import analyze_rules
@@ -58,7 +59,10 @@ _META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage")
 _PATH_START = r"[\s\"'`;&|<>({\[:,=*?$]"                 # 경로 앞에 올 수 있는 글자. 닫는 중괄호 뒤는 `${ROOT}/사례`처럼 이어진 경로다
 _PATH_EDGE = r"[\s\"'`;&|<>(){}\[\]:,=*?$]"               # 셸 문장이나 옵션 안에서 경로가 끝나는 글자
 _URL_HOST = re.compile(r"(?<![\w+./-])[A-Za-z][\w+.-]*://(?=[^/])")        # `https://host`. `file:///…`은 파일 경로라 뺀다
-_LOCAL_FILE = re.compile(r"(?i)(?<![\w+./-])file://localhost(?=/)")           # `file:///…`과 같은 파일이다
+_FILE_HOST = re.compile(r"(?i)(?<![\w+./-])file://[\w.%-]*(?=/)")            # `file://localhost/…`는 `file:///…`과 같은 파일이다
+_FILE_URL = re.compile(r"(?i)(?<![\w+./-])file:/[^\s\"'`]*")
+_ESCAPED = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+_KEPT_ESCAPED = re.compile(rf"{_PATH_EDGE}|[%/]")                            # 풀면 경로가 거기서 끝나거나 나뉜 것처럼 보이는 글자
 _STEP_BACK = re.compile(rf"/(?:(?!{_PATH_EDGE})[^/])+/\.\.(?=/|$|{_PATH_EDGE})")
 NOT_APPLICABLE_FIELDS = frozenset({"build_command"})     # 1안이 「해당 없음」을 낼 수 있는 필드. 다른 필드의 「없음」은 근거 줄로 보일 수 없다
 # 개인 컴퓨터 경로. 시작 명령에는 `/app/…` 같은 컨테이너 경로가 정상이라 절대 경로를 모두 막지 않는다(`/home/node/…`도 걸리는 어림 검사다).
@@ -300,7 +304,8 @@ def _usable(name: str, values: list, known: list) -> bool:
 def _names_case_folder(value: Any, case_paths: set[str]) -> bool:
     """실행한 컴퓨터의 사례 폴더가 값에 들어 있는지. `value`는 `valid_value`를 통과한 것이다."""
     texts = value["argv"] if isinstance(value, dict) else [value] if isinstance(value, str) else []
-    return any(_is_whole_path(text, match) for given in texts for text in _path_spellings(given) for path in case_paths
+    in_url = {"/".join(_KEPT_ESCAPED.sub(lambda m: quote(m[0], safe=""), part) for part in path.split("/")) for path in case_paths}
+    return any(_is_whole_path(text, match) for given in texts for text in _path_spellings(given) for path in case_paths | in_url
                for match in re.finditer(re.escape(path), text))
 
 
@@ -313,9 +318,15 @@ def _joined_before(text: str) -> str:
     return re.split(_PATH_START, text)[-1]
 
 
+def _unescaped(match: re.Match[str]) -> str:
+    return "".join(quote(c, safe="") if _KEPT_ESCAPED.match(c) else c for c in unquote(match[0]))
+
+
 def _path_spellings(text: str) -> list[str]:
-    """경로를 돌려 쓴 표기(`//`·`/./`·`/x/..`)를 푼 글자. `..`은 풀기 전과 뒤를 모두 본다."""
-    text = _URL_HOST.sub("url-", _LOCAL_FILE.sub("file://", text))              # 주소의 `//host`를 경로로 풀지 않는다
+    """경로를 돌려 쓴 표기(`//`·`/./`·`/x/..`)를 푼 글자. `..`은 풀기 전과 뒤를 모두 본다.
+    `file:` 주소는 호스트를 떼고 `%68`처럼 바꿔 적은 글자를 푼다. 리눅스의 Node는 다른 호스트의 `file:` 주소를 열지 않아 호스트 이름은 가리지 않는다."""
+    text = _FILE_URL.sub(lambda url: _ESCAPED.sub(_unescaped, url[0]), _FILE_HOST.sub("file://", text))
+    text = _URL_HOST.sub("url-", text)                                          # 주소의 `//host`를 경로로 풀지 않는다
     spellings = [re.sub(r"/(?:\.?/)+", "/", text)]
     while (shorter := _STEP_BACK.sub("", spellings[-1], count=1)) != spellings[-1]:
         spellings.append(shorter)
