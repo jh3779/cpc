@@ -664,6 +664,16 @@ def test_a_disk_whose_end_was_only_noticed_is_not_said_to_be_unkept(run, aws):
     assert bin_state(run)[1]
 
 
+@pytest.mark.parametrize("also_noticed", [False, True])
+def test_a_disk_deleted_on_its_own_without_a_bin_is_known_to_be_gone(run, aws, also_noticed):
+    """서버와 상관없이 지운 디스크. 같은 시각에 `cpc_record`가 함께 있어도 감사 로그의 삭제로 판단한다."""
+    sources = [uc.CLOUD_AUDIT, *([uc.CPC_RECORD] if also_noticed else [])]
+    run.store.save([created_storage(DISK, at(9), uc.RESOURCE_READ, size_gb=8), *(changed(DISK, uc.DELETED, at(12), s) for s in sources)], collected_at=at(12))
+    run(at(13))
+    aws.now = at(13)
+    assert bin_state(run) == (3, False, False, ())
+
+
 def test_a_disk_that_may_have_ended_earlier_is_not_said_to_be_unkept(run, aws):
     """앞 서버와 함께 지워졌는지 모르는 디스크가 뒤 서버와 함께 끝났다. 언제 지워졌는지 모르므로 그 시각의 삭제로 적지 않는다."""
     first, second = SERVER, replace(SERVER, resource_id="i-2")
