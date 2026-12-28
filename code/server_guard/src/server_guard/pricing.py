@@ -28,6 +28,7 @@ BOOT_DISK_GB = {"aws": 8, "gcp": 10}
 # GCP debian-12는 이미지 크기를 확인했다(디스크 종류 pd-standard는 확인 필요 — 단가 행이 미확인으로 따로 표시된다).
 # 여기 없는 리전의 서버 견적은 금액은 내되 완전하지 않다. 크기를 확인하면 여기에 더한다.
 BOOT_DISK_CHECKED = frozenset({("aws", "ap-southeast-2"), ("gcp", "asia-northeast3"), ("gcp", "australia-southeast1")})
+PRICED_DISK_TYPE = {"aws": "gp3", "gcp": "pd-standard"}      # 단가표의 「disk」는 이 종류의 단가다
 DEFAULT_INSTANCE_TYPE = {"aws": "t3.micro", "gcp": "e2-micro"}
 E2_SHAPES = {"e2-micro": (Decimal("0.25"), Decimal(1)), "e2-small": (Decimal("0.5"), Decimal(2))}   # (과금 vCPU, GiB)
 UNCHECKED = "확인 필요"               # 단가표에서 아직 확인하지 못한 값

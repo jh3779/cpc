@@ -12,7 +12,7 @@ from server_guard import course_budget as cb
 from server_guard import usage_cost as uc
 from server_guard.course_budget import KST, CourseBudgets, UnreadableBudget
 from server_guard.model import ResourceSpec
-from server_guard.usage_event_store import AttachedVolume, changed, created_server, created_storage
+from server_guard.usage_event_store import AttachedVolume, changed, created_server, created_volume
 from test_cost_in_request import SYDNEY_AWS, prepare
 from test_cost_in_request import design as design_dict
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
@@ -148,7 +148,7 @@ def test_a_disk_that_may_have_outlived_its_server_keeps_using_the_budget(course)
     course.own(SERVER)
     course.save(*(created_server(SERVER, at(9), AUDIT, instance_type="t3.micro", public_ip=True, volumes=[AttachedVolume("vol-1", gone)]) for gone in (True, False)),
                 changed(SERVER, uc.STARTED, at(9), AUDIT), changed(SERVER, uc.DELETED, at(12), AUDIT),
-                created_storage(replace(SERVER, kind=uc.VOLUME, resource_id="vol-1"), at(9), uc.RESOURCE_READ, size_gb=8))
+                created_volume(replace(SERVER, kind=uc.VOLUME, resource_id="vol-1"), at(9), uc.RESOURCE_READ, size_gb=8, volume_type="gp3"))
     found, hourly = course.of(), D("0.096") * 8 / 730
     assert (round(found.cloud.storage, 9), round(found.planned, 9)) == (round(hourly * 6, 9), round(hourly * 96, 9))
     assert found.unconfirmed == {uc.DISK_END_UNKNOWN: 1}
@@ -177,8 +177,21 @@ def test_a_stopped_server_only_keeps_paying_for_its_disk(course):
     course.own(SERVER)
     disk = replace(SERVER, kind=uc.VOLUME, resource_id="vol-1")
     course.save(created_server(SERVER, at(9), AUDIT, instance_type="t3.micro", public_ip=True, volumes=[AttachedVolume("vol-1", True)]),
-                changed(SERVER, uc.STARTED, at(9), AUDIT), changed(SERVER, uc.STOPPED, at(10), AUDIT), created_storage(disk, at(9), AUDIT, size_gb=8))
+                changed(SERVER, uc.STARTED, at(9), AUDIT), changed(SERVER, uc.STOPPED, at(10), AUDIT),
+                created_volume(disk, at(9), AUDIT, size_gb=8, volume_type="gp3"))
     assert round(course.of().planned, 9) == round(D("0.096") * 8 / 730 * 96, 9)
+
+
+@pytest.mark.parametrize("starts_on", ["2026-12-27", "2026-12-30"])
+@pytest.mark.parametrize("volume_type, reason", [("gp2", "no_price"), (None, "disk_type_unknown")])
+def test_a_disk_without_a_price_for_its_type_leaves_the_budget_unconfirmed(course, starts_on, volume_type, reason):
+    """과정이 시작하기 전이어도, 앞으로 쓸 비용에서 빠진 디스크가 있다고 알린다."""
+    course.set("courses", starts_on=starts_on)
+    disk = replace(SERVER, kind=uc.VOLUME, resource_id="vol-1")
+    course.own(disk)
+    course.save(created_volume(disk, at(9), AUDIT, size_gb=8, volume_type=volume_type))
+    found = course.of()
+    assert (found.cloud.total, found.planned, found.unconfirmed) == (0, 0, {reason: 1}) and found.report.actions_held
 
 
 # ---- CPC 사용료 ----

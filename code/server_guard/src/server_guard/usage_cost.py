@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from .pricing import HOURS_PER_MONTH, Price, PriceTableError, instance_hourly, load_prices, server_cost
+from .pricing import HOURS_PER_MONTH, PRICED_DISK_TYPE, Price, PriceTableError, instance_hourly, load_prices, server_cost
 
 INSTANCE, VOLUME, SNAPSHOT = "instance", "volume", "snapshot"
 CREATED, STARTED, STOPPED, DELETED = "created", "started", "stopped", "deleted"
@@ -37,7 +37,7 @@ WEAK_SOURCE = "weak_source"                   # CPC 기록만 있고 클라우�
 ORDER_UNKNOWN = "order_unknown"               # 같은 시각의 삭제·재생성과 시작·중지. 어느 자원의 것인지 알 수 없다
 DISK_END_UNKNOWN = "disk_end_unknown"         # 서버는 지워졌는데 이 디스크도 함께 지워졌는지 모른다
 DISKS_UNKNOWN = "disks_unknown"               # 지워진 서버와 함께 생긴 디스크가 무엇인지 모른다
-_SPEC = ("size_gb", "instance_type", "public_ip")   # 생성 기록이 싣는 사양
+_SPEC = ("size_gb", "volume_type", "instance_type", "public_ip")   # 생성 기록이 싣는 사양
 
 
 @dataclass(frozen=True, order=True)
@@ -68,6 +68,7 @@ class UsageEvent:
     source: str
     # 생성 기록에 싣는 그때의 사양. 같은 이름으로 다시 만든 자원은 앞 자원과 사양이 다를 수 있다
     size_gb: int | None = None
+    volume_type: str | None = None            # 디스크만. `gp3`·`gp2` 등 클라우드가 적은 이름
     instance_type: str | None = None
     public_ip: bool | None = None
     disputed: frozenset[str] = frozenset()    # 합친 기록끼리 값이 달랐던 사양. 다른 값으로 채우지 않는다
@@ -91,7 +92,7 @@ class UsageEvent:
 class Resource:
     """단가를 고르는 데 필요한 사실. 모르는 값은 None으로 두면 「계산 못 함」이 된다.
 
-    사양(`instance_type`·`public_ip`·`size_gb`)은 **마지막으로 만든 자원**의 것이다. 그 앞에 같은 이름으로 있던 자원의
+    사양(`region`을 뺀 나머지)은 **마지막으로 만든 자원**의 것이다. 그 앞에 같은 이름으로 있던 자원의
     구간은 생성 기록에 실린 사양만 쓴다. 생성 기록에 사양이 있으면 그 값이 먼저다. 조회 시각 뒤에 다시 만든 기록이 있으면
     조회 시각까지의 구간에는 이 사양을 쓰지 않는다.
     """
@@ -99,6 +100,7 @@ class Resource:
     instance_type: str | None = None          # 서버
     public_ip: bool | None = None             # 서버. 켜져 있는 동안만 붙는 자동 할당 주소
     size_gb: int | None = None                # 디스크, 스냅샷(원본 디스크 전체 크기 — 최대 추정)
+    volume_type: str | None = None            # 디스크
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,7 @@ class Interval:
     reasons: tuple[str, ...] = ()             # 비어 있으면 확정
     life: int = 0                             # 같은 이름으로 몇 번째 만든 자원인가
     size_gb: int | None = None                # 이 자원의 생성 기록에 실린 사양
+    volume_type: str | None = None
     instance_type: str | None = None
     public_ip: bool | None = None
     disputed: frozenset[str] = frozenset()    # 출처끼리 값이 달라 모르는 사양
@@ -518,6 +521,7 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
     uncosted: set[str] = set()
     unverified: set[str] = set()
     region = facts.region if facts is not None else None
+    cloud = next((p.cloud for p in prices.values() if p.region == region), None)
 
     def price(item: str) -> Decimal | None:
         found = prices.get((region, item)) if region is not None else None
@@ -545,7 +549,6 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
     elif key.location not in (region, "global") and not key.location.startswith(f"{region}-"):
         uncosted.add("region_mismatch")                  # 자원이 있는 곳과 다른 리전의 단가를 쓰지 않는다
     elif key.kind == INSTANCE:
-        cloud = next((p.cloud for p in prices.values() if p.region == region), None)
         for item, seconds in spans:
             hourly = instance_hourly(cloud, spec(item, "instance_type"), price)
             if hourly is None:
@@ -562,13 +565,19 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
                 else:
                     address += ip * seconds / Decimal(3600)
     else:
-        monthly = price("disk" if key.kind == VOLUME else "snapshot")
         for item, seconds in spans:
-            size = spec(item, "size_gb")
-            if type(size) is not int or size <= 0:
+            size, disk_type = spec(item, "size_gb"), spec(item, "volume_type")
+            sized, typed = type(size) is int and size > 0, key.kind == SNAPSHOT or disk_type is not None
+            if not sized:
                 uncosted.add("bad_size")
-            elif monthly is None:
-                uncosted.add("no_price")                 # 스냅샷 단가는 아직 단가표에 없다
+            if not typed:
+                uncosted.add("disk_type_unknown")
+            if not (sized and typed):
+                continue
+            # 스냅샷과, 단가를 받아 둔 종류가 아닌 디스크는 아직 단가가 없다. 다른 종류의 단가를 대신 쓰지 않는다
+            monthly = price("snapshot") if key.kind == SNAPSHOT else price("disk") if disk_type == PRICED_DISK_TYPE.get(cloud) else None
+            if monthly is None:
+                uncosted.add("no_price")
             else:
                 amount = monthly * size * seconds / (HOURS_PER_MONTH * 3600)
                 storage += amount
