@@ -716,6 +716,14 @@ def test_a_judgement_that_keeps_flipping_is_unconfirmed_and_drops_no_time():
     assert line.missing == (uc.DELETE_MISSING, uc.DISK_END_UNKNOWN)
 
 
+@pytest.mark.parametrize("before", [[], [with_disk(at(9), key=RESTORED), ev("deleted", at(9, 3), RESTORED)]], ids=["one server", "another before it"])
+def test_a_disk_made_the_moment_its_server_was_deleted_is_not_dropped(before):
+    """두 출처가 디스크 생성을 서버 삭제와 같은 09:08로 적었다. 어느 쪽이 먼저인지 모르니 끝난 것으로 치지 않고 미확정으로 계속 센다."""
+    events = before + [with_disk(at(9, 6)), made(at(9, 8)), made(at(9, 8), source=uc.RESOURCE_READ), ev("deleted", at(9, 8))]
+    line = uc.timelines(events, as_of=at(10))[DISK]
+    assert (line.intervals[-1].end, line.intervals[-1].reasons) == (None, (uc.DISK_END_UNKNOWN,))
+
+
 def test_an_earlier_disk_never_changes_the_time_or_size_of_a_later_one():
     """무작위: 09:20에 끝난 앞 디스크의 판단이 뒤집혀도, 같은 이름으로 만든 뒤 디스크의 구간과 크기는 그대로다."""
     rnd = random.Random(580)
