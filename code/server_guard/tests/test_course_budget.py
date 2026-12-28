@@ -12,11 +12,11 @@ from server_guard import course_budget as cb
 from server_guard import usage_cost as uc
 from server_guard.course_budget import KST, CourseBudgets, UnreadableBudget
 from server_guard.model import ResourceSpec
-from server_guard.usage_event_store import AttachedVolume, changed, created_server, created_volume
+from server_guard.usage_event_store import AttachedVolume, changed, created_server, created_snapshot, created_volume
 from test_cost_in_request import SYDNEY_AWS, prepare
 from test_cost_in_request import design as design_dict
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
-from test_plan_cost import ACCT, AUDIT, NOW, REGION, SERVER, World, at
+from test_plan_cost import ACCT, AUDIT, NOW, READ, REGION, SERVER, SNAP, World, at
 from test_web_auth import A, B, browser, design, login, site  # noqa: F401 — fixture
 
 ALICE, BOB = A[0], B[0]
@@ -67,7 +67,7 @@ class Class(World):
                 tx.execute("UPDATE resources SET expires_at = ? WHERE resource_id = ?", (expires.isoformat(), key.resource_id))
 
     def budgets(self, now=NOW, not_recorded=()):
-        return CourseBudgets(self.db, lambda account, region: self.until.get((account, region)), now=lambda: now, not_recorded=not_recorded)
+        return CourseBudgets(self.db, lambda account, region: self.began, lambda account, region: self.until.get((account, region)), now=lambda: now, not_recorded=not_recorded)
 
     def of(self, **kw):
         return self.budgets(**kw).of("c1")
@@ -82,6 +82,23 @@ def course(db):  # noqa: F811
 
 
 # ---- 과정의 비용 ----
+def test_a_course_older_than_the_records_is_unconfirmed_only_where_they_are_missing(course):
+    """과정은 100일 전에 시작했고 기록은 90일 전부터 읽었다. 저장된 기록이 있는 자원은 그대로 확정이고, 기록 없이 등록만 된 자원은 미확정이다."""
+    course.set("courses", starts_on="2026-09-18")
+    old = course.began - timedelta(days=5)
+    course.running(since=old)
+    found = course.of()
+    assert found.unconfirmed == {} and found.cloud.total == HOURLY * ((NOW - old) // timedelta(hours=1))
+    course.own(SNAP)
+    assert course.of().unconfirmed == {uc.NO_EVENTS: 1, "bad_size": 1}
+
+
+def test_a_course_that_ended_before_the_records_begin_is_unconfirmed(course):
+    course.set("courses", starts_on="2026-09-01", ends_on="2026-09-10")
+    course.running(since=datetime(2026, 9, 5, tzinfo=timezone.utc))
+    assert uc.NOT_COLLECTED in course.of().unconfirmed
+
+
 def test_the_course_adds_its_teams_cloud_cost_and_llm_cost(course):
     course.own(SERVER)
     course.life()
@@ -248,7 +265,7 @@ def test_without_a_budget_there_is_an_amount_but_no_judgement(course):
 
 # ---- 아직 기록하지 않는 것 ----
 def test_a_server_says_what_it_does_not_record_yet(course):
-    found = CourseBudgets(course.db, lambda *_: NOW, now=lambda: NOW).of("c1")
+    found = CourseBudgets(course.db, lambda *_: course.began, lambda *_: NOW, now=lambda: NOW).of("c1")
     assert found.unconfirmed == {cb.RESOURCES_NOT_LINKED: None, cb.LLM_NOT_RECORDED: None} and found.report.actions_held
     with pytest.raises(ValueError):
         course.budgets(not_recorded=("typo",))
@@ -391,7 +408,7 @@ def test_the_answer_keeps_cloud_and_llm_apart(course, site, monkeypatch):  # noq
     assert a.get(PATH).json() == {
         "course_id": "c1", "name": "1기", "starts_at": "2026-12-27T00:00:00+09:00", "ends_at": "2027-01-01T00:00:00+09:00",
         "calculated_at": "2026-12-27T15:00:00+00:00", "collected_until": "2026-12-27T14:40:00+00:00", "confirmed": False,
-        "limit_usd": "100.000000", "used_usd": "52.109200", "cloud_usd": "0.109200", "llm_usd": "50.000000", "llm_unconfirmed_count": 1,
+        "limit_usd": "100.000000", "used_usd": "52.109200", "cloud_usd": "0.109200", "snapshot_usd": "0.000000", "llm_usd": "50.000000", "llm_unconfirmed_count": 1,
         "llm_unconfirmed_max_usd": "3.000000", "llm_unconfirmed_counted_usd": "2.000000", "planned_usd": "0.182000", "rate_percent": "52.11",
         "remaining_usd": "47.890800", "over_by_usd": "0.000000", "stage": "notice", "projected_over_by_usd": "0.000000",
         "unconfirmed": [{"reason": cb.RESOURCES_NOT_LINKED, "resources": None, "message": cb.REASONS[cb.RESOURCES_NOT_LINKED]}],
@@ -399,6 +416,19 @@ def test_the_answer_keeps_cloud_and_llm_apart(course, site, monkeypatch):  # noq
     course.set("courses", budget_limit_usd=None)
     body = a.get(PATH).json()
     assert [k for k, v in body.items() if v is None] == ["limit_usd", "rate_percent", "remaining_usd", "over_by_usd", "stage", "projected_over_by_usd"]
+
+
+def test_snapshots_are_said_to_be_the_most_they_can_be(course):
+    course.running()
+    plain = course_budget_api._out(course.of())
+    assert (plain.snapshot_usd, plain.note) == ("0.000000", course_budget_api.NOTE)
+    course.own(SNAP)
+    course.save(created_snapshot(SNAP, at(9), READ, size_gb=8))
+    now, before = course_budget_api._out(course.of()), course_budget_api._out(course.of(now=at(9) - timedelta(days=1)))
+    assert (now.snapshot_usd, now.confirmed) == ("0.003616", True)
+    assert D(now.cloud_usd) == D(plain.cloud_usd) + D(now.snapshot_usd)
+    for body in (now, before):                                     # 과정이 시작되기 전에는 앞으로 쓸 비용에만 들어 있다
+        assert body.note.endswith("스냅샷은 원본 디스크 전체 크기로 계산한 최대 추정이에요.")
 
 
 def test_a_failure_to_read_is_not_an_amount(course, site, monkeypatch, caplog):  # noqa: F811

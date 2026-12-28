@@ -204,10 +204,43 @@ def test_a_restart_of_another_server_changes_nothing_about_a_held_permit(db, mar
         assert mine.mark_retry("p1").ok
     before, world = _row(db), World()
     assert before["active_resource_no"] is not None
+    other, audit = _server(db, "b"), AuditLog(lambda: T0)
     for _ in range(2):
-        resume(world.cloud, world.ledger, _server(db, "b"))
+        assert resume(world.cloud, world.ledger, other, audit) == {}
     assert _row(db) == before
+    assert other.to_list() == [] and audit.entries == [] and not world.ledger.spent
     assert (mine.revert("p1") if marked else mine.settle("p1", PermitState.DONE)).ok
+
+
+@pytest.mark.parametrize("closing", [False, True], ids=["claimed", "closing"])
+@pytest.mark.parametrize("owner", ["a", "b"], ids=["another-server", "own"])
+def test_an_unsent_intent_is_closed_only_for_a_permit_this_server_holds(db, owner, closing):
+    """K-97. 복구가 선점하거나 `닫는 중`까지 저장하고 멈춘 의도다. 다른 서버가 쥔 허가면 「호출 전 중단」을 남기지 않는다."""
+    _seed(db, "i-1")
+    holder = _store(db, owner)
+    assert holder.issue_or_get(_permit()).ok and holder.confirm("p1", T0).ok
+    log, audit, world = _server(db, "b"), AuditLog(lambda: T0), World()
+    assert log.claim("p1", "delete", "i-1") and (not closing or log.begin_close_unflagged("p1"))
+    permit, intents = _row(db), log.to_list()
+    outcome = resume(world.cloud, world.ledger, log, audit)
+    if owner == "a":
+        assert outcome == {} and audit.entries == [] and not world.ledger.spent
+        assert _row(db) == permit and log.to_list() == intents
+    else:
+        assert outcome == {"p1": "NEW_APPROVAL_REQUIRED"}
+        assert [(e["event"], e["code"]) for e in audit.entries] == [("resumed", "NEW_APPROVAL_REQUIRED")]
+        assert holder.get("p1").state is PermitState.ABORTED_BEFORE_CALL and log.entry("p1")["phase"] == "closed"
+
+
+def test_a_sent_delete_is_recovered_even_if_the_permit_is_no_longer_ours(db):
+    """번호 파일을 잃어 허가가 남의 것으로 보여도, 이 서버의 의도 기록에 호출 표시가 있으면 결과를 확인해 감사에 남긴다."""
+    _seed(db, "i-1")
+    assert _store(db).issue_or_get(_permit()).ok and _store(db).confirm("p1", T0).ok
+    log, audit, world = _server(db, "b"), AuditLog(lambda: T0), World()
+    assert log.claim("p1", "delete", "i-1") and log.dispatching("p1", T0.isoformat())
+    permit = _row(db)
+    assert resume(world.cloud, world.ledger, log, audit) == {"p1": "RECOVERED_EXECUTED"}
+    assert audit.entries[0]["code"] == "RECOVERED_EXECUTED" and _row(db) == permit
 
 
 @pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "retry-marked"])

@@ -9,9 +9,9 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from .course_budget import REASONS, CourseBudget, CourseBudgets
+from .plan_cost_api import NOTE, SNAPSHOT_NOTE
 
 _log = logging.getLogger(__name__)
-NOTE = "사용 기록에 공개 단가를 곱한 예상 비용이에요. 실제 청구 금액과 다를 수 있어요."
 
 
 class CourseUnconfirmedOut(BaseModel):
@@ -31,11 +31,12 @@ class CourseBudgetOut(BaseModel):
     limit_usd: str | None                          # null이면 기관이 과정 예산을 정하지 않았다. 아래 rate_percent~projected_over_by_usd도 null이다
     used_usd: str                                  # 클라우드 + CPC 사용료(미확정 호출은 최대 금액)
     cloud_usd: str
+    snapshot_usd: str                              # `cloud_usd`에 이미 들어 있다. 원본 디스크 전체 크기로 계산한 최대 추정
     llm_usd: str                                   # 확정된 CPC 사용료
     llm_unconfirmed_count: int
     llm_unconfirmed_max_usd: str
     llm_unconfirmed_counted_usd: str               # 그 가운데 `used_usd`에 넣은 금액. 월 대조로 줄인 호출이 있으면 최대 금액보다 작다
-    planned_usd: str                               # 지금 있는 자원이 기한까지 더 쓸 비용. `used_usd`에 들어 있지 않다
+    planned_usd: str                               # 지금 있는 자원이 기한까지 더 쓸 비용. 기한이 되면 지운다고 본다. `used_usd`에 들어 있지 않다
     rate_percent: str | None
     remaining_usd: str | None
     over_by_usd: str | None
@@ -56,13 +57,15 @@ def _out(found: CourseBudget) -> CourseBudgetOut:
         calculated_at=found.calculated_at.isoformat(timespec="seconds"),
         collected_until=None if cloud.collected_until is None else cloud.collected_until.isoformat(timespec="seconds"),
         confirmed=not found.unconfirmed, limit_usd=_usd(course.limit),
-        used_usd=_usd(cloud.total + llm.confirmed + llm.unconfirmed_counted), cloud_usd=_usd(cloud.total), llm_usd=_usd(llm.confirmed),
+        used_usd=_usd(cloud.total + llm.confirmed + llm.unconfirmed_counted), cloud_usd=_usd(cloud.total), snapshot_usd=_usd(cloud.snapshot),
+        llm_usd=_usd(llm.confirmed),
         llm_unconfirmed_count=llm.unconfirmed_count, llm_unconfirmed_max_usd=_usd(llm.unconfirmed_max),
         llm_unconfirmed_counted_usd=_usd(llm.unconfirmed_counted), planned_usd=_usd(found.planned),
         rate_percent=None if report is None else format(report.rate_percent.quantize(Decimal("0.01"), ROUND_HALF_UP), "f"),
         remaining_usd=None if report is None else _usd(report.remaining), over_by_usd=None if report is None else _usd(report.over_by),
         stage=None if report is None else report.stage, projected_over_by_usd=None if report is None else _usd(report.projected_over_by),
-        unconfirmed=[CourseUnconfirmedOut(reason=r, resources=n, message=REASONS[r]) for r, n in found.unconfirmed.items()], note=NOTE)
+        unconfirmed=[CourseUnconfirmedOut(reason=r, resources=n, message=REASONS[r]) for r, n in found.unconfirmed.items()],
+        note=f"{NOTE} {SNAPSHOT_NOTE}" if cloud.snapshot or found.planned_snapshot else NOTE)
 
 
 def router(budgets: Callable[[], CourseBudgets | None], manages: Callable[[], Callable[[int, str], bool] | None],

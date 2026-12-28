@@ -23,6 +23,7 @@ from .usage_cost import (CREATE_MISSING, CREATED, DELETE_MISSING, DISK_END_UNKNO
 from .usage_event_store import UsageEventStore
 
 RESOURCE_COLUMNS = "r.cloud_account_id, r.location, r.resource_type, r.resource_id, r.expires_at, c.provider"   # `measure`·`ahead`가 받는 행
+ReadAt = Callable[[str, str], datetime | None]
 _FREE = frozenset({"role", "security_group", "instance_profile"})
 NO_RESOURCES, NOT_MEASURED = "no_resources", "not_measured"
 BIN_UNKNOWN, UNVERIFIED_PRICE = "recycle_bin_unknown", "unverified_price"
@@ -59,6 +60,7 @@ class PlanCost:
     public_ipv4: Decimal
     storage: Decimal
     recycle_bin: Decimal                                  # `storage`에 들어 있는, 지운 뒤 휴지통에 있던 동안의 금액
+    snapshot: Decimal                                     # `storage`에 들어 있는 스냅샷 금액. 원본 디스크 전체 크기로 계산한 최대 추정(D-121 ②)
     unconfirmed: dict[str, int]                           # 이유 → 자원 수. 비어 있으면 확정이다. 자원 하나가 여러 이유에 셀 수 있다
     resources: int
 
@@ -67,11 +69,15 @@ class PlanCost:
         return self.server + self.public_ipv4 + self.storage
 
 
+def snapshot_part(costs: list[ResourceCost]) -> Decimal:
+    return sum((c.storage for c in costs if c.key.kind == SNAPSHOT), Decimal(0))
+
+
 class PlanCosts:
-    def __init__(self, database: Database, collected_until: Callable[[str, str], datetime | None], *, now: Callable[[], datetime]) -> None:
-        """`collected_until`(계정, 위치)은 사용 기록을 빠짐없이 읽은 시각이다(`UsageCollector.collected_until`)."""
+    def __init__(self, database: Database, collected_from: ReadAt, collected_until: ReadAt, *, now: Callable[[], datetime]) -> None:
+        """둘 다 (계정, 위치)를 받아, 사용 기록을 읽기 시작한 시각과 빠짐없이 읽은 시각을 준다(`UsageCollector`의 같은 이름)."""
         self._database, self._store = database, UsageEventStore(database)
-        self._collected_until, self._now = collected_until, now
+        self._collected_from, self._collected_until, self._now = collected_from, collected_until, now
 
     def of(self, plan_id: str) -> PlanCost:
         with self._database.transaction() as tx:
@@ -98,22 +104,23 @@ class PlanCosts:
                         *(reason for reason in (DISKS_UNKNOWN, CREATE_MISSING) if (cost.key, reason) in unseen)})
         return PlanCost(as_of, None if None in scopes.values() else min(scopes.values(), default=None),
                         *(sum((getattr(c, part) for c in costs), Decimal(0)) for part in ("server", "public_ipv4", "storage", "recycle_bin")),
+                        snapshot_part(costs),
                         {reason: n for reason, n in sorted(why.items()) if n}, len(costs) + why[NOT_MEASURED])
 
-    def ahead(self, rows: list[dict[str, Any]], *, since: datetime, end: datetime) -> Decimal:
+    def ahead(self, rows: list[dict[str, Any]], *, since: datetime, end: datetime) -> list[ResourceCost]:
         """지금 상태가 이어질 때 `since`부터 자원마다의 기한까지 더 들 비용. 기한이 없거나 이미 지난 자원은 `end`까지로 본다.
 
-        기한이 되면 지운다고 본다. 꺼진 서버는 계속 꺼져 있다고 본다.
+        기한이 되면 지운다고 본다. 실제로는 자동으로 지우지 않으므로 사람이 지우지 않으면 더 들고, 그때는 기한이 지난 것으로 센다. 꺼진 서버는 계속 꺼져 있다고 본다.
         """
-        total = Decimal(0)
+        costs: list[ResourceCost] = []
         for kept, mine in self._by_account(rows):
             ends: dict[datetime, dict[ResourceKey, str]] = {}
             for key, row in mine.items():
                 due = None if row["expires_at"] is None else datetime.fromisoformat(row["expires_at"])
                 ends.setdefault(due if due is not None and since < due < end else end, {})[key] = row["provider"]
             for due, keys in ends.items():
-                total += sum((c.total for c in self._costs(kept, keys, {}, due, since)), Decimal(0))
-        return total
+                costs += self._costs(kept, keys, {}, due, since)
+        return costs
 
     def _by_account(self, rows: list[dict[str, Any]]) -> Iterator[tuple[tuple[UsageEvent, ...], dict[ResourceKey, dict[str, Any]]]]:
         """계정마다 저장된 기록과, 비용을 셀 자원 → 등록된 행(함께 생긴 디스크는 서버의 행)."""
@@ -124,13 +131,13 @@ class PlanCosts:
             mine = {k: r for k, r in wanted.items() if k.account == account}
             yield kept, {disk: mine[server] for server, disk in _disks(kept) if server in mine} | mine
 
-    @staticmethod
-    def _costs(kept: tuple[UsageEvent, ...], mine: dict[ResourceKey, str], until: dict[tuple[str, str], datetime | None], as_of: datetime,
+    def _costs(self, kept: tuple[UsageEvent, ...], mine: dict[ResourceKey, str], until: dict[tuple[str, str], datetime | None], as_of: datetime,
                since: datetime | None) -> list[ResourceCost]:
         parents = {server for server, disk in _disks(kept) if disk in mine}           # 디스크만 등록됐어도 서버와 함께 지워진 것을 알아야 한다
         facts = {k: Resource(k.location if p == "aws" else k.location.rpartition("-")[0]) for k, p in mine.items()}
         events = [e for e in kept if e.key in mine or e.key in parents]
-        result = usage_cost(events, facts, as_of=as_of, collected_until=until, allowed_lag=ALLOWED_LAG, since=since)
+        result = usage_cost(events, facts, as_of=as_of, collected_from={scope: self._collected_from(*scope) for scope in until},
+                            collected_until=until, allowed_lag=ALLOWED_LAG, since=since)
         return [c for c in result.resources if c.key in mine]
 
 

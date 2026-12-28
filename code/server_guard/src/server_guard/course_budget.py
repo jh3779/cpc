@@ -23,7 +23,7 @@ from .cost_compare import EXCEEDED, REACHED, UNCONFIRMED, WITHIN, Thresholds, Us
 from .db import Database, Transaction, money
 from .model import ResourceSpec
 from .plan_cost import REASONS as COST_REASONS
-from .plan_cost import RESOURCE_COLUMNS, PlanCost, PlanCosts
+from .plan_cost import RESOURCE_COLUMNS, PlanCost, PlanCosts, ReadAt, snapshot_part
 from .pricing import estimate
 
 _log = logging.getLogger(__name__)
@@ -74,16 +74,17 @@ class CourseBudget:
     cloud: PlanCost
     llm: LlmCost
     planned: Decimal                                      # 지금 있는 자원이 기한까지 더 쓸 비용
+    planned_snapshot: Decimal                             # `planned`에 들어 있는 스냅샷 금액(최대 추정)
     unconfirmed: dict[str, int | None]                    # 이유 → 자원 수(자원으로 셀 수 없으면 None). 비어 있으면 확정이다
     report: UsageReport | None                            # 과정 예산이 없으면 None
 
 
 class CourseBudgets:
-    def __init__(self, database: Database, collected_until: Callable[[str, str], datetime | None], *, now: Callable[[], datetime],
+    def __init__(self, database: Database, collected_from: ReadAt, collected_until: ReadAt, *, now: Callable[[], datetime],
                  not_recorded: Collection[str] = NOT_YET) -> None:
         if not set(not_recorded) <= NOT_YET:
             raise ValueError("not_recorded")
-        self._database, self._costs, self._now = database, PlanCosts(database, collected_until, now=now), now
+        self._database, self._costs, self._now = database, PlanCosts(database, collected_from, collected_until, now=now), now
         self._not_recorded = tuple(sorted(not_recorded))
 
     def institution_of(self, course_id: str) -> str | None:
@@ -99,13 +100,14 @@ class CourseBudgets:
                           "JOIN plan_owners p ON p.plan_id = r.plan_id JOIN teams t ON t.team_id = p.team_id WHERE t.course_id = ?", (course_id,))
             llm = _llm(tx, course)
         cloud = self._costs.measure(rows, as_of=min(now, course.end), since=course.start)
-        planned = self._costs.ahead(rows, since=max(now, course.start), end=course.end)
+        ahead = self._costs.ahead(rows, since=max(now, course.start), end=course.end)
+        planned = sum((c.total for c in ahead), Decimal(0))
         unconfirmed = {**cloud.unconfirmed, **dict.fromkeys(self._not_recorded)}
         report = None if course.limit is None else usage_report(
             course.limit, cloud=cloud.total, cloud_confirmed=not unconfirmed, llm_confirmed=llm.confirmed,
             llm_unconfirmed_max=llm.unconfirmed_max, llm_unconfirmed_count=llm.unconfirmed_count,
             llm_unconfirmed_counted=llm.unconfirmed_counted, planned_remaining=planned, thresholds=course.thresholds)
-        return CourseBudget(course, now, cloud, llm, planned, unconfirmed, report)
+        return CourseBudget(course, now, cloud, llm, planned, snapshot_part(ahead), unconfirmed, report)
 
     def request_line(self, github_id: int, specs: Sequence[ResourceSpec], *, region: str, days: int) -> str | None:
         """승인 요청문에 붙일 한 구절. 과정에 속하지 않은 사람이면 None이다. 읽지 못해도 요청을 막지 않는다.
