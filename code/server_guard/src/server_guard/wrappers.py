@@ -63,6 +63,11 @@ class PolicyEnforcedCloud:
             raise self._deny("create_snapshot", volume_id)
         return self._inner.create_snapshot(volume_id, tags)
 
+    def lock_snapshot(self, snapshot_id: str, days: int) -> None:
+        if not self.policy.allow_snapshot or not self._in_scope(snapshot_id):
+            raise self._deny("lock_snapshot", snapshot_id)
+        self._inner.lock_snapshot(snapshot_id, days)
+
     def start_restore_check(self, snapshot_id: str) -> str:
         if not self.policy.allow_snapshot:
             raise self._deny("restore_check", snapshot_id)

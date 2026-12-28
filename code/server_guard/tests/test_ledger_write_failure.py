@@ -39,7 +39,7 @@ from ledger_harness import CHANGES, LedgerDown, Run, Trace, Traced, attempt, is_
 def test_the_change_list_is_every_state_changing_cloud_method():
     """새 변경 메서드가 생기면 이 목록부터 늘린다 — 목록 밖의 메서드는 아래 시험이 세지 않는다."""
     reads = {"list_inventory", "get", "lookup_events", "list_snapshots", "restore_check_status", "list_db_snapshots",
-             "db_restore_check_status", "oldest_log_event"}
+             "db_restore_check_status", "oldest_log_event", "snapshot_lock"}
     assert set(CHANGES) | reads == set(METHODS) and not set(CHANGES) & reads
 
 
@@ -191,9 +191,9 @@ SCENARIOS = [pipeline_cleanup, pipeline_restart, pipeline_retention, provision, 
              pipeline_cleanup_racing_snapshot, web_cleanup_racing_snapshot]
 
 # 변경 메서드 가운데 제품 실행 경로가 부르지 않는 것 — 감싸기(`wrappers.py`)·실제 어댑터(`boto3_*.py`)만 넘겨 부르고,
-# RDS 백업은 게이트가 상태만 읽는다(`DbBackupVerifier.request`를 부르는 곳이 없다).
-NO_PRODUCT_CALLER = frozenset({"set_tag", "create_db_snapshot", "start_db_restore_check"})
-_PASS_THROUGH = re.compile(r"^(wrappers|backup|boto3_\w+)\.py$")
+# RDS 백업은 게이트가 상태만 읽는다(`DbBackupVerifier.request`를 부르는 곳이 없다). 백업 잠금은 `backup_lock.ensure_locked`를 부르는 곳이 아직 없다.
+NO_PRODUCT_CALLER = frozenset({"set_tag", "create_db_snapshot", "start_db_restore_check", "lock_snapshot"})
+_PASS_THROUGH = re.compile(r"^(wrappers|backup|backup_lock|boto3_\w+)\.py$")
 
 
 def test_the_scenarios_call_every_change_method_that_a_product_path_calls():
@@ -201,7 +201,7 @@ def test_the_scenarios_call_every_change_method_that_a_product_path_calls():
     아래 두 번째 단언이 실패한다 — 그때 그 경로의 시나리오를 더하고 `NO_PRODUCT_CALLER`에서 뺀다(#404 자동 리뷰 2차 선택 개선)."""
     called = {m for sc in SCENARIOS for m, _ in sc(None).trace.calls()}
     assert called == set(CHANGES) - NO_PRODUCT_CALLER, sorted(called)
-    calls_one = re.compile(r"\.(" + "|".join(sorted(NO_PRODUCT_CALLER)) + r")\(|\bDbBackupVerifier\(")
+    calls_one = re.compile(r"\.(" + "|".join(sorted(NO_PRODUCT_CALLER)) + r")\(|\b(DbBackupVerifier|ensure_locked)\(")
     src = Path(server_guard.__file__).parent
     callers = sorted(p.name for p in src.glob("*.py") if not _PASS_THROUGH.match(p.name) and calls_one.search(p.read_text(encoding="utf-8")))
     assert callers == [], callers

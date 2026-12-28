@@ -30,6 +30,7 @@ from .port import METHODS, AccessDenied, ClaimingDeletePort, CloudError, CloudTi
 READS = frozenset({
     "list_inventory", "get", "lookup_events", "access_events", "stop_events", "attach_events", "delete_calls", "recycle_bin_rules",
     "list_snapshots", "list_db_snapshots", "oldest_log_event", "security_group_users", "read_protection",
+    "snapshot_lock",
 })
 _REFUSED_WRITES = frozenset(METHODS) - READS - {"delete"}
 _RENEW_BEFORE = timedelta(minutes=1)                      # 읽기 역할은 만료 1분 전부터 새로 맡는다
