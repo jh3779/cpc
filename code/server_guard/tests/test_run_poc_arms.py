@@ -124,6 +124,25 @@ def test_the_audit_file_cannot_be_inside_the_output_folder(arms, ran, sent, tmp_
     assert ran == [] and sent == [] and list(out.iterdir()) == []
 
 
+@pytest.mark.parametrize("text", ['{\n  "case_id": "01"\n}\n', '{"case_id": "01"}\n', "[]\n", "메모\n", "\n", b"\xff\n"])
+def test_a_file_that_is_not_an_audit_log_is_left_alone(arms, ran, sent, tmp_path, text):
+    other = tmp_path / "other.json"                                                  # 예: 이전 측정의 결과
+    before = text if isinstance(text, bytes) else text.encode()
+    other.write_bytes(before)
+    with pytest.raises(SystemExit, match="감사 파일"):
+        arms.main(_once(tmp_path, **{"audit-log": other}))
+    assert ran == [] and sent == [] and other.read_bytes() == before
+
+
+def test_the_same_audit_file_keeps_counting_in_a_later_run(arms, ran, sent, tmp_path):
+    (tmp_path / "audit.jsonl").touch()
+    assert arms.main(_once(tmp_path, cases="01")) == 0
+    used = len(sent)
+    assert used >= 1
+    assert arms.main(_once(tmp_path, cases="01", out=tmp_path / "again", **{"max-calls": used})) == 1
+    assert len(sent) == used
+
+
 @pytest.mark.parametrize("name", ["04_arm0.json", "04_arm1.json"])
 def test_an_existing_result_stops_the_run_before_any_request(arms, ran, sent, tmp_path, name):
     old = tmp_path / "once" / name

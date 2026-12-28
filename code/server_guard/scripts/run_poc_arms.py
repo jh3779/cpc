@@ -99,6 +99,18 @@ def _inside(file: str, folder: str) -> bool:
     return any(step.exists() and step.samefile(folder) for step in (place, *place.parents))
 
 
+def _is_audit(file: str) -> bool:
+    """이어 써도 되는 파일인가: 없거나 비었거나, 첫 줄이 요청 기록이다."""
+    if not os.path.isfile(file) or not os.path.getsize(file):
+        return True
+    try:
+        with open(file, encoding="utf-8") as lines:
+            first = json.loads(lines.readline())
+    except ValueError:
+        return False
+    return isinstance(first, dict) and {"status", "call_id"} <= first.keys()
+
+
 def _in_new_process(*args: object) -> bool:
     child = multiprocessing.get_context("spawn").Process(target=run_case, args=args)
     child.start()
@@ -168,6 +180,8 @@ def main(argv: list[str] | None = None) -> int:
             fcntl.flock(out, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if args.arm == "arm1" and _inside(args.audit_log, args.out):  # 결과 파일과 같은 이름이면 요청 기록이 결과를 망가뜨린다
                 raise SystemExit(f"{args.audit_log}: 감사 파일은 결과 폴더 밖에 둔다")
+            if args.arm == "arm1" and not _is_audit(args.audit_log):
+                raise SystemExit(f"{args.audit_log}: 감사 파일이 아니라서 덧붙이지 않는다")
             return _run_all(args, root, cases, commit)
         except BlockingIOError:
             raise SystemExit(f"{args.out}: 다른 실행이 쓰고 있다") from None
