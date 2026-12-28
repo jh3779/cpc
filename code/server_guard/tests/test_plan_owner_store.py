@@ -287,18 +287,24 @@ def test_nothing_is_added_when_an_owner_differs(tmp_path, db):  # noqa: F811
         _auth(tmp_path, db)
 
 
-def test_adding_is_only_for_a_shared_db_already_in_use(tmp_path, capsys):
+def test_an_empty_first_move_can_be_turned_off_and_on(tmp_path, capsys):
+    """옮길 것이 없던 서버: 첫 이전은 표만 만들고, 첫 계획은 설정을 뺀 동안 생긴다."""
     from server_guard.web_history import HistoryStore
     HistoryStore(tmp_path / "web.db")
-    wa.WebAuth(enabled=True, db_path=tmp_path / "web.db").set_owner("p1", wa.User(ALICE, "alice"))
+    local = wa.WebAuth(enabled=True, db_path=tmp_path / "web.db")
     env, web = {"SERVER_GUARD_DB": f"sqlite:///{tmp_path / 'cpc.db'}"}, ["--web", str(tmp_path / "web.db")]
     shared = Database(env["SERVER_GUARD_DB"])
-    shared.initialize_schema()
-    assert main([*web, "--add-plans"], env) == 1 and "비어 있다" in capsys.readouterr().err and _all(shared) == []
+    assert main([*web, "--add-plans"], env) == 1             # 아직 표가 없다
+    assert main(web, env) == 0 and _all(shared) == []
+    _auth(tmp_path, shared)
+    local.set_owner("p1", wa.User(ALICE, "alice"))
+    with pytest.raises(wa.AuthConfigError, match="1개"):
+        _auth(tmp_path, shared)
+    capsys.readouterr()
+    assert main([*web, "--add-plans"], env) == 0 and '"added_plans": 1' in capsys.readouterr().out
+    assert _auth(tmp_path, shared).owns(wa.User(ALICE, "alice"), "p1")
     with pytest.raises(SystemExit):
         main([*web, "--add-plans", "--org", "x"], env)
-    _set(shared, "p2")
-    assert main([*web, "--add-plans"], env) == 0 and '"added_plans": 1' in capsys.readouterr().out and len(_all(shared)) == 2
 
 
 @pytest.mark.parametrize("url", ["postgres://root:secret@db/x", "sqlite:///{tmp}/no-tables.db"])

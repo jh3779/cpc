@@ -237,11 +237,12 @@ def _copy(target, web, web_left, org, org_left, deliveries, committing=None):
 
 
 def add_plans(target, web_path):
-    """이미 쓰던 공용 DB에, 웹 DB에만 있는 계획의 주인을 더한다. 있던 행은 고치지 않고, 주인이 다른 계획이 있으면 하나도 더하지 않는다."""
+    """이미 옮긴 공용 DB에, 웹 DB에만 있는 계획의 주인을 더한다. 있던 행은 고치지 않고, 주인이 다른 계획이 있으면 하나도 더하지 않는다.
+
+    옮길 것이 없던 서버는 표만 만들고 끝났을 수 있어 행이 없어도 받는다. 표가 없으면 실패한다.
+    """
     web, _ = _read(web_path, _WEB_COPIED)
     with target.transaction() as tx:
-        if not any(tx.all(f"SELECT 1 FROM {t} LIMIT 1") for t in _TARGET_TABLES):
-            raise RuntimeError("공용 DB가 비어 있다. --add-plans 없이 처음부터 옮긴다")
         saved = {row["plan_id"]: row["github_id"] for row in tx.all("SELECT plan_id, github_id FROM plan_owners")}
         differ = sum(saved.get(row["plan_id"], row["github_id"]) != row["github_id"] for row in web["plan_owners"])
         if differ:
@@ -264,7 +265,7 @@ def main(argv=None, env=None):
     parser.add_argument("--web", required=True, help="SERVER_GUARD_WEB_DB 파일")
     parser.add_argument("--org", help="SERVER_GUARD_ORG_DB 파일")
     parser.add_argument("--delivery", help="알림 전달 기록(notification_delivery) 파일")
-    parser.add_argument("--add-plans", action="store_true", help="이미 쓰던 공용 DB에, 웹 DB에만 있는 계획의 주인만 더한다")
+    parser.add_argument("--add-plans", action="store_true", help="이미 옮긴 공용 DB에, 웹 DB에만 있는 계획의 주인만 더한다")
     args = parser.parse_args(argv)
     if args.add_plans and (args.org or args.delivery):
         parser.error("--add-plans는 --web하고만 쓴다")
