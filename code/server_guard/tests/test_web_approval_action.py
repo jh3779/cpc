@@ -161,29 +161,52 @@ def test_an_unshown_resource_with_the_same_id_is_not_covered():
     assert [it.kind for it in passed] == ["role"]
 
 
-def _failing_get(monkeypatch, session, server, error):
-    get = session.cloud.get
+def _failing_get(monkeypatch, session, server, error, times=None):
+    """`server`를 읽는 조회만 실패시킨다(`times`를 주면 처음 몇 번만). 되돌리는 함수를 준다."""
+    get, left = session.cloud.get, [times]
 
     def broken(resource_id, *args):
-        if resource_id == server:
+        if resource_id == server and left[0] != 0:
+            left[0] = None if left[0] is None else left[0] - 1
             raise error
         return get(resource_id, *args)
     monkeypatch.setattr(session.cloud, "get", broken)
     return lambda: monkeypatch.setattr(session.cloud, "get", get)
 
 
+@pytest.mark.parametrize("times", [None, 1], ids=["always", "first_read_only"])
 @pytest.mark.parametrize("error", [CloudUnavailable("get"), AccessDenied("get")])
-def test_one_unreadable_target_stops_the_approval(world, monkeypatch, error):
-    """목록은 읽었는데 대상 하나를 읽지 못했다 — 승인 완료로 남기면 그 대상은 다시 승인할 수도, 재시도할 수도 없다."""
+def test_one_unreadable_target_stops_the_approval(world, monkeypatch, error, times):
+    """목록은 읽었는데 대상 하나를 (한 번이라도) 읽지 못했다 — 승인 완료로 남기지 않는다."""
     backend, session, fake, server, _, _ = world
-    restore = _failing_get(monkeypatch, session, server, error)
+    before = list(session.items)
+    restore = _failing_get(monkeypatch, session, server, error, times)
     with pytest.raises(wb.WebActionError) as refused:
         backend.submit("p1", "approve", True, "initial")
     assert refused.value.status == 503 and session.approval == "pending" and session.results == {}
-    assert [it.resource_id for it in session.items if it.label == "cleanup"] == [server]     # 목록은 그대로 — 읽히면 다시 승인할 수 있다
+    assert session.items == before and fake.get(server).state == "running"                  # 목록은 그대로 — 읽히면 다시 승인할 수 있다
     restore()
     backend.submit("p1", "approve", True, "initial")
     assert session.results[server].outcome == "EXECUTED"
+
+
+def test_a_target_missing_because_a_list_failed_is_not_dropped(world, monkeypatch):
+    """목록 하나를 읽지 못해 대상이 제안에서 빠졌다 — 사라진 것으로 보고 정리에서 빼지 않는다."""
+    backend, session, fake, server, _, _ = world
+    before, propose = list(session.items), session.pipeline.proposer.propose
+
+    def unreadable(*_):
+        raise CloudUnavailable("list")
+
+    def partial(cloud, *args):
+        with pytest.raises(CloudUnavailable):
+            cloud.list_snapshots()
+        return [it for it in propose(cloud, *args) if it.resource_id != server]
+    monkeypatch.setattr(session.cloud, "list_snapshots", unreadable)
+    monkeypatch.setattr(session.pipeline.proposer, "propose", partial)
+    with pytest.raises(wb.WebActionError) as refused:
+        backend.submit("p1", "approve", True, "initial")
+    assert refused.value.status == 503 and session.items == before
 
 
 def test_a_target_that_is_gone_is_a_changed_list(world, monkeypatch):
@@ -195,12 +218,22 @@ def test_a_target_that_is_gone_is_a_changed_list(world, monkeypatch):
     assert server not in [it.resource_id for it in session.items]
 
 
-def test_a_target_that_becomes_unreadable_during_the_run_can_be_retried(world, monkeypatch):
+@pytest.mark.parametrize("times", [None, 1], ids=["always", "first_read_only"])
+def test_a_target_that_becomes_unreadable_during_the_run_can_be_retried(world, monkeypatch, times):
     backend, session, fake, server, _, _ = world
     undo = []
-    _during_the_run(session, lambda: undo or undo.append(_failing_get(monkeypatch, session, server, CloudUnavailable("get"))))
+    _during_the_run(session, lambda: undo or undo.append(_failing_get(monkeypatch, session, server, CloudUnavailable("get"), times)))
     backend.submit("p1", "approve", True, "initial")
-    assert (session.results[server].outcome, session.results[server].code) == ("HELD", "target_unavailable")
+    assert session.results[server].code == "target_unavailable" and fake.get(server).state == "running"
+    row = next(r for r in backend.result_rows(session) if server in r["resource"])
+    assert "실패" in row["status"]                                              # 화면은 이 글자로 재검토 버튼을 보인다(`CleanupPage.tsx`)
     undo[0]()
     backend.submit("p1", "approve", True, "retry")
     assert (session.results[server].action, session.results[server].outcome) == ("stop", "EXECUTED")
+
+
+def test_a_target_that_disappears_during_the_run_keeps_a_result(world, monkeypatch):
+    backend, session, fake, server, _, _ = world
+    _during_the_run(session, lambda: _failing_get(monkeypatch, session, server, NotFound(server)))
+    backend.submit("p1", "approve", True, "initial")
+    assert (session.results[server].outcome, session.results[server].code) == ("HELD", wb.NO_LONGER_PROPOSED)

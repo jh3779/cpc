@@ -46,7 +46,7 @@ from .executor import (
     resume, start_target_denial,
 )
 from .model import restore_depth_ok
-from .extra_resources import (BLOCKING_REASONS, CHOICES, EXTRA_KIND_UNREADABLE, EXTRA_UNREADABLE, STATUS_BY_REASON, ExtraDecisions, ExtraResourceProposer, is_cpc_created)
+from .extra_resources import (BLOCKING_REASONS, CHOICES, EXTRA_KIND_UNREADABLE, STATUS_BY_REASON, ExtraDecisions, ExtraResourceProposer, is_cpc_created)
 
 EXTRA_REASONS = frozenset(STATUS_BY_REASON) | {EXTRA_KIND_UNREADABLE}      # 추가 자원 제안 항목의 사유 — 규칙 제안에는 없다
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, StepResult, restore_item, retention_item
@@ -929,18 +929,13 @@ class _ScopedProposer:
         self.idle_for = getattr(self.inner, "idle_for", None)
         self.allow = allow
         self.extra = extra
-        self.unread: frozenset[tuple[str, str]] = frozenset()   # 마지막 제안에서 읽지 못해 뺀 (자원 ID, 종류) — 「대상이 아니다」와 구별한다
 
     def propose(self, cloud: Any, now: datetime, active: set[str]) -> list[Item]:
         out = []
-        unread = set()
         for it in self.inner.propose(cloud, now, active):
             try:
                 r = cloud.get(it.resource_id, it.kind)
-            except NotFound:
-                continue
             except CloudError:
-                unread.add((it.resource_id, it.kind))
                 continue
             if r.tags.get(SCOPE_TAG[0]) != SCOPE_TAG[1]:
                 continue
@@ -949,7 +944,6 @@ class _ScopedProposer:
             if self.allow is not None and not (it.label == "cleanup" and self.allow(it, r)):
                 continue
             out.append(it)
-        self.unread = frozenset(unread)
         if self.extra is not None:
             out.extend(self.extra.propose(cloud, now, active))
         return out
@@ -958,6 +952,7 @@ class _ScopedProposer:
 ShownActions = Mapping[tuple[str, str], str]     # 승인 화면에 보인 (자원 ID, 종류) → 조치
 ACTION_CHANGED = "action_changed_since_approval"
 NO_LONGER_PROPOSED = "no_longer_proposed"
+TARGET_UNAVAILABLE = "target_unavailable"
 
 
 def _action_changed(it: Item, shown: ShownActions) -> bool:
@@ -965,17 +960,48 @@ def _action_changed(it: Item, shown: ShownActions) -> bool:
     return it.label == "cleanup" and shown.get((it.resource_id, it.kind), it.action) != it.action
 
 
+class _ReadWatch:
+    """제안을 만드는 동안 실패한 클라우드 조회를 적어 둔다. 제안자들은 조회 실패를 「묻기」나 「빼기」로 바꾸므로 결과만 보면 상태가 달라진 것과 구별되지 않는다.
+    없어진 자원(`NotFound`)은 실패가 아니다."""
+
+    def __init__(self, cloud: Any) -> None:
+        self._cloud = cloud
+        self.unread: set[str] = set()              # 상태를 읽지 못한 자원 ID
+        self.incomplete = False                    # 목록처럼 자원 하나에 묶이지 않은 조회가 실패했다
+
+    def __getattr__(self, name: str) -> Any:
+        value = getattr(self._cloud, name)
+        if not callable(value):
+            return value
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return value(*args, **kwargs)
+            except NotFound:
+                raise
+            except CloudError:
+                if name == "get":
+                    self.unread.add(args[0] if args else kwargs["resource_id"])
+                else:
+                    self.incomplete = True
+                raise
+        return call
+
+
 class _OnlyTargets:
     """승인 뒤 실행에서 쓰는 제안자: 바탕 제안자의 결과 중 **승인한 대상**만 넘긴다.
-    조치가 승인 때와 달라진 대상은 사람 확인으로 낮춘다 — 실행은 물론 백업도 승인 요청도 만들지 않는다."""
+    조치가 승인 때와 달라졌거나 상태를 읽지 못한 대상은 사람 확인으로 낮춘다 — 실행은 물론 백업도 승인 요청도 만들지 않는다."""
 
     def __init__(self, inner: Any, targets: ShownActions) -> None:
         self.inner, self.targets = inner, dict(targets)
         self.idle_for = getattr(inner, "idle_for", None)
 
     def propose(self, cloud: Any, now: datetime, active: set[str]) -> list[Item]:
-        return [dataclasses.replace(it, label="ask_owner", action="none", reason=ACTION_CHANGED) if _action_changed(it, self.targets) else it
-                for it in self.inner.propose(cloud, now, active) if (it.resource_id, it.kind) in self.targets]
+        watch = _ReadWatch(cloud)
+        items = [it for it in self.inner.propose(watch, now, active) if (it.resource_id, it.kind) in self.targets]
+        unread = [Item(rid, kind, "ask_owner", "none", TARGET_UNAVAILABLE) for rid, kind in self.targets if rid in watch.unread]
+        return unread + [dataclasses.replace(it, label="ask_owner", action="none", reason=ACTION_CHANGED) if _action_changed(it, self.targets) else it
+                         for it in items if it.resource_id not in watch.unread]
 
 
 KIND_KO = {"instance": "서버 (EC2)", "volume": "디스크 (EBS)", "log_group": "로그 그룹", "db_instance": "DB (RDS)",
@@ -1506,8 +1532,7 @@ class CleanupBackend:
                         s.results[r.resource_id] = r
                 for (rid, kind), act in shown.items():       # 승인했는데 실행 직전 제안에서 빠졌다 — 결과로 남겨야 재시도할 수 있다
                     if rid not in s.results:
-                        code = "target_unavailable" if (rid, kind) in base.unread else NO_LONGER_PROPOSED
-                        s.results[rid] = StepResult(rid, kind, "cleanup", act, "HELD", code)
+                        s.results[rid] = StepResult(rid, kind, "cleanup", act, "HELD", NO_LONGER_PROPOSED)
             self._run(s, work)
         return s
 
@@ -1515,14 +1540,12 @@ class CleanupBackend:
         """승인 직전에 다시 제안해 화면에 보인 대상과 대조한다. 하나라도 읽지 못했으면 승인하지 않는다(503, 목록은 그대로).
         달라진 대상은 이번 정리에서 빼고 거절한다(409). **조치가 바뀐 대상을 새 조치로 목록에 올리지 않는다** — 승인 요청에는 어느 목록을 보았는지가 없어서,
         올리면 「중지」를 보던 옛 화면의 승인이 「삭제」에 쓰인다(D-099, K-98). 새 조치는 세션을 새로 만들 때 다시 제안된다."""
-        proposer = s.pipeline.proposer
+        watch = _ReadWatch(s.cloud)
         try:
-            now = {(it.resource_id, it.kind): it for it in proposer.propose(s.cloud, s.pipeline.clock.now(), s.pipeline.active_functions)}
+            now = {(it.resource_id, it.kind): it for it in s.pipeline.proposer.propose(watch, s.pipeline.clock.now(), s.pipeline.active_functions)}
         except CloudError as exc:
             raise WebActionError(503, f"대상을 다시 읽지 못했어요({type(exc).__name__}) — 승인하지 않았어요.") from None
-        unread_kinds = {it.kind for it in now.values() if it.reason == EXTRA_KIND_UNREADABLE}
-        unread = proposer.unread | {key for key, it in now.items() if it.reason == EXTRA_UNREADABLE}
-        if any(key in unread or (key not in now and key[1] in unread_kinds) for key in shown):
+        if any(key[0] in watch.unread or (watch.incomplete and key not in now) for key in shown):
             raise WebActionError(503, "상태를 읽지 못한 대상이 있어요 — 승인하지 않았어요. 잠시 뒤 다시 승인해 주세요.")
         items: list[Item] = []
         for it in s.items:
@@ -1562,7 +1585,7 @@ class CleanupBackend:
                 status, detail = self._confirm_deleted(s, r)
             elif r.outcome == "EXECUTED" and r.action == "stop":
                 status, detail = self._confirm_stopped(s, r)
-            elif r.outcome in FAILED_OUTCOMES:
+            elif r.outcome in FAILED_OUTCOMES or r.code == TARGET_UNAVAILABLE:     # 읽지 못해 실행하지 못한 대상도 다시 시도할 수 있게 보인다
                 status, detail = "실행 실패 · 자원 남아 있음", f"사유 코드 {r.code or r.outcome}"   # 화면의 「실패 항목 재검토」로 이어진다
             else:
                 status, detail = "보류 · 실행 안 함", f"사유 코드 {r.code or r.outcome}"

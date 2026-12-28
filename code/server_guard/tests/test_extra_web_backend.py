@@ -16,9 +16,7 @@ import pytest
 
 from server_guard.clock import SimClock
 from server_guard.demo import MANIFEST
-from server_guard.extra_resources import EXTRA_KIND_UNREADABLE, EXTRA_UNREADABLE
 from server_guard.fake_cloud import FakeCloud
-from server_guard.pipeline import Item
 from server_guard.port import AccessDenied, NotFound
 from server_guard.web_backend import CleanupBackend, WebActionError
 from server_guard.wrappers import Policy, PolicyEnforcedCloud
@@ -174,19 +172,19 @@ def test_a_tag_change_before_the_approval_makes_the_proposer_ask_the_owner_again
     assert cb.session("p").cloud.get(box["human_volume"], "volume")
 
 
-@pytest.mark.parametrize("whole_kind", [True, False])
-def test_a_confirmed_extra_that_cannot_be_read_stops_the_approval(monkeypatch, whole_kind):
+def test_a_confirmed_extra_that_cannot_be_read_stops_the_approval(monkeypatch):
     """확인한 추가 자원을 승인 직전에 읽지 못했다 — 사라진 것으로 보고 목록에서 빼지 않고, 승인하지도 않는다."""
     cb, box = make(cpc_volume=False)
     s = cb.session("p")
     cb.confirm_extra("p", box["human_volume"], "volume", "cleanup", row(cb.extra_status("p"), box["human_volume"]).digest, "owner")
     cb.backup("p")
-    before, propose = list(s.items), s.pipeline.proposer.propose
-    unread = (("unchecked:volume", EXTRA_KIND_UNREADABLE) if whole_kind else (box["human_volume"], EXTRA_UNREADABLE))
+    before, get = list(s.items), s.cloud.get
 
-    def unreadable(*args):
-        return [it for it in propose(*args) if it.resource_id != box["human_volume"]] + [Item(unread[0], "volume", "ask_owner", "none", unread[1])]
-    monkeypatch.setattr(s.pipeline.proposer, "propose", unreadable)
+    def failing(resource_id, *args):
+        if resource_id == box["human_volume"]:
+            raise AccessDenied(resource_id)
+        return get(resource_id, *args)
+    monkeypatch.setattr(s.cloud, "get", failing)
     with pytest.raises(WebActionError) as refused:
         cb.submit("p", "approve", True, "initial")
     assert refused.value.status == 503 and s.approval == "pending" and s.items == before
