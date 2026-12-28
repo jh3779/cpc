@@ -539,6 +539,7 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
 
 # 2안·3안의 실행 함수(`agent_run`)가 같은 규칙을 쓴다
 audit_end, audit_attempts, audit_usage, option_value, usable = _audit_end, _attempts, _usage, _option_value, _usable
+names_case_folder = _names_case_folder
 
 
 def write_record(out_dir: str | Path, record: dict[str, Any]) -> Path:

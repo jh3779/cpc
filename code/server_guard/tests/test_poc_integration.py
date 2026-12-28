@@ -81,9 +81,10 @@ def test_every_arm_ends_with_the_rule_values_when_the_agent_adds_nothing(setup, 
 
         model, record, call_ids, audit_path = "m", [], [], None
 
-        def json_call(self, prompt):
+        def json_call(self, prompt, *, strict=False):
             return {"fields": {}}
     one = run_arm1(zero, CASES / case, Silent(), synthetic_case=True)
+    assert (one["run_status"], one["stop_reason"], one["errors"]) == ("success", None, zero["errors"])      # 호출이 실패해도 아래 비교는 통과한다
     assert {name: item for name, item in one["fields"].items() if item["status"] in SETTLED} == \
         {name: item for name, item in two["fields"].items() if item["status"] in SETTLED}
 
@@ -176,10 +177,11 @@ def test_two_cases_share_the_approved_cap_but_not_the_budget(setup):
 
 # ---- 상태의 구분 ----
 def test_not_found_not_needed_and_failed_are_told_apart(setup):
-    setup.replies = [reply(ask(*ALL)), reply(answer(build_command=said("unknown"), version=said("unknown")))]
+    setup.replies = [reply(ask(*ALL)), reply(answer(build_command=said("unknown"), version=said("unknown"), db_candidates=said("unknown")))]
     done = run_arm2(CASES / "01", case_id="01", commit="c", **setup.common, **PARTS)
-    assert done["fields"]["build_command"]["status"] == "not_applicable" and done["fields"]["version"]["status"] == "unknown"
-    assert done["fields"]["version"]["reason"] != "agent_failed" and done["run_status"] == "success"
+    assert done["fields"]["build_command"]["status"] == "not_applicable" and done["fields"]["db_candidates"]["status"] == "unknown"
+    assert done["fields"]["version"]["status"] == "candidate" and done["fields"]["version"]["candidates"]      # 모델이 모른다고 해도 도구의 후보는 남는다
+    assert done["fields"]["db_candidates"]["reason"] != "agent_failed" and done["run_status"] == "success"
     setup.replies = [http_error(400)]
     failed = run_arm2(CASES / "01", case_id="01", commit="c", **setup.common, **PARTS)
     assert {item["reason"] for item in failed["fields"].values()} == {"agent_failed"} and failed["run_status"] == "failure"
