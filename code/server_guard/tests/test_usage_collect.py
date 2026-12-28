@@ -270,14 +270,15 @@ def test_a_disk_that_vanishes_without_a_record_ends_unconfirmed(run, aws):
     assert hours(disk, at(12)) == 1 and disk.reasons == (uc.WEAK_SOURCE,)
 
 
-def test_an_ending_that_was_only_slow_to_show_leaves_no_trace(run, aws):
+@pytest.mark.parametrize("minutes", [(1, 11, 21, 31), (1, 16, 31)])       # 뒤쪽은 적을 때가 되자마자 도는 회차
+def test_an_ending_that_was_only_slow_to_show_leaves_no_trace(run, aws, minutes):
     aws.delay = timedelta(minutes=12)
     aws.run()
     run(at(9, 30))
     aws.now = at(10)
     aws.stop()
-    for when in (at(10, 1), at(10, 11), at(10, 21), at(10, 31)):
-        run(when)
+    for minute in minutes:
+        run(at(10, minute))
     assert {e.source for e in run.store.load(ACCT)} == {uc.CLOUD_AUDIT, uc.RESOURCE_READ}
     assert run.cost()[0].confirmed
 
