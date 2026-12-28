@@ -61,6 +61,7 @@ _PATH_EDGE = r"[\s\"'`;&|<>(){}\[\]:,=*?$]"               # 셸 문장이나 옵
 _URL_HOST = re.compile(r"(?<![\w+./-])[A-Za-z][\w+.-]*://(?=[^/])")        # `https://host`. `file:///…`은 파일 경로라 뺀다
 _FILE_HOST = re.compile(r"(?i)(?<![\w+./-])file://[\w.%-]*(?=/)")            # `file://localhost/…`는 `file:///…`과 같은 파일이다
 _FILE_URL = re.compile(r"(?i)(?<![\w+./-])file:/[^\s\"'`]*")
+_FILE_BEFORE = re.compile(r"(?i)(?<![\w+./-])file:$")                          # 바로 뒤의 경로가 `file:` 주소의 것이다
 _ESCAPED = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
 _KEPT_ESCAPED = re.compile(rf"{_PATH_EDGE}|[%/]")                            # 풀면 경로가 거기서 끝나거나 나뉜 것처럼 보이는 글자
 _STEP_BACK = re.compile(rf"/(?:(?!{_PATH_EDGE})[^/])+/\.\.(?=/|$|{_PATH_EDGE})")
@@ -304,9 +305,21 @@ def _usable(name: str, values: list, known: list) -> bool:
 def _names_case_folder(value: Any, case_paths: set[str]) -> bool:
     """실행한 컴퓨터의 사례 폴더가 값에 들어 있는지. `value`는 `valid_value`를 통과한 것이다."""
     texts = value["argv"] if isinstance(value, dict) else [value] if isinstance(value, str) else []
-    in_url = {"/".join(_KEPT_ESCAPED.sub(lambda m: quote(m[0], safe=""), part) for part in path.split("/")) for path in case_paths}
-    return any(_is_whole_path(text, match) for given in texts for text in _path_spellings(given) for path in case_paths | in_url
-               for match in re.finditer(re.escape(path), text))
+    return any(_points_to(text, path) for given in texts for text in _path_spellings(given) for path in case_paths)
+
+
+def _points_to(text: str, path: str) -> bool:
+    """`text`에 `path`나 그 안을 가리키는 경로가 있는지. `%20`은 `file:` 주소에서는 공백이고, 일반 경로에서는 이름에 든 글자 세 개다."""
+    in_url = "/".join(_KEPT_ESCAPED.sub(lambda m: quote(m[0], safe=""), part) for part in path.split("/"))
+    for written in {path, in_url}:
+        for match in re.finditer(re.escape(written), text):
+            if _FILE_BEFORE.search(text[:match.start()]):
+                same = written == in_url or "%" not in path      # 주소에 공백을 그대로 적기도 한다
+            else:
+                same = written == path
+            if same and _is_whole_path(text, match):
+                return True
+    return False
 
 
 def _joined_before(text: str) -> str:
