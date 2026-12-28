@@ -114,7 +114,7 @@ def _mixed_runtimes(root: Path, runtime: str, start: dict[str, Any]) -> bool:
 
 def _rule_fields(root: Path, start: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """기존 규칙 분석기의 결과 중 is_server·language·framework를 옮긴다. 줄을 못 찾은 근거는 지어내지 않는다."""
-    profile = analyze_rules(root)
+    profile = analyze_rules(root, skip_dirs=SKIPPED_DIRS)     # 다른 분석과 같은 폴더를 읽는다(#487)
 
     def proof(name: str) -> list[dict[str, Any]]:
         out = []

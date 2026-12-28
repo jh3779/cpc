@@ -107,7 +107,7 @@ class _Runtime:
                         else "too_many_files" if truncated else None)
         self.from_function = False
         if not choices:                                          # 선언 파일이 없는 람다 함수
-            profile = analyze_rules(files.root)
+            profile = analyze_rules(files.root, skip_dirs=SKIPPED_DIRS)
             if profile.kind == "function" and profile.runtime in LANGUAGES:
                 self.name, self.names, self.from_function = profile.runtime, [profile.runtime], True
                 self.proofs[self.name] = _profile_proof(files, profile, ("runtime",)) or _profile_proof(files, profile, ("kind",))
