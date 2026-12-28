@@ -31,21 +31,30 @@ def _require_binding(expected, resolve):
         raise PermissionError("inactive binding")
 
 
-def _require_session(expected, resolve, session, region, now):
+def require_consistent(expected, region):
+    """요청에 묶인 값끼리 맞는지 본다(기관·계정·리전·템플릿). 권한 원본은 부르지 않는다."""
+    if (not _valid(expected) or expected.org != expected.account.org_ref
+            or not region or region not in expected.regions or expected.template != expected.account.template_version):
+        raise PermissionError("invalid binding")
+
+
+def require_session(expected, resolve, session, *, region, role_arn, now=None):
+    """지금도 유효한 연결이고, 세션이 그 연결의 `role_arn` 역할이며 만료 전인지 본다."""
     _require_binding(expected, resolve)
     expires = session.expires_at
-    if (session.role_arn != expected.account.read_role_arn or session.region != region
+    if (session.role_arn != role_arn or session.region != region
             or not isinstance(expires, datetime) or expires.utcoffset() is None
             or expires <= (now() if now else datetime.now(timezone.utc))):
         raise PermissionError("unusable session")
 
 
+def _require_session(expected, resolve, session, region, now):
+    require_session(expected, resolve, session, region=region, role_arn=expected.account.read_role_arn, now=now)
+
+
 def read_once(expected: ReadBinding, *, region: str, resolve, assume_read, consume, now=None):
     """consume은 외부에 전송하지 않고 한 페이지의 평가가 끝난 결과만 반환한다."""
-    if (not _valid(expected) or expected.org != expected.account.org_ref
-            or not region or region not in expected.regions or expected.template != expected.account.template_version):
-        raise PermissionError("invalid binding")
-
+    require_consistent(expected, region)
     _require_binding(expected, resolve)
     session = assume_read(expected.account, region)
     _require_session(expected, resolve, session, region, now)

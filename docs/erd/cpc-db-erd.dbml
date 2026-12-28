@@ -1,4 +1,4 @@
-// CPC 공용 DB ERD — 표 40개, 외래 키 62개 (설계 단계, 구현 전)
+// CPC 공용 DB ERD — 표 41개, 외래 키 62개 (설계 단계, 구현 전)
 // D-128의 27개 표, D-139·D-141 추가분에 D-144(코드와 ERD 정합)·D-145(팀별 첫 연결 대기)를 반영했습니다. 팀 합의 미확인.
 // 새 표·칸의 이름은 DDL에서 바뀔 수 있습니다. 승인·허가·삭제 요청 표는 소유자 리뷰 뒤 확정합니다(D-131 ⑥).
 // 시각은 UTC ISO 8601 글자로 적었고 MySQL 자료형은 DDL에서 정합니다.
@@ -139,7 +139,7 @@ Table usage_events {
   occurred_at text [not null, note: '사건이 일어난 시각, UTC 소수 여섯 자리까지 YYYY-MM-DDTHH:MM:SS.ffffffZ, 초 단위 출처는 .000000으로 채움']
   collected_at text [note: '수집 시각']
   event_source text [note: 'cloud_audit, resource_read, cpc_record']
-  details text [note: '함께 생긴 디스크 ID, 서버 삭제 때 같이 지워지는지']
+  details text [note: '함께 생긴 디스크 ID, 서버 삭제 때 같이 지워지는지, 서버 사양, 디스크·스냅샷 크기(GB), 공인 IPv4']
 
   Note: '과금의 원본 사건, 사건 하나가 한 행. usage_records는 이 사건으로 계산한 결과. 보관 기간 미정'
 
@@ -337,6 +337,10 @@ Table permit_resources {
   permit_id text [pk]
   resource_no integer [pk]
   active_resource_no integer [unique, note: '실행 확정·삭제 시작·결과 불명이면 resource_no, 아니면 NULL. 자원당 실행 확정은 하나']
+}
+
+Table db_restores {
+  restored_at text [pk, note: '백업을 복원하고 허가를 정리한 시각. 이 시각까지의 승인으로는 새 허가를 발급하지 않음(D-123 ⑩ ㉡)']
 }
 
 Table bot_deliveries {

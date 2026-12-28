@@ -8,7 +8,7 @@
    권한은 `IAM정책-서비스브로커-연결점검-v01.json`의 빈칸 둘만 채워 준다(기관의 읽기 역할만 — `<접두어>*`로 넓히면 배포 역할까지 열린다). 브로커 ARN 한 줄을 **승인 파일**
    (기본 `~/.config/server-guard/approved_broker_role_arn`, 설정 파일과 따로)에 적는다 — 설정 파일의 브로커와 다르면 점검하지 않는다.
 2. External ID: `python -c "from server_guard.org_aws import new_external_id; print(new_external_id())"`
-3. 기관(시험) 계정에서 `docs/02_technical-design/policies/CFN템플릿-기관설정-v04.json`으로 스택을 만든다(ExternalId·TagPrefix·BrokerPrincipalArn, 배포까지 시험하면 EnableDeploy=true).
+3. 기관(시험) 계정에서 `docs/02_technical-design/policies/CFN템플릿-기관설정-v05.json`으로 스택을 만든다(ExternalId·TagPrefix·BrokerPrincipalArn, 배포까지 시험하면 EnableDeploy=true).
 4. 브로커 역할을 맡는 AWS 프로파일을 만든다(`role_arn`·`source_profile`, MFA를 요구하면 `mfa_serial` — 코드는 boto3가 실행 때 묻는다).
 5. `org_check.example.json`을 **저장소 밖**(기본 `~/.config/server-guard/org_check.json`)에 복사해 채운다. `issued_owner_ids`는 첫 연결이면 빈 목록이다.
 
@@ -124,6 +124,18 @@ def _broker_sts(session_factory: Callable[..., Any], profile: str, region: str, 
     return sts
 
 
+def load_approved_target(config_path: Path, env: Mapping[str, str]) -> tuple[CheckTarget, str]:
+    """설정 파일이 **따로 승인한** 리전·계정·브로커와 맞을 때만 (연결, 리전)을 준다. AWS를 부르지 않는다."""
+    target = load_target(config_path)
+    region = resolve_region(env=env)
+    if region not in APPROVED_REGIONS:
+        raise CheckConfigError(f"승인한 리전({', '.join(sorted(APPROVED_REGIONS))})이 아니다 — SERVER_GUARD_REGION을 확인한다")
+    if env.get(ENV_ACCOUNT) != target.account.account_id:     # 설정 파일과 따로 고정 — 다른 계정의 연결 기록을 잘못 복사한 경우를 막는다
+        raise CheckConfigError(f"{ENV_ACCOUNT}(점검을 승인한 계정 번호)가 없거나 설정 파일의 계정과 다르다")
+    require_pinned_broker(target, env)
+    return target, region
+
+
 def _document(target: CheckTarget, *, region: str, started: datetime, status: str, body: list[str]) -> str:
     """결과 파일 본문. 계정 번호·External ID는 마지막에 한 번 더 가린다."""
     account = target.account
@@ -187,13 +199,7 @@ def run(*, config_path: Path, env: Mapping[str, str], approve: bool, dry_run: bo
     """설정·승인 브로커 검사 → (dry-run이면 끝) → 승인 → **시작 기록** → 브로커 신원 확인 → 점검 → 완료 기록.
     앞 단계가 어긋나면 뒤를 부르지 않는다. 시작 기록 전의 실패는 예외로 올리고(AWS 호출 없음), 브로커 신원 확인이나
     점검이 실패하거나 Ctrl+C로 멈추면 중단으로 기록하고 화면에 알린 뒤 2를 돌려준다."""
-    target = load_target(config_path)
-    region = resolve_region(env=env)
-    if region not in APPROVED_REGIONS:
-        raise CheckConfigError(f"승인한 리전({', '.join(sorted(APPROVED_REGIONS))})이 아니다 — SERVER_GUARD_REGION을 확인한다")
-    if env.get(ENV_ACCOUNT) != target.account.account_id:     # 설정 파일과 따로 고정 — 다른 계정의 연결 기록을 잘못 복사한 경우를 막는다
-        raise CheckConfigError(f"{ENV_ACCOUNT}(점검을 승인한 계정 번호)가 없거나 설정 파일의 계정과 다르다")
-    require_pinned_broker(target, env)
+    target, region = load_approved_target(config_path, env)
     if dry_run:
         say(f"설정 검사 통과(AWS 호출 없음): 리전 {region}, 템플릿 {target.account.template_version}, "
             f"접두어 {target.account.tag_prefix}, 발급 owner ID {len(target.issued_owner_ids)}개")
