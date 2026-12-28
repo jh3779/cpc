@@ -2,9 +2,9 @@
   "schema_version": "draft-1",
   "case_id": "01",
   "arm": 0,
-  "commit": "2a8e1481",
+  "commit": "40892c976a943f3d7d8fcec23612bc4f0ac3b74d",
   "service_root": ".",
-  "rule_version": "2a8e1481",
+  "rule_version": "40892c976a943f3d7d8fcec23612bc4f0ac3b74d",
   "model_config": null,
   "run_status": "success",
   "stop_reason": null,
@@ -130,7 +130,7 @@
   "measurements": {
     "elapsed_ms": 2,
     "cpu_ms": 2,
-    "max_memory_mb": 46.5,
+    "max_memory_mb": 36.4,
     "github_api_calls": 0
   },
   "usage": {
