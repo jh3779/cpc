@@ -24,15 +24,16 @@ def _state(cloud: Any, snapshot_id: str, now: datetime) -> tuple[str | None, boo
             return "backup_lock_unknown", False
         if lock.expires_at - now >= MIN_REMAINING:
             return None, False
-        return "backup_not_locked", lock.state == "governance"
+        return "backup_not_locked", False                        # 이미 걸린 잠금은 늘리지 않는다: 읽은 뒤 기관이 더 늘렸으면 14일로 줄이게 된다
     except Exception:                                            # noqa: BLE001 — 읽지 못한 모든 이유는 보류다(잠금 조회가 없는 어댑터 포함)
         return "backup_lock_unknown", False
 
 
 def ensure_locked(cloud: Any, snapshot_id: str, now: datetime) -> str | None:
-    """잠겨 있지 않거나 남은 기간이 모자라면 잠그고 **다시 읽어** 확인한다. 보류 이유 코드 또는 None.
+    """잠겨 있지 않으면(만료 포함) 잠그고 **다시 읽어** 확인한다. 보류 이유 코드 또는 None.
 
-    상태를 읽지 못하면 잠그지 않는다: 기관이 더 길게 걸어 둔 잠금을 14일로 줄일 수 있다. 잠금 호출의 오류는 결과로 쓰지 않는다 — 응답만 유실됐을 수 있어 다시 읽은 상태로 정한다."""
+    상태를 읽지 못하면 잠그지 않는다: 기관이 더 길게 걸어 둔 잠금을 14일로 줄일 수 있다. 잠금 호출의 오류는 결과로 쓰지 않는다 — 응답만 유실됐을 수 있어 다시 읽은 상태로 정한다.
+    CPC가 쓰는 백업은 24시간 안의 것이라 CPC가 건 잠금이 7일 아래로 남는 일은 없다. `[알려진 한계]` 잠금이 없다고 읽은 직후 기관이 처음으로 더 긴 잠금을 걸면 14일로 바뀔 수 있다(조건부 쓰기가 없다)."""
     code, may_lock = _state(cloud, snapshot_id, now)
     if not may_lock:
         return code

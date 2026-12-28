@@ -44,7 +44,7 @@ class _Cloud:
     (SnapshotLock("compliance", LONG), None, False),
     (None, "backup_not_locked", True),
     (SnapshotLock("expired", NOW), "backup_not_locked", True),
-    (SnapshotLock("governance", SHORT), "backup_not_locked", True),
+    (SnapshotLock("governance", SHORT), "backup_not_locked", False),             # 기관이 방금 늘렸을 수 있다 — 덮어쓰면 14일로 줄어든다
     (SnapshotLock("compliance", SHORT), "backup_not_locked", False),
     (SnapshotLock("compliance-cooloff", LONG), "backup_not_locked", False),       # 다시 잠그면 더 약한 방식으로 바뀐다
     (SnapshotLock("governance", None), "backup_lock_unknown", False),
