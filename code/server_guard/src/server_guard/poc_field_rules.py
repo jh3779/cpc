@@ -4,7 +4,7 @@ field_rules(names) -> str     상태의 뜻과, 고른 필드의 값 표기·확
 
 - 방식마다 기준이 다르면 지시문의 차이가 모델의 차이처럼 보인다. 예를 들어 DB를 `PostgreSQL`로 적으면 찾고도 틀린 확정이 된다.
 - 상태의 뜻과 ②·④ 필드는 3안의 역할 지시문(`poc_role_prompts`)에서 **꺼내 쓴다**. 그 글을 고치면 여기도 함께 바뀐다.
-- ①·③ 필드는 여기에 둔다. 2안 실행기(#553)의 `STACK_DUTY`·`ENV_DB_DUTY`와 글자까지 같다.
+- ①·③ 필드는 여기에 둔다. 2안(`poc_arm2`)도 여기의 `STACK_DUTY`·`ENV_DB_DUTY`를 가져다 쓴다.
 """
 from __future__ import annotations
 
@@ -20,7 +20,8 @@ STACK_DUTY = """
 담당 필드
 - is_server: 시작 명령으로 띄우면 요청을 기다리는 서버인지(true/false). 웹 프레임워크를 가져오거나 의존성에 적은 것만으로는 candidate다.
   서버를 띄우는 명령(uvicorn, flask run)이나, 시작 파일에서 실제로 실행되는 서버 시작 코드가 있어야 confirmed다.
-- language: python, javascript, typescript, java 중 하나. 시작 명령과 선언 파일이 서로 다른 런타임을 가리키면 candidate다.
+- language: 언어의 소문자 이름(예: python, javascript, typescript, java). 지원하지 않는 언어여도 근거가 있으면 실제 이름을 적는다(예: rust, go).
+  시작 명령과 선언 파일이 서로 다른 런타임을 가리키면 candidate다.
   tsconfig.json이 있으면 javascript와 typescript를 candidate로 둔다.
 - version: 저장소가 선언한 언어 버전을 적힌 대로 쓴다(.python-version, engines.node, requires-python, Gradle·Maven 설정).
   Docker 이미지 태그만 있거나 선언끼리 어긋나면 candidate다. 프레임워크의 버전이 아니다.
