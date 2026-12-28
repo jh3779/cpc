@@ -477,6 +477,7 @@ def test_a_shown_line_does_not_borrow_the_live_item_with_the_same_value(path, te
     ("a.toml", "description = '''글'''\nurl = 'postgres://db/x'", 2),
     ("a.toml", 'ports = [\n  1,  # "\n]\nurl = "postgres://db/x"', 4),
     ("a.ini", 'url = "postgres://db/x"', 1),
+    ("a.ini", "URL = postgres://db/x\nurl = a", 1),                        # 대소문자가 다르면 다른 이름이다
 ])
 def test_an_address_after_a_long_text_is_still_shown(path, text, line):
     assert _shows("postgres", path, text, line)
