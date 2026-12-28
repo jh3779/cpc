@@ -188,8 +188,11 @@ HEAD = '{"status": "reserved", "call_id": "' + "0f" * 16 + '"'
 
 
 @pytest.mark.parametrize("text", [HEAD + ',\n "queue": "a"}\n', HEAD + ',\n "queue": "a"\n', HEAD + '\n}\n', HEAD + ', "ts":\n"a"}\n',
-                                  HEAD + ', "ts":\n{"status": "ok", "ts": "a", "prompt_sha256": "' + "a" * 64 + '"}\n}\n'],
-                         ids=["document", "unfinished", "closed", "value", "nested"])
+                                  HEAD + ', "ts":\n{"status": "ok", "ts": "a", "prompt_sha256": "' + "a" * 64 + '"}\n}\n',
+                                  HEAD + ', "ts":\n{},\n"queue": "a"}\n', HEAD + ', "ts":\n{},\n', HEAD + ', "ts":\n{\n"status": "ok"}}\n',
+                                  '{"status": "a \\" b",\n "queue": "a"}\n', '{"status": "a \\" b",\n', "{}\n", "{\n}\n", '{"status": "ok"}\n'],
+                         ids=["document", "unfinished", "closed", "value", "nested", "empty_object", "empty_object_unfinished", "open_object",
+                              "escaped_quote", "escaped_quote_unfinished", "empty", "empty_lines", "one_line"])
 def test_a_document_that_starts_like_a_cut_reservation_is_left_alone(arms, ran, sent, tmp_path, text):
     """첫 줄만 보면 쓰다가 끊긴 예약 줄과 같은 여러 줄짜리 문서."""
     other = tmp_path / "other.jsonl"

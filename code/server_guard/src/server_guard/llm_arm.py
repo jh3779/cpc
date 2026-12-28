@@ -129,7 +129,7 @@ def _is_entry(value: Any) -> bool:
 def _is_audit(f: Any, *, known: bool) -> bool:
     """이어 써도 되는 감사 기록인가: 비었거나 **처음 읽히는 줄**이 요청 기록이다. 이 파일은 첫 줄부터 `_append_line`만 쓰므로 뒤에 비슷한 줄이 있는 다른 문서는 받지 않는다.
     그 앞줄은 쓰다가 끊긴, 요청 번호까지 적힌 예약 줄일 때만 받는다(그 앞에서 끊긴 예약은 요청이 나가지 않았으므로 새 파일을 써도 잃는 기록이 없다).
-    끊긴 줄이 있으면 파일 전체가 여러 줄로 쓴 JSON 문서 하나가 아닌지도 본다.
+    끊긴 줄이 있으면 언제나 파일 전체가 여러 줄로 쓴 JSON 문서 하나가 아닌지도 본다.
     `known`은 실행기가 이어 쓰는 경로다. 예전 완료 줄이 끊겼을 수 있어, 글자열 도중에 끊긴 상태 줄과 JSON일 수 없는 `{…` 줄도 받는다."""
     f.seek(0)
     cut = False
@@ -138,11 +138,11 @@ def _is_audit(f: Any, *, known: bool) -> bool:
             entry = json.loads(text)
         except ValueError:
             line = text.rstrip("\n")
+            cut = True
             if known and _never_json(line):
-                return True
+                break
             if _CUT_RESERVATION.fullmatch(line) is None:
                 return False
-            cut = True
             continue
         if not _is_entry(entry):
             return False
@@ -151,8 +151,8 @@ def _is_audit(f: Any, *, known: bool) -> bool:
 
 
 def _never_json(line: str) -> bool:
-    """글자열 도중에 끊긴 상태 줄이거나 JSON일 수 없는 `{…` 줄인가. 여러 줄로 쓴 JSON 문서에도 이런 줄은 없어, 뒷줄을 보지 않아도 된다."""
-    return re.match(r'\{[^"\s]', line) is not None or (line.startswith('{"status": "') and line.count('"') % 2 == 1)
+    """글자열 도중에 끊긴 상태 줄이거나 JSON일 수 없는 `{…` 줄인가. 이스케이프한 따옴표는 글자열을 닫지 않으므로 세지 않는다."""
+    return re.match(r'\{[^"\s}]', line) is not None or (line.startswith('{"status": "') and re.sub(r"\\.", "", line).count('"') % 2 == 1)
 
 
 def _is_document(f: Any) -> bool:
