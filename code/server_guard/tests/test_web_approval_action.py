@@ -10,7 +10,7 @@ import pytest
 
 from server_guard import web_backend as wb
 from server_guard.demo import MANIFEST
-from server_guard.port import AccessDenied, CloudUnavailable
+from server_guard.port import AccessDenied, CloudUnavailable, NotFound
 from test_expiry_flow import MADE, YESTERDAY, make_world
 
 
@@ -53,21 +53,21 @@ def test_a_stop_approval_is_refused_when_the_server_now_needs_deleting(world):
     with pytest.raises(wb.WebActionError) as refused:
         backend.submit("p1", "approve", True, "initial")
     assert refused.value.status == 409 and session.approval == "pending" and session.results == {}
-    assert [it.resource_id for it in backend.deletes(session)] == [server]     # 새 목록에는 삭제로 보인다
+    assert [(it.label, it.action, it.reason) for it in session.items if it.resource_id == server] == [("ask_owner", "none", wb.ACTION_CHANGED)]
     _nothing_deleted(session, fake, server)
 
 
-def test_the_new_action_needs_its_own_backup_and_approval(world):
+def test_an_old_screen_can_never_approve_the_new_action(world):
+    """「중지」를 보던 화면이 새로 고치지 않고 같은 승인을 다시 보내도, 다른 화면에서 백업을 끝냈어도 지우지 않는다."""
     backend, session, fake, server, stop_elsewhere, clock = world
     stop_elsewhere()
-    for reason in ("바뀐", "백업"):                                               # 첫 번째는 목록이 바뀌어서, 두 번째는 백업이 없어서
-        with pytest.raises(wb.WebActionError, match=reason):
-            backend.submit("p1", "approve", True, "initial")
+    with pytest.raises(wb.WebActionError, match="바뀐"):
+        backend.submit("p1", "approve", True, "initial")
     backend.backup("p1")
-    assert session.backup == "done"
     clock.advance(D(minutes=1))
     backend.submit("p1", "approve", True, "initial")
-    assert (session.results[server].action, session.results[server].outcome) == ("delete", "EXECUTED")
+    assert backend.deletes(session) == [] and session.targets == frozenset()
+    _nothing_deleted(session, fake, server)
 
 
 def test_a_server_that_stops_after_the_approval_is_held(world):
@@ -129,8 +129,8 @@ def test_an_unreadable_list_stops_the_approval(world, monkeypatch):
     assert refused.value.status == 503 and session.approval == "pending"
 
 
-def test_a_backup_made_for_the_old_list_does_not_cover_the_new_deletion():
-    """다른 디스크의 백업이 끝난 뒤 서버가 삭제 대상으로 바뀌었다. 끝난 백업을 새 삭제까지 덮는 것으로 보지 않는다."""
+def test_the_other_targets_can_still_be_approved_after_one_changed():
+    """조치가 바뀐 서버만 빠지고, 화면에 보였고 백업도 끝난 디스크는 다시 승인하면 그대로 지운다."""
     def build(fake):
         disk = fake.add_volume(tags=MADE | {"expires": YESTERDAY, "provision-id": "p1"}, age=D(days=12), data_manifest=MANIFEST)
         loose = fake.add_volume(tags=MADE | {"expires": YESTERDAY, "provision-id": "p1"}, age=D(days=12), data_manifest=MANIFEST)
@@ -145,7 +145,9 @@ def test_a_backup_made_for_the_old_list_does_not_cover_the_new_deletion():
     clock.advance(D(minutes=5))
     with pytest.raises(wb.WebActionError, match="바뀐"):
         backend.submit("p1", "approve", True, "initial")
-    assert session.backup == "idle" and {it.resource_id for it in backend.deletes(session)} == {ids["loose"], ids["server"]}
+    backend.submit("p1", "approve", True, "initial")
+    assert {rid: r.outcome for rid, r in session.results.items()} == {ids["loose"]: "EXECUTED"}
+    assert ids["server"] in cloud._inner._resources
 
 
 def test_an_unshown_resource_with_the_same_id_is_not_covered():
@@ -157,3 +159,48 @@ def test_an_unshown_resource_with_the_same_id_is_not_covered():
             return [Item("app", kind, "cleanup", "delete", "expired") for kind in ("role", "db_instance")]
     passed = wb._OnlyTargets(Both(), {("app", "role"): "delete"}).propose(None, None, set())
     assert [it.kind for it in passed] == ["role"]
+
+
+def _failing_get(monkeypatch, session, server, error):
+    get = session.cloud.get
+
+    def broken(resource_id, *args):
+        if resource_id == server:
+            raise error
+        return get(resource_id, *args)
+    monkeypatch.setattr(session.cloud, "get", broken)
+    return lambda: monkeypatch.setattr(session.cloud, "get", get)
+
+
+@pytest.mark.parametrize("error", [CloudUnavailable("get"), AccessDenied("get")])
+def test_one_unreadable_target_stops_the_approval(world, monkeypatch, error):
+    """목록은 읽었는데 대상 하나를 읽지 못했다 — 승인 완료로 남기면 그 대상은 다시 승인할 수도, 재시도할 수도 없다."""
+    backend, session, fake, server, _, _ = world
+    restore = _failing_get(monkeypatch, session, server, error)
+    with pytest.raises(wb.WebActionError) as refused:
+        backend.submit("p1", "approve", True, "initial")
+    assert refused.value.status == 503 and session.approval == "pending" and session.results == {}
+    assert [it.resource_id for it in session.items if it.label == "cleanup"] == [server]     # 목록은 그대로 — 읽히면 다시 승인할 수 있다
+    restore()
+    backend.submit("p1", "approve", True, "initial")
+    assert session.results[server].outcome == "EXECUTED"
+
+
+def test_a_target_that_is_gone_is_a_changed_list(world, monkeypatch):
+    backend, session, fake, server, _, _ = world
+    _failing_get(monkeypatch, session, server, NotFound(server))
+    with pytest.raises(wb.WebActionError) as refused:
+        backend.submit("p1", "approve", True, "initial")
+    assert refused.value.status == 409 and session.approval == "pending"
+    assert server not in [it.resource_id for it in session.items]
+
+
+def test_a_target_that_becomes_unreadable_during_the_run_can_be_retried(world, monkeypatch):
+    backend, session, fake, server, _, _ = world
+    undo = []
+    _during_the_run(session, lambda: undo or undo.append(_failing_get(monkeypatch, session, server, CloudUnavailable("get"))))
+    backend.submit("p1", "approve", True, "initial")
+    assert (session.results[server].outcome, session.results[server].code) == ("HELD", "target_unavailable")
+    undo[0]()
+    backend.submit("p1", "approve", True, "retry")
+    assert (session.results[server].action, session.results[server].outcome) == ("stop", "EXECUTED")
