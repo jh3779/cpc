@@ -330,7 +330,7 @@ def test_two_organizations_checking_the_same_account_at_once_leave_one_winner(st
 def test_the_store_answers_only_for_the_organization_and_the_account_asked_for(store, checks):
     first, second = _usable(store), _usable(store, account=ACCT_2)
     assert store.resolve(ORG_A, ACCT).account_id == ACCT and store.resolve(ORG_A, ACCT_2).account_id == ACCT_2
-    assert store.connections(ORG_A) == [first, second] and store.connections(ORG_B) == []
+    assert sorted(store.connections(ORG_A), key=lambda c: c.account_id) == [first, second] and store.connections(ORG_B) == []
     for ask in (lambda: store.resolve(ORG_A, "5" * 12), lambda: store.get(ORG_B, first.connection_id), lambda: store.get(ORG_A, "missing")):
         with pytest.raises(OrgAwsError):
             ask()

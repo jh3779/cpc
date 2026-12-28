@@ -23,16 +23,16 @@ import os
 import re
 import tempfile
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Callable, Iterable, Literal
+from typing import Annotated, Any, Callable, Iterable, Literal
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .web_limits import WebLimits, session_subject
 from .web_privacy import AccessLogFilter, protect_response
@@ -43,7 +43,9 @@ from .natural_language import Choice, Hint, Interpretation
 from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
 from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
 from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
-from . import ops_watch_api
+from . import cost_compare, design_compare, ops_watch_api
+from .ops_connect import OpsConnect
+from .ops_watch import OpsWatchStore
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_attention as describe_ops_attention
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
@@ -54,7 +56,7 @@ from .webapp_render import START_TEMPLATE_FILENAME
 from .web_auth import ENV_PUBLIC_URL, SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name
 from .web_history import DeploymentStatus, HistoryReadError, HistoryStore, summarize_deployments
-from .designer import DEFAULT_TTL_DAYS, START_PLAN_PREFIX
+from .designer import DEFAULT_TTL_DAYS, MAX_TTL_DAYS, START_PLAN_PREFIX
 from .webapp import check_folder, generate_start_template, prepare_preview, suggest_design
 
 ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]      # Vite 개발 서버 기본 포트
@@ -693,6 +695,7 @@ class OpsItemOut(BaseModel):
     state: str
     age_days: int
     days_left: int | None
+    expires: date | None = None           # 클라우드 expires 태그의 만료일
     flags: list[str]
     allocated_storage_gb: int | None = None  # DB 설정 용량. 실제 저장 공간 사용량은 아님
 
@@ -761,7 +764,7 @@ def ops_status(request: Request, plan_id: str = "ops-view") -> OpsStatusOut:
         mode=BACKEND.mode, label=BACKEND.label, taken_at=report.taken_at.isoformat(timespec="seconds"), scope="=".join(report.scope),
         server_state=server_state, out_of_scope=report.out_of_scope,
         attention=_ops_attention_out(report), attention_counts=report.attention_counts(),
-        items=[OpsItemOut(id=i.id, kind=i.kind, kind_label=OPS_KIND_KO.get(i.kind, i.kind), state=i.state, age_days=i.age_days, days_left=i.days_left,
+        items=[OpsItemOut(id=i.id, kind=i.kind, kind_label=OPS_KIND_KO.get(i.kind, i.kind), state=i.state, age_days=i.age_days, days_left=i.days_left, expires=i.expires,
                           flags=[OPS_FLAG_KO[f] for f in i.flags], allocated_storage_gb=i.allocated_storage_gb) for i in report.items],
         unchecked=[f"{OPS_KIND_KO.get(kind, '방치 판정' if kind == 'idle_detector' else kind)} 확인 못 함({why.split('(')[0]})" for kind, why in report.unchecked])
 
@@ -857,7 +860,7 @@ def _recorded_deploy(req: DeployApprovalIn, out: DeployApprovalOut, uid: int | N
 
 
 @app.post("/api/deploy/approval/submit", response_model=DeployApprovalOut)
-def deploy_submit_approval(req: DeployApprovalIn, request: Request) -> DeployApprovalOut:
+def deploy_submit_approval(req: DeployApprovalIn, request: Request, after: BackgroundTasks) -> DeployApprovalOut:
     _own(request, req.plan_id)
     if req.action not in ("approve", "hold", "resume"):
         raise HTTPException(400, "모르는 action이에요.")
@@ -874,6 +877,8 @@ def deploy_submit_approval(req: DeployApprovalIn, request: Request) -> DeployApp
                     BACKEND.mfa.withdraw(req.plan_id)            # 쓰지 않았어도(검사에서 거절 등) 남기지 않는다
         except WebActionError as exc:
             raise _http(exc) from None
+        if out.status == "created":
+            _watch_deployed_repo(request, req.plan_id, after)
         return _recorded_deploy(req, DeployApprovalOut(verdict=out.verdict, held=out.held, status=out.status, created=out.created, error=out.error, mode=BACKEND.mode), _uid(request))
     state = _deploy_state_for(req.plan_id)
     if req.action == "hold":
@@ -1703,5 +1708,138 @@ if os.environ.get("SERVER_GUARD_ORG_DB", "").strip():                      # bot
     _install_org_access(app, auth=AUTH, mode=BACKEND.mode, rows_for=_org_plan_rows)
 
 
+def _watch_deployed_repo(request: Request, plan_id: str, after: BackgroundTasks) -> None:
+    """앱을 넣은 배포가 끝나면 그 저장소를 운영 변경 알림에 등록한다. 응답을 보낸 뒤에 하고, 실패해도 배포 결과를 바꾸지 않는다."""
+    app_spec = BACKEND.deploy.deployed_app(plan_id) if BACKEND.deploy is not None else None
+    if OPS_WATCH is None or app_spec is None:
+        return
+    after.add_task(OPS_CONNECT.register_deployed, OPS_WATCH, REPOS, plan_id, _user_key(request), app_spec, _token_or_none(request), BACKEND.mode)
+    after.add_task(_close_if_removed, plan_id)
+
+
+def _close_watch(plan_id: str) -> None:
+    if OPS_WATCH is not None:
+        OPS_WATCH.close(plan_id)
+
+
+def _close_if_removed(plan_id: str) -> None:
+    """등록하는 동안(분석은 오래 걸릴 수 있다) 되돌리기가 먼저 끝났으면 그 알림을 놓쳤다 — 등록한 뒤 한 번 더 본다."""
+    if BACKEND.deploy is not None:
+        BACKEND.deploy.tell_if_removed(plan_id)
+
+
+def _user_key(request: Request) -> str:
+    user = _user(request)
+    return user.approver if user is not None else "owner"
+
+
+def _token_or_none(request: Request) -> str | None:
+    try:
+        return AUTH.github_token_for(request.cookies.get(SESSION_COOKIE))
+    except AuthStoreError:                                                 # 배포는 이미 끝났다 — 공개 저장소로만 읽는다
+        return None
+
+
+def _check_repo_now(request: Request, store: OpsWatchStore, plan_id: str) -> dict[str, Any]:
+    token = _github_token(request)
+    if AUTH.enabled and token is None:                                     # 토큰 없이 물으면 비공개 저장소가 「볼 수 없음」으로 바뀐다
+        raise HTTPException(401, "저장소를 확인하려면 다시 로그인해 주세요.")
+    app_spec = BACKEND.deploy.deployed_app(plan_id) if BACKEND.deploy is not None else None
+    try:
+        return OPS_CONNECT.check(store, REPOS, plan_id, _user_key(request), app_spec, token, BACKEND.mode)
+    finally:
+        _close_if_removed(plan_id)
+
+
+OPS_CONNECT = OpsConnect.from_env()                                        # 저장소 확인과 분석기(`ops_connect`). 분석기는 아직 모의만 있다
 OPS_WATCH = ops_watch_api.store_from_env()                                 # 운영 변경 알림(`ops_watch_api`)
-app.include_router(ops_watch_api.router(lambda: OPS_WATCH, lambda r, p: _own(r, p), lambda r: _approver(r)[0]))
+app.include_router(ops_watch_api.router(lambda: OPS_WATCH, lambda r, p: _own(r, p), lambda r: _approver(r)[0],
+                                    _check_repo_now, lambda: OPS_CONNECT.analysis))
+
+
+def _close_lost_watches() -> None:
+    """engine의 서버는 메모리에만 있어 서버를 다시 켜면 모두 사라진다 — engine에서 등록한 감시를 멈춘다. 같은 DB를 쓰는 실제 배포(aws-start)는 둔다."""
+    if BACKEND.mode == "engine" and OPS_WATCH is not None:
+        OPS_WATCH.close_backend("engine")
+
+
+_close_lost_watches()
+if BACKEND.deploy is not None:
+    BACKEND.deploy.follow_removals(_close_watch)                           # 배포를 되돌리면 그 저장소를 더 확인하지 않는다
+
+
+# ---- 설계 비용 비교. 다른 문서가 이 파일의 줄 번호를 인용하므로 끝에 둔다 ----
+class CompareBudgetIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    limit_usd: str                                 # 과정 예산 한도
+    existing_usd: str | None = None                # 기존 지출과 남은 예정 비용(LLM 포함). 모르면 null이고 판정은 미확정이다
+
+
+class CompareRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    profile: dict[str, Any]
+    design_texts: list[Annotated[str, Field(max_length=65_536)]] = Field(min_length=cost_compare.MIN_ESTIMATES, max_length=cost_compare.MAX_ESTIMATES)
+    days: int | None = Field(default=None, ge=1, le=MAX_TTL_DAYS, strict=True)
+    budget: CompareBudgetIn | None = None
+
+
+class CompareBudgetOut(BaseModel):
+    status: Literal["within", "reached", "exceeded", "unconfirmed"]
+    total_usd: str | None                          # 기존 금액 + 이 설계의 아는 금액. null인 경우와 판정은 API 명세 「설계 비용 비교」의 표를 따른다
+    remaining_usd: str | None
+    over_by_usd: str | None
+    over_by_is_minimum: bool                       # 참이면 실제 초과액은 이보다 클 수 있다
+
+
+class CompareOptionOut(BaseModel):
+    design_days: int                               # 설계서의 운영 기간. `days`와 다르면 승인 요청문의 금액은 이 비교와 다르다
+    estimate: EstimateOut
+    difference_usd: str | None                     # 첫 설계서 대비. 음수면 더 싸다. 둘 중 하나라도 과금 항목을 하나도 계산하지 못했으면 null
+    difference_confirmed: bool
+    budget: CompareBudgetOut | None
+
+
+class CompareResponse(BaseModel):
+    ok: bool
+    code: str
+    design_index: int | None = None                # 거부된 설계서(0부터)
+    days: int | None = None
+    options: list[CompareOptionOut] = []
+    budget_note: str | None = None                 # 예산을 입력했으면 늘 붙는다. 화면은 판정과 함께 보여 준다
+
+
+def _usd_or_none(amount: Decimal | None) -> str | None:
+    return None if amount is None else format(amount, "f")
+
+
+@app.post("/api/design/compare", response_model=CompareResponse)
+def compare_design_costs(req: CompareRequest) -> CompareResponse:
+    """설계서 2~4개의 예상 비용 비교. 계획·주인·작업 기록을 남기지 않는다."""
+    limit = existing = None
+    if req.budget is not None:
+        try:
+            limit = cost_compare.parse_usd(req.budget.limit_usd)
+            existing = None if req.budget.existing_usd is None else cost_compare.parse_usd(req.budget.existing_usd)
+        except ValueError as exc:
+            raise HTTPException(400, f"예산 금액을 확인해 주세요 — {exc}") from None
+        if limit < cost_compare.MIN_LIMIT_USD:
+            raise HTTPException(400, f"예산 한도는 {cost_compare.MIN_LIMIT_USD}달러 이상이어야 해요.")
+    try:
+        result = design_compare.compare_designs(req.profile, req.design_texts, region=START_TEMPLATE_REGION, now=datetime.now(timezone.utc), days=req.days,
+                                 kinds=START_DESIGN_KINDS if BACKEND.mode == "aws-start" else None, limit=limit, existing=existing)
+    except design_compare.NotJson as exc:
+        raise HTTPException(400, f"{exc.index + 1}번째 설계서가 올바른 JSON이 아닙니다.") from None
+    if result.code != "ok":
+        return CompareResponse(ok=False, code=result.code, design_index=result.design_index)
+    options = []
+    for o in result.options:
+        shown = _estimate_out(o.estimate)
+        assert shown is not None
+        options.append(CompareOptionOut(
+            design_days=o.design_days, estimate=shown,
+            difference_usd=_usd_or_none(o.comparison.difference) if o.difference_known else None,
+            difference_confirmed=o.comparison.difference_confirmed,
+            budget=None if o.budget is None else CompareBudgetOut(
+                status=o.budget.status, total_usd=_usd_or_none(o.budget.total), remaining_usd=_usd_or_none(o.budget.remaining),
+                over_by_usd=_usd_or_none(o.budget.over_by), over_by_is_minimum=o.budget.over_by_is_minimum)))
+    return CompareResponse(ok=True, code="ok", days=result.days, options=options, budget_note=design_compare.BUDGET_NOTE if req.budget else None)
