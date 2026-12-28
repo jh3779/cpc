@@ -223,6 +223,16 @@ def test_values_must_have_the_right_shape_and_no_local_path(run, name, value, ok
     assert (judge(run, name, said("confirmed", value, [("a.js", 1)]))["status"] == "confirmed") is ok
 
 
+def test_a_language_the_tool_offered_stays_a_candidate(run):
+    """0안이 낸 `kotlin` 후보가 2안·3안에서만 빠지지 않게 한다. 확정은 네 언어만 된다."""
+    options = [{"value": name, "evidence": [evidence("a.js", 1)]} for name in ("java", "kotlin")]
+    tooled = {"language": field("candidate", candidates=options, evidence=[evidence("a.js", 1)], reason="kotlin_present")}
+    given = options + [{"value": "go", "evidence": [evidence("a.js", 1)]}]
+    for reply_given in ({"status": "candidate", "candidates": given}, said("confirmed", "kotlin", [("a.js", 1)])):
+        got = judge(run, "language", reply_given, tooled=tooled)
+        assert (got["status"], [option["value"] for option in got["candidates"]]) == ("candidate", ["java", "kotlin"])
+
+
 def test_the_case_folder_is_never_in_a_new_value(run):
     value = START | {"argv": ["node", f"--dir={(run.path / 'case').resolve()}/svc"]}
     assert judge(run, "start_command", said("confirmed", value, [("a.js", 1)])) == TOOLED["start_command"]
