@@ -1001,14 +1001,16 @@ class _OnlyTargets:
     def __init__(self, inner: Any, targets: ShownActions) -> None:
         self.inner, self.targets = inner, dict(targets)
         self.idle_for = getattr(inner, "idle_for", None)
+        self.error: Exception | None = None              # 제안을 만들다가 난, 클라우드 조회 실패(`CloudError`)가 아닌 예외
 
     def propose(self, cloud: Any, now: datetime, active: set[str]) -> list[Item]:
         watch = _ReadWatch(cloud)
         try:
             found = {key: it for it in self.inner.propose(watch, now, active) if (key := (it.resource_id, it.kind)) in self.targets}
             unread = [key for key in self.targets if watch.unread(*key, proposed=key in found)]
-        except CloudError:                                   # 제안을 만들지 못했다 — 아무 대상도 판단하지 못했다
+        except Exception as exc:                             # 제안을 만들지 못했다 — 아무 대상도 판단하지 못했고, 아직 아무것도 실행하지 않았다
             found, unread = {}, list(self.targets)
+            self.error = None if isinstance(exc, CloudError) else exc
         return [*(Item(rid, kind, "ask_owner", "none", TARGET_UNAVAILABLE) for rid, kind in unread),
                 *(dataclasses.replace(it, label="ask_owner", action="none", reason=ACTION_CHANGED) if _action_changed(it, self.targets) else it
                   for key, it in found.items() if key not in unread)]
@@ -1531,7 +1533,7 @@ class CleanupBackend:
                 # 이번 실행은 **승인한 대상만** 다룬다: 그 사이 새로 나타난 후보는 제안하지도 않는다. 파이프라인은 승인을 묻기 전에
                 # 삭제 후보의 백업부터 만들므로, 새 후보를 넘기면 기록 없는 스냅샷(과금 호출)이 생긴다(#200 2차 리뷰 ①).
                 base = s.pipeline.proposer
-                s.pipeline.proposer = _OnlyTargets(base, shown)
+                s.pipeline.proposer = only = _OnlyTargets(base, shown)
                 start = len(s.pipeline.results)
                 try:
                     s.pipeline.run()
@@ -1543,6 +1545,8 @@ class CleanupBackend:
                 for (rid, kind), act in shown.items():       # 승인했는데 실행 직전 제안에서 빠졌다 — 결과로 남겨야 재시도할 수 있다
                     if rid not in s.results:
                         s.results[rid] = StepResult(rid, kind, "cleanup", act, "HELD", NO_LONGER_PROPOSED)
+                if only.error is not None:                   # 대상별 결과는 남겼다. 오류의 종류도 화면에 보이게 넘긴다(`_run`)
+                    raise only.error
             self._run(s, work)
         return s
 
@@ -1793,11 +1797,14 @@ class CleanupBackend:
         클라우드·감사·의도 기록·장부는 세션 것을 그대로 써(감사 체인이 하나로 이어진다) 세션의 채널·제안자·승인 상태는 건드리지 않는다."""
         channel = _WebChannel()
         channel.approved, channel.approver = frozenset({(resource_id, action)}), approver
-        p = dataclasses.replace(s.pipeline, channel=channel, proposer=_OnlyTargets(s.pipeline.proposer, {(resource_id, kind): action}),
+        only = _OnlyTargets(s.pipeline.proposer, {(resource_id, kind): action})
+        p = dataclasses.replace(s.pipeline, channel=channel, proposer=only,
                                 expected_plan_id=s.plan_id,
                                 approvers=frozenset({approver}), results=[])
         try:
             r = run(p)
+            if only.error is not None:                         # 이 화면에는 오류 종류를 보일 행이 없다 — 삼키지 않는다
+                raise only.error
         except CloudError as exc:
             raise WebActionError(503, f"클라우드를 읽지 못했어요({type(exc).__name__}) — 결과를 확정하지 못했어요. 운영 현황을 다시 조회해 주세요.") from None
         except OSError:                                        # 감사 기록 저장 실패(aws 모드 `FileAuditLog`) — 호출 전이면 실행하지 않았고, 뒤라면 결과를 확정하지 못했다

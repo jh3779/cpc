@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import timedelta as D
 
 import pytest
+from botocore.exceptions import ClientError, ConnectionClosedError
 
 from server_guard import web_backend as wb
 from server_guard.demo import MANIFEST
@@ -247,6 +248,39 @@ def test_a_list_that_fails_during_the_run_can_be_retried(world, monkeypatch):
     undo[0]()
     backend.submit("p1", "approve", True, "retry")
     assert (session.results[server].action, session.results[server].outcome) == ("stop", "EXECUTED")
+
+
+@pytest.mark.parametrize("error", [ConnectionClosedError(endpoint_url="https://ec2.example"),
+                                   ClientError({"Error": {"Code": "SomethingNew"}}, "DescribeInstances"), RuntimeError("bug")],
+                         ids=["closed", "unmapped", "defect"])
+def test_any_failure_while_proposing_leaves_a_result_that_can_be_retried(world, monkeypatch, error):
+    """승인 뒤 제안을 다시 만들다가 `CloudError`가 아닌 예외로 끝났다. 아직 아무것도 실행하지 않았으므로 대상마다 「읽지 못함」을 남기고, 오류 종류도 보인다."""
+    backend, session, fake, server, _, _ = world
+    listed, broken = session.cloud.list_inventory, []
+
+    def fail(kinds=None):
+        raise error
+    _during_the_run(session, lambda: broken or (broken.append(1), monkeypatch.setattr(session.cloud, "list_inventory", fail)))
+    backend.submit("p1", "approve", True, "initial")
+    assert session.results[server].code == "target_unavailable" and fake.get(server).state == "running"
+    rows = backend.result_rows(session)
+    assert "실패" in next(r for r in rows if server in r["resource"])["status"]
+    assert type(error).__name__ in next(r for r in rows if r["resource"] == "실행 오류")["detail"]
+    monkeypatch.setattr(session.cloud, "list_inventory", listed)
+    backend.submit("p1", "approve", True, "retry")
+    assert (session.results[server].action, session.results[server].outcome, session.error) == ("stop", "EXECUTED", None)
+
+
+def test_an_ops_action_does_not_hide_a_defect_while_proposing(world, monkeypatch):
+    """운영 화면 조치에는 오류 종류를 보일 행이 없다. 예외를 「읽지 못함」으로 바꿔 삼키지 않는다."""
+    backend, session, fake, server, _, _ = world
+
+    def fail(*_):
+        raise RuntimeError("bug")
+    monkeypatch.setattr(session.pipeline.proposer, "propose", fail)
+    with pytest.raises(RuntimeError):
+        backend.ops_stop("p1", server)
+    assert fake.get(server).state == "running" and server not in session.ops_results
 
 
 @pytest.mark.parametrize("failed, reasons", [("db_instance", ["target_unavailable"]), ("volume", [])])
