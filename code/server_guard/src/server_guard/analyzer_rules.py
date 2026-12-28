@@ -791,8 +791,14 @@ def _package_name(line: str) -> str | None:
     return name.lower() or None
 
 
-# ---- 다른 모듈(`stack`)이 같은 규칙을 쓰기 위한 공개 이름. 동작은 위와 같다. ----
+# ---- 다른 모듈(`db_env`·`stack`)이 같은 규칙(상한·비밀 파일 차단·주석 가리기)을 쓰기 위한 공개 이름. 동작은 위와 같다. ----
 C_BLOCK_COMMENT = _C_BLOCK_COMMENT
+DB_ENGINE_MARKERS = _DB_ENGINE_MARKERS
+JAVA_DB_ENGINE_MARKERS = _JAVA_DB_ENGINE_MARKERS
+JAVA_DEP_FILES = _JAVA_DEP_FILES
+JAVA_NOSQL_MARKERS = _JAVA_NOSQL_MARKERS
+MAVEN_NON_PROJECT_BLOCKS = _MAVEN_NON_PROJECT_BLOCKS
+NODE_ONLY_DB_MARKERS = _NODE_ONLY_DB_MARKERS
 NODE_WEB_ENTRY_CODE = _NODE_WEB_ENTRY_CODE
 PY_WEB_MODULES = _PY_WEB_MODULES
 PY_WEB_SUBMODULES = _PY_WEB_SUBMODULES
@@ -802,3 +808,5 @@ blank_matches = _blank_matches
 java_runtime_dependencies = _java_runtime_dependencies
 mask_js_noncode = _mask_js_noncode
 package_name = _package_name
+pep621_dependencies = _pep621_dependencies
+rel = _rel
