@@ -1262,7 +1262,7 @@ def _reconcile(intents: IntentLog, ledger: Ledger, audit: Any, outcome: dict[str
     """설계 3-5. 저장소 사이에서 중단된 경우에도 의도 선점 없이 허가만 풀지 않는다."""
     store = intents.permits
     for rec in store.records():
-        if rec.state not in (PermitState.CONFIRMED, PermitState.UNKNOWN) or rec.retry_marked != marked:
+        if rec.state not in (PermitState.CONFIRMED, PermitState.UNKNOWN) or rec.retry_marked != marked or store.held_elsewhere(rec):
             continue
         p = rec.permit
         if p.kind is not PermitKind.GATE_PASS:
@@ -1325,6 +1325,9 @@ def _resume_intents(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any, 
         if _defer_dispatch(intents, e):
             continue
         rid = e["request_id"]
+        permit = intents.permits.get(rid) if e["action"] == "delete" and not e.get("dispatching") else None
+        if permit is not None and intents.permits.held_elsewhere(permit):
+            continue                                               # 다른 서버가 처리 중일 수 있다 — 「호출 전 중단」이라고 적지 않는다(K-97)
         if e["phase"] == "closing":                                # 앞선 복구가 「호출 전 중단」으로 닫는 도중 멈췄다 — 실행 쪽 표시는 이미 막혔으니 기록(이미 있으면 다시 쓰지 않음)을 마치고 닫는다
             _record_closed_before_dispatch(audit, rid, e["resource_id"])
             ledger.spent.add(rid)
@@ -1339,7 +1342,7 @@ def _resume_intents(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any, 
             continue
         confirm = _resume_retention if e["action"] == RETENTION_ACTION else _resume_delete   # 보존 기간 의도는 「사라졌는가」가 아니라 「값이 목표인가」로 본다
         # 1-b 표와 함께 남은 표시 없는 의도는 삭제가 나간 적이 없다. 옛 의도의 복구 계약은 유지한다.
-        if e["action"] == "delete" and not e.get("dispatching") and intents.permits.get(rid) is not None:
+        if permit is not None:
             result = "NEW_APPROVAL_REQUIRED"
         else:
             result = confirm(cloud, e["resource_id"])

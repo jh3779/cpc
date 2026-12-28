@@ -189,12 +189,14 @@ class OrgStore:
 
     @contextmanager
     def lease(self, expected, plan_id, alive):
-        """읽기 임대: 공유 잠금을 쥔 동안 회수·연결 변경의 커밋이 기다린다."""
+        """읽기 임대: 공유 잠금을 쥔 동안 회수·연결 변경의 커밋이 기다린다. 아직 유효한지 다시 확인하는 함수를 준다."""
         with self._db("BEGIN") as db:
-            current = self._binding(db, expected.member, expected.org, expected.account.account_id, plan_id)
-            if current != expected or not alive():
-                raise PermissionError("inactive binding")
-            yield
+            def still_held():
+                current = self._binding(db, expected.member, expected.org, expected.account.account_id, plan_id)
+                if current != expected or not alive():
+                    raise PermissionError("inactive binding")
+            still_held()
+            yield still_held
 
     def admin_record(self, member, org, team):
         """한 트랜잭션에서 읽은 (현재 역할·소속 세대, 최신 사건, 이력 문서). 소속이 없거나 이력이 없으면 None."""
