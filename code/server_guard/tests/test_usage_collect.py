@@ -1,5 +1,6 @@
 """과금 사건 수집(`boto3_usage`·`usage_collect`). 실제 AWS는 부르지 않는다. 호출 기록은 모두 지어낸 응답이고, 자원 조회의 모양은 moto로도 본다."""
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import boto3
@@ -14,7 +15,7 @@ from server_guard.org_registration import Connection, ConnectionStateError
 from server_guard.port import AccessDenied, CloudUnavailable
 from server_guard.usage_collect import AUDIT_DELAY, UsageCollector, open_reader
 from server_guard.usage_cost import Resource, ResourceKey, usage_cost
-from server_guard.usage_event_store import AccountNotConnected, UsageEventStore
+from server_guard.usage_event_store import AccountNotConnected, AttachedVolume, UsageEventStore, changed, created_server, created_storage
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 from test_usage_event_store import account
 
@@ -156,9 +157,8 @@ class Run:
 
     def cost(self, when=None):
         when = when or self.aws.now
-        kept = self.store.load(ACCT)
-        facts = {e.key: Resource(REGION, deleted_with=kept.deleted_with.get(e.key)) for e in kept.events}
-        result = usage_cost(kept.events, facts, as_of=when, allowed_lag=timedelta(minutes=30),
+        events = self.store.load(ACCT)
+        result = usage_cost(events, {e.key: Resource(REGION) for e in events}, as_of=when, allowed_lag=timedelta(minutes=30),
                             collected_until={(ACCT, REGION): self.collector.collected_until(ACCT, REGION)})
         return result, {r.key: r for r in result.resources}
 
@@ -170,6 +170,10 @@ def run(store, aws):
 
 def hours(resource, now):
     return sum(i.seconds(now) for i in resource.intervals) / 3600
+
+
+def disks_of_the_server(run):
+    return {(v.volume_id, v.deleted_with_server) for e in run.store.load(ACCT) for v in e.volumes or ()}
 
 
 def test_a_whole_life_is_followed_from_creation_to_deletion(run, aws):
@@ -189,7 +193,7 @@ def test_a_whole_life_is_followed_from_creation_to_deletion(run, aws):
     assert result.confirmed and by_key.keys() == {SERVER, DISK} and not any(r.uncosted for r in result.resources)
     assert (hours(by_key[SERVER], at(13)), hours(by_key[DISK], at(13))) == (2, 3)
     assert by_key[SERVER].public_ipv4 > 0
-    assert [e.source for e in run.store.load(ACCT).events if e.key == SERVER and e.event_type == uc.CREATED] == [uc.CLOUD_AUDIT]
+    assert [e.source for e in run.store.load(ACCT) if e.key == SERVER and e.event_type == uc.CREATED] == [uc.CLOUD_AUDIT]
 
 
 def test_a_server_gone_before_the_first_round_still_has_its_hours(run, aws):
@@ -199,7 +203,7 @@ def test_a_server_gone_before_the_first_round_still_has_its_hours(run, aws):
     aws.servers.clear()
     run(at(12))
     server = run.cost()[1][SERVER]
-    assert hours(server, at(12)) == 1 and server.reasons == () and server.uncosted == ("public_ip_unknown",)
+    assert hours(server, at(12)) == 1 and server.reasons == (uc.DISKS_UNKNOWN,) and server.uncosted == ("public_ip_unknown",)
 
 
 def test_the_first_round_reads_ninety_days_and_the_next_reads_an_overlap(run, aws):
@@ -251,7 +255,7 @@ def test_a_server_that_ends_itself_stops_costing_with_its_disk(run, aws):
     result, by_key = run.cost()
     assert (hours(by_key[SERVER], at(15)), hours(by_key[DISK], at(15))) == (1, 1)
     assert not result.confirmed and uc.WEAK_SOURCE in by_key[SERVER].reasons and uc.WEAK_SOURCE in by_key[DISK].reasons
-    assert [e.source for e in run.store.load(ACCT).events if e.event_type == uc.DELETED] == [uc.CPC_RECORD]   # 디스크는 서버를 따른다
+    assert [e.source for e in run.store.load(ACCT) if e.event_type == uc.DELETED] == [uc.CPC_RECORD]   # 디스크는 서버를 따른다
 
 
 def test_a_disk_that_vanishes_without_a_record_ends_unconfirmed(run, aws):
@@ -274,7 +278,7 @@ def test_an_ending_that_was_only_slow_to_show_leaves_no_trace(run, aws):
     aws.stop()
     for when in (at(10, 1), at(10, 11), at(10, 21), at(10, 31)):
         run(when)
-    assert {e.source for e in run.store.load(ACCT).events} == {uc.CLOUD_AUDIT, uc.RESOURCE_READ}
+    assert {e.source for e in run.store.load(ACCT)} == {uc.CLOUD_AUDIT, uc.RESOURCE_READ}
     assert run.cost()[0].confirmed
 
 
@@ -285,10 +289,10 @@ def test_an_ending_is_not_written_while_the_audit_cannot_be_read(run, aws):
     aws.fail["DeleteSnapshot"] = refused("AccessDeniedException")
     for when in (at(10), at(11), at(12)):
         run(when)
-    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT).events}
+    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT)}
     aws.fail.clear()
     run(at(13))
-    assert [e.occurred_at for e in run.store.load(ACCT).events if e.source == uc.CPC_RECORD] == [at(10)]
+    assert [e.occurred_at for e in run.store.load(ACCT) if e.source == uc.CPC_RECORD] == [at(10)]
 
 
 @pytest.mark.parametrize("state", ["stopping", "shutting-down"])
@@ -297,7 +301,7 @@ def test_a_server_on_its_way_down_is_not_judged_yet(run, aws, state):
     aws.servers["i-1"]["State"] = {"Name": state}
     for when in (at(10), at(11), at(12)):
         run(when)
-    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT).events}
+    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT)}
 
 
 def test_the_address_of_a_stopped_server_is_unknown_until_it_runs(run, aws):
@@ -343,9 +347,47 @@ def test_a_disk_attached_later_is_not_part_of_the_creation(run, aws):
     aws.record("CreateVolume", {"volumeId": "vol-2", "size": "10"})
     aws.servers["i-1"]["BlockDeviceMappings"].append({"Ebs": {"VolumeId": "vol-2", "AttachTime": at(10), "DeleteOnTermination": True}})
     run(at(10, 10))
-    kept = run.store.load(ACCT)
-    assert kept.deleted_with == {DISK: SERVER}
+    assert disks_of_the_server(run) == {("vol-1", True)}
     assert run.cost()[0].confirmed
+
+
+@pytest.mark.parametrize("change", ["detached", "kept"])
+def test_a_disk_changed_after_the_creation_is_unconfirmed_until_its_own_deletion(run, aws, change):
+    """만든 뒤 떼어 냈거나 「서버와 함께 삭제」를 끈 디스크. 서버가 지워져도 남으므로 서버 삭제 시각에 끝내지 않는다."""
+    aws.run()
+    run(at(9, 10))
+    mappings = aws.servers["i-1"]["BlockDeviceMappings"]
+    if change == "detached":
+        mappings.clear()
+    else:
+        mappings[0]["Ebs"]["DeleteOnTermination"] = False
+    run(at(9, 20))
+    assert run.cost()[0].confirmed and disks_of_the_server(run) == {("vol-1", None)}
+    aws.now = at(10)
+    aws.terminate()
+    run(at(11))
+    disk = run.cost()[1][DISK]
+    assert hours(disk, at(11)) == 2 and disk.reasons == (uc.DISK_END_UNKNOWN,)
+    aws.now = at(12)
+    aws.disks.clear()
+    aws.record("DeleteVolume", {"_return": True}, {"volumeId": "vol-1"})
+    run(at(13))
+    result, by_key = run.cost()
+    assert hours(by_key[DISK], at(13)) == 3 and result.confirmed
+
+
+def test_an_unclear_disk_that_is_gone_ends_when_first_seen_gone(run, aws):
+    aws.run()
+    run(at(9, 10))
+    aws.servers["i-1"]["BlockDeviceMappings"][0]["Ebs"]["DeleteOnTermination"] = False
+    run(at(9, 20))
+    aws.now = at(10)
+    aws.terminate()
+    aws.disks.clear()                                              # 디스크의 삭제 기록은 없다
+    for when in (at(10, 10), at(10, 30), at(12)):
+        run(when)
+    disk = run.cost()[1][DISK]
+    assert [(i.start, i.end) for i in disk.intervals] == [(at(9), at(10, 10))] and disk.reasons == (uc.WEAK_SOURCE,)
 
 
 def test_disks_are_not_read_while_the_server_is_still_coming_up(run, aws):
@@ -355,7 +397,7 @@ def test_disks_are_not_read_while_the_server_is_still_coming_up(run, aws):
     run()
     aws.servers["i-1"] |= {"State": {"Name": "running"}, "BlockDeviceMappings": mappings}
     run(at(10))
-    assert run.store.load(ACCT).deleted_with == {DISK: SERVER}
+    assert disks_of_the_server(run) == {("vol-1", True)}
 
 
 def test_storage_made_and_deleted_between_rounds_is_complete(run, aws):
@@ -452,7 +494,7 @@ def test_resources_are_kept_even_without_the_audit_permission(run, aws):
     aws.run()
     aws.fail["RunInstances"] = refused("AccessDeniedException")
     run(at(10))
-    assert {(e.key, e.event_type) for e in run.store.load(ACCT).events} == {(SERVER, uc.STARTED), (DISK, uc.CREATED)}
+    assert {(e.key, e.event_type) for e in run.store.load(ACCT)} == {(SERVER, uc.STARTED), (DISK, uc.CREATED)}
 
 
 def test_after_a_restart_everything_is_read_again(run, aws):
@@ -483,7 +525,7 @@ def test_another_regions_records_are_not_judged(run, aws):
         empty_region.now = aws.now = when
         elsewhere = AwsUsageReader(empty_region, empty_region, cloud_account_id=ACCT, account_number=NUMBER, region="us-east-1", sleep=lambda s: None)
         run.collector.collect(ACCT, elsewhere)
-    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT).events}
+    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT)}
     assert run.collector.collected_until(ACCT, "us-east-1") == at(12) - AUDIT_DELAY
 
 
@@ -620,6 +662,28 @@ def test_a_disk_whose_end_was_only_noticed_is_not_said_to_be_unkept(run, aws):
     for when in (at(10), at(10, 30), at(12)):
         run(when)
     assert bin_state(run)[1]
+
+
+@pytest.mark.parametrize("also_noticed", [False, True])
+def test_a_disk_deleted_on_its_own_without_a_bin_is_known_to_be_gone(run, aws, also_noticed):
+    """서버와 상관없이 지운 디스크. 같은 시각에 `cpc_record`가 함께 있어도 감사 로그의 삭제로 판단한다."""
+    sources = [uc.CLOUD_AUDIT, *([uc.CPC_RECORD] if also_noticed else [])]
+    run.store.save([created_storage(DISK, at(9), uc.RESOURCE_READ, size_gb=8), *(changed(DISK, uc.DELETED, at(12), s) for s in sources)], collected_at=at(12))
+    run(at(13))
+    aws.now = at(13)
+    assert bin_state(run) == (3, False, False, ())
+
+
+def test_a_disk_that_may_have_ended_earlier_is_not_said_to_be_unkept(run, aws):
+    """앞 서버와 함께 지워졌는지 모르는 디스크가 뒤 서버와 함께 끝났다. 언제 지워졌는지 모르므로 그 시각의 삭제로 적지 않는다."""
+    first, second = SERVER, replace(SERVER, resource_id="i-2")
+    made = [created_server(k, when, uc.CLOUD_AUDIT, instance_type="t3.micro", public_ip=True, volumes=[AttachedVolume("vol-1", gone)])
+            for k, when, gone in ((first, at(9), True), (first, at(9), False), (second, at(11), True))]
+    run.store.save([*made, created_storage(DISK, at(9), uc.RESOURCE_READ, size_gb=8),
+                    changed(first, uc.DELETED, at(10), uc.CLOUD_AUDIT), changed(second, uc.DELETED, at(12), uc.CLOUD_AUDIT)], collected_at=at(12))
+    run(at(13))
+    aws.now = at(13)
+    assert bin_state(run) == (3, True, False, (uc.DISK_END_UNKNOWN,))
 
 
 def test_a_restored_disk_is_costed_once_and_without_a_break(run, aws):

@@ -156,6 +156,24 @@ def test_a_server_whose_disks_were_never_seen_is_unconfirmed(world):
     assert world.cost().unconfirmed == {pc.DISKS_UNKNOWN: 1}
 
 
+def test_a_deleted_server_whose_disks_were_never_seen_is_counted_once(world):
+    world.own(SERVER)
+    world.save(created_server(SERVER, at(9), AUDIT, instance_type="t3.micro", public_ip=True, volumes=None), changed(SERVER, uc.STARTED, at(9), AUDIT),
+               changed(SERVER, uc.DELETED, at(12), AUDIT))
+    assert world.cost().unconfirmed == {pc.DISKS_UNKNOWN: 1}
+
+
+def test_a_disk_that_may_have_outlived_its_server_still_belongs_to_the_plan(world):
+    """「서버와 함께 삭제」가 기록끼리 달랐던 디스크. 디스크 자체의 삭제 기록이 올 때까지 이어서 세고 미확정으로 둔다."""
+    world.own(SERVER)
+    world.save(*(created_server(SERVER, at(9), AUDIT, instance_type="t3.micro", public_ip=True, volumes=[AttachedVolume("vol-1", gone)]) for gone in (True, False)),
+               changed(SERVER, uc.STARTED, at(9), AUDIT), changed(SERVER, uc.DELETED, at(12), AUDIT), created_storage(DISK, at(9), READ, size_gb=8))
+    found, hourly = world.cost(), D("0.096") * 8 / 730
+    assert (round(found.storage, 9), found.unconfirmed, found.resources) == (round(hourly * 6, 9), {pc.DISK_END_UNKNOWN: 1}, 2)
+    world.save(deleted_storage(DISK, at(13), AUDIT, kept_until=at(13)))
+    assert (round(world.cost().storage, 9), world.cost().unconfirmed) == (round(hourly * 4, 9), {})
+
+
 def test_a_deleted_disk_that_may_be_in_the_bin_is_unconfirmed(world):
     world.own(DISK)
     world.save(created_storage(DISK, at(9), READ, size_gb=8), changed(DISK, uc.DELETED, at(10), AUDIT))
@@ -171,8 +189,8 @@ def test_each_reason_counts_resources_not_intervals(world):
 
 def test_every_reason_has_words_for_the_screen():
     calculator = {uc.NOT_COLLECTED, uc.RECORDS_STALE, uc.NO_EVENTS, uc.START_MISSING, uc.CREATE_MISSING, uc.STOP_MISSING, uc.DELETE_MISSING,
-                  uc.WEAK_SOURCE, uc.ORDER_UNKNOWN, "price_table_unreadable", "region_mismatch", "no_price", "public_ip_unknown", "bad_size"}
-    ours = {pc.NO_RESOURCES, pc.NOT_MEASURED, pc.DISKS_UNKNOWN, pc.BIN_UNKNOWN, pc.UNVERIFIED_PRICE}
+                  uc.WEAK_SOURCE, uc.ORDER_UNKNOWN, uc.DISKS_UNKNOWN, uc.DISK_END_UNKNOWN, "price_table_unreadable", "region_mismatch", "no_price", "public_ip_unknown", "bad_size"}
+    ours = {pc.NO_RESOURCES, pc.NOT_MEASURED, pc.BIN_UNKNOWN, pc.UNVERIFIED_PRICE}
     assert pc.REASONS.keys() == calculator | ours
 
 
