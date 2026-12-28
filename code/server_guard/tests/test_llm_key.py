@@ -254,7 +254,9 @@ def test_the_replay_and_result_files_are_complete_when_utf8_cannot_hold_a_reply(
     monkeypatch.setattr("sys.argv", ["llm_arm", "--out", str(tmp_path / "arm.json"), "--audit-log", str(tmp_path / "audit.jsonl")])
     llm_arm.main()
     saved, replay = (json.loads((tmp_path / name).read_text(encoding="utf-8")) for name in ("arm.json", "record.json"))
-    assert saved["s05"] == {"v": odd} and [(r["finish_reason"], r["output"]) for r in replay] == [(odd, {"v": odd})]
+    assert saved["s05"] == {"v": odd} and [r["output"] for r in replay] == [{"v": odd}]
+    assert "finish_reason" not in replay[0]                                    # 끝난 이유는 감사 기록에만 남긴다
+    assert json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])["finish_reason"] == odd
     assert json.loads(capsys.readouterr().out)["s05"] == {"v": odd}
 
 

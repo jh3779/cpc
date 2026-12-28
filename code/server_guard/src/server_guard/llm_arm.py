@@ -423,11 +423,11 @@ class Chat:
             out = read(data["choices"][0]["message"])
             entry = {"prompt": prompt, "output": out, "usage": data.get("usage", {}),
                      "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
-                     "model_actual": data.get("model"), "prompt_sha256": sha, "finish_reason": _finish_reason(data)}
+                     "model_actual": data.get("model"), "prompt_sha256": sha}
             self.calls += 1
             self.record.append(entry)
             kind = _AuditLost
-            self._append_result(cid, {"status": "ok", "call_id": cid, **entry})
+            self._append_result(cid, {"status": "ok", "call_id": cid, **entry, "finish_reason": _finish_reason(data)})
         except BaseException as e:
             raise kind(e, data) from None
         return out, data.get("usage")
