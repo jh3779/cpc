@@ -3,7 +3,9 @@
 지키는 것:
 - 설정·실행 승인·브로커 신원·대상·그룹 ID 입력 중 하나라도 어긋나면 **삭제 역할을 맡지 않고 삭제 호출도 0회**다.
 - 합격은 「삭제 호출 1회 + 잔여 0」일 때만이다. 읽지 못한 잔여는 0이 아니다.
-- 결과를 모르는 삭제가 남아 있으면 다음 실행이 새로 지우지 않는다.
+- 결과를 모르는 삭제가 남아 있으면 다음 실행이 새로 지우지 않는다. 같은 계정·리전의 실행은 한 번에 하나다.
+- 삭제 요청은 실제 전송이 한 번이다(SDK가 스스로 다시 보내지 않는다).
+- 브로커 프로파일이 장기 키에서 시작하면 AWS를 부르지 않는다.
 - 실행기가 부르는 AWS 동작은 모두 템플릿 v05의 읽기·삭제 역할이 허용하는 것이다.
 - 화면과 결과 파일에 계정 번호·External ID·만든 사람 ID·그룹 ID 전체를 싣지 않는다.
 """
@@ -15,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 import boto3
 import pytest
+from botocore.awsrequest import AWSResponse
 from botocore.exceptions import ClientError
 from moto import mock_aws
 from test_cfn_org_setup_template import PARAMS, gen, template  # noqa: F401 — fixture
@@ -36,6 +39,15 @@ CALLER = f"arn:aws:sts::{BROKER_ACCT}:assumed-role/cpc-broker/session-1"
 TAGS = {"env": "test", "provision-id": PLAN, "cpc-owner": OWNER}
 ACCOUNT = dict(org_ref="org_stage002", account_id=ACCT, tag_prefix="cpc-", external_id=EXT, template_version="org-setup-v05",
                **{f"{p}_role_arn": f"arn:aws:iam::{ACCT}:role/cpc-{p}" for p in ("read", "delete", "tag")})
+
+
+KEYLESS = {"cpc-broker": {"role_arn": BROKER, "source_profile": "signin"}, "signin": {"login_session": "session-value"}}
+
+
+def _profiles(folder, profiles, name="aws-config"):
+    """AWS 설정 파일(`name`이 `aws-credentials`면 공유 자격 파일)을 쓴다."""
+    prefix = "" if name == "aws-credentials" else "profile "
+    (folder / name).write_text("\n".join(f"[{prefix}{p}]\n" + "\n".join(f"{k} = {v}" for k, v in values.items()) for p, values in profiles.items()))
 
 
 class Broker:
@@ -111,8 +123,9 @@ class Stage:
 def stage(tmp_path, monkeypatch):
     for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
         monkeypatch.setenv(key, "testing")
-    for key in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
-        monkeypatch.setenv(key, "/nonexistent")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "aws-config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "aws-credentials"))
+    _profiles(tmp_path, KEYLESS)
     for key in ("SERVER_GUARD_CLAIM_DB", "SERVER_GUARD_CLAIM_SCOPE", "SERVER_GUARD_CLAIM_HEAD_FILE", "SERVER_GUARD_CLAIM_TIMEOUT"):
         monkeypatch.delenv(key, raising=False)
     with mock_aws():
@@ -254,6 +267,52 @@ def test_a_caller_that_is_not_the_broker_role_assumes_nothing(stage):
     assert "삭제 호출은 없었다" in stage.report()
 
 
+STATIC = {"aws_access_key_id": "testing", "aws_secret_access_key": "testing"}
+EXPORT = "aws configure export-credentials --profile {} --format process"
+
+
+@pytest.mark.parametrize("profiles", [
+    {"cpc-broker": {"role_arn": BROKER, "source_profile": "user"}, "user": STATIC},
+    {"cpc-broker": {"role_arn": BROKER, "source_profile": "user"}, "user": {**STATIC, "login_session": "x"}},
+    {"cpc-broker": {"role_arn": BROKER, "source_profile": "user"}, "user": {**STATIC, "aws_session_token": "testing"}},
+    {"cpc-broker": {"role_arn": BROKER, "source_profile": "hop"}, "hop": {"role_arn": BROKER, "source_profile": "user"}, "user": STATIC},
+    {"cpc-broker": {"role_arn": BROKER, "source_profile": "hop"}, "hop": {"credential_process": EXPORT.format("user")}, "user": STATIC},
+    {"cpc-broker": {"role_arn": BROKER, "source_profile": "hop"}, "hop": {"credential_process": "print-my-keys --profile signin"}, "signin": {"login_session": "x"}},
+    {"cpc-broker": {"role_arn": BROKER, "source_profile": "hop"}, "hop": {"credential_process": "tool print stored-keys --profile signin"}, "signin": {"login_session": "x"}},
+    {"cpc-broker": {"role_arn": BROKER, "source_profile": "hop"}, "hop": {"credential_process": "aws 'unclosed"}},
+    {"cpc-broker": {"role_arn": BROKER, "credential_source": "Environment"}},
+    {"cpc-broker": {"role_arn": BROKER, "source_profile": "signin", "web_identity_token_file": "/token"}, "signin": {"login_session": "x"}},
+    {"cpc-broker": {"role_arn": BROKER, "source_profile": "cpc-broker"}},
+    {"cpc-broker": {"role_arn": BROKER, "source_profile": "gone"}},
+    {"cpc-broker": {"role_arn": BROKER, "source_profile": "empty"}, "empty": {"region": REGION}},
+    {"cpc-broker": STATIC},
+    {},
+])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_broker_profile_that_may_start_from_a_stored_key_stops_before_any_session(stage, profiles, dry_run):
+    _profiles(stage.tmp, profiles)
+    with pytest.raises(CheckConfigError) as caught:
+        stage.run(dry_run=dry_run)
+    assert stage.broker.made == 0 and not (stage.tmp / "results").exists()
+    assert BROKER_ACCT not in str(caught.value) and "testing" not in str(caught.value)
+
+
+def test_a_key_in_the_shared_credentials_file_is_seen_too(stage):
+    _profiles(stage.tmp, {"signin": STATIC}, "aws-credentials")
+    with pytest.raises(CheckConfigError):
+        stage.run()
+    assert stage.broker.made == 0
+
+
+@pytest.mark.parametrize("profiles", [
+    {"cpc-broker": {"role_arn": BROKER, "source_profile": "sso"}, "sso": {"sso_session": "corp", "sso_account_id": BROKER_ACCT, "sso_role_name": "x"}},
+    {"cpc-broker": {"role_arn": BROKER, "source_profile": "hop"}, "hop": {"credential_process": EXPORT.format("signin")}, "signin": {"login_session": "x"}},
+])
+def test_a_broker_profile_that_starts_from_a_sign_in_is_accepted(stage, profiles):
+    _profiles(stage.tmp, profiles)
+    assert stage.run() == 0
+
+
 # ---------------------------------------------------------------- 대상 확인
 
 @pytest.mark.parametrize("change", [
@@ -284,6 +343,37 @@ def test_another_resource_of_the_same_plan_stops_the_run(stage, kind):
             {"ResourceType": "volume", "Tags": [{"Key": "provision-id", "Value": PLAN}]}])
     assert stage.run() == 2
     assert stage.asked == [] and "다른 자원이 1개" in stage.report()
+    stage.assert_kept()
+
+
+def _default_group(stage):
+    return next(g["GroupId"] for g in stage.ec2.describe_security_groups()["SecurityGroups"] if g["GroupName"] == "default" and g["VpcId"] == stage.vpc)
+
+
+def test_a_default_group_with_the_plan_tag_stops_the_run(stage):
+    """제품의 목록은 기본 보안 그룹을 후보에서 뺀다. 잔여를 셀 때도 빠지면 남아 있는데 0이 된다."""
+    stage.ec2.create_tags(Resources=[_default_group(stage)], Tags=[{"Key": "provision-id", "Value": PLAN}])
+    assert stage.run() == 2
+    assert stage.asked == [] and "다른 자원이 1개" in stage.report()
+    stage.assert_kept()
+
+
+def test_a_default_group_tagged_during_the_run_is_counted_as_left(stage, monkeypatch):
+    original = Boto3Cloud.delete
+
+    def tagged(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        stage.ec2.create_tags(Resources=[_default_group(stage)], Tags=[{"Key": "provision-id", "Value": PLAN}])
+    monkeypatch.setattr(Boto3Cloud, "delete", tagged)
+    assert stage.run() == 1
+    assert "잔여 1개" in stage.report()
+
+
+def test_the_default_group_itself_can_never_be_the_target(stage):
+    stage.group = _default_group(stage)
+    stage.ec2.create_tags(Resources=[stage.group], Tags=[{"Key": k, "Value": v} for k, v in TAGS.items()])
+    assert stage.run() == 2
+    assert stage.asked == []
     stage.assert_kept()
 
 
@@ -424,6 +514,77 @@ def test_an_unknown_result_blocks_the_next_run_until_the_group_is_seen_gone(stag
         assert "지난 실행의 삭제 결과를 아직 모른다" in stage.report()
 
 
+def _first_answer_is_an_error(monkeypatch, operation):
+    """`operation`의 첫 전송에 503을 돌려준다. 전송할 때마다 하나씩 쌓이는 목록을 준다."""
+    sent, make = [], boto3.Session.client
+
+    class Raw:
+        def stream(self, *_a, **_k):
+            yield b"<Response><Errors><Error><Code>ServiceUnavailable</Code><Message>x</Message></Error></Errors></Response>"
+
+    def first_fails(request, **_kw):
+        sent.append(1)
+        return AWSResponse(request.url, 503, {}, Raw()) if len(sent) == 1 else None
+
+    def client(self, name, *args, **kwargs):
+        made = make(self, name, *args, **kwargs)
+        made.meta.events.register_first(f"before-send.ec2.{operation}", first_fails)
+        return made
+    monkeypatch.setattr(boto3.Session, "client", client)
+    return sent
+
+
+def test_a_transient_server_error_is_not_sent_again(stage, monkeypatch):
+    """SDK 기본 설정은 일시 오류에 같은 삭제를 다시 보낸다. 그러면 두 번 보내고도 「1회」로 합격할 수 있다."""
+    sent = _first_answer_is_an_error(monkeypatch, "DeleteSecurityGroup")
+    assert stage.run() == 1
+    assert len(sent) == 1                                # 모의 AWS는 503을 줘도 요청을 처리한다 — 그룹이 남았는지는 여기서 보지 않는다
+    assert "## 결과: 결과 불명" in stage.report() and "| delete | DeleteSecurityGroup | 1 |" in stage.report()
+
+
+def test_a_request_the_sdk_sends_again_is_counted_twice(stage, monkeypatch):
+    sent = _first_answer_is_an_error(monkeypatch, "DescribeSecurityGroups")
+    clouds = runner._RoleClouds()
+    clouds(assume_org_role(OrgCloudAccount(**ACCOUNT), "read", sts=stage.broker.inner, session_name="seed", region=REGION)).get(stage.group)
+    assert len(sent) == 2 and clouds.sent == [("read", "DescribeSecurityGroups")] * 2
+
+
+def test_a_second_run_cannot_start_beside_a_running_one(stage, monkeypatch):
+    """첫 실행이 응답을 기다리는 동안 시작한 실행은 앞의 결과를 모른 채 다른 그룹을 지울 수 있다 — 시작하지 못해야 한다."""
+    delete, get, down, second = Boto3Cloud.delete, Boto3Cloud.get, [], []
+    replacement = stage.make({**TAGS, "provision-id": "plan-later"}, "replacement")
+
+    def lose(self, *_args, **_kwargs):
+        made = stage.broker.made
+        try:
+            second.append(stage.run(group_id=replacement, plan_id="plan-later", ask=lambda _prompt: replacement))
+        except CheckConfigError as exc:
+            second.append(str(exc))
+        second.append(stage.broker.made - made)
+        down.append(1)
+        raise CloudTimeout("lost")
+
+    def read(self, rid):
+        if down:
+            raise CloudTimeout("lost")
+        return get(self, rid)
+    monkeypatch.setattr(Boto3Cloud, "delete", lose)
+    monkeypatch.setattr(Boto3Cloud, "get", read)
+    assert stage.run() == 1
+    assert "이미 실행 중" in str(second[0]) and second[1] == 0
+    monkeypatch.setattr(Boto3Cloud, "delete", delete)
+    monkeypatch.setattr(Boto3Cloud, "get", get)
+    assert stage.run(group_id=replacement, plan_id="plan-later", ask=lambda _prompt: replacement) == 2   # 첫 결과를 모르는 동안은 계속 막힌다
+    assert {stage.group, replacement} <= stage.groups()
+
+
+def test_a_finished_or_failed_run_leaves_the_lock_free(stage):
+    stage.answer = "no"
+    assert stage.run() == 2
+    stage.answer = None
+    assert stage.run() == 0
+
+
 def test_a_run_stopped_while_deleting_says_that_the_call_was_made(stage, monkeypatch):
     _failing(monkeypatch, "delete", KeyboardInterrupt(), after=True)
     assert stage.run() == 2
@@ -471,11 +632,10 @@ def test_every_call_is_one_the_two_template_roles_allow(stage, template, monkeyp
     stage.ec2.run_instances(ImageId=image, MinCount=1, MaxCount=1, SubnetId=subnet)
     volume = stage.ec2.create_volume(AvailabilityZone=f"{REGION}a", Size=1)["VolumeId"]
     stage.ec2.create_snapshot(VolumeId=volume)
-    seen: list[tuple[str, str]] = []
-    original = runner._recording_cloud
-    monkeypatch.setattr(runner, "_recording_cloud", lambda calls: seen.append(calls) or original(calls))
+    seen, original = [], runner._RoleClouds
+    monkeypatch.setattr(runner, "_RoleClouds", lambda: seen.append(original()) or seen[-1])
     assert stage.run() == 0
-    calls = set(seen[0])
+    calls = set(seen[0].sent)
     assert {name for role, name in calls if role == "read"} >= {"DescribeInstances", "DescribeVolumes", "DescribeSnapshots", "DescribeNetworkInterfaces",
                                                                 "DescribeSecurityGroups", "GetMetricStatistics"}
     group = f"arn:aws:ec2:{REGION}:ACCOUNT:security-group/{stage.group}"
