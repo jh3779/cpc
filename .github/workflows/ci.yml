@@ -20,7 +20,7 @@ jobs:
     name: verify
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'review-ready'
     runs-on: ubuntu-latest
-    timeout-minutes: 15           # 멈춘 실행을 끊는 상한이다(2026-12-28 조회: 성공한 최근 96건의 중앙값 437초·최대 586초, 10분이던 때 시험이 99%까지 간 실행 1건이 끊겼다)
+    timeout-minutes: 15           # 멈춘 실행을 끊는 상한이다(2026-12-28 조회: 성공한 실행이 최대 586초. 집계 기준은 docs/05_execution/CI와-훅.md의 「제한 시간」 줄)
     env:
       AWS_ACCESS_KEY_ID: testing
       AWS_SECRET_ACCESS_KEY: testing
