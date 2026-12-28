@@ -34,7 +34,8 @@ _CREATE_CALL = {"volume": "CreateVolume", "instance": "RunInstances"}
 
 @dataclass(frozen=True)
 class CheckerNetwork:
-    """임시 서버를 둘 곳. 보안 그룹은 들어오는 규칙도 나가는 규칙도 없어야 한다(부르기 전에 확인한다)."""
+    """임시 서버를 둘 곳. 보안 그룹은 들어오는 규칙이 없고, 나가는 규칙은 없거나 자기 자신(127.0.0.1)으로만 가야 한다(부르기 전에 확인한다).
+    CloudFormation은 나가는 규칙이 하나도 없는 그룹을 만들지 못한다 — 비우면 「모두 허용」이 남는다."""
     subnet_id: str
     security_group_id: str
     image_id: str
@@ -67,6 +68,12 @@ def _tag_spec(resource_type: str, tags: dict[str, str]) -> dict[str, Any]:
     return {"ResourceType": resource_type, "Tags": [{"Key": k, "Value": v} for k, v in tags.items()]}
 
 
+def _goes_nowhere(rule: dict[str, Any]) -> bool:
+    """서버 밖으로 나가지 않는 규칙인가. 모르는 대상 종류가 있으면 아니다."""
+    targets = {k: v for k, v in rule.items() if k not in ("IpProtocol", "FromPort", "ToPort") and v}
+    return targets.keys() == {"IpRanges"} and all(r["CidrIp"] == "127.0.0.1/32" for r in rule["IpRanges"])
+
+
 class AwsIsolatedRestore:
     """`content_check.IsolatedRestorePort`. `cloud`는 검사 역할의 세션으로 만든 `Boto3Cloud`다."""
 
@@ -91,8 +98,8 @@ class AwsIsolatedRestore:
     def launch_checker(self, volume_id: str, tags: dict[str, str]) -> str:
         with _aws_errors():
             group = self._ec2.describe_security_groups(GroupIds=[self._network.security_group_id])["SecurityGroups"][0]
-            if group["IpPermissions"] or group["IpPermissionsEgress"]:
-                raise NotSupported("임시 서버의 보안 그룹에 규칙이 있다")
+            if group["IpPermissions"] or not all(_goes_nowhere(rule) for rule in group["IpPermissionsEgress"]):
+                raise NotSupported("임시 서버의 보안 그룹이 열려 있다")
         self._wait(lambda: self._state("volume", volume_id) == "available", _READY_SECONDS, "volume_not_ready")
         nonce = new_nonce()
         # 루트 디스크에는 요청 태그를 붙이지 않는다. 서버와 함께 지워지며, 붙이면 기록에 없는 임시 볼륨으로 보인다.
