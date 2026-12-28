@@ -406,6 +406,16 @@ def test_arm1_keeps_the_refusal_of_a_record_made_before_the_service_root(tmp_pat
     assert (record["run_status"], record["stop_reason"], record["service_root"]) == ("failure", "error", None)
 
 
+def test_one_analysis_refusing_its_input_does_not_stop_arm1(tmp_path):
+    """분석 하나가 낸 `invalid_root`는 0안이 시작을 거절한 것이 아니다. 나머지 필드는 LLM에 묻는다."""
+    root = _case(tmp_path)
+    refused = {"run_status": "failure", "fields": {}, "errors": [{"code": "invalid_root", "path": None}]}
+    base, chat = poc_runner.run_arm0(root, case_id="01", commit="0000000", inspect_env=lambda _: refused), FakeChat()
+    assert base["run_status"] == "success" and "invalid_root" in [error["code"] for error in base["errors"]]
+    record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert len(chat.prompts) == 1 and (record["run_status"], record["service_root"], record["stop_reason"]) == ("success", ".", None)
+
+
 def test_the_command_line_takes_the_service_folder(tmp_path):
     case, out = _nested_case(tmp_path), tmp_path / "out"
     poc_runner.main(["--case", "01", "--case-root", str(case), "--service-root", "services/api", "--commit", "c", "--out", str(out)])

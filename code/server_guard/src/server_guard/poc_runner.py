@@ -426,7 +426,8 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     record = copy.deepcopy(record0)
     record.update(arm=1, model_config=getattr(chat, "model", None))
     targets = [name for name, item in record["fields"].items() if item["status"] not in ("confirmed", "not_applicable")]
-    if any(error["code"] == "invalid_root" for error in record["errors"]):   # 예전 기록에는 `service_root`가 "."로 남아 있다
+    # 0안이 시작을 거절한 기록. 예전 기록에는 `service_root`가 "."로 남아 있고, 분석 하나가 낸 `invalid_root`는 `success`로 온다
+    if record["run_status"] == "failure" and any(error["code"] == "invalid_root" for error in record["errors"]):
         record.update(service_root=None, stop_reason="error")
         return record
     root = service_root_in(case_root, record["service_root"])
