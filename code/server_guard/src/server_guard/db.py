@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .shared_claims import connector
 
+ENV_DB = "SERVER_GUARD_DB"
 _SCHEMA = Path(__file__).with_name("schema")
 _MYSQL_DUPLICATE = 1062
 _SQLITE_DUPLICATE = ("SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONSTRAINT_PRIMARYKEY")

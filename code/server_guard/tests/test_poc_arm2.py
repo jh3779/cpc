@@ -145,9 +145,9 @@ def test_the_first_arm_is_told_the_same_field_rules():
     assert (poc_field_rules.STACK_DUTY, poc_field_rules.ENV_DB_DUTY) == (STACK_DUTY, ENV_DB_DUTY)
 
 
-def test_a_language_that_is_not_supported_is_named_as_it_is():
+def test_only_the_four_supported_languages_may_be_named():
     line = next(line for line in STACK_DUTY.splitlines() if line.startswith("- language:"))
-    assert "중 하나" not in line and "지원하지 않는 언어여도 근거가 있으면 실제 이름을 적는다" in line
+    assert "python, javascript, typescript, java 중 하나" in line and "이 넷이 아니면 unknown" in line
 
 
 def test_tools_for_one_role_can_be_picked_by_name(tmp_path):

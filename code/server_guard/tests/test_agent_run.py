@@ -232,6 +232,7 @@ def test_candidates_lose_only_the_ones_that_fail(run):
     ("port", 80, True), ("port", "80", False), ("port", True, False), ("port", 0, False), ("is_server", "true", False), ("is_server", False, True),
     ("env_names", ["PORT"], True), ("env_names", "PORT", False), ("env_names", ["PORT", 1], False), ("version", "3.12", True), ("version", None, False),
     ("entry", "/srv/app.js", False), ("entry", "src/app.js", True), ("build_command", "cat ~/x", False), ("language", "AKIA" + "Q" * 16, False),
+    ("language", "java", True), ("language", "go", False),
     ("start_command", START | {"argv": ["node", "/app/server.js"]}, True), ("start_command", START | {"argv": ["node", "/Users/me/server.js"]}, False),
     ("start_command", ["node"], False), ("start_command", START | {"argv": []}, False)])
 def test_values_must_have_the_right_shape_and_no_local_path(run, name, value, ok):
