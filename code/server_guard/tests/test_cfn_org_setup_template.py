@@ -498,6 +498,22 @@ def test_read_role_cannot_write_tags_and_only_the_documented_statement_uses_reso
     assert all(READ_VERB.match(a) for s in _stmts(read, "Allow") for a in _acts(s))
 
 
+def test_the_design_document_names_every_statement_that_allows_resource_star(template):
+    """기관 관리자가 승인 전에 읽는 목록이다. 배포 부분까지 템플릿 전체를 풀어 센다."""
+    star = {}
+    for rid, res in template["Resources"].items():
+        props = res["Properties"]
+        for body in [p["PolicyDocument"] for p in props.get("Policies", [])] + [props[k] for k in ("PolicyDocument",) if k in props]:
+            for st in _stmts(_doc(body), "Allow"):
+                if "*" in _l(st.get("Resource", [])):
+                    star[st["Sid"]] = (rid, res.get("Condition"), len(_acts(st)))
+    assert star == {"ReadInventoryWithoutResourceLevel": ("ReadRole", None, 17), "ReadDeletionEvidenceWithoutResourceLevel": ("ReadRole", None, 3),
+                    "ReadForDeployAndRecheck": ("DeployRole", "DeployEnabled", 11), "RegisterWithSystemsManager": ("ServerRole", "DeployEnabled", 5)}
+    text = (REPO / "docs/02_technical-design/기관-설정-템플릿-초안-20261219.md").read_text(encoding="utf-8")
+    (line,) = [l for l in text.splitlines() if l.startswith("- 보장: ")]
+    assert [sid for sid in star if f"`{sid}`" not in line] == []
+
+
 def test_tag_role_writes_only_the_service_keys_and_never_owner_env_or_plan(docs):
     tag = docs["tag"]["policy"]
     for st in _stmts(tag, "Allow"):
