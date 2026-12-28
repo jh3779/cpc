@@ -172,6 +172,8 @@ class WebAuth:
         env = os.environ if env is None else env
         mode = env.get(ENV_AUTH, "").strip()
         if not mode:
+            if restrict_demo_tools(env):                               # 로그인 없는 서버는 이 컴퓨터에서만 쓴다 — 공개 주소를 정했으면 로그인도 켜야 뜬다
+                raise AuthConfigError(f"{ENV_PUBLIC_URL}가 이 컴퓨터(127.0.0.1·localhost)의 주소가 아니면 {ENV_AUTH}=github이 필요하다(로그인 없이는 누구나 승인할 수 있다)")
             return cls(enabled=False)
         if mode != "github":
             raise AuthConfigError(f"{ENV_AUTH}는 github만 받는다")
