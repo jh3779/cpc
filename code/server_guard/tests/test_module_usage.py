@@ -1,6 +1,7 @@
 """모듈별 사용량 기록(`module_usage`)."""
 from __future__ import annotations
 
+import asyncio
 import os
 import signal
 import socket
@@ -25,10 +26,18 @@ SRC = str(Path(mu.__file__).parents[1])
 
 
 class Clock:
-    now = 1_700_000_000.0
+    """`now`를 옮기면 시간이 실제로 흐른다. `shift`를 옮기면 시스템 시계의 표시만 바뀐다."""
+    now, shift = 1_700_000_000.0, 0.0
 
     def __call__(self):
+        return self.now + self.shift
+
+    def elapsed(self):
         return self.now
+
+
+def make_store(path, clock):
+    return mu.UsageStore(path, clock=clock, elapsed=clock.elapsed)
 
 
 @pytest.fixture
@@ -63,7 +72,7 @@ def site(tmp_path):
     def crash():
         raise RuntimeError
     clock = Clock()
-    store = mu.UsageStore(tmp_path / "deep" / "usage.db", clock=clock)
+    store = make_store(tmp_path / "deep" / "usage.db", clock)
     mu.install(app, store)
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client, store, clock, gate
@@ -132,15 +141,14 @@ def test_requests_at_the_same_time_and_waiting_for_a_thread_show_up(site):
 def test_requests_that_end_in_the_next_minute_keep_their_overlap(tmp_path, saved_between):
     """분이 바뀐 뒤 새 요청도 중간 저장도 없이 모두 끝나도, 끝난 분에 겹쳐 처리하던 수가 남는다."""
     clock = Clock()
-    store = mu.UsageStore(tmp_path / "u.db", clock=clock)
+    store = make_store(tmp_path / "u.db", clock)
     for _ in range(3):
         store.enter("design")
     if saved_between:
         store.flush()
     clock.now += 60
     for _ in range(3):
-        store.add("design", 200, 2000, mu._Call())
-        store.leave("design")
+        store.leave("design", 200, 2000, mu._Call())
     assert [(r["requests"], r["peak_active"]) for r in rows(store)] == [(0, 3), (3, 3)]
 
 
@@ -148,7 +156,7 @@ def test_requests_that_end_in_the_next_minute_keep_their_overlap(tmp_path, saved
 def test_minutes_without_any_event_keep_the_requests_in_progress(tmp_path, next_event):
     """저장이 늦어 분을 건너뛰어도, 그동안 처리 중이던 수가 빠진 분마다 남는다."""
     clock = Clock()
-    store = mu.UsageStore(tmp_path / "u.db", clock=clock)
+    store = make_store(tmp_path / "u.db", clock)
     for _ in range(3):
         store.enter("design")
     store.flush()
@@ -158,8 +166,7 @@ def test_minutes_without_any_event_keep_the_requests_in_progress(tmp_path, next_
     if next_event == "start":
         store.enter("design")
     for _ in range(3 + (next_event == "start")):
-        store.add("design", 200, 9, mu._Call())
-        store.leave("design")
+        store.leave("design", 200, 9, mu._Call())
     clock.now += 120                                                                    # 아무 요청도 없던 분은 남기지 않는다
     assert [r["peak_active"] for r in rows(store)] == [3, 3, 3, 4 if next_event == "start" else 3]
 
@@ -167,7 +174,7 @@ def test_minutes_without_any_event_keep_the_requests_in_progress(tmp_path, next_
 def test_each_save_shows_the_requests_still_in_progress(tmp_path):
     """끝나지 않은 요청도 저장할 때마다 그 분까지 보인다 — 끝날 때까지 미루지 않는다."""
     clock = Clock()
-    store = mu.UsageStore(tmp_path / "u.db", clock=clock)
+    store = make_store(tmp_path / "u.db", clock)
     store.enter("design")
     seen = []
     for _ in range(3):
@@ -176,23 +183,70 @@ def test_each_save_shows_the_requests_still_in_progress(tmp_path):
     assert seen == [[(0, 1)], [(0, 1)] * 2, [(0, 1)] * 3]
 
 
-def test_the_minute_in_which_a_request_leaves_counts_it(tmp_path):
+def test_work_after_the_response_is_not_counted_as_in_progress(tmp_path):
+    """응답을 마친 뒤의 작업이 분을 넘겨도, 그 분에 처리 중이던 요청으로 세지 않는다."""
+    clock, active = Clock(), []
+    store = make_store(tmp_path / "u.db", clock)
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"a", "more_body": True})
+        active.append(store._active["other"])
+        await send({"type": "http.response.body", "body": b""})
+        active.append(store._active["other"])
+        clock.now += 120
+    asyncio.run(mu.UsageMiddleware(app, store, {})({"type": "http", "path": "/"}, None, _accept))
+    assert active == [1, 0] and store._active == {"other": 0}
+    assert [(r["requests"], r["peak_active"]) for r in rows(store)] == [(1, 1)]
+
+
+@pytest.mark.parametrize("broken_at", ["http.response.start", "http.response.body"])
+def test_a_request_cut_off_before_its_last_piece_is_closed_once(tmp_path, broken_at):
     clock = Clock()
-    store = mu.UsageStore(tmp_path / "u.db", clock=clock)
+    store = make_store(tmp_path / "u.db", clock)
+
+    async def send(message):
+        if message["type"] == broken_at:
+            raise OSError("closed")
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+    with pytest.raises(OSError):
+        asyncio.run(mu.UsageMiddleware(app, store, {})({"type": "http", "path": "/"}, None, send))
+    assert store._active == {"other": 0} and [r["requests"] for r in rows(store)] == [1]
+
+
+async def _accept(message):
+    pass
+
+
+@pytest.mark.parametrize("next_event", ["flush", "end"])
+@pytest.mark.parametrize("shift, spent, minutes", [(3600, 2, [0, 60]), (3600, 62, [0, 60, 61]), (-3600, 2, [-60, 0]), (-3600, 62, [-60, -59, 0]), (0, 62, [0, 1]), (-11, 60, [0])])
+def test_a_corrected_clock_does_not_invent_minutes(tmp_path, shift, spent, minutes, next_event):
+    """시스템 시계의 표시가 바뀌어도, 실제로 흐른 시간에 든 분에만 처리 중이던 수를 남긴다."""
+    clock = Clock()
+    clock.now += 60 - clock.now % 60 + 10
+    store = make_store(tmp_path / "u.db", clock)
+    clock.now += 600                                                                    # 시작한 뒤 한동안 요청이 없었다
+    start = clock.now // 60
     store.enter("design")
-    store.add("design", 200, 9, mu._Call())
-    clock.now += 60                                                                     # 응답을 센 뒤 나가기 직전에 분이 바뀐다
-    store.leave("design")
-    assert [(r["requests"], r["peak_active"]) for r in rows(store)] == [(1, 1), (0, 1)]
+    store.enter("deploy")                                                               # 끝까지 처리 중인 다른 모듈도 같다
+    clock.shift += shift
+    clock.now += spent
+    if next_event == "end":
+        store.leave("design", 200, 9, mu._Call())
+    found = {name: [r["minute"] - start for r in rows(store) if r["module"] == name] for name in ("design", "deploy")}
+    assert found == {"design": minutes, "deploy": minutes}
 
 
 def test_a_long_pause_does_not_fill_more_than_what_is_kept(tmp_path):
-    """컴퓨터가 오래 멈췄다 깨어나거나 시계가 크게 바뀌어도, 보관하지 않을 분까지 만들지 않는다."""
+    """저장이 아주 오래 밀리거나 시계가 크게 바뀌어도, 보관하지 않을 분까지 만들지 않는다."""
     clock = Clock()
-    store = mu.UsageStore(tmp_path / "u.db", clock=clock)
+    store = make_store(tmp_path / "u.db", clock)
     store.enter("design")
     clock.now += 400 * 24 * 3600
-    store.leave("design")
+    store.leave("design", 200, 9, mu._Call())
     assert len(store._rows) <= mu.KEEP_DAYS * 24 * 60 + 2
     clock.now -= 800 * 24 * 3600
     store.enter("design")
@@ -201,7 +255,7 @@ def test_a_long_pause_does_not_fill_more_than_what_is_kept(tmp_path):
 
 def test_a_module_that_has_not_answered_yet_is_shown(tmp_path):
     clock = Clock()
-    store = mu.UsageStore(tmp_path / "u.db", clock=clock)
+    store = make_store(tmp_path / "u.db", clock)
     for _ in range(3):
         store.enter("design")
     store.flush()
@@ -210,8 +264,10 @@ def test_a_module_that_has_not_answered_yet_is_shown(tmp_path):
 
 def test_wait_is_the_time_before_the_handler_runs(tmp_path):
     store = mu.UsageStore(tmp_path / "u.db", clock=Clock())
-    store.add("design", 200, 500, mu._Call(run_ms=120, cpu_ms=30))
-    store.add("design", 401, 5, mu._Call())                                             # 처리 함수까지 가지 않은 요청
+    store.enter("design")
+    store.leave("design", 200, 500, mu._Call(run_ms=120, cpu_ms=30))
+    store.enter("design")
+    store.leave("design", 401, 5, mu._Call())                                             # 처리 함수까지 가지 않은 요청
     row = by_module(store)["design"]
     assert (row["requests"], row["handled"], row["wait_ms"], row["cpu_ms"]) == (2, 1, 380, 30)
 
@@ -224,11 +280,10 @@ def test_work_after_the_response_is_not_response_time(site):
 
 def test_two_workers_and_repeated_flushes_add_up(tmp_path):
     clock = Clock()
-    one, two = (mu.UsageStore(tmp_path / "u.db", clock=clock) for _ in range(2))
+    one, two = (make_store(tmp_path / "u.db", clock) for _ in range(2))
     for store, ms in ((one, 40), (one, 90), (two, 200)):
         store.enter("design")
-        store.add("design", 200, ms, mu._Call(ms, 10))
-        store.leave("design")
+        store.leave("design", 200, ms, mu._Call(ms, 10))
         store.flush()
     assert sorted((r["requests"], r["total_ms"], r["max_ms"]) for r in rows(one)) == [(1, 200, 200), (2, 130, 90)]
     text = mu.report(one.path, now=clock.now)
@@ -247,8 +302,9 @@ def test_the_process_row_holds_cpu_and_memory(tmp_path):
 
 def test_old_rows_are_removed(tmp_path):
     clock = Clock()
-    store = mu.UsageStore(tmp_path / "u.db", clock=clock)
-    store.add("design", 200, 1, mu._Call())
+    store = make_store(tmp_path / "u.db", clock)
+    store.enter("design")
+    store.leave("design", 200, 1, mu._Call())
     store.flush()
     clock.now += (mu.KEEP_DAYS * 24 * 60 - 1) * 60
     assert len(rows(store)) == 1
@@ -292,10 +348,11 @@ def test_the_start_check_leaves_nothing_behind(tmp_path):
 
 def test_the_report_reads_only_the_asked_hours_and_says_when_empty(tmp_path, capsys):
     clock = Clock()
-    store = mu.UsageStore(tmp_path / "u.db", clock=clock)
-    store.add("design", 200, 40000, mu._Call())
+    store = make_store(tmp_path / "u.db", clock)
+    store.enter("design")
+    store.leave("design", 200, 40000, mu._Call())
     store.flush()
-    assert "| design | 1 | 1 | 0 | 30000 초과 | 40000 | - | - | - | 0 | 0 |" in mu.report(store.path, hours=1, now=clock.now)
+    assert "| design | 1 | 1 | 1 | 30000 초과 | 40000 | - | - | - | 0 | 0 |" in mu.report(store.path, hours=1, now=clock.now)
     assert "기록 없음" in mu.report(store.path, hours=1, now=clock.now + 7200)
     mu.main([str(store.path), "--hours", "1"])
     assert "기록 없음" in capsys.readouterr().out

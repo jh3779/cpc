@@ -5,7 +5,7 @@
 - `기다림`은 응답까지 걸린 시간에서 처리 함수가 돈 시간을 뺀 값이다. 처리할 스레드가 모자라면 늘어난다.
   요청 본문을 받는 시간과 응답을 만들어 보내는 시간도 들어 있어, 업로드가 많은 `analyze`는 원래 크다.
 - CPU 시간은 처리 함수가 돈 스레드의 것이다. `async` 처리 함수는 다른 요청과 스레드를 나눠 쓰므로 재지 않는다(NULL).
-  응답 뒤에 도는 작업과 따로 띄운 스레드는 모듈별 값에 없고 프로세스 값에만 있다.
+  응답 뒤에 도는 작업과 따로 띄운 스레드는 모듈별 값(동시 처리 수 포함)에 없고 프로세스 값에만 있다.
 - 메모리는 스레드가 함께 써서 모듈별로 나눌 수 없다. 프로세스 전체 값만 남긴다.
 - 1분마다 파일에 쓰고, 정상으로 끝낼 때 한 번 더 쓴다. 강제로 끝나면 마지막 1분 남짓이 빠진다. 30일이 지난 줄은 지운다.
 - 기록에 실패해도 요청은 막지 않는다. 파일을 열거나 쓸 수 없으면 서버를 시작하지 않는다.
@@ -93,13 +93,13 @@ def _memory_mb() -> tuple[float | None, float | None]:
 class UsageStore:
     """값을 메모리에 모았다가 `flush` 때 파일에 더한다. 작업 프로세스 여럿이 한 파일을 함께 써도 된다."""
 
-    def __init__(self, path: str | Path, *, clock: Callable[[], float] = time.time) -> None:
-        self.path, self._clock = Path(path).expanduser(), clock
+    def __init__(self, path: str | Path, *, clock: Callable[[], float] = time.time, elapsed: Callable[[], float] = time.monotonic) -> None:
+        self.path, self._clock, self._elapsed = Path(path).expanduser(), clock, elapsed
         self._worker = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self._lock, self._writing = threading.Lock(), threading.Lock()
         self._rows: dict[tuple[int, str], _Row] = {}
         self._active: dict[str, int] = {}
-        self._seen = self._minute()                                    # 처리 중인 수를 여기까지는 분마다 남겼다
+        self._seen, self._seen_at = self._minute(), elapsed()          # 처리 중인 수를 여기까지는 분마다 남겼다(시스템 시계의 분, 시계 보정과 상관없이 흐르는 시각)
         self._cpu = time.process_time()
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -121,13 +121,16 @@ class UsageStore:
         return int(self._clock() // 60)
 
     def _row(self, module: str) -> _Row:
-        """지금 분의 줄. 먼저 마지막으로 본 분부터 지금까지, 시작도 끝도 없이 처리 중이기만 한 분을 채운다. `_active`를 바꾸기 전에 부른다."""
-        now = self._minute()
-        for minute in range(max(self._seen + 1, now - KEEP_DAYS * 24 * 60), now + 1):     # 보관하지 않을 옛 분은 만들지 않는다
+        """지금 분의 줄. 먼저 마지막으로 본 뒤 **실제로 흐른 시간**에 든 분 중 시작도 끝도 없이 처리 중이기만 한 분을 채운다. `_active`를 바꾸기 전에 부른다."""
+        clock, at = self._clock(), self._elapsed()
+        now, first = int(clock // 60), int((clock - (at - self._seen_at)) // 60)          # 시계가 보정됐으면 그사이를 흐르지 않은 시간으로 본다
+        if now >= self._seen:
+            first = max(first, self._seen + 1)
+        for minute in range(max(first, now - KEEP_DAYS * 24 * 60), now + 1):              # 보관하지 않을 옛 분은 만들지 않는다
             for name, active in self._active.items():
                 if active:
                     self._row_at(minute, name)
-        self._seen = now
+        self._seen, self._seen_at = now, at
         return self._row_at(now, module)
 
     def _row_at(self, minute: int, module: str) -> _Row:
@@ -143,12 +146,8 @@ class UsageStore:
             active = self._active[module] = self._active.get(module, 0) + 1
             peaks["peak_active"] = max(peaks["peak_active"], active)
 
-    def leave(self, module: str) -> None:
-        with self._lock:
-            self._row(module)
-            self._active[module] -= 1
-
-    def add(self, module: str, status: int, total_ms: float, call: _Call) -> None:
+    def leave(self, module: str, status: int, total_ms: float, call: _Call) -> None:
+        """응답을 마쳤다. 값을 더하고 처리 중인 수를 줄인다."""
         bucket = bisect_left(BUCKETS_MS, total_ms)
         values = {"requests": 1, "server_errors": status >= 500, "rejected": status == 429, "total_ms": total_ms,
                   "over" if bucket == len(BUCKETS_MS) else f"le_{BUCKETS_MS[bucket]}": 1}
@@ -161,6 +160,7 @@ class UsageStore:
             for name, value in values.items():
                 row.sums[name] += value
             row.peaks["max_ms"] = max(row.peaks["max_ms"], total_ms)
+            self._active[module] -= 1
 
     def flush(self) -> None:
         """모은 값을 파일에 더한다. 쓰지 못한 값은 버리고 알린다 — 쌓아 두면 메모리가 계속 는다."""
@@ -250,7 +250,7 @@ class UsageMiddleware:
             nonlocal done
             if not done:
                 done = True
-                self.store.add(module, status, (time.perf_counter() - started) * 1000, call)
+                self.store.leave(module, status, (time.perf_counter() - started) * 1000, call)
 
         async def watch(message: Any) -> None:
             nonlocal status
@@ -258,15 +258,14 @@ class UsageMiddleware:
                 status = message["status"]
             await send(message)
             if message["type"] == "http.response.body" and not message.get("more_body"):
-                finish()                                                # 응답 뒤에 도는 작업의 시간은 넣지 않는다
+                finish()                                                # 응답 뒤에 도는 작업은 시간에도 처리 중인 수에도 넣지 않는다
         self.store.enter(module)
         token = _CALL.set(call)
         try:
             await self.app(scope, receive, watch)
         finally:
             _CALL.reset(token)
-            finish()
-            self.store.leave(module)
+            finish()                                                    # 마지막 조각을 보내지 못하고 끝난 요청
 
 
 def install(app: Any, store: UsageStore) -> None:
