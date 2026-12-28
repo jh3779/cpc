@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from server_guard.build_rules import detect_build  # noqa: E402
-from server_guard.llm_arm import Chat, load_key  # noqa: E402
+from server_guard.llm_arm import Chat, is_audit_file, load_key  # noqa: E402
 from server_guard.poc_collect import NOT_COMPARED  # noqa: E402
 from server_guard.poc_runner import run_arm0, run_arm1, write_record  # noqa: E402
 from server_guard.stack import analyze_stack  # noqa: E402
@@ -97,18 +97,6 @@ def _inside(file: str, folder: str) -> bool:
     """링크를 풀어 본 위치가 그 폴더이거나 그 안인가. 이름이 아니라 실제 폴더로 비교한다."""
     place = Path(os.path.realpath(file))
     return any(step.exists() and step.samefile(folder) for step in (place, *place.parents))
-
-
-def _is_audit(file: str) -> bool:
-    """이어 써도 되는 파일인가: 없거나 비었거나, 첫 줄이 요청 기록이다."""
-    if not os.path.isfile(file) or not os.path.getsize(file):
-        return True
-    try:
-        with open(file, encoding="utf-8") as lines:
-            first = json.loads(lines.readline())
-    except ValueError:
-        return False
-    return isinstance(first, dict) and {"status", "call_id"} <= first.keys()
 
 
 def _in_new_process(*args: object) -> bool:
@@ -180,8 +168,9 @@ def main(argv: list[str] | None = None) -> int:
             fcntl.flock(out, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if args.arm == "arm1" and _inside(args.audit_log, args.out):  # 결과 파일과 같은 이름이면 요청 기록이 결과를 망가뜨린다
                 raise SystemExit(f"{args.audit_log}: 감사 파일은 결과 폴더 밖에 둔다")
-            if args.arm == "arm1" and not _is_audit(args.audit_log):
-                raise SystemExit(f"{args.audit_log}: 감사 파일이 아니라서 덧붙이지 않는다")
+            if args.arm == "arm1" and not is_audit_file(args.audit_log):
+                raise SystemExit(f"{args.audit_log}: 요청 기록이 한 줄도 없어 감사 파일로 이어 쓰지 않는다. 앞선 요청을 적은 파일이면 그대로 두고, "
+                                 "새 경로와 앞선 요청 수를 뺀 --max-calls로 실행한다")
             return _run_all(args, root, cases, commit)
         except BlockingIOError:
             raise SystemExit(f"{args.out}: 다른 실행이 쓰고 있다") from None

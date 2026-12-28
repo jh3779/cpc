@@ -110,6 +110,35 @@ def _read_calls(f: Any) -> tuple[int, set[str]]:
     return n + len(reserved - released) + len(completed - reserved), reserved | released | completed | {f"line {i}" for i in range(n)}
 
 
+def _is_audit(f: Any) -> bool:
+    """이어 써도 되는 감사 기록인가: 비었거나, 요청 줄이 하나라도 있다. 쓰다가 끊겨 읽을 수 없는 `{…` 줄도 요청 줄로 본다.
+    여러 줄로 쓴 JSON(PoC 결과 등)의 첫 줄은 `{`뿐이라 여기에 들지 않는다."""
+    f.seek(0)
+    empty = True
+    for line in f:
+        empty = False
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            if line.startswith("{") and line.strip() != "{":
+                return True
+        else:
+            if isinstance(entry, dict) and entry.get("status") in ("reserved", "ok", "error"):
+                return True
+    return empty
+
+
+def is_audit_file(path: str) -> bool:
+    """`_is_audit`과 같다. 없는 파일은 새로 만들 수 있으므로 참이다(폴더 등은 예약할 때 열지 못해 멈춘다). 글로 읽을 수 없으면 거짓이다."""
+    if not os.path.isfile(path):
+        return True
+    try:
+        with open(path, encoding="utf-8") as f:
+            return _is_audit(f)
+    except UnicodeDecodeError:
+        return False
+
+
 def prior_calls(path: str) -> int:
     """감사 기록 파일에 이미 있는 호출 수(공개 이름, 규칙은 `_prior_calls`와 같다). 재제안 측정이 이번 실행 전 누적 호출 수를 남길 때 쓴다."""
     return _prior_calls(path)
@@ -267,6 +296,12 @@ class Chat:
                 fcntl.flock(f.fileno(), fcntl.LOCK_EX)           # 다른 프로세스의 「확인 → 예약」과 겹치지 않게(파일 실체에 걸려 링크로 넘겨도 같다)
                 if not _opens(self.audit_path, f):
                     raise AuditFailed(f"감사 기록 {self.audit_path}이 여는 동안 다른 파일로 바뀌어 요청을 보내지 않고 멈춥니다")
+                try:
+                    ours = _is_audit(f)                          # 시작할 때 확인했어도 그사이 다른 실행이 결과를 저장했을 수 있다
+                except UnicodeDecodeError:
+                    ours = False
+                if not ours:
+                    raise AuditFailed(f"{self.audit_path}은 감사 기록이 아니어서 덧붙이지 않고, 요청도 보내지 않고 멈춥니다")
                 known = [_SEEN_CALLS.setdefault(path, set()) for path in {os.path.abspath(self.audit_path), file}]
                 seen = set(self.call_ids).union(*known)          # 링크의 대상이 바뀌어도, 다른 링크로 넘겨도 알아챈다
                 if self.max_calls is not None or seen:

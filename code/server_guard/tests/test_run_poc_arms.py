@@ -134,6 +134,34 @@ def test_a_file_that_is_not_an_audit_log_is_left_alone(arms, ran, sent, tmp_path
     assert ran == [] and sent == [] and other.read_bytes() == before
 
 
+def test_a_result_saved_there_after_the_start_is_left_alone(arms, ran, sent, tmp_path, monkeypatch):
+    """시작할 때는 없던 파일이 규칙을 돌리는 사이에 생긴다(다른 실행이 저장한 결과)."""
+    other, run_case = tmp_path / "other.json", arms.run_case
+
+    def save_first(*args):
+        run_case(*args)
+        if not other.exists():
+            other.write_bytes((tmp_path / "once" / "01_arm0.json").read_bytes())
+    monkeypatch.setattr(arms, "run_case", save_first)
+    assert arms.main(_once(tmp_path, **{"audit-log": other, "max-calls": 900})) == 1
+    assert sent == [] and other.read_bytes() == (tmp_path / "once" / "01_arm0.json").read_bytes()
+    assert [e["code"] for e in _read(tmp_path / "once", "01_arm1.json")["errors"]] == ["audit_failed"]
+
+
+RESERVED = '{"status": "reserved", "call_id": "earlier"}\n'
+
+
+@pytest.mark.parametrize("text, used", [('{"status": "res\n' + RESERVED, 2), ('{"status": "res', 1), (RESERVED + "{\n", 2)],
+                         ids=["first", "only", "last"])
+def test_a_broken_line_does_not_lock_out_the_audit_file(arms, ran, sent, tmp_path, text, used):
+    """쓰다가 끊긴 줄도 호출 1회로 세고 이어 쓴다."""
+    audit = tmp_path / "audit.jsonl"
+    audit.write_text(text, encoding="utf-8")
+    assert arms.main(_once(tmp_path, cases="01", **{"max-calls": used})) == 1 and sent == []
+    assert arms.main(_once(tmp_path, cases="01", out=tmp_path / "again", **{"max-calls": used + 1})) == 0 and len(sent) == 1
+    assert audit.read_text(encoding="utf-8").startswith(text)
+
+
 def test_the_same_audit_file_keeps_counting_in_a_later_run(arms, ran, sent, tmp_path):
     (tmp_path / "audit.jsonl").touch()
     assert arms.main(_once(tmp_path, cases="01")) == 0
