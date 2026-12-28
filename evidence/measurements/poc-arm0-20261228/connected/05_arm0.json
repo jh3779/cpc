@@ -1,0 +1,193 @@
+{
+  "schema_version": "draft-1",
+  "case_id": "05",
+  "arm": 0,
+  "commit": "9bd7fcb9591d56866c05bd747f6a88c5e1a08bcd",
+  "service_root": ".",
+  "rule_version": "9bd7fcb9591d56866c05bd747f6a88c5e1a08bcd",
+  "model_config": null,
+  "run_status": "success",
+  "stop_reason": null,
+  "errors": [],
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "src/main/java/com/example/inventory/InventoryLauncher.java",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "build.gradle",
+          "line_start": 20,
+          "line_end": 20
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "build.gradle",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "21",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 11,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "spring",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 20,
+          "line_end": 20
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/main/java/com/example/inventory/InventoryLauncher.java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "src/main/java/com/example/inventory/InventoryLauncher.java",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 8081,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_implemented"
+    },
+    "db_candidates": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_implemented"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "gradle",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "confirmed",
+      "value": "./gradlew bootJar",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": null
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "java",
+          "-jar",
+          "build/libs/app.jar"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    }
+  },
+  "measurements": {
+    "elapsed_ms": 7,
+    "cpu_ms": 7,
+    "max_memory_mb": 34.9,
+    "github_api_calls": 0
+  },
+  "usage": {
+    "calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cost_usd": 0,
+    "unmeasured_calls": 0,
+    "tool_calls": 0,
+    "tool_calls_rejected": 0
+  },
+  "llm_calls": []
+}
