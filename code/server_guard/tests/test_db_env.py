@@ -258,7 +258,11 @@ def test_an_unreadable_java_value_keeps_the_list_open(tmp_path, argument):
 
 
 @pytest.mark.parametrize(("config", "text"), [("application.properties", "APP_MODE=local\n"),
-                                              ("application-local.yml", "app:\n  x: 1\n'APP_MODE': local\n")])
+                                              ("application-local.yml", "app:\n  x: 1\n'APP_MODE': local\n"),
+                                              ("application.properties", "APP_MODE local\n"),
+                                              ("application.yml", "{APP_MODE: local}\n"),
+                                              ("application.yml", "!!map {x: 1, APP_MODE: local}\n"),
+                                              ("application.properties", "APP_MODE=${APP_MODE:local}\n")])
 @pytest.mark.parametrize("use", ['@Value("${APP_MODE}") String m;', None])
 def test_a_name_the_config_file_supplies_is_not_confirmed(tmp_path, config, text, use):
     files = {"src/main/resources/" + config: text}
@@ -275,7 +279,7 @@ def test_a_name_the_config_file_supplies_is_not_confirmed(tmp_path, config, text
 
 @pytest.mark.parametrize(("config", "java"), [
     ("APP_MODE=local\n", 'String m = System.getenv("APP_MODE");\n@Value("${APP_MODE}") String v;'),   # 코드가 직접 읽는다
-    ("APP_MODE=${APP_MODE:local}\n", '@Value("${APP_MODE}") String v;'),                              # 자기 이름을 다시 읽는다
+    ("app.mode=${APP_MODE:local}-${x.y:${APP_MODE}}\nmy_APP_MODE_2=x\n", '@Value("${APP_MODE}") String v;'),   # `${…}` 안과 다른 이름의 일부
     ("# APP_MODE=local\nOTHER=x\napp.mode=${APP_MODE}\n", '@Value("${APP_MODE}") String v;'),         # 주석과 쓰지 않는 키
 ])
 def test_config_keys_do_not_hide_real_environment_names(tmp_path, config, java):

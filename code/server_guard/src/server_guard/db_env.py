@@ -12,7 +12,7 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
 - DB는 후보와 근거를 모두 남긴다. 드라이버 선언만으로 운영 DB를 확정하지 않는다.
 - 탐색이 잘렸거나 환경변수를 볼 폴더·파일을 읽지 못했으면 `env_names`를 확정하지 않는다. 찾은 이름이 있으면 `candidate`, 없으면 `unknown`이고 이유는 `incomplete_scan`이다.
 - 이름을 읽을 수 없는 접근(`os.getenv(f"P_{x}")`, `process.env[key]`)이 있으면 `env_names`를 확정하지 않는다. 이유는 `dynamic_name`이다.
-- Spring의 `${이름}`은 설정 파일이 값을 줄 수도 있다. 같은 이름의 값이 설정 파일에 있고 코드가 환경변수로 직접 읽지도 않으면 `env_names`를 확정하지 않는다. 이유는 `config_key`다.
+- Spring의 `${이름}`은 설정 파일이 값을 줄 수도 있다. 같은 이름이 설정 파일의 `${…}` 밖에도 나오고 코드가 환경변수로 직접 읽지도 않으면 `env_names`를 확정하지 않는다. 이유는 `config_key`다. `application`·`bootstrap`이 아닌 설정 파일이 주는 값은 가리지 못한다.
 - 신호가 없으면 `unknown`이다. 못 찾은 것이지 없다고 확인한 것이 아니다.
 - 응답 모양은 `build_run_mock`(④)과 같고, 결과 기록 형식(docs/02_technical-design/PoC-결과기록-형식-20261224.md)을 따른다.
 - `test`·`build`·`dist`·`target` 같은 폴더는 서비스 실행에 쓰는 코드가 아니라고 보고 건너뛴다(②와 같은 목록).
@@ -56,7 +56,7 @@ _JAVA_ENV = re.compile(r'''(?<![\w$])System\s*\.\s*getenv\s*\(\s*"([A-Za-z_]\w*)
 _JAVA_VALUE = re.compile(r"@(?:org\.springframework\.beans\.factory\.annotation\.)?Value\s*\((?!\s*(?!value\b)\w+\s*=(?!=))\s*(?:value\s*=\s*)?")
 _JAVA_VALUE_TEXT = re.compile(r'"((?:[^"\\\n]|\\.)*)"\s*\)')
 _SPRING_CONFIG = re.compile(r"^(?:application|bootstrap)(?:-[\w.-]+)?\.(?:properties|ya?ml)$")
-_SPRING_KEY = re.compile(r"""\s*["']?([A-Z_][A-Z0-9_]*)["']?\s*[=:]""")         # 설정 파일이 값을 주는 키(`APP_MODE=local`)
+_SPRING_NAME = re.compile(r"\b[A-Z_][A-Z0-9_]*\b")
 _SPRING_PLACEHOLDER = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?=[:}])")     # 점이 있는 이름은 다른 설정 키 참조라 뺀다
 
 _PY_MARKERS = {**{m: e for e, ms in DB_ENGINE_MARKERS.items() for m in ms if m != "mysql2"},
@@ -153,7 +153,7 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
     found: list[tuple[str, str, int]] = []                              # (이름, 파일, 줄)
     unnamed = False                                                      # 이름을 읽지 못한 접근이 있었나
     direct: set[str] = set()                                             # 코드가 환경변수로 직접 읽는 이름
-    supplied: set[str] = set()                                           # Spring 설정 파일이 값을 주는 이름
+    supplied: set[str] = set()                                           # Spring 설정 파일의 `${…}` 밖에 나오는 이름
     for path in paths:
         name = path.name.lower()
         if name.endswith(".py"):
@@ -172,7 +172,7 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
         try:
             hits = scan(text)
             if scan is _spring_env:
-                supplied |= _spring_keys(text)
+                supplied |= _spring_names(text)
             else:
                 direct |= {env for env, _ in hits if env is not None}
             if scan is _java_env:
@@ -314,14 +314,10 @@ def _spring_env(text: str) -> list[tuple[str, int]]:
             if not line.lstrip().startswith(("#", "!")) for m in _SPRING_PLACEHOLDER.finditer(line)]
 
 
-def _spring_keys(text: str) -> set[str]:
-    """설정 파일이 값을 주는 대문자 키. `APP_MODE=${APP_MODE:local}`처럼 자기 이름을 다시 읽는 줄은 환경변수를 받는 것이라 뺀다."""
-    keys = set()
-    for line in text.split("\n"):
-        key = _SPRING_KEY.match(line)
-        if key and key.group(1) not in _SPRING_PLACEHOLDER.findall(line):
-            keys.add(key.group(1))
-    return keys
+def _spring_names(text: str) -> set[str]:
+    """`${…}` 밖에 나오는 대문자 이름. 값을 주는 모양(`A=x`·`A x`·`{A: x}`)이 여럿이라 가리지 않고 나오는지만 본다."""
+    return {name for line in text.split("\n") if not line.lstrip().startswith("#")
+            for name in _SPRING_NAME.findall(_SPRING_PLACEHOLDER.sub(" ", line))}
 
 
 def _find_db_candidates(root: Path, paths: list[Path], errors: list[dict[str, Any]]) -> dict[str, Any]:
