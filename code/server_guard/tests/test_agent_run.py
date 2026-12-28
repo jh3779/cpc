@@ -89,7 +89,7 @@ def judge(run, name, item, *calls, **kwargs):
 # ---- 끝까지 답한 실행 ----
 def test_a_finished_run_has_the_agreed_shape(run):
     result = run(ask(analyze), ask(("read_file", {"path": "a.js"})), answer(build_command=said("confirmed", "npm run build", [("a.js", 3)])))
-    assert list(result) == ["role", "run_status", "stop_reason", "errors", "fields", "usage", "llm_calls", "tool_log", "elapsed_ms"]
+    assert list(result) == ["role", "run_status", "stop_reason", "errors", "fields", "usage", "llm_calls", "tool_log", "modules", "elapsed_ms"]
     assert (result["role"], result["run_status"], result["stop_reason"], result["errors"]) == ("build_run", "success", None, [])
     assert list(result["fields"]) == list(NAMES)
     assert result["fields"]["build_command"] == field("confirmed", "npm run build", [evidence("a.js", 3)])
@@ -100,6 +100,22 @@ def test_a_finished_run_has_the_agreed_shape(run):
     assert not {"prompt", "output"} & set(result["llm_calls"][0])
     assert {row["role"] for row in lines(run.path / "a.jsonl") if row["status"] == "reserved"} == {"build_run"}
     json.dumps(result, allow_nan=False)
+
+
+def _spent(result):
+    return {row["module"]: row["calls"] for row in result["modules"]}
+
+
+def test_the_time_of_each_tool_and_of_the_model_is_kept(run):
+    result = run(ask(analyze), ask(("read_file", {"path": "a.js"}), ("read_file", {"path": "a.js"})), answer())
+    assert _spent(result) == {"llm": 3, "analyze_build_run": 1, "read_file": 2}
+    assert all(row["role"] == "build_run" and row["elapsed_ms"] >= 0 and row["cpu_ms"] >= 0 for row in result["modules"])
+    assert all(type(call["elapsed_ms"]) is int for call in result["llm_calls"])
+
+
+def test_a_refused_tool_takes_no_time_and_a_tool_the_code_ran_does(run):
+    assert _spent(run(ask(("analyze_build_run", {"nope": 1})), answer())) == {"llm": 2, "analyze_build_run": 1}      # 코드가 대신 실행한 한 번
+    assert _spent(run(ask(("no_such_tool", {})), http_error(400))) == {"llm": 2}                                       # 실패한 요청도 기다린 시간이 있다
 
 
 def test_the_whole_case_agent_has_no_role(run):

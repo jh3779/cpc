@@ -251,6 +251,7 @@ class Chat:
         if max_output_tokens is not None and (type(max_output_tokens) is not int or max_output_tokens < 1):
             raise ValueError("max_output_tokens는 1 이상의 정수여야 합니다")
         self.budget, self.role, self.max_output_tokens = budget, role, max_output_tokens
+        self._elapsed_ms: int | None = None            # 마지막 요청을 보내고 응답을 다 읽을 때까지의 시간. 재시도 사이의 대기와 기록 시간은 넣지 않는다
         self._last_used = 0                            # 마지막으로 예약할 때 센 전체 호출 수(그 요청 포함). 감사 기록을 다시 셀 수 없을 때만 쓴다
 
     def _cap_message(self, used: int) -> str:
@@ -344,7 +345,7 @@ class Chat:
             with _CALL_LOCK:
                 _PROCESS_CALLS -= 1                              # 서버가 거절한 요청만 돌려준다(재시도 가능)
         line = {"status": "error", "billed": billed, "call_id": cid, "ts": datetime.now(timezone.utc).isoformat(),
-                "model_requested": self.model, "prompt_sha256": sha, "detail": str(err)[:200]}
+                "model_requested": self.model, "prompt_sha256": sha, "detail": str(err)[:200], "elapsed_ms": self._elapsed_ms}
         if billed:                                               # 과금된 호출은 받은 응답의 사용량·실제 모델을 남겨 사후 합계가 실제보다 작아지지 않게 한다
             line.update(usage=exc.usage, model_actual=exc.model_actual, finish_reason=exc.finish_reason)   # type: ignore[attr-defined]
         try:
@@ -436,9 +437,13 @@ class Chat:
         req = urllib.request.Request(URL, data=json.dumps(payload).encode(), headers={
             "Authorization": f"Bearer {self._key}", "Content-Type": "application/json"})
         data = None
+        self._elapsed_ms, started = None, time.perf_counter()
         try:
-            with _open(req, timeout=60) as r:
-                data = json.load(r)
+            try:
+                with _open(req, timeout=60) as r:
+                    data = json.load(r)
+            finally:
+                self._elapsed_ms = round((time.perf_counter() - started) * 1000)
         except urllib.error.HTTPError as e:
             if 400 <= e.code < 500 and e.code not in (408, 429):        # 확실한 거절(4xx, 408·429 제외)만 예약을 돌려준다
                 raise _Rejected(f"API 오류 {e.code}: {e.read()[:200]!r}")
@@ -456,7 +461,8 @@ class Chat:
             self.calls += 1
             self.record.append(entry)
             kind = _AuditLost
-            self._append_result(cid, {"status": "ok", "call_id": cid, **entry, "finish_reason": _finish_reason(data)})
+            self._append_result(cid, {"status": "ok", "call_id": cid, **entry, "finish_reason": _finish_reason(data),
+                                      "elapsed_ms": self._elapsed_ms})
         except BaseException as e:
             raise kind(e, data) from None
         return out, data.get("usage")

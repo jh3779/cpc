@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -29,6 +30,17 @@ def test_unmeasurable_memory_is_none(monkeypatch):
     monkeypatch.setattr(poc_measure, "resource", None)
     _, m = poc_measure.measure(lambda: None)
     assert m["max_memory_mb"] is None
+
+
+def test_time_is_added_up_per_module_even_when_it_fails(monkeypatch):
+    wall, cpu = iter([0, 0.0101, 1, 1.02, 2, 2.5]), iter([0, 0.01, 1, 1.01, 2, 2.0])
+    monkeypatch.setattr(poc_measure, "time", SimpleNamespace(perf_counter=lambda: next(wall), process_time=lambda: next(cpu)))
+    modules = poc_measure.Modules()
+    assert modules.run("a", lambda x: x + 1, 41) == 42
+    with pytest.raises(ZeroDivisionError):
+        modules.run("a", lambda: 1 / 0)
+    modules.run("b", lambda: None)
+    assert modules.rows() == [{"module": "a", "calls": 2, "elapsed_ms": 30.1, "cpu_ms": 20.0}, {"module": "b", "calls": 1, "elapsed_ms": 500.0, "cpu_ms": 0.0}]
 
 
 def test_error_from_the_measured_function_is_not_swallowed():

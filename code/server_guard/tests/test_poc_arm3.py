@@ -145,7 +145,7 @@ def test_record_keys_follow_the_result_format(tmp_path):
     assert set(record) == {"schema_version", "case_id", "arm", "commit", "service_root", "rule_version",
                            "model_config", "run_status", "stop_reason", "errors", "roles", "fields",
                            "measurements", "usage", "llm_calls"}
-    assert set(record["measurements"]) == {"elapsed_ms", "parallel_estimate_ms", "cpu_ms", "max_memory_mb", "github_api_calls"}
+    assert set(record["measurements"]) == {"elapsed_ms", "parallel_estimate_ms", "cpu_ms", "max_memory_mb", "modules", "github_api_calls"}
     json.dumps(record)
 
 
@@ -194,6 +194,13 @@ def test_the_approved_cap_is_not_hidden_when_a_role_loses_its_last_line(tmp_path
     assert len(server.sent) == record["usage"]["calls"] == 4
     for role in ("db_env", "build_run"):
         assert record["roles"][role]["calls"] == 0 and all(record["fields"][name]["reason"] == "not_run" for name in ROLE_FIELDS[role])
+
+
+def test_every_role_says_where_its_time_went(tmp_path, server, monkeypatch, parts):
+    server.replies = [reply(item) for role in ROLES for item in (ask((ROLE_TOOLS[role], {}), ("list_files", {})), answer())]
+    record = _real(tmp_path, server, monkeypatch, **parts)
+    assert [(row["role"], row["module"], row["calls"]) for row in record["measurements"]["modules"]] == [
+        item for role in ROLES for item in ((role, "llm", 2), (role, ROLE_TOOLS[role], 1), (role, "list_files", 1))]
 
 
 def test_the_real_function_refuses_a_root_outside_the_case_without_calling(tmp_path, server, monkeypatch):

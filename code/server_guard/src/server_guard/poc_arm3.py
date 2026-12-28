@@ -106,6 +106,7 @@ def run_arm3(case_dir: str | Path, *, case_id: str, commit: str, budget: Any, mo
             "rule_version": commit, "model_config": model, "run_status": run_status, "stop_reason": stop_reason,
             "errors": errors, "roles": roles, "fields": {name: fields[name] for names in ROLE_FIELDS.values() for name in names},
             "measurements": {**measurements, "github_api_calls": 0,     # 로컬 폴더만 읽는다
+                             "modules": [row for result in results.values() for row in result["modules"]],
                              "parallel_estimate_ms": max((r["elapsed_ms"] for r in roles.values()), default=0)},
             "usage": _case_usage([result["usage"] for result in results.values()]), "llm_calls": llm_calls}
 

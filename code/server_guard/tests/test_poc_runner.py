@@ -730,7 +730,7 @@ def test_an_unreadable_answer_is_told_apart_from_an_unreadable_response(tmp_path
     assert [(c["status"], c["billed"]) for c in record["llm_calls"]] == [("error", billed)]
 
 
-_CALL_KEYS = ["call_id", "role", "status", "billed", "ts", "model_requested", "model_actual", "prompt_sha256", "usage"]
+_CALL_KEYS = ["call_id", "role", "status", "billed", "ts", "model_requested", "model_actual", "prompt_sha256", "usage", "elapsed_ms"]
 
 
 def test_each_request_is_one_entry_with_only_the_agreed_keys(tmp_path, monkeypatch):
@@ -739,6 +739,28 @@ def test_each_request_is_one_entry_with_only_the_agreed_keys(tmp_path, monkeypat
     assert [list(call) for call in record["llm_calls"]] == [_CALL_KEYS] * 2
     assert [call["call_id"] for call in record["llm_calls"]] == chat.call_ids
     assert [(call["status"], call["billed"]) for call in record["llm_calls"]] == [("error", None), ("ok", True)]
+
+
+def test_the_waiting_time_of_every_request_is_kept(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch, 429)
+    _, record = _arm1(tmp_path, chat)
+    assert [type(call["elapsed_ms"]) for call in record["llm_calls"]] == [int, int]      # 실패한 요청도 잰다
+
+
+def test_arm0_and_arm1_say_where_the_time_went(tmp_path):
+    zero, one = _arm1(tmp_path, FakeChat({"fields": {}}))
+    names = ["analyze_start_command", "analyze_entry_port", "analyze_stack", "analyze_build_run", "analyze_env_db"]
+    assert [row["module"] for row in zero["measurements"]["modules"]] == names
+    assert [(row["module"], row["calls"]) for row in one["measurements"]["modules"]] == [(name, 1) for name in [*names, "llm"]]
+    assert one["measurements"]["modules"][:-1] == zero["measurements"]["modules"]
+
+
+def test_arm1_accepts_an_older_record_without_module_times(tmp_path):
+    root = _case(tmp_path)
+    zero = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    del zero["measurements"]["modules"]
+    one = poc_runner.run_arm1(zero, root, FakeChat({"fields": {}}), synthetic_case=True)
+    assert [row["module"] for row in one["measurements"]["modules"]] == ["llm"]
 
 
 def test_a_request_the_server_refused_is_counted_but_not_billed(tmp_path, monkeypatch):

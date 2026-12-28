@@ -4,7 +4,7 @@ from server_guard.agent_run_mock import ROLE_FIELDS, SCENARIOS, mock_run_agent
 from server_guard.poc_fields import FIELD_NAMES, STATUSES
 
 ROLES = (None, "language", "entrypoint", "db_env", "build_run")
-KEYS = {"role", "run_status", "stop_reason", "errors", "fields", "usage", "llm_calls", "tool_log", "elapsed_ms"}
+KEYS = {"role", "run_status", "stop_reason", "errors", "fields", "usage", "llm_calls", "tool_log", "modules", "elapsed_ms"}
 
 
 def test_role_fields_cover_every_field_once():
