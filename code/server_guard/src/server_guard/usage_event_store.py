@@ -44,7 +44,7 @@ class UnreadableRecord(Exception):
 
 @dataclass(frozen=True)
 class Record:
-    """저장할 사건 하나. 아래 세 함수로 만든다."""
+    """저장할 사건 하나. 아래 함수로만 만든다."""
     event: UsageEvent
     other_sources: frozenset[str] = frozenset()
 
