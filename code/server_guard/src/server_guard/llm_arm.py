@@ -130,13 +130,23 @@ class _Rejected(SystemExit):
     """서버가 HTTP 오류로 요청을 거절했다(응답 본문이 없어 과금되지 않음) — 이때만 예약을 돌려준다. 기존처럼 SystemExit로 프로그램을 멈춘다."""
 
 
+def _finish_reason(data: Any) -> str | None:
+    """모델이 답을 끝낸 이유(`stop`·`length` 등). `length`면 출력 상한에서 잘린 답이다. 서버가 알려 주지 않았으면 None."""
+    try:
+        reason = data["choices"][0]["finish_reason"]
+    except (LookupError, TypeError):
+        return None
+    return reason if isinstance(reason, str) else None
+
+
 class _Billed(Exception):
-    """응답은 받았는데(과금됨) 그 뒤 해석에서 실패 — 상한에서 돌려주지 않는다. 받은 응답의 사용량·실제 모델을 함께 들고 가 오류 기록에도 남긴다."""
+    """응답은 받았는데(과금됨) 그 뒤 해석에서 실패 — 상한에서 돌려주지 않는다. 받은 응답의 사용량·실제 모델·끝난 이유를 함께 들고 가 오류 기록에도 남긴다."""
 
     def __init__(self, orig: BaseException, data: Any) -> None:
         super().__init__(orig)
         usage, self.model_actual = (data.get("usage"), data.get("model")) if isinstance(data, dict) else (None, None)
         self.usage = usage if isinstance(usage, dict) else {}
+        self.finish_reason = _finish_reason(data)
 
 
 class _AuditLost(_Billed):
@@ -308,7 +318,7 @@ class Chat:
         line = {"status": "error", "billed": billed, "call_id": cid, "ts": datetime.now(timezone.utc).isoformat(),
                 "model_requested": self.model, "prompt_sha256": sha, "detail": str(err)[:200]}
         if billed:                                               # 과금된 호출은 받은 응답의 사용량·실제 모델을 남겨 사후 합계가 실제보다 작아지지 않게 한다
-            line["usage"], line["model_actual"] = exc.usage, exc.model_actual   # type: ignore[attr-defined]
+            line.update(usage=exc.usage, model_actual=exc.model_actual, finish_reason=exc.finish_reason)   # type: ignore[attr-defined]
         try:
             self._append_result(cid, line)
         except OSError as failed:
@@ -412,7 +422,7 @@ class Chat:
             out = read(data["choices"][0]["message"])
             entry = {"prompt": prompt, "output": out, "usage": data.get("usage", {}),
                      "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
-                     "model_actual": data.get("model"), "prompt_sha256": sha}
+                     "model_actual": data.get("model"), "prompt_sha256": sha, "finish_reason": _finish_reason(data)}
             self.calls += 1
             self.record.append(entry)
             kind = _AuditLost

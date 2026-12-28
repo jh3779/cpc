@@ -198,6 +198,30 @@ def test_each_call_records_utc_time_models_and_prompt_hash(monkeypatch, fresh_co
     assert chat.calls == 1 and KEY not in json.dumps(chat.record)             # 키는 기록에 남지 않는다
 
 
+@pytest.mark.parametrize("choice,recorded,fails", [
+    ({"finish_reason": "stop", "message": {"content": "{}"}}, "stop", False),
+    ({"message": {"content": "{}"}}, None, False),                             # 알려 주지 않는 서버
+    ({"finish_reason": "length", "message": {"content": '{"fields": {'}}, "length", True),
+    ({"finish_reason": "length", "message": {"content": ""}}, "length", True),  # 출력 상한을 생각하는 데 다 썼다
+    ({"finish_reason": "content_filter", "message": {"content": None}}, "content_filter", True),
+    ({"finish_reason": {"a": 1}, "message": {"content": ""}}, None, True),
+    (None, None, True),
+    ("x", None, True),
+])
+def test_the_audit_line_tells_a_cut_off_answer_from_a_bad_one(tmp_path, monkeypatch, fresh_counter, choice, recorded, fails):
+    body = {"model": "m-1", "usage": {"total_tokens": 3}, "choices": [] if choice is None else [choice]}
+    monkeypatch.setattr(llm_arm, "_open", lambda req, timeout=0: _FakeResp(json.dumps(body).encode()))
+    audit = tmp_path / "audit.jsonl"
+    chat = llm_arm.Chat(KEY, "m", audit_path=str(audit))
+    if fails:
+        with pytest.raises((ValueError, LookupError, TypeError)):
+            chat.json_call("문장")
+    else:
+        chat.json_call("문장")
+    line = json.loads(audit.read_text(encoding="utf-8").splitlines()[-1])
+    assert (line["status"], line["finish_reason"], line["usage"]) == ("error" if fails else "ok", recorded, {"total_tokens": 3})
+
+
 def test_call_limit_stops_before_the_next_call_and_counts_across_chats(monkeypatch, fresh_counter):
     sent = []
     monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))
