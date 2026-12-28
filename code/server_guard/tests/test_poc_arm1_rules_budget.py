@@ -209,8 +209,13 @@ def test_an_unnamed_connection_confirms_only_the_one_declared_sql_database(tmp_p
     assert got["status"] == status
 
 
-def test_a_container_image_does_not_confirm_a_database(tmp_path):
-    got, errors = _alone(tmp_path, "Dockerfile", "FROM eclipse-temurin:21-jdk\n", 1, ruled=_declared("postgres"))
+@pytest.mark.parametrize("name, text", [
+    ("Dockerfile", "FROM eclipse-temurin:21-jdk\n"), ("store.py", "engine = create_engine(\n    'mysql+pymysql://db/x')\n"),
+    ("application.properties", "! spring.datasource.url=jdbc:postgresql://db/x\n"), ("Store.java", 'log.info("jdbc:postgresql://db/x");\n'),
+])
+def test_a_line_that_only_mentions_a_database_does_not_confirm_it(tmp_path, name, text):
+    """이미지 선언, 다른 DB로 이어지는 호출의 첫 줄, 주석, 로그 문구."""
+    got, errors = _alone(tmp_path, name, text, 1, ruled=_declared("postgres"))
     assert (got["status"], errors) == ("candidate", REFUSED)
 
 

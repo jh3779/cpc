@@ -2,26 +2,29 @@
 
 connects(engine, path, text, lines, *, alone=False) -> bool
 
-- `text`는 파일 전체, `lines`는 근거로 댄 줄 번호다. 드라이버를 어떤 이름으로 불러왔는지는 파일 전체에서 찾고, 판정은 댄 줄로만 한다.
-- 인정하는 것: 드라이버로 연결을 만드는 호출, 접속 주소(`postgres://`·`jdbc:mysql:`), DB 이름이 든 접속 설정(`REDIS_URL`·`spring.data.mongodb.uri`),
-  연결 도구에 적은 DB 종류(`provider = "postgresql"`).
-- 인정하지 않는 것: 불러오기 줄, 의존성 선언 파일, 컨테이너 이미지 이름, 주석, 문서, 시험·빌드 폴더의 파일, 다른 DB의 연결.
-- DB 이름이 없는 연결(`create_engine(url)`·`spring.datasource.url=${DB_URL}`)은 저장소가 선언한 SQL DB가 그 하나뿐일 때만(`alone`) 인정한다.
+- `text`는 파일 전체, `lines`는 근거로 댄 줄 번호다. 드라이버를 부르는 이름과 줄을 감싼 호출은 파일 전체에서 찾고, 판정은 댄 줄에서 시작하는 것만 한다.
+- **연결에 쓰인 자리만 인정한다.** DB 이름이나 주소가 줄에 있는 것만으로는 부족하다.
+  - 드라이버에서 가져온 이름으로 연결을 만드는 호출
+  - 값 전체가 접속 주소(`postgres://…`·`jdbc:mysql:…`)이고, 변수·설정에 넣거나 연결 함수·환경변수 기본값의 인수로 쓴 것
+  - DB 이름이 든 접속 설정(`REDIS_URL`·`spring.data.mongodb.uri`)에 값을 넣거나 환경변수에서 읽는 것
+  - 연결 도구에 적은 DB 종류(`provider = "postgresql"`)
+- 그래서 불러오기 줄, 의존성 선언 파일, 컨테이너 이미지, 주석, 로그·오류 문구, 시험·빌드 폴더, 다른 DB의 연결은 인정하지 않는다. 주석 규칙을 모르는 파일도 인정하지 않는다.
+- DB 이름이 없는 연결(`create_engine(url)`·`spring.datasource.url=${DB_URL}`)은 저장소가 선언한 SQL DB가 그 하나뿐이고(`alone`),
+  **주석을 뺀 그 파일 어디에도 다른 SQL DB의 이름이 없을 때만** 인정한다. 호출의 첫 줄만 대도 다음 줄의 주소를 놓치지 않는다.
 - 글자 모양으로 보는 어림이다. 그 줄이 실제로 실행되는지는 보지 않고, 직접 만든 연결 함수나 표에 없는 드라이버의 호출은 놓칠 수 있다.
   놓치면 확정이 후보로 내려갈 뿐이다.
 """
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Iterator
+from bisect import bisect_right
+from collections.abc import Collection, Iterator
 from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
 from .analyzer_rules import JAVA_DEP_FILES
 from .poc_fields import SKIPPED_DIRS
-
-SQL_ENGINES = frozenset({"postgres", "mysql", "mariadb", "sqlite", "h2", "oracle", "sqlserver"})
 
 
 class _Engine(NamedTuple):
@@ -40,16 +43,23 @@ _ENGINES = {
     "oracle": _Engine(r"oracle", frozenset({"oracledb", "cx_Oracle"})),
     "sqlserver": _Engine(r"sqlserver|mssql", frozenset({"pymssql", "mssql"})),
 }
+SQL_ENGINES = frozenset({"postgres", "mysql", "sqlite", "h2", "oracle", "sqlserver"})
 _PLACE = r"(?:url|uri|dsn|host(?!_auth)|hostname|addr|address|endpoint|connection_?string)(?![A-Za-z])"
 _KIND = r"(?:adapter|provider|dialect|client|type|engine|driver|connection)"
+_UNNAMED = rf"(?:datasource|database|(?<![A-Za-z])db)[\w.-]{{0,40}}?{_PLACE}"                # DB 이름이 없는 SQL 접속 설정
+_UNNAMED_CALL = re.compile(r"\b(?:create_(?:async_)?engine|DriverManager\s{0,9}\.\s{0,9}getConnection|new\s{1,9}Sequelize)\s{0,9}\(")
 _MAKERS = frozenset({
     "connect", "create_pool", "createPool", "createPoolCluster", "create_connection", "createConnection", "createClient", "createCluster", "from_url",
     "Pool", "Client", "Connection", "ConnectionPool", "AsyncConnectionPool", "Redis", "StrictRedis", "RedisCluster", "Cluster",
     "MongoClient", "AsyncMongoClient", "AsyncIOMotorClient", "Database"})
-# DB 이름이 없는 SQL 연결
-_NEUTRAL = re.compile(rf"\bcreate_(?:async_)?engine\s{{0,9}}\(|\bDriverManager\s{{0,9}}\.\s{{0,9}}getConnection\s{{0,9}}\(|\bnew\s{{1,9}}Sequelize\s{{0,9}}\("
-                      rf"|(?:datasource|database|(?<![A-Za-z])db)[\w.-]{{0,40}}?{_PLACE}", re.IGNORECASE)
+# 접속 주소를 인수로 받는 호출: 연결을 만드는 것, `setJdbcUrl(…)`처럼 주소를 넣는 것, 기본값을 받는 환경변수 읽기
+_TAKES_ADDRESS = re.compile(rf"(?:{'|'.join(sorted(_MAKERS))}|create_(?:async_)?engine|getConnection|Sequelize|Open|Field|(?:set\w*|make_?|jdbc)?(?:url|uri|dsn))", re.IGNORECASE)
+_READS_SETTING = re.compile(r"(?:getenv|get_?env|lookup_?env|environ\.get|env\.get|config\.get|get_?property|env|var|Value)", re.IGNORECASE)
+_SAYS = re.compile(r"(?:^|\.)(?:print\w*|\w*log(?:ger|ging)?|console|debug|info|warn(?:ing)?|error|critical|fatal|exception|trace|f?printf|sprintf|puts|echo|write(?:ln)?"
+                   r"|panic|abort|exit|assert\w*|expect|\w+(?:Error|Exception))(?=\.|$)", re.IGNORECASE)          # 안내·오류 문구를 받는 호출
+
 _CALL = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)((?:\s{0,9}\.\s{0,9}[\w$]+){0,9})\s{0,9}\(")
+_PREFIX = re.compile(r"(?<![\w$])[A-Za-z]{1,2}$")                      # `f"…"`의 `f`
 _IMPORT_LINE = re.compile(r"^[ \t]*(?:import|from)\b[^\n]*", re.MULTILINE)
 _PY_IMPORT = re.compile(r"^[ \t]*import[ \t]+([^\n]+)", re.MULTILINE)
 _PY_FROM = re.compile(r"^[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]+(\([^)]{0,2000}\)|[^\n]+)", re.MULTILINE)
@@ -57,51 +67,168 @@ _JS_REQUIRE = re.compile(r"(\{[^{}]{0,2000}\}|(?<![\w$])[A-Za-z_$][\w$]*)\s{0,9}
 _JS_IMPORT = re.compile(r"^[ \t]*import\s([^'\";]{1,500}?)\sfrom\s{0,9}['\"]([^'\"\n]+)['\"]", re.MULTILINE)
 
 _QUOTED = r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\''
-_PY_NOISE = re.compile(rf'"""(?:.*?"""|.*)|\'\'\'(?:.*?\'\'\'|.*)|{_QUOTED}|#[^\n]*', re.DOTALL)
-_C_NOISE = re.compile(rf"//[^\n]*|/\*(?:.*?\*/|.*)|{_QUOTED}|`(?:\\.|[^`\\])*`", re.DOTALL)
-_STRING = re.compile(rf"{_QUOTED}|`[^`\n]*`")
-_HASH_NOISE = re.compile(r"(?<!\S)#[^\n]*")
-_C_SUFFIXES = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".java", ".kt", ".go", ".rs", ".cs", ".php", ".scala", ".prisma"})
-_NOT_CODE = frozenset({".md", ".rst", ".txt", ".adoc", ".lock"})
-_MANIFESTS = frozenset({"package.json", "pyproject.toml", "pipfile", "setup.py", "setup.cfg", *(name.lower() for name in JAVA_DEP_FILES)})
+_PY_TOKEN = re.compile(rf'(?P<drop>"""(?:.*?"""|.*)|\'\'\'(?:.*?\'\'\'|.*)|#[^\n]*)|{_QUOTED}', re.DOTALL)    # 세 따옴표 글은 설명문이 많아 함께 지운다
+_C_TOKEN = re.compile(rf"(?P<drop>//[^\n]*|/\*(?:.*?\*/|.*))|{_QUOTED}|`(?:\\.|[^`\\])*`", re.DOTALL)
+_XML_TOKEN = re.compile(r"(?P<drop><!--(?:.*?-->|.*))", re.DOTALL)
+_HASH_TOKEN = re.compile(r"(?P<drop>(?<!\S)#[^\n]*)")
+_LINE_TOKEN = re.compile(r"(?P<drop>^[ \t]*[#!;][^\n]*)", re.MULTILINE)
+_SOURCE = {".py": _PY_TOKEN, **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".java", ".kt", ".kts", ".go", ".rs", ".cs", ".scala",
+                                              ".groovy", ".prisma"), _C_TOKEN)}
+_CONFIG = {".properties": _LINE_TOKEN, ".ini": _LINE_TOKEN, ".cfg": _LINE_TOKEN, ".xml": _XML_TOKEN, ".json": None,
+           **dict.fromkeys((".yml", ".yaml", ".toml", ".sh"), _HASH_TOKEN)}
+_MANIFESTS = frozenset({"package.json", "package-lock.json", "pyproject.toml", "pipfile", "setup.py", "setup.cfg", *(name.lower() for name in JAVA_DEP_FILES)})
 Binding = tuple[str, str | None]                                 # (이 파일에서 쓰는 이름, 드라이버 안의 이름. 드라이버 자체면 None)
 
 
 def connects(engine: str, path: str, text: str, lines: Collection[int], *, alone: bool = False) -> bool:
     place = PurePosixPath(path)
-    if place.suffix.lower() in _NOT_CODE or place.name.lower() in _MANIFESTS or SKIPPED_DIRS.intersection(place.parts[:-1]):
+    name, suffix = place.name.lower(), place.suffix.lower()
+    docker = name == "dockerfile" or suffix == ".dockerfile"
+    if name in _MANIFESTS or SKIPPED_DIRS.intersection(place.parts[:-1]) or not (docker or suffix in _SOURCE or suffix in _CONFIG):
         return False
-    code = _without_comments(place.suffix.lower(), text)
-    wanted = set(lines)
-    cited = "\n".join(line for number, line in enumerate(code.split("\n"), 1) if number in wanted)
-    if _names_engine(engine, code, cited, place.suffix.lower()):
-        return True
-    return (alone and engine in SQL_ENGINES and _NEUTRAL.search(_IMPORT_LINE.sub("", cited)) is not None
-            and not any(_names_engine(other, code, cited, place.suffix.lower()) for other in _ENGINES if other != engine))
-
-
-def _names_engine(engine: str, code: str, cited: str, suffix: str) -> bool:
     known = _ENGINES.get(engine) or _Engine(re.escape(engine), frozenset({engine}))
-    if _setting(known).search(_IMPORT_LINE.sub("", cited)):
-        return True
-    bound = dict(_bindings(code, known.modules, suffix))
-    for call in _CALL.finditer(_STRING.sub('""', cited)):              # 글자로만 적은 호출은 세지 않는다
-        root, rest = call[1], re.findall(r"[\w$]+", call[2])
-        if root not in bound:
-            continue
-        made = rest[-1] if rest else bound[root]
-        if made in _MAKERS or (made is None and suffix != ".py"):    # JS는 드라이버 자체를 부른다(`postgres(url)`·`new Redis()`)
-            return True
-    return False
+    unnamed = alone and engine in SQL_ENGINES
+    if suffix in _SOURCE:
+        source = _Source(text, suffix, set(lines))
+        shown = source.names(known)
+        unnamed = unnamed and not shown and source.unnamed()
+        code = source.imports
+    else:
+        code = _uncommented(_HASH_TOKEN if docker else _CONFIG[suffix], text)
+        wanted = set(lines)
+        cited = [line for number, line in enumerate(code.split("\n"), 1) if number in wanted and (not docker or re.match(r"\s*(?:ENV|ARG)\s", line, re.IGNORECASE))]
+        shown = any(_config(known.names).search(line) for line in cited)
+        unnamed = unnamed and not shown and any(_config_key(rf"[\w.-]{{0,80}}?{_UNNAMED}").search(line) for line in cited)
+    return shown or unnamed and not any(re.search(other.names, code, re.IGNORECASE) for key, other in _ENGINES.items() if key in SQL_ENGINES and key != engine)
+
+
+# ---- 설정 파일: 한 줄에 이름과 값이 있다 ----
+@lru_cache(maxsize=64)
+def _config(names: str) -> re.Pattern[str]:
+    setting = rf"[\w.-]{{0,80}}?(?:{names})[\w.-]{{0,40}}?{_PLACE}"
+    any_key = _config_key(r"[\w.-]{1,80}").pattern
+    value = rf"(?:{any_key}|\bvalue=)\s{{0,9}}['\"]?(?:{_address(names)}\S*\s*$|\$\{{{setting})"
+    kind = rf"(?<![\w-]){_KIND}['\"]?\s{{0,9}}[:=]\s{{0,9}}['\"]?(?:{names})['\"]?,?\s*$"
+    return re.compile(rf"{_config_key(setting).pattern}|{value}|{kind}", re.IGNORECASE)
 
 
 @lru_cache(maxsize=64)
-def _setting(known: _Engine) -> re.Pattern[str]:
-    name = known.names
-    return re.compile(rf"jdbc:(?:{name}):|(?:{name})(?:\+\w{{1,40}}){{0,3}}://"
-                      rf"|(?:{name})[\w.-]{{0,40}}?{_PLACE}"
-                      rf"|\b{_KIND}['\"]?\s{{0,9}}[:=]\s{{0,9}}['\"]?(?:django\.db\.backends\.)?(?:{name})(?![\w:/.-])"
-                      rf"|\bsql\.Open\(\s{{0,9}}\"(?:{name})x?\"|{known.calls}", re.IGNORECASE)
+def _config_key(setting: str) -> re.Pattern[str]:
+    return re.compile(rf"^\s*(?:-\s+|(?:ENV|ARG|export)\s+)?['\"]?(?:{setting})['\"]?\s{{0,9}}[:=]", re.IGNORECASE)
+
+
+def _address(names: str) -> str:
+    return rf"(?:jdbc:(?:{names}):|(?:{names})(?:\+\w{{1,40}}){{0,3}}://)"
+
+
+# ---- 코드: 글자가 어느 호출의 인수인지, 어디에 넣는 값인지 본다 ----
+class _Frame(NamedTuple):
+    outer: _Frame | None
+    bracket: str
+    callee: str                                                  # `(`가 아니거나 묶음 괄호면 빈 글자
+    block: bool                                                  # 함수·조건의 몸통. 그 안의 글자는 바깥 호출의 인수가 아니다
+
+
+class _Source:
+    def __init__(self, text: str, suffix: str, wanted: Collection[int]) -> None:
+        self.suffix, self.wanted = suffix, wanted
+        token = _SOURCE[suffix]
+        self.imports = _uncommented(token, text)
+        self.code = _IMPORT_LINE.sub(lambda found: " " * len(found[0]), self.imports)
+        self.blank = token.sub(lambda found: '"' + re.sub(r"[^\n]", " ", found[0][1:-1]) + '"', self.code)       # 문자열의 내용만 비운다. 자리는 그대로다
+        self.starts = [0] + [found.end() for found in re.finditer("\n", self.code)]
+        self.offsets, self.frames = self._brackets()
+
+    def _brackets(self) -> tuple[list[int], list[_Frame | None]]:
+        offsets, frames, now = [-1], [None], None
+        for found in re.finditer(r"[()\[\]{}]", self.blank):
+            at, mark = found.start(), found[0]
+            if mark in ")]}":
+                now = now.outer if now else None
+            else:
+                before = self.blank[max(0, at - 120):at].rstrip()
+                callee = re.search(r"[\w$]+(?:\s?\??\.\s?[\w$]+){0,9}$", before) if mark == "(" else None
+                block = mark == "{" and re.search(r"(?:\)|=>|\w)$", before) and not re.search(r"\breturn$", before)
+                now = _Frame(now, mark, re.sub(r"\s", "", callee[0]) if callee else "", bool(block))
+            offsets.append(at)
+            frames.append(now)
+        return offsets, frames
+
+    def _cited(self, at: int) -> bool:
+        return bisect_right(self.starts, at) in self.wanted
+
+    def _around(self, at: int) -> tuple[str, str, bool]:
+        """(바로 안쪽 괄호, 그 자리를 감싼 가장 가까운 호출, 안내·오류 문구를 받는 호출 안인지)."""
+        frame = self.frames[bisect_right(self.offsets, at - 1) - 1]
+        bracket, nearest, depth = frame.bracket if frame else "", "", 0
+        while frame is not None and not frame.block:
+            nearest = nearest or frame.callee
+            depth += 1
+            if _SAYS.search(frame.callee) or depth > 50:         # 너무 깊으면 알 수 없는 것으로 본다
+                return bracket, nearest, True
+            frame = frame.outer
+        return bracket, nearest, False
+
+    def names(self, known: _Engine) -> bool:
+        return self._calls(known) or self._addresses(known.names) or self._settings(known.names) or self._kinds(known.names)
+
+    def unnamed(self) -> bool:
+        return any(self._cited(found.start()) for found in _UNNAMED_CALL.finditer(self.blank)) or self._settings(_UNNAMED, place="")
+
+    def _calls(self, known: _Engine) -> bool:
+        if any(self._cited(found.start()) for found in re.finditer(known.calls, self.blank)):
+            return True
+        bound = dict(_bindings(self.imports, known.modules, self.suffix))
+        for call in _CALL.finditer(self.blank) if bound else ():
+            if call[1] not in bound or not self._cited(call.start()):
+                continue
+            rest = re.findall(r"[\w$]+", call[2])
+            made = rest[-1] if rest else bound[call[1]]
+            if made in _MAKERS or (made is None and self.suffix != ".py"):    # JS는 드라이버 자체를 부른다(`postgres(url)`·`new Redis()`)
+                return True
+        return False
+
+    def _addresses(self, names: str) -> bool:
+        for found in re.finditer(rf"[\"'`]{_address(names)}[^\s\"'`]*[\"'`]", self.code, re.IGNORECASE):
+            if not self._cited(found.start()):
+                continue
+            _, callee, says = self._around(found.start())
+            start = max(0, found.start() - 120)
+            before = _PREFIX.sub("", self.blank[start:found.start()]).rstrip()
+            put = re.search(r"(?:(?<![=!<>])=|:|\|\||\?\?|\b(?:or|else))(?:\s*\()?$", before)
+            named = re.search(rf"{_PLACE}['\"]?\s{{0,9}}[:=]$", _PREFIX.sub("", self.code[start:found.start()]).rstrip(), re.IGNORECASE)
+            last = callee.rsplit(".", 1)[-1]
+            if not says and (_TAKES_ADDRESS.fullmatch(last) or _reads(callee) or named or (not callee and put)):
+                return True
+        return False
+
+    def _settings(self, names: str, place: str = _PLACE) -> bool:
+        setting = rf"(?:{names})[\w.-]{{0,40}}?{place}" if place else names
+        for found in re.finditer(rf"(?<![\w$])[\w$.-]{{0,80}}?{setting}[\w$]{{0,40}}", self.code, re.IGNORECASE):
+            if not self._cited(found.start()):
+                continue
+            bracket, callee, says = self._around(found.start())
+            before, after = self.code[max(0, found.start() - 40):found.start()], self.code[found.end():found.end() + 80]
+            quoted = re.search(r"[\"'`](?:\$\{)?$", before) and re.match(r"(?::[^\"'`}\n]*)?\}?[\"'`]", after)
+            if quoted:
+                read = _reads(callee) or re.search(r"env\w*\s?\[\s?[\"'`]$", before, re.IGNORECASE)
+                put = re.match(r"[\"'`]\s?(?::|\]\s?=(?!=))", after)
+            else:
+                if self.blank[found.start()] == " ":             # 문장 속에 적힌 이름
+                    continue
+                read = re.search(r"\benv\.[\w$]+$", found[0])
+                put = re.match(r"\s{0,9}(?::[^=\n(){}]{1,60})?=(?![=>])", after) or bracket != "(" and re.match(r"\s{0,9}:(?!:)", after)
+            if not says and (read or put):
+                return True
+        return False
+
+    def _kinds(self, names: str) -> bool:
+        kind = rf"\b{_KIND}['\"]?\s{{0,9}}[:=]\s{{0,9}}['\"](?:django\.db\.backends\.)?(?:{names})['\"]|\bsql\.Open\(\s{{0,9}}\"(?:{names})x?\""
+        return any(self._cited(found.start()) and not self._around(found.start())[2] for found in re.finditer(kind, self.code, re.IGNORECASE))
+
+
+def _reads(callee: str) -> bool:
+    return any(_READS_SETTING.fullmatch(".".join(callee.split(".")[-count:])) for count in (1, 2))
 
 
 def _bindings(code: str, modules: Collection[str], suffix: str) -> Iterator[Binding]:
@@ -132,16 +259,8 @@ def _listed(names: str, renamed: str) -> Iterator[Binding]:
             yield local or original, original
 
 
-def _without_comments(suffix: str, text: str) -> str:
-    """주석을 지운다. 줄 수는 그대로다. Python의 세 따옴표 글은 설명문이 많아 함께 지운다."""
-    if suffix == ".py":
-        return _PY_NOISE.sub(_blank_unless(lambda found: found[0] in "\"'" and found[:3] not in ('"""', "'''")), text)
-    if suffix in _C_SUFFIXES:
-        return _C_NOISE.sub(_blank_unless(lambda found: found[0] != "/"), text)
-    if suffix in (".xml", ".html"):
-        return re.sub(r"<!--(?:.*?-->|.*)", lambda found: "\n" * found[0].count("\n"), text, flags=re.DOTALL)
-    return _HASH_NOISE.sub("", text)
-
-
-def _blank_unless(keep: Callable[[str], bool]) -> Callable[[re.Match[str]], str]:
-    return lambda found: found[0] if keep(found[0]) else "\n" * found[0].count("\n")
+def _uncommented(token: re.Pattern[str] | None, text: str) -> str:
+    """주석을 지운다. 줄 수는 그대로다. `token`은 주석(`drop`)과, 그 안의 주석 기호를 주석으로 보지 않을 문자열을 함께 찾는다."""
+    if token is None:
+        return text
+    return token.sub(lambda found: found[0] if found["drop"] is None else "\n" * found[0].count("\n"), text)

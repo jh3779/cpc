@@ -39,6 +39,23 @@ def _shows(engine, path, text, *lines, alone=False):
     ("redis", "a.js", "const Redis = require('ioredis');\nconst r = new Redis(6379)", 2),
     ("redis", "A.java", "JedisPool pool = new JedisPool(host);", 1),
     ("redis", "Dockerfile", "ENV REDIS_HOST=cache", 1),
+    ("postgres", "a.py", "URL = os.getenv(\"DATABASE_URL\", \"postgresql://app@db/x\")", 1),
+    ("postgres", "a.py", "engine = create_engine(\n    f\"postgresql+psycopg://{USER}@db/x\",\n)", 2),
+    ("postgres", "a.py", "class Settings(BaseSettings):\n    dsn: str = 'postgres://db/x'", 2),
+    ("postgres", "a.js", "const url = process.env.DATABASE_URL || 'postgres://db/x'", 1),
+    ("postgres", "a.js", "app.listen(80, () => {\n  const url = 'postgres://db/x'\n})", 2),                  # 함수 몸통은 바깥 호출의 인수가 아니다
+    ("postgres", "a.ts", "TypeOrmModule.forRoot({\n  type: 'postgres',\n  url: 'postgres://db/x' })", 3),
+    ("postgres", "a.ts", "TypeOrmModule.forRoot({\n  type: 'postgres' })", 2),
+    ("postgres", "a.js", "app.listen(80, () => {\n  const main = 'postgres://db/x'\n})", 2),
+    ("postgres", "a.js", "console.log(() => { x() })\nconst url = 'postgres://db/x'", 2),                     # 몸통이 끝나면 바깥 호출도 끝난다
+    ("postgres", "a.py", "url = given or 'postgres://db/x'", 1),
+    ("postgres", "a.py", "url = given if given else 'postgres://db/x'", 1),
+    ("postgres", "A.java", "Connection c = DriverManager.getConnection(\"jdbc:postgresql://db/x\", u, p);", 1),
+    ("postgres", "A.java", "config.setJdbcUrl(\"jdbc:postgresql://db/x\");", 1),
+    ("postgres", "x.json", "{\n  \"url\": \"postgres://db/x\"", 2),
+    ("redis", "a.py", "url = os.environ[\"REDIS_URL\"]", 1),
+    ("redis", "a.py", "REDIS_HOST = 'cache'", 1),
+    ("redis", "A.java", "@Value(\"${spring.data.redis.host}\") String host;", 1),
     ("h2", "x.properties", "spring.datasource.url=jdbc:h2:mem:x", 1),
     ("cassandra", "app.yml", "cassandra_hosts: a\ncassandra_host: b", 2),                        # 표에 없는 DB도 이름이 든 접속 설정이면 받는다
 ])
@@ -76,6 +93,37 @@ POOL = "const { Pool } = require('pg');\nconst mysql = require('mysql2');\nnew P
     ("postgres", "requirements.txt", "psycopg[binary] @ postgres://x", 1),
     ("postgres", "tests/conftest.py", "import psycopg\npsycopg.connect(URL)", 2),
     ("redis", "package.json", "\"redis\": \"^4\"", 1),
+    ("postgres", "x.properties", "  ! spring.datasource.url=jdbc:postgresql://db/x", 1),                    # 파일마다 다른 주석
+    ("postgres", "x.ini", "; url = postgres://db/x", 1),
+    ("postgres", "x.kts", "// val url = \"postgres://db/x\"", 1),
+    ("postgres", "x.sql", "-- postgres://db/x", 1),                                                         # 주석 규칙을 모르는 파일
+    ("postgres", "x.php", "# $url = 'postgres://db/x'", 1),
+    ("postgres", ".env.example", "DATABASE_URL=postgres://db/x", 1),
+    ("postgres", "A.java", "log.info(\"jdbc:postgresql://db/x\");", 1),                                     # 안내·오류 문구
+    ("postgres", "A.java", "log.info(\n    \"example\",\n    \"jdbc:postgresql://db/x\");", 3),
+    ("postgres", "a.py", "logger.info('postgres://db/x')", 1),
+    ("postgres", "a.py", "logger.info('at', url='postgres://db/x')", 1),
+    ("postgres", "a.py", "raise ValueError('postgres://db/x')", 1),
+    ("postgres", "a.py", "help_text = 'set it to postgres://db/x'", 1),
+    ("postgres", "a.py", "help_text = 'postgres://db/x is the default'", 1),
+    ("postgres", "a.py", "show('postgres://db/x')", 1),
+    ("postgres", "a.js", "console.log({ url: 'postgres://db/x' })", 1),
+    ("postgres", "a.js", "console.log(`postgres://db/x`)", 1),
+    ("redis", "a.py", "print('REDIS_URL is not set')", 1),
+    ("redis", "a.py", "print(os.environ['REDIS_URL'])", 1),
+    ("redis", "a.py", "logger.info(REDIS_URL)", 1),
+    ("redis", "a.py", "if redis_url == 'x':", 1),
+    ("postgres", "Dockerfile", "RUN echo postgres://db/x", 1),
+    ("postgres", "Dockerfile", "url=postgres://db/x", 1),
+    ("postgres", "pyproject.toml", "url = 'postgres://db/x'", 1),
+    ("postgres", "x.yml", "name: a\nurl: postgres://db/x", 1),
+    ("postgres", "a.js", "throw 'postgres://db/x'", 1),
+    ("redis", "a.py", "usage = 'run with redis_url=x'", 1),
+    ("postgres", "x.yml", "run: echo use postgres://db/x", 1),
+    ("postgres", "x.sh", "echo url=postgres://db/x", 1),
+    ("postgres", "a.js", "console.log(a, () => { x() }, 'postgres://db/x')", 1),
+    ("postgres", "a.py", "show_url('postgres://db/x')", 1),
+    ("redis", "x.yml", "note: set REDIS_URL first", 1),
 ])
 def test_a_line_that_is_not_its_connection_is_not_enough(engine, path, text, line):
     assert not _shows(engine, path, text, *([line] if line else []))
@@ -84,7 +132,7 @@ def test_a_line_that_is_not_its_connection_is_not_enough(engine, path, text, lin
 
 @pytest.mark.parametrize("path, line", [
     ("x.properties", "spring.datasource.url=${DB_URL}"), ("a.py", "engine = create_engine(url)"), ("a.py", "engine = sa.create_async_engine(url)"),
-    ("a.py", "str(settings.database_url),"), ("A.java", "DriverManager.getConnection(url)"), ("a.js", "new Sequelize(process.env.DATABASE_URL)"),
+    ("a.py", "url = os.environ['DATABASE_URL']"), ("A.java", "DriverManager.getConnection(url)"), ("a.js", "new Sequelize(process.env.DATABASE_URL)"),
 ])
 def test_a_line_that_does_not_name_the_database_counts_only_for_the_one_declared(path, line):
     assert _shows("postgres", path, line, alone=True)
@@ -97,13 +145,33 @@ def test_a_line_that_names_another_database_never_counts(line):
     assert not _shows("postgres", "a.py", line, alone=True)
 
 
+@pytest.mark.parametrize("path, text", [
+    ("a.py", "engine = create_engine(\n    'mysql+pymysql://db/x')"), ("a.py", "url = 'mysql://db/x'\n\nengine = create_engine(url)"),
+    ("a.py", "import pymysql\n\nengine = create_engine(url)"), ("a.py", "engine = create_engine(\n    URL.create(drivername='mysql+pymysql'))"), ("a.js", "new Sequelize(\n  { dialect: 'mysql' })"),
+    ("x.properties", "spring.datasource.url=${DB_URL}\nspring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver"),
+])
+def test_an_unnamed_connection_does_not_count_when_the_file_names_another_sql_database(path, text):
+    """인용한 줄이 호출의 첫 줄뿐이어도, 이어지는 줄이나 파일의 다른 곳에 있는 DB 이름을 본다."""
+    for lines in ([n] for n in range(1, text.count("\n") + 2)):
+        assert not _shows("postgres", path, text, *lines, alone=True)
+    assert not _shows("postgres", path, text, alone=True)
+
+
+@pytest.mark.parametrize("path, text", [
+    ("a.py", "engine = create_engine(url)\ncache = os.environ['REDIS_URL']"),
+    ("x.properties", "spring.datasource.url=${DB_URL}\n! spring.datasource.url=jdbc:mysql://db/x"),
+])
+def test_an_unnamed_connection_counts_next_to_a_cache_or_a_comment(path, text):
+    assert _shows("postgres", path, text, 1, alone=True)
+
+
 def test_only_the_cited_lines_are_judged():
     text = "import psycopg\nPORT = 1\npsycopg.connect(URL)"
     assert [_shows("postgres", "a.py", text, n) for n in (1, 2, 3, 99)] == [False, False, True, False]
     assert _shows("postgres", "a.py", text, 1, 2, 3)
 
 
-@pytest.mark.parametrize("piece", ["redis", "import ", "import\n", "{", "from x import (", "a.", "a = ", "\"\"\"", "/*", "'", "redis url", "a (", " "])
+@pytest.mark.parametrize("piece", ["redis", "import ", "import\n", "{", "from x import (", "a.", "a = ", "\"\"\"", "/*", "'", "redis url", "a (", " ", "(", "{", "f({", "redis_url=", "['redis_url']"])
 def test_a_long_file_is_judged_quickly(piece):
     text = piece * (64 * 1024 // len(piece))
     start = time.perf_counter()
