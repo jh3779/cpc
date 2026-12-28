@@ -77,6 +77,20 @@ def test_a_disk_made_again_right_after_its_server_was_deleted_keeps_its_cost(sto
     assert [i.seconds(at(10)) // 60 for i in disk.intervals] == [50, 1, 56]
 
 
+def test_a_disk_keeps_its_cost_when_the_disk_before_it_is_hard_to_judge(store):
+    """리뷰에서 찾은 경우(#580). 09:20에 지워진 디스크의 판단이 뒤집혀도, 09:31과 09:34로 적힌 새 디스크는 하나이고 크기도 안다."""
+    other = replace(SERVER, resource_id="i-2")
+    store.save([server(at(9)), created_storage(DISK, at(9), AUDIT, size_gb=8), created_storage(DISK, at(9, 6), CPC, size_gb=None),
+                changed(SERVER, uc.DELETED, at(9, 8), AUDIT), created_storage(DISK, at(9, 11), READ, size_gb=8),
+                changed(DISK, uc.DELETED, at(9, 20), AUDIT),
+                server(at(9, 31), key=other), server(at(9, 31), READ, other, volumes=(AttachedVolume("vol-1", False),)),
+                changed(other, uc.DELETED, at(9, 32), AUDIT),       # 두 출처가 달라 함께 지워졌는지 모른다
+                created_storage(DISK, at(9, 31), READ, size_gb=8), created_storage(DISK, at(9, 34), AUDIT, size_gb=None),
+                changed(DISK, uc.DELETED, at(9, 55), AUDIT)], collected_at=NOW)
+    disk = next(r for r in total(store, at(10)).resources if r.key == DISK)
+    assert [(i.start, i.end, i.size_gb) for i in disk.intervals if i.start >= at(9, 30)] == [(at(9, 34), at(9, 55), 8)]
+
+
 def test_the_order_and_repeats_of_collection_change_nothing(store, db):  # noqa: F811
     store.save(RUN, collected_at=NOW)
     before = rows(db)
