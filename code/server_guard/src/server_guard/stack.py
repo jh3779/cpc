@@ -25,7 +25,7 @@ from typing import Any
 
 from .analyzer_rules import analyze_rules, is_link_or_reparse_point
 from .entry_port import analyze_entry_port
-from .poc_fields import field
+from .poc_fields import SKIPPED_DIRS, field
 from .stack_base import _Files, _Way, _candidates
 from .stack_fields import _framework, _is_server, _language, _version_field
 from .stack_runtime import LANGUAGES, _Runtime
@@ -75,7 +75,7 @@ def analyze_stack(project_root: str | Path) -> dict[str, Any]:
         errors += [item for item in result["errors"] if item not in errors]
         ways.append(_Way(argv, proof, result["fields"]["entry"]))
     guessed = static = None
-    profile = analyze_rules(root, read_pep621=True)              # 시작 명령을 모를 때만 흔한 진입 파일 이름으로 찾는다
+    profile = analyze_rules(root, read_pep621=True, skip_dirs=SKIPPED_DIRS)    # 시작 명령을 모를 때만 흔한 진입 파일 이름으로 찾는다
     if not ways and profile.kind == "web_app" and profile.runtime == runtime.name:
         guessed = profile.entry
     elif profile.kind == "static_site" and profile.entry != "unknown":
