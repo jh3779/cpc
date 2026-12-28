@@ -32,7 +32,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Literal, Mapping, TypeVar
+from typing import Any, Callable, Iterable, Literal, Mapping, TypeVar
 
 from .audit import AuditLog, AuditLogCorrupt
 from .backup import BackupVerifier
@@ -962,30 +962,36 @@ def _action_changed(it: Item, shown: ShownActions) -> bool:
 
 class _ReadWatch:
     """제안을 만드는 동안 실패한 클라우드 조회를 적어 둔다. 제안자들은 조회 실패를 「묻기」나 「빼기」로 바꾸므로 결과만 보면 상태가 달라진 것과 구별되지 않는다.
-    없어진 자원(`NotFound`)은 실패가 아니다."""
+    제안자가 쓰는 조회는 `get`과 `list_inventory`다. 없어진 자원(`NotFound`)은 실패가 아니다."""
 
     def __init__(self, cloud: Any) -> None:
         self._cloud = cloud
-        self.unread: set[str] = set()              # 상태를 읽지 못한 자원 ID
-        self.incomplete = False                    # 목록처럼 자원 하나에 묶이지 않은 조회가 실패했다
+        self._ids: set[str] = set()                    # 상태를 읽지 못한 자원
+        self._kinds: set[str | None] = set()           # 목록을 읽지 못한 종류(None은 전체 목록)
 
     def __getattr__(self, name: str) -> Any:
-        value = getattr(self._cloud, name)
-        if not callable(value):
-            return value
+        return getattr(self._cloud, name)
 
-        def call(*args: Any, **kwargs: Any) -> Any:
-            try:
-                return value(*args, **kwargs)
-            except NotFound:
-                raise
-            except CloudError:
-                if name == "get":
-                    self.unread.add(args[0] if args else kwargs["resource_id"])
-                else:
-                    self.incomplete = True
-                raise
-        return call
+    def get(self, resource_id: str, *args: Any) -> Any:
+        try:
+            return self._cloud.get(resource_id, *args)
+        except NotFound:
+            raise
+        except CloudError:
+            self._ids.add(resource_id)
+            raise
+
+    def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Any]:
+        wanted = None if kinds is None else list(kinds)
+        try:
+            return self._cloud.list_inventory(wanted)
+        except CloudError:
+            self._kinds.update([None] if wanted is None else wanted)
+            raise
+
+    def unread(self, resource_id: str, kind: str, *, proposed: bool) -> bool:
+        """이 자원의 판단이 조회 실패 때문일 수 있는가. 제안에 없으면(`proposed`) 그 종류의 목록을 읽지 못해 빠졌을 수도 있다."""
+        return resource_id in self._ids or (not proposed and not self._kinds.isdisjoint((kind, None)))
 
 
 class _OnlyTargets:
@@ -998,10 +1004,14 @@ class _OnlyTargets:
 
     def propose(self, cloud: Any, now: datetime, active: set[str]) -> list[Item]:
         watch = _ReadWatch(cloud)
-        items = [it for it in self.inner.propose(watch, now, active) if (it.resource_id, it.kind) in self.targets]
-        unread = [Item(rid, kind, "ask_owner", "none", TARGET_UNAVAILABLE) for rid, kind in self.targets if rid in watch.unread]
-        return unread + [dataclasses.replace(it, label="ask_owner", action="none", reason=ACTION_CHANGED) if _action_changed(it, self.targets) else it
-                         for it in items if it.resource_id not in watch.unread]
+        try:
+            found = {key: it for it in self.inner.propose(watch, now, active) if (key := (it.resource_id, it.kind)) in self.targets}
+            unread = [key for key in self.targets if watch.unread(*key, proposed=key in found)]
+        except CloudError:                                   # 제안을 만들지 못했다 — 아무 대상도 판단하지 못했다
+            found, unread = {}, list(self.targets)
+        return [*(Item(rid, kind, "ask_owner", "none", TARGET_UNAVAILABLE) for rid, kind in unread),
+                *(dataclasses.replace(it, label="ask_owner", action="none", reason=ACTION_CHANGED) if _action_changed(it, self.targets) else it
+                  for key, it in found.items() if key not in unread)]
 
 
 KIND_KO = {"instance": "서버 (EC2)", "volume": "디스크 (EBS)", "log_group": "로그 그룹", "db_instance": "DB (RDS)",
@@ -1527,9 +1537,9 @@ class CleanupBackend:
                     s.pipeline.run()
                 finally:
                     s.pipeline.proposer = base
-                for r in s.pipeline.results[start:]:
-                    if r.resource_id in targets or r.resource_id not in s.results:
-                        s.results[r.resource_id] = r
+                    for r in s.pipeline.results[start:]:     # 도중에 예외로 끝나도 이미 처리한 대상의 결과는 남긴다
+                        if r.resource_id in targets or r.resource_id not in s.results:
+                            s.results[r.resource_id] = r
                 for (rid, kind), act in shown.items():       # 승인했는데 실행 직전 제안에서 빠졌다 — 결과로 남겨야 재시도할 수 있다
                     if rid not in s.results:
                         s.results[rid] = StepResult(rid, kind, "cleanup", act, "HELD", NO_LONGER_PROPOSED)
@@ -1545,7 +1555,7 @@ class CleanupBackend:
             now = {(it.resource_id, it.kind): it for it in s.pipeline.proposer.propose(watch, s.pipeline.clock.now(), s.pipeline.active_functions)}
         except CloudError as exc:
             raise WebActionError(503, f"대상을 다시 읽지 못했어요({type(exc).__name__}) — 승인하지 않았어요.") from None
-        if any(key[0] in watch.unread or (watch.incomplete and key not in now) for key in shown):
+        if any(watch.unread(*key, proposed=key in now) for key in shown):
             raise WebActionError(503, "상태를 읽지 못한 대상이 있어요 — 승인하지 않았어요. 잠시 뒤 다시 승인해 주세요.")
         items: list[Item] = []
         for it in s.items:

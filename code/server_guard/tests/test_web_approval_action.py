@@ -190,23 +190,92 @@ def test_one_unreadable_target_stops_the_approval(world, monkeypatch, error, tim
     assert session.results[server].outcome == "EXECUTED"
 
 
-def test_a_target_missing_because_a_list_failed_is_not_dropped(world, monkeypatch):
-    """목록 하나를 읽지 못해 대상이 제안에서 빠졌다 — 사라진 것으로 보고 정리에서 빼지 않는다."""
+def _failing_list(monkeypatch, session, kinds):
+    """`kinds`를 묻는 목록 조회만 실패시킨다. 되돌리는 함수를 준다."""
+    listed = session.cloud.list_inventory
+
+    def broken(wanted=None):
+        if wanted is not None and set(wanted) & set(kinds):
+            raise AccessDenied("list")
+        return listed(wanted)
+    monkeypatch.setattr(session.cloud, "list_inventory", broken)
+    return lambda: monkeypatch.setattr(session.cloud, "list_inventory", listed)
+
+
+@pytest.mark.parametrize("failed, status", [("instance", 503), ("db_instance", 409)])
+def test_a_missing_target_is_dropped_only_when_its_own_kind_was_listed(world, monkeypatch, failed, status):
+    """대상이 제안에서 빠졌다. 그 종류의 목록을 읽지 못했으면 사라진 것으로 보지 않고, 다른 종류의 실패(RDS 읽기 권한 없음)는 이유로 삼지 않는다."""
     backend, session, fake, server, _, _ = world
     before, propose = list(session.items), session.pipeline.proposer.propose
 
-    def unreadable(*_):
-        raise CloudUnavailable("list")
-
     def partial(cloud, *args):
-        with pytest.raises(CloudUnavailable):
-            cloud.list_snapshots()
-        return [it for it in propose(cloud, *args) if it.resource_id != server]
-    monkeypatch.setattr(session.cloud, "list_snapshots", unreadable)
+        with pytest.raises(AccessDenied):
+            cloud.list_inventory([failed])
+        return [it for it in propose(session.cloud._inner, *args) if it.resource_id != server]
+    _failing_list(monkeypatch, session, [failed])
     monkeypatch.setattr(session.pipeline.proposer, "propose", partial)
     with pytest.raises(wb.WebActionError) as refused:
         backend.submit("p1", "approve", True, "initial")
-    assert refused.value.status == 503 and session.items == before
+    assert refused.value.status == status and session.approval == "pending"
+    assert (session.items == before) == (status == 503) and (server in [it.resource_id for it in session.items]) == (status == 503)
+
+
+def test_a_denied_database_list_does_not_block_the_remaining_server(monkeypatch):
+    """정리용 권한에는 RDS 조회가 없다. 서버 두 대 중 한 대가 다른 곳에서 멈춰도 남은 서버는 승인해 중지할 수 있다."""
+    def build(fake):
+        return {name: fake.add_instance(tags=MADE | {"expires": YESTERDAY, "provision-id": "p1"}, last_activity_ago=D(days=3)) for name in ("one", "two")}
+    backend, worlds = make_world(build)
+    session = backend.session("p1")
+    cloud, _, ids = worlds["p1"]
+    session.pipeline.proposer.allow, session.pipeline.proposer.extra = (lambda it, r: it.action == "stop"), None        # aws 모드처럼 중지만 허용한다
+    _failing_list(monkeypatch, session, ["db_instance"])
+    cloud._inner.stop(ids["one"])
+    with pytest.raises(wb.WebActionError) as refused:
+        backend.submit("p1", "approve", True, "initial")
+    assert refused.value.status == 409
+    backend.submit("p1", "approve", True, "initial")
+    assert session.results[ids["two"]].outcome == "EXECUTED" and ids["one"] not in session.results
+
+
+def test_a_list_that_fails_during_the_run_can_be_retried(world, monkeypatch):
+    backend, session, fake, server, _, _ = world
+    undo = []
+    _during_the_run(session, lambda: undo or undo.append(_failing_list(monkeypatch, session, ["instance"])))
+    backend.submit("p1", "approve", True, "initial")
+    assert session.results[server].code == "target_unavailable" and fake.get(server).state == "running"
+    assert "실패" in next(r for r in backend.result_rows(session) if server in r["resource"])["status"]
+    undo[0]()
+    backend.submit("p1", "approve", True, "retry")
+    assert (session.results[server].action, session.results[server].outcome) == ("stop", "EXECUTED")
+
+
+@pytest.mark.parametrize("failed, reasons", [("db_instance", ["target_unavailable"]), ("volume", [])])
+def test_a_target_missing_from_the_run_because_its_list_failed_is_unavailable(failed, reasons):
+    """제안자가 목록 실패를 삼키고 나머지만 돌려준다(만료 판정의 DB 조회)."""
+    class Cloud:
+        def list_inventory(self, kinds=None):
+            raise AccessDenied("list")
+
+    class Partial:
+        def propose(self, cloud, now, active):
+            with pytest.raises(AccessDenied):
+                cloud.list_inventory([failed])
+            return []
+    items = wb._OnlyTargets(Partial(), {("app", "db_instance"): "delete"}).propose(Cloud(), None, set())
+    assert [it.reason for it in items] == reasons and all(it.label == "ask_owner" for it in items)
+
+
+def test_results_before_an_unexpected_stop_are_kept(world):
+    """실행 도중 예외로 끝나도 이미 처리한 대상의 결과는 남는다 — 「실행 전」으로 보이지 않는다."""
+    backend, session, fake, server, _, _ = world
+    run = session.pipeline.run
+
+    def interrupted():
+        run()
+        raise OSError("disk")
+    session.pipeline.run = interrupted
+    backend.submit("p1", "approve", True, "initial")
+    assert session.error == "OSError" and session.results[server].outcome == "EXECUTED"
 
 
 def test_a_target_that_is_gone_is_a_changed_list(world, monkeypatch):
