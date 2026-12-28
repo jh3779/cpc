@@ -96,11 +96,13 @@ def run_arm3(case_dir: str | Path, *, case_id: str, commit: str, budget: Any, mo
         run_status = "success"
     else:
         run_status = "partial_failure" if any(f["status"] != "unknown" for f in fields.values()) else "failure"
-    # 전체를 멈춘 이유가 먼저다. 아니면 예산 상한만 최상위에 적고, 한 역할의 오류는 `roles`에만 남긴다(#459 1절).
-    stop_reason = halted or next((r["stop_reason"] for r in roles.values() if r["stop_reason"] in _BUDGET_REASONS), None)
+    # 전체를 멈춘 이유가 먼저고, 다음이 예산 상한이다. 예산과 무관하게 네 역할이 모두 중단되면 `error`, 일부만이면 `roles`에만 남긴다(#517에서 합의).
+    stops = [role["stop_reason"] for role in roles.values()]
+    stop_reason = halted or next((stop for stop in stops if stop in _BUDGET_REASONS), "error" if all(stops) else None)
     root = service_root_in(case_dir, service_root)
     return {"schema_version": "draft-1", "case_id": case_id, "arm": 3, "commit": commit,
-            "service_root": "." if root is None else root.relative_to(os.path.realpath(case_dir)).as_posix(),
+            # 거절된 폴더는 0안·1안처럼 null이다. 받은 글자는 사례 밖의 경로일 수 있어 남기지 않는다
+            "service_root": None if root is None else root.relative_to(os.path.realpath(case_dir)).as_posix(),
             "rule_version": commit, "model_config": model, "run_status": run_status, "stop_reason": stop_reason,
             "errors": errors, "roles": roles, "fields": {name: fields[name] for names in ROLE_FIELDS.values() for name in names},
             "measurements": {**measurements, "github_api_calls": 0,     # 로컬 폴더만 읽는다

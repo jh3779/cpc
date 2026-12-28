@@ -99,6 +99,21 @@ def test_an_error_in_one_role_is_recorded_only_in_that_role(tmp_path):
     assert record["usage"]["calls"] == 8 and record["usage"]["unmeasured_calls"] == 1
 
 
+def test_every_role_stopped_by_an_error_makes_the_case_an_error(tmp_path):
+    record = _run(tmp_path, _agent(dict.fromkeys(ROLES, "llm_error")))
+    assert [record["roles"][role]["stop_reason"] for role in ROLES] == ["error"] * 4 and record["stop_reason"] == "error"
+
+
+def test_three_stopped_roles_do_not_make_the_case_an_error(tmp_path):
+    record = _run(tmp_path, _agent(dict.fromkeys(ROLES[:3], "llm_error")))
+    assert record["stop_reason"] is None and record["run_status"] == "partial_failure"
+
+
+def test_a_budget_limit_comes_before_the_errors_of_the_other_roles(tmp_path):
+    record = _run(tmp_path, _agent({**dict.fromkeys(ROLES, "llm_error"), "build_run": "tokens_limit"}))
+    assert all(record["roles"][role]["stop_reason"] for role in ROLES) and record["stop_reason"] == "tokens"
+
+
 def test_unreadable_audit_lines_are_added_once_to_the_case_total(tmp_path):
     def bad_line(role, result):
         if role == "entrypoint":
@@ -163,5 +178,6 @@ def test_the_real_function_keeps_the_rule_values_when_the_agent_adds_nothing(tmp
 
 def test_the_real_function_refuses_a_root_outside_the_case_without_calling(tmp_path, server, monkeypatch):
     record = _real(tmp_path, server, monkeypatch, service_root="..")
-    assert record["run_status"] == "failure" and record["usage"]["calls"] == 0 and record["service_root"] == "."
+    assert record["run_status"] == "failure" and record["usage"]["calls"] == 0
+    assert record["service_root"] is None and record["stop_reason"] == "error"
     assert {error["code"] for error in record["errors"]} == {"invalid_root"}
