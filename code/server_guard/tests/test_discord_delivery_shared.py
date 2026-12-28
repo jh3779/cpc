@@ -14,7 +14,10 @@ from server_guard import db_migrate, web_auth, web_history
 from server_guard.db import Database
 from server_guard.db_migrate import ALERT_ID_MAX, main, migrate
 from server_guard.discord_delivery_shared import SharedDeliveryStore, alert_key, first_link_alert_key
-from server_guard.discord_notifications import DeliveryState, DeliveryStore, Destination, ExpiryNotice, NotificationDelivery
+from server_guard.discord_notifications import (
+    DeliveryState, DeliveryStore, Destination, ExpiryNotice, NotificationDelivery, resource_ref,
+)
+from server_guard.resource_registry import register_resource
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 from test_discord_notifications import (  # noqa: F401 — 아래 setup_delivery를 써서 다시 돈다
     CHANNEL_ID, MESSAGE_ID, SECOND, FakeDiscord, SimulatedCrash,
@@ -290,3 +293,76 @@ def test_claim_records_team_and_resource_number_only_when_the_row_is_made(tmp_pa
     with database.transaction() as tx:
         row = tx.one("SELECT team_id, resource_no FROM bot_deliveries WHERE alert_id = ?", ("n1",))
     assert (row["team_id"], row["resource_no"]) == ("t1", None)
+
+
+def _registered(database):
+    with database.transaction() as tx:
+        tx.insert("institutions", institution_id="i1", name="i1", mode="team")
+        tx.insert("teams", team_id="t1", institution_id="i1", name="t1", admin_generation=1, approver_set_version=1)
+        tx.insert("cloud_accounts", cloud_account_id="acc", institution_id="i1", connection_version=1)
+    return register_resource(database, cloud_account_id="acc", location="ap-northeast-2", resource_type="function",
+                             resource_id="hello", now=datetime(2026, 12, 23, tzinfo=timezone.utc))
+
+
+def test_delivery_records_what_the_sender_knows_about_the_resource(db, setup_delivery):  # noqa: F811
+    build, _, notice, destination, _ = setup_delivery
+    number = _registered(db)
+    notice = replace(notice, resource_id=resource_ref(number), creator_discord_id="123456789012345678")
+    build().deliver(notice, destination, team_id="t1", resource_no=number, link_version=2, response_gen=0)
+    with db.transaction() as tx:
+        row = tx.one("SELECT * FROM bot_deliveries WHERE alert_id = ?", (notice.notice_id,))
+    assert (row["team_id"], row["resource_no"], row["link_version"], row["response_gen"]) == ("t1", number, 2, 0)
+    assert json.loads(row["alert_key"])[0] == f"resource:{number}"
+    assert row["state"] == DeliveryState.DELIVERED
+
+
+def test_a_registered_resource_must_be_named_by_its_number(db, setup_delivery):  # noqa: F811
+    build, fake, notice, destination, _ = setup_delivery
+    number = _registered(db)
+    with pytest.raises(ValueError):
+        build().deliver(notice, destination, resource_no=number)      # resource_id가 클라우드 ID 그대로
+    with db.transaction() as tx:
+        assert tx.all("SELECT alert_id FROM bot_deliveries") == []
+    assert fake.calls == []
+
+
+def _deliver_twice(setup, first_response, mention_first, mention_again, *, crash=False):
+    """연결 버전 2로 보내다 실패한 뒤 버전 3으로 다시 부른다."""
+    build, fake, notice, destination, clock = setup
+    first, second = (replace(notice, creator_discord_id="123456789012345678" if mention else None)
+                     for mention in (mention_first, mention_again))
+    fake.response, fake.crash_after_post = first_response, crash
+    if crash:
+        with pytest.raises(SimulatedCrash):
+            build().deliver(first, destination, link_version=2, response_gen=0)
+    else:
+        assert build().deliver(first, destination, link_version=2, response_gen=0).state != DeliveryState.DELIVERED
+    clock[0] += 7 * SECOND
+    fake.response, fake.crash_after_post = (201, {"id": MESSAGE_ID}), False
+    assert build().deliver(second, destination, link_version=3, response_gen=1).state == DeliveryState.DELIVERED
+    return fake
+
+
+def _versions(db):
+    with db.transaction() as tx:
+        row = tx.one("SELECT link_version, response_gen FROM bot_deliveries WHERE alert_id = 'notice-1'")
+    return row["link_version"], row["response_gen"]
+
+
+@pytest.mark.parametrize("refused", [(403, {}), (500, {})])          # 분명한 거절, 결과를 몰라 기록에서 찾았지만 없음
+@pytest.mark.parametrize("mention_first,mention_again,kept", [
+    (True, True, 3), (True, False, None), (False, True, 3), (False, False, None)])
+def test_a_new_message_records_the_link_version_it_was_sent_with(
+        setup_delivery, db, refused, mention_first, mention_again, kept):  # noqa: F811
+    fake = _deliver_twice(setup_delivery, refused, mention_first, mention_again)
+    assert len(fake.calls) == 2
+    assert _versions(db) == (kept, 0)                     # 응답 세대는 처음 값 그대로다
+
+
+@pytest.mark.parametrize("mention_first,mention_again,kept", [
+    (True, True, 2), (True, False, 2), (False, True, None), (False, False, None)])
+def test_a_recovered_message_keeps_the_link_version_it_was_sent_with(
+        setup_delivery, db, mention_first, mention_again, kept):  # noqa: F811
+    fake = _deliver_twice(setup_delivery, (201, {"id": MESSAGE_ID}), mention_first, mention_again, crash=True)
+    assert len(fake.calls) == 1                           # 새로 보내지 않고 앞선 메시지를 찾았다
+    assert _versions(db) == (kept, 0)
