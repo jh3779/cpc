@@ -5,7 +5,9 @@
 """
 import sqlite3
 import threading
+import time
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -13,14 +15,14 @@ from conftest import World
 from permit_helpers import T0, gate_permit
 from server_guard import permit_db
 from server_guard.audit import AuditLog
-from server_guard.db import Transaction
+from server_guard.db import Database, Transaction
 from server_guard.executor import IntentLog, execute_delete
 from server_guard.gate import decide_delete
 from server_guard.permit import PermitCode, PermitState
 from server_guard.permit_db import PermitStoreBusy, RestoreNotFrozen, SharedPermitStore, void_restored_permits
 from server_guard.recovery_barrier import Record
 from server_guard.shared_claims import ClaimingCloud, SharedClaims
-from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
+from test_db import MYSQL, db, empty  # noqa: F401 — pytest가 쓰는 fixture
 
 RESTORED = T0 - timedelta(days=30)                       # 승인 시각과 상관없는 시험에서 쓰는 복원 시각
 SCOPE = {"cloud_account_id": "acc", "location": "r1"}
@@ -349,27 +351,56 @@ def test_a_restore_time_without_a_zone_is_refused(db):
         void_restored_permits(db, now=T0.replace(tzinfo=None))
 
 
+def _patient(db):
+    """같은 MySQL DB에 응답을 60초까지 기다리는 연결. 기본 5초로는 아래에서 30초까지 지켜보는 동안 막힌 정리가 끊긴다."""
+    with db.transaction() as tx:
+        name = tx.one("SELECT DATABASE() AS name")["name"]
+    return Database(f"mysql://{urlsplit(MYSQL).netloc}/{name}?ssl=disabled", timeout=60)
+
+
+def _cleanup_is_blocked(db, finished):
+    """복원 정리가 발급의 잠금에 막힌 것을 MySQL에서 확인한다. 막히지 않고 끝났거나 30초 안에 보이지 않으면 False."""
+    deadline = time.monotonic() + 30
+    while not finished.is_set() and time.monotonic() < deadline:
+        with db.transaction() as tx:
+            if tx.all("SELECT t.trx_id FROM information_schema.innodb_trx t JOIN information_schema.processlist p "
+                      "ON p.id = t.trx_mysql_thread_id WHERE p.db = DATABASE() AND t.trx_state = 'LOCK WAIT' "
+                      "AND t.trx_query LIKE ?", ("INSERT INTO db_restores%",)):
+                return True
+        time.sleep(0.15)                                 # innodb_trx는 0.1초 안에 다시 읽으면 앞의 결과를 준다
+    return False
+
+
+def _clean_up_during(db, issuing, reached, finished):
+    """발급이 `reached`에서 멈춘 동안 복원 정리를 돌린다. 발급은 정리가 막힌 것을 본 뒤에 이어 간다."""
+    issuing.start()
+    assert reached.wait(30)
+    try:
+        void_restored_permits(db, now=T0)
+    finally:
+        finished.set()
+        issuing.join(40)
+
+
 def test_a_permit_issued_while_the_restore_is_being_cleaned_up_does_not_stay_issued(db):
     if not db.mysql:
         pytest.skip("SQLite는 쓰기가 한 줄로 선다")
+    db = _patient(db)
     _seed(db, "i-1")
     _epoch(db, ready=0)
-    store, inserted, results = _store(db), threading.Event(), []
+    store, inserted, finished, results, blocked = _store(db), threading.Event(), threading.Event(), [], []
     real = store._insert
 
     def slow_insert(tx, record):
         real(tx, record)
         inserted.set()
-        threading.Event().wait(1)                        # 발급이 아직 커밋되지 않은 동안 복원 정리가 시작된다
+        blocked.append(_cleanup_is_blocked(db, finished))    # 발급이 아직 커밋되지 않은 동안 복원 정리가 시작된다
     store._insert = slow_insert
     bound = {"approved_at": T0.isoformat(), "plan_digest": None, "target_started_at": None, "target_tag_digest": None}
     issuing = threading.Thread(target=lambda: results.append(store.issue_or_get(_permit(bound=bound))))
-    issuing.start()
-    assert inserted.wait(30)
-    void_restored_permits(db, now=T0)
-    issuing.join(30)
+    _clean_up_during(db, issuing, inserted, finished)
     record = _store(db).get("p1")
-    assert results and (record is None or record.state is PermitState.EXPIRED)
+    assert blocked[:1] == [True] and results and (record is None or record.state is PermitState.EXPIRED)
 
 
 @pytest.mark.parametrize("restored_before", [False, True], ids=["first-restore", "second-restore"])
@@ -377,6 +408,7 @@ def test_an_issue_paused_after_reading_the_restore_time_does_not_survive_the_cle
     """복원 시각을 읽고 허가를 넣기 전에 멈춘 발급. 서버 기본 격리 수준이 READ COMMITTED여도 남지 않아야 한다."""
     if not db.mysql:
         pytest.skip("SQLite는 쓰기가 한 줄로 선다")
+    db = _patient(db)
     connect = db._connect
 
     def read_committed():
@@ -389,22 +421,19 @@ def test_an_issue_paused_after_reading_the_restore_time_does_not_survive_the_cle
     _epoch(db, ready=0)
     if restored_before:
         void_restored_permits(db, now=RESTORED)
-    paused, results, insert = threading.Event(), [], Transaction.insert
+    paused, finished, results, blocked, insert = threading.Event(), threading.Event(), [], [], Transaction.insert
 
     def slow_insert(tx, table, **values):
         if table == "permits":
             paused.set()
-            threading.Event().wait(1)
+            blocked.append(_cleanup_is_blocked(db, finished))
         return insert(tx, table, **values)
     monkeypatch.setattr(Transaction, "insert", slow_insert)
     bound = {"approved_at": T0.isoformat(), "plan_digest": None, "target_started_at": None, "target_tag_digest": None}
     issuing = threading.Thread(target=lambda: results.append(_store(db).issue_or_get(_permit(bound=bound))))
-    issuing.start()
-    assert paused.wait(30)
-    void_restored_permits(db, now=T0)
-    issuing.join(30)
+    _clean_up_during(db, issuing, paused, finished)
     record = _store(db).get("p1")
-    assert results and (record is None or record.state is PermitState.EXPIRED)
+    assert blocked[:1] == [True] and results and (record is None or record.state is PermitState.EXPIRED)
 
 
 def test_a_lost_database_after_the_delete_keeps_the_result_and_records_the_failure(db, monkeypatch):
