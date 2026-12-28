@@ -1,0 +1,389 @@
+"""2안·3안의 공통 실행 함수(#417 PoC). 서버는 가짜이고 네트워크로 보내지 않는다. 저장소와 값은 지어낸 것이다."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from server_guard import agent_run
+from server_guard.agent_loop import Tool
+from server_guard.agent_run import run_agent
+from server_guard.poc_fields import evidence, field
+from test_agent_loop import LIST, READ, ask
+from test_llm_budget import USAGE, http_error, lines, server  # noqa: F401
+from test_llm_turn import reply
+
+NAMES = ("build_tool", "build_command", "start_command")
+START = {"argv": ["node", "server.js"], "condition": "docker"}
+SEARCH = {**LIST, "name": "search_files"}
+analyze = ("analyze_build_run", {})
+TOOLED = {"build_tool": field("confirmed", "npm", [evidence("Dockerfile", 2)]),
+          "build_command": field("unknown", reason="no_build_command"),
+          "start_command": field("candidate", candidates=[{**START, "evidence": [evidence("Dockerfile", 4)]}], evidence=[evidence("Dockerfile", 4)],
+                                 reason="shell_variable")}
+
+
+class Budget:
+    """`poc_budget.Budget`(#509)의 자리. 토큰 하나에 0.01달러다."""
+
+    def __init__(self, limit=99, reason="calls"):
+        self.limit, self.reason, self.calls, self.cost, self.roles = limit, reason, 0, 0.0, []
+
+    def for_role(self, name):
+        self.roles.append(name)
+        return self
+
+    def reserve(self):
+        if self.calls >= self.limit:
+            raise type("BudgetExceeded", (Exception,), {"reason": self.reason})()
+        self.calls += 1
+
+    def record(self, usage):
+        self.cost += 0 if usage is None else 0.01 * sum(usage.values())
+
+    def summary(self):
+        return {"cost_usd": self.cost + len(self.roles), "by_role": {name: {"cost_usd": self.cost} for name in self.roles}}
+
+
+@pytest.fixture
+def run(tmp_path, server, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    (tmp_path / "case" / "svc").mkdir(parents=True)
+
+    def go(*replies, role="build_run", fields=NAMES, tooled=TOOLED, errors=(), files=None, **kwargs):
+        server.replies = [item if callable(item) else reply(item) for item in replies]
+        answered = {"run_status": "partial_failure" if errors else "success", "fields": tooled, "errors": list(errors)}
+        shown = {"read_file": {"path": "a.js", "line_start": 1, "line_end": 9}, "search_files": {"matches": [{"path": "b.js", "line": 7, "text": "x"}]},
+                 "list_files": {"files": ["web/yarn.lock", "c.js"], "skipped_dirs": []}, **(files or {})}
+
+        def file_tool(name):
+            return lambda root, **_: {"run_status": "success", "data": shown[name], "errors": []}
+
+        tools = [Tool({**LIST, "name": "analyze_build_run"}, lambda root: answered, analysis=True),
+                 *(Tool(spec, file_tool(spec["name"])) for spec in (READ, LIST, SEARCH))]
+        given = {"instructions": "지시문", "fields": fields, "tools": tools, "service_root": "svc", "case_dir": tmp_path / "case",
+                 "budget": Budget(), "model": "m", "synthetic_confirmed": True, "max_calls": 50, "audit_path": str(tmp_path / "a.jsonl")}
+        return run_agent(role, **{**given, **kwargs})
+    go.path, go.server = tmp_path, server
+    return go
+
+
+def answer(**fields):
+    return {"role": "assistant", "content": json.dumps({"fields": fields}, ensure_ascii=False)}
+
+
+def said(status, value=None, proof=(), candidates=()):
+    return {"status": status, "value": value, "candidates": list(candidates), "evidence": [evidence(*item) for item in proof]}
+
+
+def codes(result):
+    return [item["code"] for item in result["errors"]]
+
+
+def judge(run, name, item, *calls, **kwargs):
+    """도구들을 부른 뒤 필드 하나를 답했을 때의 판정."""
+    calls = calls or (analyze, ("read_file", {"path": "a.js"}), ("search_files", {}), ("list_files", {}))
+    return run(ask(*calls), answer(**{name: item}), fields=(name,), **kwargs)["fields"][name]
+
+
+# ---- 끝까지 답한 실행 ----
+def test_a_finished_run_has_the_agreed_shape(run):
+    result = run(ask(analyze), ask(("read_file", {"path": "a.js"})), answer(build_command=said("confirmed", "npm run build", [("a.js", 3)])))
+    assert list(result) == ["role", "run_status", "stop_reason", "errors", "fields", "usage", "llm_calls", "tool_log", "elapsed_ms"]
+    assert (result["role"], result["run_status"], result["stop_reason"], result["errors"]) == ("build_run", "success", None, [])
+    assert list(result["fields"]) == list(NAMES)
+    assert result["fields"]["build_command"] == field("confirmed", "npm run build", [evidence("a.js", 3)])
+    assert result["usage"] == {"calls": 3, "input_tokens": 30, "output_tokens": 15, "cost_usd": pytest.approx(0.45), "unmeasured_calls": 0,
+                               "unreadable_audit_lines": 0, "tool_calls": 1, "tool_calls_rejected": 0}
+    assert result["tool_log"] == [{"tool": "analyze_build_run", "code": None}, {"tool": "read_file", "code": None}]
+    assert [(call["role"], call["status"], call["billed"], call["usage"]) for call in result["llm_calls"]] == [("build_run", "ok", True, USAGE)] * 3
+    assert not {"prompt", "output"} & set(result["llm_calls"][0])
+    assert {row["role"] for row in lines(run.path / "a.jsonl") if row["status"] == "reserved"} == {"build_run"}
+    json.dumps(result, allow_nan=False)
+
+
+def test_the_whole_case_agent_has_no_role(run):
+    budget = Budget()
+    result = run(ask(analyze), answer(), role=None, budget=budget)
+    assert (result["role"], budget.roles, result["llm_calls"][0]["role"]) == (None, [], None)
+
+
+@pytest.mark.parametrize("role, limit", [(None, 20), ("build_run", 5)])
+def test_file_calls_are_limited_per_arm(run, role, limit):
+    read = ("read_file", {"path": "a.js"})
+    result = run(ask(*[read] * (limit + 1)), answer(), role=role)
+    assert (result["usage"]["tool_calls"], result["usage"]["tool_calls_rejected"], result["run_status"]) == (limit, 1, "success")
+    assert codes(result) == ["call_limit_reached"]
+
+
+def test_tool_errors_do_not_change_the_run_status(run):
+    result = run(ask(analyze), answer(), errors=[{"code": "parse_error", "path": "package.json"}])
+    assert result["run_status"] == "success"
+    assert result["errors"] == [{"code": "parse_error", "path": "package.json", "role": "build_run"}]
+
+
+# ---- 답 검사 ----
+@pytest.mark.parametrize("item", [None, said("unknown"), said("confirmed", "yarn", [("Dockerfile", 2)]), said("candidate", None, [("Dockerfile", 2)], [{"value": "yarn"}])])
+def test_a_value_the_tool_confirmed_is_not_changed(run, item):
+    result = run(ask(analyze), answer(**({} if item is None else {"build_tool": item})))
+    assert result["fields"]["build_tool"] == TOOLED["build_tool"] and result["errors"] == []
+
+
+def test_a_field_the_agent_left_out_is_unknown(run):
+    fields = run(ask(analyze), answer())["fields"]
+    assert fields["build_command"] == TOOLED["build_command"]                  # 상태가 도구와 같으면 이유를 옮긴다
+    assert fields["start_command"] == field("unknown")
+
+
+def test_a_field_of_another_role_is_not_taken(run):
+    result = run(ask(analyze), answer(port=said("confirmed", 80, [("Dockerfile", 2)])))
+    assert "port" not in result["fields"] and result["errors"] == [{"code": "llm_field_rejected", "role": "build_run"}]
+
+
+@pytest.mark.parametrize("option", [{"value": START}, START])
+def test_start_command_candidates_are_stored_in_one_shape(run, option):
+    proof = [evidence("Dockerfile", 4)]
+    got = judge(run, "start_command", said("candidate", None, [("Dockerfile", 4)], [{**option, "evidence": proof}]))
+    assert got == field("candidate", candidates=[{**START, "evidence": proof}], evidence=proof, reason="shell_variable")
+
+
+def test_raising_a_candidate_drops_the_old_reason(run):
+    assert judge(run, "start_command", said("confirmed", START, [("Dockerfile", 4)])) == field("confirmed", START, [evidence("Dockerfile", 4)])
+
+
+@pytest.mark.parametrize("proof, ok", [
+    ([("Dockerfile", 2)], True), ([("a.js", 1, 9)], True), ([("b.js", 7)], True), ([("web/yarn.lock", 1)], False),
+    ([("a.js", 9, 10)], False), ([("a.js", 10)], False), ([("b.js", 6)], False), ([("web/yarn.lock", 2)], False), ([("c.js", 1)], False),
+    ([("Dockerfile", 3)], False), ([("a.js", 3, 2)], False), ([("a.js", 0)], False), ([("a.js", 1, 10**18)], False), ([], False)])
+def test_only_lines_that_were_shown_count_as_evidence(run, proof, ok):
+    got = judge(run, "build_command", said("confirmed", "make", proof), tooled=TOOLED | {"build_command": field(
+        "candidate", candidates=[{"value": "x", "evidence": [evidence("Dockerfile", 2)]}])})
+    assert (got["status"] == "confirmed") is ok
+
+
+@pytest.mark.parametrize("name, value, ok", [("build_tool", "yarn", True), ("build_tool", "npm", False), ("build_command", "yarn build", False), ("port", 3000, False)])
+@pytest.mark.parametrize("known", ["listed", "tool"])
+def test_a_lock_file_that_exists_only_proves_its_own_tool(run, name, value, ok, known):
+    proof, tooled = [("web/yarn.lock", 1)], {name: field("unknown")}
+    if known == "tool":                                                        # 분석 도구가 잠금 파일을 근거로 댄 후보
+        tooled = {name: field("candidate", candidates=[{"value": value, "evidence": [evidence(*proof[0])]}], evidence=[evidence(*proof[0])])}
+    calls = (analyze,) if known == "tool" else (analyze, ("list_files", {}))
+    for item in (said("confirmed", value, proof), said("candidate", None, proof, [{"value": value}])):
+        got = judge(run, name, item, *calls, tooled=tooled)
+        assert (got["status"], bool(got["evidence"])) == ((item["status"], True) if ok else ("unknown", False))
+    assert judge(run, name, said("not_applicable", None, proof), *calls, tooled=tooled)["status"] == "unknown"
+
+
+def test_a_lock_file_line_that_was_read_is_ordinary_evidence(run):
+    files = {"read_file": {"path": "web/yarn.lock", "line_start": 1, "line_end": 9}}
+    item = said("confirmed", "yarn build", [("web/yarn.lock", 1)])
+    assert judge(run, "build_command", item, ("read_file", {"path": "web/yarn.lock"}), files=files)["status"] == "confirmed"
+
+
+def test_candidates_for_the_tool_each_need_their_own_lock_file(run):
+    files = {"list_files": {"files": ["yarn.lock", "package-lock.json"], "skipped_dirs": []}}
+    item = said("candidate", None, [("yarn.lock", 1), ("package-lock.json", 1)], [{"value": "yarn"}, {"value": "npm"}, {"value": "pnpm"}])
+    got = judge(run, "build_tool", item, ("list_files", {}), files=files)
+    assert got["candidates"] == [{"value": "yarn", "evidence": [evidence("yarn.lock", 1)]}, {"value": "npm", "evidence": [evidence("package-lock.json", 1)]}]
+    assert got["evidence"] == [evidence("yarn.lock", 1), evidence("package-lock.json", 1)]
+
+
+@pytest.mark.parametrize("proof", ["a.js", [None], [{"path": ["a.js"]}], [{"path": "a.js"}], [{"path": "a.js", "line_start": True, "line_end": True}]])
+def test_broken_evidence_is_not_accepted(run, proof):
+    assert judge(run, "build_command", {"status": "confirmed", "value": "make", "evidence": proof})["status"] == "unknown"
+
+
+def test_a_file_that_was_not_read_is_not_evidence(run):
+    assert judge(run, "build_command", said("confirmed", "make", [("a.js", 1)]), analyze)["status"] == "unknown"
+
+
+def test_candidates_lose_only_the_ones_that_fail(run):
+    good = {"value": "npm run build", "evidence": [evidence("a.js", 2)]}
+    options = [good, {"value": "make", "evidence": [evidence("a.js", 99)]}, {"value": 3, "evidence": [evidence("a.js", 2)]}, "x"]
+    got = judge(run, "build_command", {"status": "candidate", "candidates": options})
+    assert got == field("candidate", candidates=[good], evidence=good["evidence"])
+    assert judge(run, "build_command", {"status": "candidate", "candidates": options[1:]})["status"] == "unknown"
+
+
+@pytest.mark.parametrize("name, value, ok", [
+    ("port", 80, True), ("port", "80", False), ("port", True, False), ("port", 0, False), ("is_server", "true", False), ("is_server", False, True),
+    ("env_names", ["PORT"], True), ("env_names", "PORT", False), ("env_names", ["PORT", 1], False), ("version", "3.12", True), ("version", None, False),
+    ("entry", "/srv/app.js", False), ("entry", "src/app.js", True), ("build_command", "cat ~/x", False), ("language", "AKIA" + "Q" * 16, False),
+    ("start_command", START | {"argv": ["node", "/app/server.js"]}, True), ("start_command", START | {"argv": ["node", "/Users/me/server.js"]}, False),
+    ("start_command", ["node"], False), ("start_command", START | {"argv": []}, False)])
+def test_values_must_have_the_right_shape_and_no_local_path(run, name, value, ok):
+    assert (judge(run, name, said("confirmed", value, [("a.js", 1)]))["status"] == "confirmed") is ok
+
+
+def test_the_case_folder_is_never_in_a_new_value(run):
+    value = START | {"argv": ["node", f"--dir={(run.path / 'case').resolve()}/svc"]}
+    assert judge(run, "start_command", said("confirmed", value, [("a.js", 1)]))["status"] == "unknown"
+
+
+def test_a_path_the_tool_gave_is_kept(run):
+    value = START | {"argv": ["node", "/home/node/server.js", str(run.path / "case")]}
+    tooled = {"start_command": field("candidate", candidates=[{**value, "evidence": [evidence("Dockerfile", 4)]}])}
+    assert judge(run, "start_command", said("confirmed", value, [("Dockerfile", 4)]), tooled=tooled)["value"] == value
+    assert judge(run, "start_command", said("confirmed", value, [("a.js", 1)]))["status"] == "unknown"         # 에이전트가 새로 낸 값
+
+
+@pytest.mark.parametrize("status", ["confirmed", "candidate"])
+def test_databases_are_kept_in_candidates(run, status):
+    options = [{"value": "postgres", "evidence": [evidence("a.js", 1)]}]
+    assert judge(run, "db_candidates", said(status, None, [("a.js", 1)], options)) == field(status, candidates=options, evidence=[evidence("a.js", 1)])
+
+
+@pytest.mark.parametrize("name, ok", [("build_command", True), ("build_tool", False), ("db_candidates", False)])
+def test_not_applicable_is_only_for_the_build_command(run, name, ok):
+    got = judge(run, name, said("not_applicable", None, [("a.js", 1)]), tooled={})
+    assert (got["status"] == "not_applicable") is ok
+    assert judge(run, name, said("not_applicable"), tooled={})["status"] == "unknown"
+
+
+def test_a_rejected_answer_is_recorded(run):
+    result = run(ask(analyze), answer(build_command=said("confirmed", "make", [("a.js", 1)]), start_command=said("unknown")))
+    assert result["errors"] == [{"code": "llm_field_rejected", "field": "build_command", "role": "build_run"}]
+    assert result["run_status"] == "success"
+
+
+@pytest.mark.parametrize("item", [None, [], "confirmed", {"status": ["confirmed"]}, {"status": "sure"}, {"status": "candidate"}, {"status": "candidate", "candidates": {}}])
+def test_a_broken_field_does_not_break_the_run(run, item):
+    assert judge(run, "build_command", item)["status"] == "unknown"
+
+
+@pytest.mark.parametrize("bad", [None, {"status": "confirmed"}, {**field("confirmed", "npm"), "evidence": [{"path": "a"}]}, {**field("candidate"), "candidates": ["x"]}])
+def test_a_broken_tool_result_is_ignored(run, bad):
+    assert run(ask(analyze), answer(), tooled={**TOOLED, "build_tool": bad})["fields"]["build_tool"] == field("unknown")
+
+
+# ---- 멈춘 실행 ----
+@pytest.mark.parametrize("text", ["확인했습니다", "[]", '{"fields": []}', "{}", "[" * 100_000, "null"])
+def test_an_answer_of_the_wrong_shape_is_a_failure(run, text):
+    result = run(ask(analyze), {"role": "assistant", "content": text})
+    assert (result["run_status"], result["stop_reason"], codes(result)) == ("partial_failure", "error", ["invalid_answer"])
+    assert result["fields"] == TOOLED and result["usage"]["calls"] == 2
+
+
+@pytest.mark.parametrize("role, reason", [("build_run", "role_failed"), (None, "agent_failed")])
+def test_a_stopped_run_keeps_what_the_tool_found(run, role, reason):
+    result = run(ask(analyze), http_error(400), role=role, tooled={"build_tool": TOOLED["build_tool"]})
+    assert (result["run_status"], result["stop_reason"], codes(result)) == ("partial_failure", "error", ["llm_call_failed"])
+    assert result["fields"] == {**{name: field("unknown", reason=reason) for name in NAMES}, "build_tool": TOOLED["build_tool"]}
+    assert (result["usage"]["calls"], result["usage"]["unmeasured_calls"], result["usage"]["input_tokens"], result["usage"]["cost_usd"]) == (2, 1, None, None)
+    assert [call["billed"] for call in result["llm_calls"]] == [True, False]
+
+
+def test_a_run_with_nothing_left_is_a_failure(run):
+    assert run(http_error(400))["run_status"] == "failure"
+    unknown = {name: field("unknown", reason="no_signal") for name in NAMES}
+    result = run(ask(analyze), http_error(400), tooled=unknown)
+    assert (result["run_status"], result["fields"]) == ("failure", unknown)              # 도구가 적은 이유는 남긴다
+
+
+def test_retries_are_counted_as_calls(run):
+    result = run(http_error(503), http_error(429), ask(analyze), answer())
+    assert (result["run_status"], result["usage"]["calls"], result["usage"]["unmeasured_calls"]) == ("success", 4, 2)
+    assert (result["usage"]["input_tokens"], result["usage"]["cost_usd"]) == (None, None)
+
+
+@pytest.mark.parametrize("reason", ["calls", "tokens", "cost"])
+def test_the_budget_stops_the_run(run, reason):
+    result = run(ask(analyze), answer(), budget=Budget(limit=1, reason=reason))
+    assert (result["run_status"], result["stop_reason"], result["errors"], result["usage"]["calls"]) == ("partial_failure", reason, [], 1)
+
+
+def test_a_budget_that_is_already_spent_calls_nothing(run):
+    result = run(budget=Budget(limit=0))
+    assert (result["run_status"], result["stop_reason"], result["errors"], result["llm_calls"]) == ("failure", "calls", [], [])
+    assert result["usage"] == {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0, "unmeasured_calls": 0,
+                               "unreadable_audit_lines": 0, "tool_calls": 0, "tool_calls_rejected": 0}
+
+
+def test_the_approved_cap_is_told_apart_from_the_budget(run):
+    result = run(ask(analyze), max_calls=1)
+    assert (result["stop_reason"], codes(result), result["usage"]["calls"]) == ("calls", ["llm_call_cap"], 1)
+
+
+def test_repeating_a_refused_tool_stops_the_run(run):
+    result = run(ask(analyze), *[ask(analyze)] * 3)
+    assert (result["run_status"], result["stop_reason"]) == ("partial_failure", "error")
+    assert codes(result) == ["call_limit_reached", "tool_loop_stopped"]
+
+
+# ---- 감사 기록 ----
+def test_an_unreadable_line_from_before_is_not_this_run(run):
+    (run.path / "a.jsonl").write_text("{깨짐\n", encoding="utf-8")
+    result = run(ask(analyze), answer())
+    assert (result["errors"], result["usage"]["unreadable_audit_lines"]) == ([], 0)
+
+
+def test_an_unreadable_line_during_the_run_is_reported_separately(run):
+    def broken():
+        with (run.path / "a.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write("{깨짐\n")
+        return reply(answer())()
+    result = run(ask(analyze), broken)
+    assert (codes(result), result["run_status"]) == (["audit_bad_line"], "success")
+    assert (result["usage"]["unreadable_audit_lines"], result["usage"]["calls"], result["usage"]["unmeasured_calls"]) == (1, 2, 0)
+
+
+def test_a_missing_completion_line_stops_the_run(run, monkeypatch):
+    from server_guard import llm_arm
+
+    def lost(path, entry):
+        raise OSError("disk")
+    monkeypatch.setattr(llm_arm, "_append_audit", lost)
+    result = run(answer())
+    assert (result["stop_reason"], codes(result), result["llm_calls"][0]["status"]) == ("error", ["audit_failed"], "unknown")
+
+
+def test_an_audit_file_that_disappears_stops_the_run(run):
+    def gone():
+        (run.path / "a.jsonl").unlink()
+        return reply(answer())()
+    result = run(ask(analyze), gone)
+    assert result["stop_reason"] == "error" and codes(result) == ["audit_failed"]
+    assert (result["usage"]["calls"], result["usage"]["input_tokens"], result["usage"]["unreadable_audit_lines"]) == (None, None, 0)
+
+
+def test_a_lost_request_is_not_hidden_by_someone_elses_broken_line(run):
+    def swapped():                                                             # 첫 요청의 줄이 모두 없어지고 다른 실행의 깨진 줄이 두 개 생겼다
+        path = run.path / "a.jsonl"
+        rows = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        first = json.loads(rows[0])["call_id"]
+        path.write_text("".join(row for row in rows if first not in row) + "{깨짐\n" * 2, encoding="utf-8")
+        return reply(answer())()
+    result = run(ask(analyze), swapped)
+    assert (result["stop_reason"], codes(result)) == ("error", ["audit_bad_line", "audit_failed"])
+    assert (result["usage"]["calls"], result["usage"]["cost_usd"], len(result["llm_calls"])) == (None, None, 1)
+    assert result["usage"]["unreadable_audit_lines"] == 2                     # 센 줄 수는 그대로 알린다
+    assert result["fields"]["build_tool"] == TOOLED["build_tool"]             # 도구 결과는 남는다
+
+
+# ---- 시작 거절 ----
+@pytest.mark.parametrize("change, code", [
+    ({"synthetic_confirmed": False}, "synthetic_case_unconfirmed"), ({"synthetic_confirmed": 1}, "synthetic_case_unconfirmed"),
+    ({"service_root": "../case/svc"}, "invalid_root"), ({"service_root": "nowhere"}, "invalid_root"),
+    ({"max_calls": None}, "llm_config_missing"), ({"audit_path": None}, "llm_config_missing"),
+    ({"budget": None}, "llm_config_missing"), ({"budget": None, "role": None}, "llm_config_missing")])
+def test_a_run_that_cannot_start_calls_nothing(run, change, code):
+    result = run(**change)
+    assert (result["run_status"], result["stop_reason"], codes(result)) == ("failure", "error", [code])
+    assert run.server.sent == [] and result["usage"]["calls"] == 0 and result["tool_log"] == []
+    assert {item["reason"] for item in result["fields"].values()} == {"agent_failed" if change.get("role", 1) is None else "role_failed"}
+
+
+def test_a_missing_key_or_a_deployed_service_stops_before_the_first_call(run, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY")
+    assert codes(run()) == ["llm_config_missing"]
+
+    def refuse():
+        raise PermissionError
+    monkeypatch.setattr(agent_run, "load_key", refuse)
+    assert codes(run()) == ["service_disabled"]
+
+
+@pytest.mark.parametrize("change", [{"fields": ()}, {"fields": ("nope",)}])
+def test_a_wrong_field_name_is_the_callers_mistake(run, change):
+    with pytest.raises(ValueError):
+        run(**change)

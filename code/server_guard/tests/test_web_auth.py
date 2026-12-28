@@ -102,6 +102,16 @@ def design(c: TestClient) -> dict:
     return d.json()
 
 
+def test_cost_comparison_needs_a_login(site):
+    gh, _ = site
+    c = browser()
+    text = '{"project": "shop", "resources": [{"kind": "instance"}]}'
+    body = {"profile": {"project": "shop", "kind": "web_app"}, "design_texts": [text, text]}
+    assert c.post("/api/design/compare", json=body).status_code == 401
+    login(c, gh, A)
+    assert c.post("/api/design/compare", json=body).json()["ok"] is True
+
+
 def test_ops_filters_before_counting_and_action(site, monkeypatch):
     gh, _ = site
     a, b = browser(), browser()
