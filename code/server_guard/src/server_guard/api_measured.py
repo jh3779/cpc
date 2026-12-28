@@ -12,6 +12,4 @@ from .module_usage import ENV_USAGE_DB, UsageConfigError, UsageStore, install
 _path = os.environ.get(ENV_USAGE_DB, "").strip()
 if not _path:
     raise UsageConfigError(f"{ENV_USAGE_DB}에 기록할 파일 경로가 필요하다")
-_store = UsageStore(_path)
-install(app, _store)
-_store.flush_every()
+install(app, UsageStore(_path))

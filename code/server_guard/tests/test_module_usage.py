@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import os
+import signal
+import socket
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -102,9 +105,10 @@ def test_errors_and_refusals_are_counted_apart(site):
 
 def test_addresses_and_identifiers_are_not_stored(site):
     client, store, _, _ = site
-    for path in ("/api/secret-name", "/", "/api", "/elsewhere/design/x", "/api/{plan_id}", "/api/design/secret-name"):
+    unknown = ("/api/secret-name", "/", "/api", "/elsewhere/design/x", "/api/{plan_id}", "/api/design", "/api/design/a/secret-name", "/api/ops/crash/typo")
+    for path in (*unknown, "/api/design/secret-name"):
         client.get(path, params={"q": "secret-name"})
-    assert {m: r["requests"] for m, r in by_module(store).items()} == {"other": 5, "design": 1}
+    assert {m: r["requests"] for m, r in by_module(store).items()} == {"other": len(unknown), "design": 1}     # 첫 칸만 같은 주소는 그 기능이 아니다
     assert b"secret-name" not in store.path.read_bytes()
 
 
@@ -122,6 +126,31 @@ def test_requests_at_the_same_time_and_waiting_for_a_thread_show_up(site):
     first, *_, last = rows(store)
     assert (first["requests"], first["peak_active"]) == (0, 3) and (last["requests"], last["peak_active"]) == (3, 3)
     assert store._active == {"cleanup": 0}
+
+
+@pytest.mark.parametrize("saved_between", [False, True])
+def test_requests_that_end_in_the_next_minute_keep_their_overlap(tmp_path, saved_between):
+    """분이 바뀐 뒤 새 요청도 중간 저장도 없이 모두 끝나도, 끝난 분에 겹쳐 처리하던 수가 남는다."""
+    clock = Clock()
+    store = mu.UsageStore(tmp_path / "u.db", clock=clock)
+    for _ in range(3):
+        store.enter("design")
+    if saved_between:
+        store.flush()
+    clock.now += 60
+    for _ in range(3):
+        store.add("design", 200, 2000, mu._Call())
+        store.leave("design")
+    assert [(r["requests"], r["peak_active"]) for r in rows(store)] == [(0, 3), (3, 3)]
+
+
+def test_a_module_that_has_not_answered_yet_is_shown(tmp_path):
+    clock = Clock()
+    store = mu.UsageStore(tmp_path / "u.db", clock=clock)
+    for _ in range(3):
+        store.enter("design")
+    store.flush()
+    assert "| design | 0 | 0 | 3 | - | - | - | - | - | 0 | 0 |" in mu.report(store.path, now=clock.now)
 
 
 def test_wait_is_the_time_before_the_handler_runs(tmp_path):
@@ -188,6 +217,24 @@ def test_an_unusable_file_stops_the_start(tmp_path):
         mu.UsageStore(tmp_path)
 
 
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="폴더 권한을 무시하는 계정")
+def test_an_existing_file_that_cannot_be_written_stops_the_start(tmp_path):
+    folder = tmp_path / "state"
+    mu.UsageStore(folder / "u.db")
+    folder.chmod(0o500)                                                                 # 파일은 내 것이지만 SQLite가 옆에 만드는 보조 파일을 쓸 수 없다
+    try:
+        with pytest.raises(mu.UsageConfigError):
+            mu.UsageStore(folder / "u.db")
+    finally:
+        folder.chmod(0o700)
+
+
+def test_the_start_check_leaves_nothing_behind(tmp_path):
+    store = mu.UsageStore(tmp_path / "u.db")
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT (SELECT count(*) FROM module_usage) + (SELECT count(*) FROM process_usage)").fetchone() == (0,)
+
+
 def test_the_report_reads_only_the_asked_hours_and_says_when_empty(tmp_path, capsys):
     clock = Clock()
     store = mu.UsageStore(tmp_path / "u.db", clock=clock)
@@ -207,15 +254,42 @@ def _server(tmp_path, code, **env):
 def test_the_real_server_is_measured_and_saves_when_it_stops(tmp_path):
     code = """from fastapi.testclient import TestClient
 from server_guard.api_measured import app
-client = TestClient(app, base_url="http://127.0.0.1")
-assert client.get("/api/health").status_code == 200
-assert client.get("/api/cleanup/p-1").status_code == 200
-assert client.get("/api/health", headers={"host": "elsewhere.example"}).status_code == 403
+with TestClient(app, base_url="http://127.0.0.1") as client:
+    assert app.state.natural_language_service is not None
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/cleanup/p-1").status_code == 200
+    assert client.get("/api/health", headers={"host": "elsewhere.example"}).status_code == 403
 """
     done = _server(tmp_path, code, **{mu.ENV_USAGE_DB: str(tmp_path / "u.db")})
     assert done.returncode == 0, done.stderr
     with sqlite3.connect(tmp_path / "u.db") as db:
         assert db.execute("SELECT module, sum(requests), sum(handled) FROM module_usage GROUP BY module ORDER BY module").fetchall() == [("cleanup", 1, 1), ("health", 2, 1)]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM")
+def test_a_server_told_to_stop_saves_the_last_requests(tmp_path):
+    """첫 저장 주기가 오기 전에 SIGTERM을 받는다 — uvicorn은 정리를 마친 뒤 같은 신호로 끝나 atexit 함수가 돌지 않는다."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SERVER_GUARD_")} | {"PYTHONPATH": SRC, mu.ENV_USAGE_DB: str(tmp_path / "u.db")}
+    server = subprocess.Popen([sys.executable, "-m", "uvicorn", "server_guard.api_measured:app", "--host", "127.0.0.1", "--port", str(port)],
+                              env=env, cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(300):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).close()
+                break
+            except OSError:
+                assert server.poll() is None
+                time.sleep(0.1)
+        server.send_signal(signal.SIGTERM)
+        server.wait(30)
+    finally:
+        server.kill()
+        server.wait()
+    with sqlite3.connect(tmp_path / "u.db") as db:
+        assert db.execute("SELECT module, sum(requests) FROM module_usage GROUP BY module").fetchall() == [("health", 1)]
 
 
 def test_the_measured_server_needs_a_file(tmp_path):

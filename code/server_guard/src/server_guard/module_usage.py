@@ -1,6 +1,6 @@
 """웹 서버가 기능(모듈)마다 걸린 시간과 쓴 자원을 1분 단위로 남긴다. 요청이 몰릴 때 어디가 먼저 막히는지 미리 보려는 기록이다.
 
-- 모듈은 주소의 `/api/` 다음 칸이다(`analyze`·`design`·`deploy`·`cleanup`·`ops` …). 등록된 경로에 없는 주소는 모두 `other`로 센다.
+- 모듈은 주소의 `/api/` 다음 칸이다(`analyze`·`design`·`deploy`·`cleanup`·`ops` …). 등록된 경로와 맞지 않는 주소는 첫 칸이 같아도 `other`로 센다.
 - 사용자·계획 ID·주소 전체·요청 내용은 남기지 않는다.
 - `기다림`은 응답까지 걸린 시간에서 처리 함수가 돈 시간을 뺀 값이다. 처리할 스레드가 모자라면 늘어난다.
   요청 본문을 받는 시간과 응답을 만들어 보내는 시간도 들어 있어, 업로드가 많은 `analyze`는 원래 크다.
@@ -8,26 +8,26 @@
   응답 뒤에 도는 작업과 따로 띄운 스레드는 모듈별 값에 없고 프로세스 값에만 있다.
 - 메모리는 스레드가 함께 써서 모듈별로 나눌 수 없다. 프로세스 전체 값만 남긴다.
 - 1분마다 파일에 쓰고, 정상으로 끝낼 때 한 번 더 쓴다. 강제로 끝나면 마지막 1분 남짓이 빠진다. 30일이 지난 줄은 지운다.
-- 기록에 실패해도 요청은 막지 않는다. 파일을 열 수 없으면 서버를 시작하지 않는다.
+- 기록에 실패해도 요청은 막지 않는다. 파일을 열거나 쓸 수 없으면 서버를 시작하지 않는다.
 
 보기: `python -m server_guard.module_usage <파일> [--hours 24]`
 """
 from __future__ import annotations
 
 import argparse
-import atexit
 import contextlib
 import functools
 import inspect
 import logging
 import os
+import re
 import sqlite3
 import sys
 import threading
 import time
 import uuid
 from bisect import bisect_left
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -105,6 +105,8 @@ class UsageStore:
             with self._connect() as db:
                 for statement in _SCHEMA:
                     db.execute(statement)
+                db.execute("INSERT INTO process_usage VALUES (0, ?, 0, NULL, NULL)", (self._worker,))   # 표가 이미 있으면 위 문장은 쓰지 않는다 — 실제로 써 보고 되돌린다
+                db.rollback()
             os.chmod(self.path, 0o600)
         except (OSError, sqlite3.Error) as exc:
             raise UsageConfigError(f"{ENV_USAGE_DB} 파일을 열지 못했다({type(exc).__name__})") from None
@@ -118,7 +120,12 @@ class UsageStore:
         return int(self._clock() // 60)
 
     def _row(self, module: str) -> _Row:
-        return self._rows.setdefault((self._minute(), module), _Row())
+        """지금 분의 줄. 새 줄의 동시 처리 수는 앞선 분부터 처리 중이던 요청 수에서 시작한다."""
+        key = self._minute(), module
+        if key not in self._rows:
+            self._rows[key] = _Row()
+            self._rows[key].peaks["peak_active"] = self._active.get(module, 0)
+        return self._rows[key]
 
     def enter(self, module: str) -> None:
         with self._lock:
@@ -149,9 +156,9 @@ class UsageStore:
         with self._writing:
             with self._lock:
                 rows, self._rows = self._rows, {}
-                for module, active in self._active.items():             # 분이 바뀌어도 아직 처리 중인 요청은 동시 처리 수에 남는다
+                for module, active in self._active.items():             # 시작도 끝도 없이 처리 중이기만 한 분에도 동시 처리 수를 남긴다
                     if active:
-                        self._row(module).peaks["peak_active"] = active
+                        self._row(module)
                 cpu = time.process_time()
                 spent, self._cpu = (cpu - self._cpu) * 1000, cpu
             minute = self._minute()
@@ -167,13 +174,22 @@ class UsageStore:
             except (OSError, sqlite3.Error) as exc:
                 _LOG.warning("모듈별 사용량 %d줄을 기록하지 못했다(%s)", len(rows), type(exc).__name__)
 
-    def flush_every(self, seconds: float = FLUSH_SECONDS) -> None:
+    @contextlib.contextmanager
+    def recording(self, seconds: float = FLUSH_SECONDS) -> Iterator[None]:
+        """이 안에 있는 동안 `seconds`마다 쓰고, 나갈 때 남은 값을 마저 쓴다."""
+        stop = threading.Event()
+
         def loop() -> None:
-            while True:
-                time.sleep(seconds)
+            while not stop.wait(seconds):
                 self.flush()
-        threading.Thread(target=loop, name="module-usage", daemon=True).start()
-        atexit.register(self.flush)
+        writer = threading.Thread(target=loop, name="module-usage", daemon=True)
+        writer.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            writer.join()
+            self.flush()
 
 
 def _timed(endpoint: Callable[..., Any]) -> Callable[..., Any]:
@@ -206,15 +222,18 @@ def _segment(path: str) -> str | None:
 
 
 class UsageMiddleware:
-    def __init__(self, app: Any, store: UsageStore, modules: frozenset[str]) -> None:
+    def __init__(self, app: Any, store: UsageStore, modules: Mapping[str, Sequence[re.Pattern[str]]]) -> None:
         self.app, self.store, self.modules = app, store, modules
+
+    def _module(self, path: str) -> str:
+        segment = _segment(path)
+        return segment if segment is not None and any(p.match(path) for p in self.modules.get(segment, ())) else OTHER
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        segment = _segment(scope["path"])
-        module = segment if segment in self.modules else OTHER
+        module = self._module(scope["path"])
         call, started, status, done = _Call(), time.perf_counter(), 500, False
 
         def finish() -> None:
@@ -241,20 +260,31 @@ class UsageMiddleware:
 
 
 def install(app: Any, store: UsageStore) -> None:
-    """앱의 모든 경로에 측정을 붙인다. 경로를 모두 등록한 뒤, 서버를 시작하기 전에 한 번 부른다."""
+    """앱의 모든 경로에 측정을 붙이고, 앱이 켜져 있는 동안 기록한다. 경로를 모두 등록한 뒤, 서버를 시작하기 전에 한 번 부른다."""
     from fastapi.routing import APIRoute
 
-    modules = set()
+    modules: dict[str, list[re.Pattern[str]]] = {}
     for route in app.routes:
         if isinstance(route, APIRoute):
             if (segment := _segment(route.path)) is not None:
-                modules.add(segment)
+                modules.setdefault(segment, []).append(route.path_regex)
             route.dependant.call = _timed(route.dependant.call)         # FastAPI가 요청마다 이 칸의 함수를 부른다(버전 고정, 시험이 확인한다)
-    app.add_middleware(UsageMiddleware, store=store, modules=frozenset(modules))
+    app.add_middleware(UsageMiddleware, store=store, modules=modules)
+    lifespan = app.router.lifespan_context
+
+    @contextlib.asynccontextmanager
+    async def recorded(application: Any) -> AsyncIterator[Any]:
+        """앱의 시작·종료 처리를 감싼다. 종료 신호로 끝나는 서버는 `atexit` 함수를 부르지 않으므로 앱이 끝날 때 쓴다."""
+        with store.recording():                                         # 나갈 때 잠깐 막아도 된다 — 처리 중이던 요청이 모두 끝난 뒤다
+            async with lifespan(application) as state:
+                yield state
+    app.router.lifespan_context = recorded
 
 
 def _percentile_label(counts: list[float], share: float = 0.95) -> str:
     seen, total = 0.0, sum(counts)
+    if not total:
+        return "-"
     for ms, count in zip(BUCKETS_MS, counts):
         seen += count
         if seen >= total * share:
@@ -270,7 +300,7 @@ def report(path: str | Path, *, hours: float = 24, now: float | None = None) -> 
         per_minute = (f"SELECT minute, module, {', '.join(f'sum({n}) AS {n}' for n in (*_SUMS, 'peak_active'))}, max(max_ms) AS max_ms "
                       "FROM module_usage WHERE minute >= ? GROUP BY minute, module")
         rows = db.execute(f"SELECT module, {', '.join(f'sum({n}) AS {n}' for n in _SUMS)}, max(requests) AS busiest, max(peak_active) AS peak_active, "
-                          f"max(max_ms) AS max_ms FROM ({per_minute}) GROUP BY module HAVING sum(requests) > 0 ORDER BY sum(cpu_ms) DESC, module", (since,)).fetchall()
+                          f"max(max_ms) AS max_ms FROM ({per_minute}) GROUP BY module HAVING sum(requests) > 0 OR max(peak_active) > 0 ORDER BY sum(cpu_ms) DESC, module", (since,)).fetchall()
         load = db.execute("""SELECT max(cpu) AS cpu, max(memory) AS memory, max(peak) AS peak FROM (SELECT sum(cpu_ms) AS cpu, sum(memory_mb) AS memory,
             sum(peak_memory_mb) AS peak FROM process_usage WHERE minute >= ? GROUP BY minute)""", (since,)).fetchone()
 
@@ -284,8 +314,9 @@ def report(path: str | Path, *, hours: float = 24, now: float | None = None) -> 
              "|" + "---|" * 11]
     for r in rows:
         buckets = [r[name] for name in _SUMS[_SUMS.index(f"le_{BUCKETS_MS[0]}"):]]
+        longest = f"{r['max_ms']:.0f}" if r["requests"] else "-"          # 아직 끝난 요청이 없으면 처리 중인 수만 안다
         cpu_total = f"{r['cpu_ms'] / 1000:.1f}" if r["cpu_measured"] else "-"
-        lines.append(f"| {r['module']} | {r['requests']:.0f} | {r['busiest']:.0f} | {r['peak_active']:.0f} | {_percentile_label(buckets)} | {r['max_ms']:.0f} | "
+        lines.append(f"| {r['module']} | {r['requests']:.0f} | {r['busiest']:.0f} | {r['peak_active']:.0f} | {_percentile_label(buckets)} | {longest} | "
                      f"{average(r, 'wait_ms', 'handled')} | {average(r, 'cpu_ms', 'cpu_measured')} | {cpu_total} | {r['server_errors']:.0f} | {r['rejected']:.0f} |")
     if not rows:
         lines.append("| 기록 없음 |" + " |" * 10)
