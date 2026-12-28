@@ -935,6 +935,21 @@ def test_a_disk_restored_after_its_server_took_it_is_not_left_behind(run, aws):
     assert (total_hours, unknown, reasons) == (4, False, (uc.WEAK_SOURCE,))
 
 
+def test_the_deletion_of_another_disk_does_not_hide_the_one_left_behind(run, aws):
+    aws.run(disks=(("vol-1", 8, True), ("vol-2", 8, True)))
+    run(at(9, 10))
+    keep_the_disk(aws)
+    keep_the_disk(aws, 1)
+    aws.now = at(10)
+    aws.terminate()
+    aws.now = at(10, 2)
+    aws.drop("vol-2")
+    aws.record("DeleteVolume", None, {"volumeId": "vol-2"})
+    run(at(10, 10))
+    assert disks_of_the_server(run) == {("vol-1", None), ("vol-2", True)}
+    assert hours(run.cost()[1][DISK], at(11)) == 2
+
+
 def test_a_disk_left_behind_is_not_written_as_made_again(run, aws):
     """서버가 지워진 직후에는 지워지는 중인지 남은 것인지 모른다. 남은 것으로 밝혀지면 다시 생긴 것으로 적지 않는다."""
     aws.run()
