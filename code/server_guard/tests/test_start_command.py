@@ -432,6 +432,26 @@ def test_tab_indented_terminator_closes_a_dash_heredoc(tmp_path):
     assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
 
 
+@pytest.mark.parametrize("line", [
+    'RUN ["echo", "<<EOF"]', 'RUN ["echo", "<<-EOF"]', 'RUN echo "<<EOF"', "RUN echo 'a <<EOF b'", "RUN echo $((1 <<EOF))",
+    "RUN cat <<<EOF", "RUN echo a # <<EOF", 'COPY ["a<<EOF", "/x"]',
+])
+def test_a_heredoc_mark_that_is_never_closed_does_not_hide_the_next_command(tmp_path, line):
+    text = f'FROM node:20\n{line}\nCMD ["node", "server.js"]\n'
+    field = _field(_repo(tmp_path, Dockerfile=text))
+    assert field["value"]["argv"] == ["node", "server.js"] and field["evidence"][0]["line_start"] == 3
+
+
+def test_a_mark_inside_an_exec_array_is_not_closed_by_a_later_heredoc(tmp_path):
+    text = 'FROM node:20\nRUN ["echo", "<<EOF"]\nCMD ["node", "server.js"]\nRUN cat <<EOF\nx\nEOF\n'
+    assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
+
+
+def test_a_literal_mark_before_a_real_heredoc_keeps_both_apart(tmp_path):
+    text = 'FROM node:20\nRUN ["echo", "<<A"]\nRUN cat <<B\nCMD ["node", "fake.js"]\nB\nCMD ["node", "server.js"]\n'
+    assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
+
+
 # ---- 셸 명령은 「대입 → exec(선택) → 프로그램」 순서만 받는다 ----
 @pytest.mark.parametrize("command", [
     "exec MODE=x node server.js", "MODE=x exec Y=1 node server.js", "exec exec node server.js", "MODE=x exec",

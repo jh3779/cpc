@@ -1557,6 +1557,10 @@ def test_a_start_command_that_cannot_be_read_leaves_the_server_a_candidate(tmp_p
     _guessed(tmp_path, app, _cmd(command), "candidate", "server_code_unverified")
 
 
+def test_a_heredoc_mark_in_a_build_argument_does_not_hide_the_start_command(tmp_path):
+    _guessed(tmp_path, PYTHON_APP, _cmd('RUN ["echo", "<<EOF"]\nCMD python migrate.py && python worker.py'), "candidate", "server_code_unverified")
+
+
 def test_a_package_script_with_two_steps_leaves_the_server_a_candidate(tmp_path):
     _guessed(tmp_path, NODE_APP, {"package.json": _package("node migrate.js && node worker.js")}, "candidate", "server_code_unverified")
 

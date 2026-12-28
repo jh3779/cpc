@@ -85,7 +85,7 @@ def _close(out: list[tuple[str, str, int, int]], buffer: str, start: int, end: i
         return []
     name, args = parts[0].upper(), parts[1].strip() if len(parts) > 1 else ""
     out.append((name, args, start, end))
-    if name not in ("RUN", "COPY", "ADD"):
+    if name not in ("RUN", "COPY", "ADD") or _exec_form(args) is not None:      # 배열 안의 `<<`는 프로그램에 넘기는 글자다
         return []
     return [(match.group(1) == "-", match.group(3)) for match in _HEREDOC.finditer(args)]
 
@@ -93,10 +93,13 @@ def _close(out: list[tuple[str, str, int, int]], buffer: str, start: int, end: i
 def _instructions(text: str) -> list[tuple[str, str, int, int]]:
     """Dockerfile의 (명령, 인자, 시작 줄, 끝 줄). 주석·heredoc 본문은 명령으로 읽지 않는다.
 
-    이어 쓴 줄(`\\`)은 Docker가 읽는 대로 읽는다: 앞뒤를 그대로 붙이고, 사이의 빈 줄·주석은 건너뛰고, 이어 쓴 채 파일이 끝난 명령은 닫는다."""
+    이어 쓴 줄(`\\`)은 Docker가 읽는 대로 읽는다: 앞뒤를 그대로 붙이고, 사이의 빈 줄·주석은 건너뛰고, 이어 쓴 채 파일이 끝난 명령은 닫는다.
+    끝 표시가 뒤에 없는 `<<이름`은 heredoc이 아니라 글자다(`RUN ["echo", "<<EOF"]`). 진짜 heredoc이면 Docker가 그 파일을 받지 않는다."""
     out: list[tuple[str, str, int, int]] = []
     buffer, start, end, waiting = "", 0, 0, []
-    for number, line in enumerate(text.split("\n"), 1):
+    lines = text.split("\n")
+    ends = {(tabbed, line.rstrip("\r").lstrip("\t" if tabbed else "")): number for tabbed in (False, True) for number, line in enumerate(lines, 1)}
+    for number, line in enumerate(lines, 1):
         if waiting:                                             # heredoc 본문 — 끝 표시까지 건너뛴다
             tabbed, word = waiting[0]                           # 끝 표시는 줄 전체가 같아야 한다(`<<-`만 앞 탭을 뺀다)
             closing = line.rstrip("\r")
@@ -112,7 +115,7 @@ def _instructions(text: str) -> list[tuple[str, str, int, int]]:
         if stripped.endswith("\\"):
             buffer += line.rstrip()[:-1]                        # `\`와 줄바꿈만 지운다. 공백을 끼우면 `ser\`+`ver.js`가 두 낱말이 된다
             continue
-        waiting, buffer = _close(out, buffer + line, start, end), ""
+        waiting, buffer = [mark for mark in _close(out, buffer + line, start, end) if ends.get(mark, 0) > number], ""
     if buffer:
         _close(out, buffer, start, end)
     return out
