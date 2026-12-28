@@ -218,11 +218,22 @@ def _note(case: str, arm: int, record: dict[str, Any], problems: list[dict[str, 
             problems.append(_problem("invalid_error_name", case=case, arm=arm, error=code, key=key))
         return [name for name in given if name in allowed]
 
-    at_call_cap = any(error.get("code") == "llm_call_cap" for error in errors)
-    stop = record.get("stop_reason")
     return {"case": case, "arm": arm, "tools_not_called": names("tool_not_called", "tool", ANALYSIS_TOOLS),
             "fields_replaced": names("llm_field_replaced", "field", FIELD_NAMES),
-            "budget_stop": stop if stop in BUDGET_STOPS and not at_call_cap else None, "call_cap": at_call_cap}
+            "budget_stop": _budget_stop(record, errors), "call_cap": any(error.get("code") == "llm_call_cap" for error in errors)}
+
+
+def _budget_stop(record: dict[str, Any], errors: list[dict[str, Any]]) -> str | None:
+    """사례별 예산 상한으로 멈춘 이유. 3안은 뒤 역할이 실행을 끝내면 사례의 `stop_reason`이 바뀌므로 역할에서 읽는다.
+    실행을 끝낸 역할부터는 보지 않는다. 그 역할의 `calls`는 전체 호출 상한이고, 시작하지 않은 역할에는 같은 이유가 복사돼 있다."""
+    halts = [error.get("role") for error in errors if error.get("code") in ("llm_call_cap", "audit_failed")]
+    roles = record.get("roles")
+    if not isinstance(roles, dict):
+        stops = [] if any(error.get("code") == "llm_call_cap" for error in errors) else [record.get("stop_reason")]
+    else:
+        ended = next((i for i, name in enumerate(roles) if name in halts), len(roles))
+        stops = [role.get("stop_reason") for role in list(roles.values())[:ended] if isinstance(role, dict)]
+    return next((stop for stop in stops if stop in BUDGET_STOPS), None)
 
 
 def _row(case: str, arm: int, record: dict[str, Any], scored: dict[str, Any]) -> dict[str, Any]:

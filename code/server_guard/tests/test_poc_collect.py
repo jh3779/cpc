@@ -271,6 +271,20 @@ def test_results_that_are_not_scored_are_still_counted_as_stopped(tmp_path):
     assert "| 01 | 2 | 안 함 | analyze_stack | 없음 | tokens | 아님 |" in section and "| 01 | 3 | 안 함 | 없음 | 없음 | 아님 | 닿음 |" in section
 
 
+@pytest.mark.parametrize("scenes, budget_stop, call_cap", [
+    ({"language": "tokens_limit", "entrypoint": "call_cap"}, "tokens", True), ({"language": "tokens_limit", "entrypoint": "audit_failed"}, "tokens", False),
+    ({"entrypoint": "call_cap"}, None, True), ({"entrypoint": "audit_failed"}, None, False), ({"build_run": "cost_limit"}, "cost", False), ({}, None, False),
+])
+def test_a_role_out_of_budget_is_counted_even_when_a_later_role_ends_the_run(tmp_path, scenes, budget_stop, call_cap):
+    from server_guard.agent_run_mock import mock_run_agent
+    from server_guard.poc_arm3 import run_arm3
+    record = run_arm3(tmp_path, case_id="01", commit="c", budget=None, model="m", synthetic_confirmed=True,
+                      agent=lambda role, **_: mock_run_agent(role, scenes.get(role, "success")))
+    _save(tmp_path / "runs", record)
+    (note,) = collect([tmp_path / "runs"], ANSWERS, ["01"])["notes"]
+    assert (note["budget_stop"], note["call_cap"]) == (budget_stop, call_cap)
+
+
 def test_a_result_without_an_answer_is_still_counted(tmp_path):
     _save(tmp_path / "runs", _record("01", 2, stop_reason="tokens"))
     result = collect([tmp_path / "runs"], tmp_path / "no-answers", ["01"])
