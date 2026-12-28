@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from server_guard.analyzer_rules import analyze_rules
+from server_guard.poc_fields import SKIPPED_DIRS
 
 
 def _write(root: Path, name: str, content: str) -> None:
@@ -275,3 +276,25 @@ def test_the_evidence_is_the_dependency_entry_not_a_description_with_the_same_te
     _write(root, "pyproject.toml", '[project]\nname = "svc"\nversion = "0"\ndescription = "fastapi>=0.1"\ndependencies = ["fastapi>=0.1"]\n')
     ev = [e for e in analyze_rules(root, read_pep621=True).evidence if e.field == "framework"]
     assert len(ev) == 1 and ev[0].value == "fastapi>=0.1" and "description" not in ev[0].value
+
+
+def test_extra_folders_are_skipped_only_when_asked(tmp_path: Path) -> None:
+    (tmp_path / "requirements.txt").write_text("flask==3.0.0\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "app.py").write_text("from flask import Flask\napp = Flask(__name__)\napp.run(port=5000)\n", encoding="utf-8")
+    assert analyze_rules(tmp_path).kind == "web_app"                                     # 서비스의 판정은 그대로다
+    assert analyze_rules(tmp_path, skip_dirs=SKIPPED_DIRS).kind == "unknown"
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "app.py").write_text("from flask import Flask\napp = Flask(__name__)\napp.run(port=5000)\n", encoding="utf-8")
+    assert analyze_rules(tmp_path, skip_dirs=("tests",)).kind == "unknown"               # 늘 건너뛰는 폴더에 더한다
+
+
+def test_skipped_folders_do_not_use_up_the_file_limit(tmp_path: Path) -> None:
+    (tmp_path / "requirements.txt").write_text("flask==3.0.0\n", encoding="utf-8")
+    (tmp_path / "build").mkdir()
+    for number in range(250):
+        (tmp_path / "build" / f"{number}.txt").write_text("x", encoding="utf-8")
+    (tmp_path / "src" / "deep").mkdir(parents=True)
+    (tmp_path / "src" / "deep" / "app.py").write_text("from flask import Flask\napp = Flask(__name__)\napp.run(port=5000)\n", encoding="utf-8")
+    assert analyze_rules(tmp_path).kind == "unknown"
+    assert analyze_rules(tmp_path, skip_dirs={"build"}).kind == "web_app"
