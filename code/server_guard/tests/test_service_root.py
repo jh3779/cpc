@@ -62,3 +62,14 @@ def test_an_unreadable_folder_is_refused(case):
         assert service_root_in(case, "services/web") is None
     finally:
         (case / "services").chmod(0o755)
+
+
+def test_the_case_path_is_resolved_the_way_the_system_opens_it(tmp_path):
+    """`..`은 앞의 링크를 따라간 뒤에 올라간다. 절대 경로로 준 서비스 루트도 그 폴더를 기준으로 본다."""
+    for folder in ("far/inner", "far/case/api", "case/api"):
+        (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "far" / "inner", target_is_directory=True)
+    given, real = tmp_path / "link" / ".." / "case", (tmp_path / "far" / "case").resolve()
+    assert service_root_in(given, "api") == real / "api"
+    assert service_root_in(given, real / "api") == real / "api"
+    assert service_root_in(given, tmp_path / "case" / "api") is None

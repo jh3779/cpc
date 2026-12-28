@@ -327,6 +327,7 @@ Table permits {
   expires_at text [not null]
   bound text [not null, note: '종류별 묶음 한 칸(JSON)']
   retry_mark integer [not null, note: 'mark_retry 표시']
+  confirmed_by text [note: '실행 확정한 서버의 의도 기록 번호. 발급됨이면 NULL. 이 서버만 허가의 상태를 바꿈']
   intent_log text [note: '삭제를 시작한 실행본과 그 의도 기록 파일을 가리키는 값, 시작 전은 NULL. 같은 값일 때만 복구가 삭제 표시를 푼다']
   decision_id text [note: '게이트 통과 허가를 만든 승인, 다른 허가는 NULL']
   expiry_alert_id text [note: '만료 삭제의 허가만(무응답·승인 모두), 근거가 된 전달된 알림. 허가를 만들 때 적음, 그 밖은 NULL']
@@ -477,6 +478,7 @@ Table ops_watches {
   last_checked_at text
   head_observed_at text [note: '마지막으로 받은 커밋 보고에서 봇이 그 커밋을 본 시각, 봇 창구 PR(#538)에서 추가']
   deployed_sha text [not null, note: '처음 배포한 커밋. 등록할 때 한 번 적고 바꾸지 않음(baseline_sha는 「확인」하면 옮겨짐)']
+  backend text [note: '등록한 서버의 실행 방식(engine, aws-start 등). 모르면 빈 값. #557에서 추가']
   baseline_sha text [not null]
   baseline_result text [not null]
   latest_sha text
