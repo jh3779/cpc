@@ -1756,8 +1756,11 @@ def _js_surely(text: str, code: str, start: int) -> bool:
         else:
             ended = _js_stepped(text, code, before, opened) or _JS_NUMBER_DOT.search(code, max(0, before - 40), before) is not None or re.match(
                 r"[\w$\]]", code[before - 1]) is not None and not _js_keyword(code, before, "else|do|typeof|void|delete|new|await|yield|throw|case|in|of|instanceof")
-    return (ended and not any(_js_around(code, start))
-            and not any(all(not item.start <= match.start() <= item.end for item in _js_functions(code)) for match in re.finditer(r"(?<![\w$.])(?:return|throw)(?![\w$])", code[:start])))
+    if not ended or any(_js_around(code, start)):
+        return False
+    functions = [item for item in _js_functions(code) if not _js_catches(code, item)]      # `catch (e) { throw e; }`는 파일을 읽을 때 실행된다
+    leaves = re.finditer(r"(?<![\w$.#])(?:return|throw)(?![\w$])(?!\s*:)", code[:start])     # `{ throw: false }`는 속성 이름이다
+    return all(any(item.start <= match.start() <= item.end for item in functions) for match in leaves)
 
 
 def _js_exports_moved(text: str, code: str) -> set[str] | None:
