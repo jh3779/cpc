@@ -144,6 +144,61 @@ def test_requests_that_end_in_the_next_minute_keep_their_overlap(tmp_path, saved
     assert [(r["requests"], r["peak_active"]) for r in rows(store)] == [(0, 3), (3, 3)]
 
 
+@pytest.mark.parametrize("next_event", ["flush", "end", "start"])
+def test_minutes_without_any_event_keep_the_requests_in_progress(tmp_path, next_event):
+    """저장이 늦어 분을 건너뛰어도, 그동안 처리 중이던 수가 빠진 분마다 남는다."""
+    clock = Clock()
+    store = mu.UsageStore(tmp_path / "u.db", clock=clock)
+    for _ in range(3):
+        store.enter("design")
+    store.flush()
+    clock.now += 180
+    if next_event == "flush":
+        store.flush()
+    if next_event == "start":
+        store.enter("design")
+    for _ in range(3 + (next_event == "start")):
+        store.add("design", 200, 9, mu._Call())
+        store.leave("design")
+    clock.now += 120                                                                    # 아무 요청도 없던 분은 남기지 않는다
+    assert [r["peak_active"] for r in rows(store)] == [3, 3, 3, 4 if next_event == "start" else 3]
+
+
+def test_each_save_shows_the_requests_still_in_progress(tmp_path):
+    """끝나지 않은 요청도 저장할 때마다 그 분까지 보인다 — 끝날 때까지 미루지 않는다."""
+    clock = Clock()
+    store = mu.UsageStore(tmp_path / "u.db", clock=clock)
+    store.enter("design")
+    seen = []
+    for _ in range(3):
+        seen.append([(r["requests"], r["peak_active"]) for r in rows(store)])
+        clock.now += 60
+    assert seen == [[(0, 1)], [(0, 1)] * 2, [(0, 1)] * 3]
+
+
+def test_the_minute_in_which_a_request_leaves_counts_it(tmp_path):
+    clock = Clock()
+    store = mu.UsageStore(tmp_path / "u.db", clock=clock)
+    store.enter("design")
+    store.add("design", 200, 9, mu._Call())
+    clock.now += 60                                                                     # 응답을 센 뒤 나가기 직전에 분이 바뀐다
+    store.leave("design")
+    assert [(r["requests"], r["peak_active"]) for r in rows(store)] == [(1, 1), (0, 1)]
+
+
+def test_a_long_pause_does_not_fill_more_than_what_is_kept(tmp_path):
+    """컴퓨터가 오래 멈췄다 깨어나거나 시계가 크게 바뀌어도, 보관하지 않을 분까지 만들지 않는다."""
+    clock = Clock()
+    store = mu.UsageStore(tmp_path / "u.db", clock=clock)
+    store.enter("design")
+    clock.now += 400 * 24 * 3600
+    store.leave("design")
+    assert len(store._rows) <= mu.KEEP_DAYS * 24 * 60 + 2
+    clock.now -= 800 * 24 * 3600
+    store.enter("design")
+    assert store._active == {"design": 1}
+
+
 def test_a_module_that_has_not_answered_yet_is_shown(tmp_path):
     clock = Clock()
     store = mu.UsageStore(tmp_path / "u.db", clock=clock)

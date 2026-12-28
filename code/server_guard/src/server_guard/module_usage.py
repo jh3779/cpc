@@ -99,6 +99,7 @@ class UsageStore:
         self._lock, self._writing = threading.Lock(), threading.Lock()
         self._rows: dict[tuple[int, str], _Row] = {}
         self._active: dict[str, int] = {}
+        self._seen = self._minute()                                    # 처리 중인 수를 여기까지는 분마다 남겼다
         self._cpu = time.process_time()
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -120,21 +121,31 @@ class UsageStore:
         return int(self._clock() // 60)
 
     def _row(self, module: str) -> _Row:
-        """지금 분의 줄. 새 줄의 동시 처리 수는 앞선 분부터 처리 중이던 요청 수에서 시작한다."""
-        key = self._minute(), module
-        if key not in self._rows:
-            self._rows[key] = _Row()
-            self._rows[key].peaks["peak_active"] = self._active.get(module, 0)
-        return self._rows[key]
+        """지금 분의 줄. 먼저 마지막으로 본 분부터 지금까지, 시작도 끝도 없이 처리 중이기만 한 분을 채운다. `_active`를 바꾸기 전에 부른다."""
+        now = self._minute()
+        for minute in range(max(self._seen + 1, now - KEEP_DAYS * 24 * 60), now + 1):     # 보관하지 않을 옛 분은 만들지 않는다
+            for name, active in self._active.items():
+                if active:
+                    self._row_at(minute, name)
+        self._seen = now
+        return self._row_at(now, module)
+
+    def _row_at(self, minute: int, module: str) -> _Row:
+        """그 분의 줄. 새 줄의 동시 처리 수는 처리 중이던 요청 수에서 시작한다."""
+        if (minute, module) not in self._rows:
+            self._rows[minute, module] = _Row()
+            self._rows[minute, module].peaks["peak_active"] = self._active.get(module, 0)
+        return self._rows[minute, module]
 
     def enter(self, module: str) -> None:
         with self._lock:
-            active = self._active[module] = self._active.get(module, 0) + 1
             peaks = self._row(module).peaks
+            active = self._active[module] = self._active.get(module, 0) + 1
             peaks["peak_active"] = max(peaks["peak_active"], active)
 
     def leave(self, module: str) -> None:
         with self._lock:
+            self._row(module)
             self._active[module] -= 1
 
     def add(self, module: str, status: int, total_ms: float, call: _Call) -> None:
@@ -155,10 +166,9 @@ class UsageStore:
         """모은 값을 파일에 더한다. 쓰지 못한 값은 버리고 알린다 — 쌓아 두면 메모리가 계속 는다."""
         with self._writing:
             with self._lock:
+                for module in [name for name, active in self._active.items() if active]:
+                    self._row(module)
                 rows, self._rows = self._rows, {}
-                for module, active in self._active.items():             # 시작도 끝도 없이 처리 중이기만 한 분에도 동시 처리 수를 남긴다
-                    if active:
-                        self._row(module)
                 cpu = time.process_time()
                 spent, self._cpu = (cpu - self._cpu) * 1000, cpu
             minute = self._minute()
