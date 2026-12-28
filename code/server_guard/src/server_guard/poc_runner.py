@@ -31,7 +31,7 @@ from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import analyze_rules
 from .build_run import BUILD_FIELDS, VERSION_PATH, has_local_path, run_part
 from .entry_port import analyze_entry_port
-from .llm_arm import AuditFailed, CallCapReached
+from .llm_arm import AuditFailed, CallCapReached, json_text
 from .poc_field_rules import field_rules
 from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, field
 from .poc_measure import measure
@@ -547,7 +547,7 @@ def write_record(out_dir: str | Path, record: dict[str, Any]) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{record['case_id']}_arm{int(record['arm'])}.json"
     with path.open("x", encoding="utf-8") as handle:
-        handle.write(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+        handle.write(json_text(record, indent=2) + "\n")
     return path
 
 

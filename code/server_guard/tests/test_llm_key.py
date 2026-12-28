@@ -222,6 +222,28 @@ def test_the_audit_line_tells_a_cut_off_answer_from_a_bad_one(tmp_path, monkeypa
     assert (line["status"], line["finish_reason"], line["usage"]) == ("error" if fails else "ok", recorded, {"total_tokens": 3})
 
 
+@pytest.mark.parametrize("place", ["finish_reason", "model", "content", "unreadable"])
+def test_a_reply_that_utf8_cannot_hold_still_leaves_its_usage(tmp_path, monkeypatch, fresh_counter, place):
+    odd = "끝\ud800"                                                        # 짝이 없는 대리 문자
+    body = {"model": odd if place == "model" else "m-1", "usage": {"total_tokens": 3}, "choices": [{
+        "finish_reason": odd if place in ("finish_reason", "unreadable") else "stop",
+        "message": {"content": "" if place == "unreadable" else json.dumps({"v": odd if place == "content" else 1})}}]}
+    monkeypatch.setattr(llm_arm, "_open", lambda req, timeout=0: _FakeResp(json.dumps(body).encode()))
+    audit = tmp_path / "audit.jsonl"
+    chat = llm_arm.Chat(KEY, "m", audit_path=str(audit))
+    if place == "unreadable":
+        with pytest.raises(ValueError):
+            chat.json_call("문장", strict=True)
+    else:
+        chat.json_call("문장", strict=True)
+    lines = audit.read_text(encoding="utf-8").splitlines()
+    line = json.loads(lines[-1])
+    assert len(lines) == 2 and line["status"] == ("error" if place == "unreadable" else "ok")
+    assert line["usage"] == {"total_tokens": 3}
+    assert (line["model_actual"], line["finish_reason"]) == (body["model"], body["choices"][0]["finish_reason"])
+    assert place == "unreadable" or line["output"] == json.loads(body["choices"][0]["message"]["content"])
+
+
 def test_call_limit_stops_before_the_next_call_and_counts_across_chats(monkeypatch, fresh_counter):
     sent = []
     monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))

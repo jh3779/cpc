@@ -153,6 +153,11 @@ class _AuditLost(_Billed):
     """응답은 읽었는데 완료 줄을 쓰지 못했다."""
 
 
+def json_text(value: Any, **options: Any) -> str:
+    """UTF-8 파일에 쓸 수 있는 JSON. 짝이 없는 대리 문자만 `\\ud800`처럼 이스케이프한다 — 읽으면 같은 값이다."""
+    return json.dumps(value, ensure_ascii=False, **options).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def _append_line(f: Any, entry: dict[str, Any]) -> None:
     """열린 감사 기록 파일에 한 줄을 쓰고 디스크에 확정한다(부르는 쪽이 파일 잠금을 쥔다).
     마지막 바이트가 줄바꿈이 아니면(쓰는 도중 끊긴 줄) 줄바꿈부터 넣는다 — 새 줄이 깨진 줄에 합쳐져 두 호출이 한 줄(1회)로 세지지 않게."""
@@ -161,7 +166,7 @@ def _append_line(f: Any, entry: dict[str, Any]) -> None:
     if size:
         if os.pread(f.fileno(), 1, size - 1) != b"\n":           # 경로를 다시 열면 그사이 바뀐 다른 파일을 볼 수 있다
             f.write("\n")
-    f.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+    f.write(json_text(entry, default=str) + "\n")
     f.flush()
     os.fsync(f.fileno())
 
