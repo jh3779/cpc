@@ -34,7 +34,7 @@
 | `stack.py` | **① 서버 여부·언어·버전·프레임워크 판정**(#417 PoC, 팀 합의 ⬜): 도구 이름은 `analyze_stack`이고 인자는 서비스 루트 하나다. 언어는 시작 명령과 선언 파일로, 서버 여부와 프레임워크는 시작 명령이 가리키는 파일의 코드와 의존성으로 정한다. 시작하는 방법이 모두 서버를 띄울 때만 서버로 확정한다. 다른 런타임이 섞이거나(`mixed_runtimes`) `tsconfig.json`이 있으면 확정하지 않는다. 버전은 저장소가 선언한 값을 적힌 대로 내고, Docker 이미지 태그만 있으면 후보로 둔다. 0안에는 `run_arm0(..., inspect_stack=analyze_stack)`으로 끼우며 기본값은 아직 기존 규칙이다 |
 | `stack_is_server.py` · `stack_language.py` · `stack_version.py` · `stack_framework.py` | ①의 필드별 판정: 찾은 근거로 확정·후보·미확인을 정한다. 언어 이름을 모르고 `stack_base.py`의 `_Language` 자리만 부른다 |
 | `stack_python.py` · `stack_node.py` · `stack_java.py` | ①의 언어별 부분: 의존성·가져오기·선언한 버전·서버를 띄우는 코드의 근거를 찾는다. 확정할지는 정하지 않는다 |
-| `stack_languages.py` | ①이 지원하는 언어의 목록. 언어를 더할 때 `_Language`를 채운 모듈을 여기에 넣는다 |
+| `stack_languages.py` | ①이 지원하는 언어의 목록. 언어를 더할 때 `_Language`를 채운 모듈을 여기에 넣는다. 시작 파일의 코드로 서버 여부를 판정하려면 `entry_port.py`도 그 언어의 시작 명령에서 파일 경로를 찾아야 한다 |
 | `stack_runtime.py` | ①의 런타임: 시작 명령과 선언 파일이 가리키는 언어와, 섞였는지를 정한다 |
 | `stack_js.py` · `stack_js_web.py` | ①이 쓰는 JavaScript·TypeScript 읽기: 앞의 것은 코드의 구조와 실행되는 자리, 뒤의 것은 웹 객체가 어디서 왔고 무엇으로 내보내지는지 |
 | `stack_base.py` | ①의 공통 부품: 파일 읽기, 근거 줄, 확정·후보 만들기, 언어가 채우는 자리(`_Language`) |
