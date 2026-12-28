@@ -1176,7 +1176,7 @@ def _js_keyword(code: str, end: int, words: str, ahead: str | None = None) -> bo
     return _js_keyword(code, start, ahead) if ahead else code[start - 1:start] != "." or _JS_NUMBER_DOT.search(code, max(0, start - 40), start) is not None
 
 
-_JS_NUMBER_DOT = re.compile(r"(?<![\w$.])(?:0|[1-9][\d_]*)\.$")      # `1.`의 점은 소수점이라 뒤의 낱말이 속성이 아니다
+_JS_NUMBER_DOT = re.compile(r"(?<![\w$.])(?:0|[1-9][\d_]*|0\d*[89]\d*)\.$")      # `1.`·`08.`의 점은 소수점이라 뒤의 낱말이 속성이 아니다(`07.`은 8진수라 속성)
 
 
 def _js_stepped(text: str, code: str, end: int, opened: dict[int, int]) -> bool:
@@ -1741,7 +1741,7 @@ def _js_rewired(code: str, web: set[str]) -> bool:
 
 
 def _js_surely(text: str, code: str, start: int) -> bool:
-    """`start`의 `module.exports… = …`이 파일을 읽을 때 반드시 실행되는 문장인지. 블록·조건·`&&` 안이거나 앞에 함수 밖의 `return`이 있으면 모른다."""
+    """`start`의 `module.exports… = …`이 파일을 읽을 때 반드시 실행되는 문장인지. 블록·조건·`&&` 안이거나 앞에 함수 밖의 `return`·`throw`가 있으면 모른다."""
     start -= len(re.search(r"(?:(?<![\w$.])exports\s*=\s*)?$", code[max(0, start - 200):start]).group())      # type: ignore[union-attr]
     before = _js_back(code, start)
     ended = code[:before][-1:] in ("", ";", "}")
@@ -1757,7 +1757,7 @@ def _js_surely(text: str, code: str, start: int) -> bool:
             ended = _js_stepped(text, code, before, opened) or _JS_NUMBER_DOT.search(code, max(0, before - 40), before) is not None or re.match(
                 r"[\w$\]]", code[before - 1]) is not None and not _js_keyword(code, before, "else|do|typeof|void|delete|new|await|yield|throw|case|in|of|instanceof")
     return (ended and not any(_js_around(code, start))
-            and not any(all(not item.start <= match.start() <= item.end for item in _js_functions(code)) for match in re.finditer(r"(?<![\w$.])return(?![\w$])", code[:start])))
+            and not any(all(not item.start <= match.start() <= item.end for item in _js_functions(code)) for match in re.finditer(r"(?<![\w$.])(?:return|throw)(?![\w$])", code[:start])))
 
 
 def _js_exports_moved(text: str, code: str) -> set[str] | None:
