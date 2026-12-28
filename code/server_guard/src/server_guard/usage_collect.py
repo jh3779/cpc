@@ -11,7 +11,7 @@
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
@@ -21,8 +21,8 @@ from .org_aws import AwsSession, assume_org_role
 from .org_registration import ConnectionStateError, ConnectionStore
 from .port import AccessDenied, CloudError
 from .usage_cost import (CPC_RECORD, CREATED, DELETED, INSTANCE, SAME_EVENT_WINDOW, SOURCE_RANK, STOPPED, ResourceKey, UsageEvent,
-                         rebuild)
-from .usage_event_store import Record, StoredUsage, UsageEventStore, changed, created_server
+                         timelines)
+from .usage_event_store import Record, UsageEventStore, changed, created_server
 
 INTERVAL = timedelta(minutes=10)
 AUDIT_DELAY = timedelta(minutes=15)
@@ -96,10 +96,10 @@ class UsageCollector:
         self._endings[scope] = waiting
 
 
-def _specifications(kept: StoredUsage, seen: Observed) -> list[Record]:
+def _specifications(kept: Iterable[UsageEvent], seen: Observed) -> list[Record]:
     """이미 저장된 생성 기록에 지금 읽은 사양을 얹는다. 같은 출처로 적는다 — 자원 조회가 생성을 본 것은 아니다."""
     made: dict[ResourceKey, UsageEvent] = {}
-    for event in kept.events:
+    for event in kept:
         if event.event_type == CREATED and event.key in seen.servers:
             made[event.key] = max(made.get(event.key, event), event, key=lambda e: (e.occurred_at, -SOURCE_RANK[e.source]))
     out = []
@@ -111,19 +111,12 @@ def _specifications(kept: StoredUsage, seen: Observed) -> list[Record]:
     return out
 
 
-def _endings(kept: StoredUsage, scope: tuple[str, str], seen: Observed, seen_at: datetime, *, storage: bool) -> dict[ResourceKey, str]:
+def _endings(kept: Iterable[UsageEvent], scope: tuple[str, str], seen: Observed, seen_at: datetime, *, storage: bool) -> dict[ResourceKey, str]:
     """기록으로는 이어지고 있는데 실제로는 꺼졌거나 사라진 자원."""
-    grouped: dict[ResourceKey, list[UsageEvent]] = {}
-    for event in kept.events:
-        if (event.key.account, event.key.location) == scope:
-            grouped.setdefault(event.key, []).append(event)
     out: dict[ResourceKey, str] = {}
-    for key, events in grouped.items():
+    for key, line in timelines((e for e in kept if (e.key.account, e.key.location) == scope), as_of=seen_at).items():
         if (key.kind != INSTANCE) != storage or key in seen.storage:
             continue
-        parent = grouped.get(kept.deleted_with[key], []) if key in kept.deleted_with else []
-        line = rebuild(key.kind, events, as_of=seen_at,
-                       server_deletions=[(e.occurred_at, e.source) for e in parent if e.event_type == DELETED])
         server: ServerSeen | None = seen.servers.get(key)
         if server is None or server.state == "terminated":
             if line.alive:

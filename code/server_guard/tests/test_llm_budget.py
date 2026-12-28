@@ -141,7 +141,7 @@ def test_timeout_is_recorded_as_unmeasured(server):
 
 
 def test_usage_is_recorded_once_when_the_completion_line_cannot_be_written(server, monkeypatch, tmp_path):
-    def fail(path, entry):
+    def fail(*_):
         raise OSError("disk")
     monkeypatch.setattr(llm_arm, "_append_audit", fail)
     server.replies = [answer()]

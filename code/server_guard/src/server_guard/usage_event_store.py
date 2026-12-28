@@ -3,7 +3,8 @@
 - 사건은 `created_server`·`created_storage`·`changed`로만 만든다. 생성 사건의 사양은 모두 적어야 하고, 읽지 못한 값은 `None`으로 적는다.
   그래야 「모름」과 「빠뜨림」이 갈린다. `None`은 계산에서 「계산 못 함」이 된다.
 - 표는 계정·위치·종류·ID·사건·시각이 같으면 한 행만 받는다. 같은 사건을 다시 받으면 비어 있던 사양을 채우고, 값이 서로 다르면
-  `disputed`에 이름을 남긴다. 한 번 달랐던 값은 뒤에 무엇이 와도 모르는 값이다.
+  `disputed`에 이름을 남긴다. 함께 생긴 디스크 목록은 디스크마다 견줘, 다른 디스크만 `deleted_with_server`를 비운다.
+  한 번 달랐던 값은 뒤에 무엇이 와도 모르는 값이다.
 - 출처가 달라도 한 행이므로 나머지 출처를 `other_sources`에 남긴다. 잃으면 `usage_cost`가 뒤에 온 기록을 같은 사건으로 합쳐
   빠진 중지 기록을 알아채지 못한다.
 - 점검을 통과했고 끊기지 않은 연결의 계정만 저장한다. 이미 저장한 기록은 연결을 끊은 뒤에도 읽는다.
@@ -24,7 +25,7 @@ from uuid import uuid4
 from .db import Database, Transaction
 from .discord_delivery_shared import timestamp
 from .org_connection_store import PASSED
-from .usage_cost import CREATED, INSTANCE, SOURCE_RANK, VOLUME, ResourceKey, UsageEvent, combine
+from .usage_cost import CREATED, INSTANCE, SOURCE_RANK, VOLUME, AttachedVolume, ResourceKey, UsageEvent, combine
 
 _VERSION = 1
 _TIME = "%Y-%m-%dT%H:%M:%S.%fZ"                          # D-141 ①: 소수 여섯 자리까지 늘 적는다
@@ -41,24 +42,11 @@ class UnreadableRecord(Exception):
     """저장된 기록이 약속한 모양이 아니다. 그 기록만 빼고 계산하지 않는다."""
 
 
-@dataclass(frozen=True, order=True)
-class AttachedVolume:
-    volume_id: str
-    deleted_with_server: bool
-
-
 @dataclass(frozen=True)
 class Record:
     """저장할 사건 하나. 아래 세 함수로 만든다."""
     event: UsageEvent
-    volumes: tuple[AttachedVolume, ...] | None = None    # 서버 생성: 함께 생긴 디스크. 빈 값은 「디스크 없음」, None은 「모름」
     other_sources: frozenset[str] = frozenset()
-
-
-@dataclass(frozen=True)
-class StoredUsage:
-    events: tuple[UsageEvent, ...]
-    deleted_with: dict[ResourceKey, ResourceKey]         # 디스크 → 지울 때 그 디스크도 함께 지워지는 서버(`Resource.deleted_with`)
 
 
 def created_server(key: ResourceKey, at: datetime, source: str, *, instance_type: str | None, public_ip: bool | None,
@@ -66,8 +54,10 @@ def created_server(key: ResourceKey, at: datetime, source: str, *, instance_type
     """`public_ip`는 서버가 켜져 있을 때 읽은 값만 준다. 꺼진 서버의 「주소 없음」은 모르는 값(None)이다."""
     if key.kind != INSTANCE:
         raise ValueError("서버가 아닙니다")
-    event = UsageEvent(_checked(key), CREATED, at, source, instance_type=instance_type, public_ip=public_ip)
-    return _valid(Record(event, None if volumes is None else tuple(sorted(volumes))))
+    found = None if volumes is None else tuple(sorted(volumes, key=lambda v: v.volume_id))
+    if any(v.deleted_with_server is None for v in found or ()):
+        raise ValueError("deleted_with_server: 읽지 못했으면 volumes를 None으로 적습니다")     # 디스크마다의 None은 기록끼리 다를 때만 쓴다
+    return _valid(Record(UsageEvent(_checked(key), CREATED, at, source, instance_type=instance_type, public_ip=public_ip, volumes=found)))
 
 
 def created_storage(key: ResourceKey, at: datetime, source: str, *, size_gb: int | None) -> Record:
@@ -102,18 +92,11 @@ class UsageEventStore:
         with self._database.transaction() as tx:
             _require_connected(tx, cloud_account_id)
 
-    def load(self, cloud_account_id: str) -> StoredUsage:
+    def load(self, cloud_account_id: str) -> tuple[UsageEvent, ...]:
         with self._database.transaction() as tx:
             rows = tx.all("SELECT * FROM usage_events WHERE cloud_account_id = ? ORDER BY occurred_at, usage_event_id", (cloud_account_id,))
-        events: list[UsageEvent] = []
-        deleted_with: dict[ResourceKey, ResourceKey] = {}
-        for record in map(_decode, rows):
-            event = replace(record.event, disputed=record.event.disputed - {_VOLUMES})
-            events += (replace(event, source=s) for s in sorted({event.source, *record.other_sources}, key=SOURCE_RANK.__getitem__))
-            for volume in record.volumes or ():
-                if volume.deleted_with_server:           # 이름을 다시 쓴 디스크면 나중에 만든 서버의 것이다
-                    deleted_with[replace(event.key, kind=VOLUME, resource_id=volume.volume_id)] = event.key
-        return StoredUsage(tuple(events), deleted_with)
+        return tuple(replace(record.event, source=source) for record in map(_decode, rows)
+                     for source in sorted({record.event.source, *record.other_sources}, key=SOURCE_RANK.__getitem__))
 
 
 def _require_connected(tx: Transaction, account: str) -> None:
@@ -146,14 +129,9 @@ def _put(tx: Transaction, record: Record, collected_at: str) -> bool:
 
 def _merged(a: Record, b: Record) -> Record:
     """같은 사건의 두 기록. 사양은 `usage_cost`가 기록을 합칠 때와 같은 규칙을 쓴다."""
-    event = combine(a.event, b.event)
-    volumes, disputed = (b.volumes if a.volumes is None else a.volumes), event.disputed
-    if None not in (a.volumes, b.volumes) and a.volumes != b.volumes:
-        disputed |= {_VOLUMES}
     sources = {a.event.source, b.event.source} | a.other_sources | b.other_sources
     first = min(sources, key=SOURCE_RANK.__getitem__)
-    return Record(replace(event, source=first, disputed=disputed, first_seen=None),
-                  None if _VOLUMES in disputed else volumes, frozenset(sources - {first}))
+    return Record(replace(combine(a.event, b.event), source=first, first_seen=None), frozenset(sources - {first}))
 
 
 def _spec_names(event: UsageEvent) -> tuple[str, ...]:
@@ -166,8 +144,8 @@ def _encode(record: Record) -> str | None:
     event = record.event
     body: dict[str, Any] = {name: getattr(event, name) for name in _spec_names(event)}
     if event.event_type == CREATED and event.key.kind == INSTANCE:
-        body[_VOLUMES] = None if record.volumes is None else [
-            {"id": v.volume_id, "deleted_with_server": v.deleted_with_server} for v in record.volumes]
+        body[_VOLUMES] = None if event.volumes is None else [
+            {"id": v.volume_id, "deleted_with_server": v.deleted_with_server} for v in event.volumes]
     if event.disputed:
         body["disputed"] = sorted(event.disputed)
     if record.other_sources:
@@ -185,13 +163,14 @@ def _decode(row: dict[str, Any]) -> Record:
             raise ValueError("v")
         disputed, others = (frozenset(body.pop(name, ())) for name in ("disputed", "other_sources"))
         spec = {name: body.pop(name) for name in _spec_names(event)}     # 없으면 KeyError — 「모름」으로 읽지 않는다
-        volumes = None
         if event.event_type == CREATED and key.kind == INSTANCE:
             items = body.pop(_VOLUMES)
-            volumes = None if items is None else tuple(AttachedVolume(i["id"], i["deleted_with_server"]) for i in items)
+            if items is not None and type(items) is not list:            # 빈 글자나 빈 객체를 「디스크 없음」으로 읽지 않는다
+                raise ValueError(_VOLUMES)
+            spec[_VOLUMES] = None if items is None else tuple(AttachedVolume(i["id"], i["deleted_with_server"]) for i in items)
         if body:
             raise ValueError("모르는 이름")
-        return _valid(Record(replace(event, disputed=disputed, **spec), volumes, others))
+        return _valid(Record(replace(event, disputed=disputed, **spec), others))
     except (KeyError, TypeError, ValueError, AttributeError) as error:   # 계정·자원 ID를 오류에 싣지 않는다
         raise UnreadableRecord(f"과금 기록을 읽지 못했습니다({type(error).__name__})") from None
 
@@ -206,9 +185,8 @@ def _valid(record: Record) -> Record:
     event, names = record.event, _spec_names(record.event)
     _checked(event.key)
     size, kind, public = event.size_gb, event.instance_type, event.public_ip
-    allowed = {*names, *((_VOLUMES,) if "instance_type" in names else ())}
-    given = {n for n in (*_SERVER_SPEC, *_STORAGE_SPEC) if getattr(event, n) is not None} | ({_VOLUMES} if record.volumes is not None else set())
-    if (given | event.disputed) - allowed:
+    given = {n for n in (*_SERVER_SPEC, *_STORAGE_SPEC) if getattr(event, n) is not None}
+    if (given | event.disputed) - set(names) or (event.volumes is not None and names != _SERVER_SPEC):
         raise ValueError("이 사건에 적을 수 없는 사양입니다")
     if given & event.disputed:
         raise ValueError("출처끼리 달랐던 사양에는 값을 적지 않습니다")
@@ -218,11 +196,11 @@ def _valid(record: Record) -> Record:
         raise ValueError("instance_type")
     if public is not None and type(public) is not bool:
         raise ValueError("public_ip")
-    for volume in record.volumes or ():
-        if type(volume.deleted_with_server) is not bool:
+    for volume in event.volumes or ():
+        if volume.deleted_with_server is not None and type(volume.deleted_with_server) is not bool:
             raise ValueError("deleted_with_server")
         _checked(replace(event.key, kind=VOLUME, resource_id=volume.volume_id))
-    if len({v.volume_id for v in record.volumes or ()}) != len(record.volumes or ()):
+    if len({v.volume_id for v in event.volumes or ()}) != len(event.volumes or ()):
         raise ValueError("같은 디스크가 두 번 있습니다")
     if not record.other_sources <= SOURCE_RANK.keys() - {event.source}:
         raise ValueError("other_sources")

@@ -1,16 +1,18 @@
 """#417 PoC 0안(규칙)·1안(규칙 + LLM 1회) 실행기.
 
-run_arm0(case_root, *, case_id, commit, build=None, inspect_env=None, inspect_stack=None) -> record
+run_arm0(case_root, *, case_id, commit, service_root=".", build=None, inspect_env=None, inspect_stack=None) -> record
+    case_root는 사례 폴더, service_root는 그 안의 서비스 폴더다. 분석과 근거 경로는 서비스 폴더 기준이다.
     build·inspect_env·inspect_stack(root) -> {"fields": {...}, "errors": [{"code", "path"}]}   넘기지 않은 자리는 지금 규칙을 쓴다.
     inspect_stack을 넘기면 is_server·language·version·framework는 그 결과만 쓴다(런타임 혼합·`tsconfig.json` 규칙도 그 함수의 몫이다).
 run_arm1(record0, case_root, chat, synthetic_case=True) -> record     record0은 바꾸지 않는다. chat.json_call은 많아야 한 번 부른다.
+    서비스 폴더는 record0에 적힌 것을 쓴다. 두 방식이 서로 다른 폴더를 볼 수 없다.
 write_record(out_dir, record) -> Path             <case_id>_arm<N>.json, 이미 있으면 FileExistsError
 
 - 기록의 모양과 `run_status` 기준은 `docs/02_technical-design/PoC-결과기록-형식-20261224.md`를 따른다.
-- 1안은 규칙이 확정하지 못한 필드만 묻고, 규칙 확정값은 덮지 않는다. 근거가 **보낸 파일의 실제 줄**이 아니면 버린다.
+- 1안은 규칙이 확정하지 못한 필드만 묻고, 규칙 확정값은 덮지 않는다. **보낸 파일의 실제 줄**이 아닌 근거와 받을 수 없는 후보는 그것만 빼고, 남는 것이 없으면 필드를 버린다.
 - 파일 본문은 키 파일을 빼고, 비밀 이름이 있는 줄은 통째로 가려 보내고, 그 값이 여러 줄일 수 있는 파일은 보내지 않는다. 실제 LLM 호출은 작업별 예산 승인(D-032) 뒤에만 한다.
 
-실행(0안만): PYTHONPATH=src python -m server_guard.poc_runner --case 01 --case-root <폴더> --commit <SHA> --out <폴더>
+실행(0안만): PYTHONPATH=src python -m server_guard.poc_runner --case 01 --case-root <폴더> [--service-root <하위 폴더>] --commit <SHA> --out <폴더>
 """
 from __future__ import annotations
 
@@ -26,13 +28,14 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from .analyzer_llm import UnsafeFile, read_safe_bytes
-from .analyzer_rules import analyze_rules, is_link_or_reparse_point
+from .analyzer_rules import analyze_rules
 from .build_run import BUILD_FIELDS, VERSION_PATH, has_local_path, run_part
 from .entry_port import analyze_entry_port
-from .llm_arm import CallCapReached
-from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, STATUSES, field
+from .llm_arm import AuditFailed, CallCapReached
+from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, field
 from .poc_measure import measure
 from .secret_values import SECRET_VALUE, redact_secrets
+from .service_root import service_root_in
 from .start_command import analyze_start_command, has_secret_sign, program_argv
 from .web_auth import restrict_demo_tools
 
@@ -50,6 +53,10 @@ _JSON_PAIR = re.compile(r'\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?\d+|
 _VALUE_LINE = re.compile(r"(?i)^\s*(?:-\s*)?(?:<value\b|[\"']?value[\"']?\s*[=:])")     # 이름과 값을 두 줄로 적는 설정
 _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 _META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage")
+_PATH_START = r"[\s\"'`;&|<>({\[:,=*?$]"                 # 경로 앞에 올 수 있는 글자. 닫는 중괄호 뒤는 `${ROOT}/사례`처럼 이어진 경로다
+_PATH_EDGE = r"[\s\"'`;&|<>(){}\[\]:,=*?$]"               # 셸 문장이나 옵션 안에서 경로가 끝나는 글자
+_URL_HOST = re.compile(r"(?<![\w+./-])[A-Za-z][\w+.-]*://(?=[^/])")        # `https://host`. `file:///…`은 파일 경로라 뺀다
+_STEP_BACK = re.compile(rf"/(?:(?!{_PATH_EDGE})[^/])+/\.\.(?=/|$|{_PATH_EDGE})")
 NOT_APPLICABLE_FIELDS = frozenset({"build_command"})     # 1안이 「해당 없음」을 낼 수 있는 필드. 다른 필드의 「없음」은 근거 줄로 보일 수 없다
 # 개인 컴퓨터 경로. 시작 명령에는 `/app/…` 같은 컨테이너 경로가 정상이라 절대 경로를 모두 막지 않는다(`/home/node/…`도 걸리는 어림 검사다).
 _PERSONAL_PATH = re.compile(r"(?:^|[=\s\"':,(;|&<>]|(?:^|[\s\"'=])-[A-Za-z])(?:/+(?:Users|home)/|~|[A-Za-z]:[\\/])")
@@ -62,13 +69,6 @@ Part = Callable[[Path], dict[str, Any]]
 
 
 # ---- 0안 ----
-def _root(case_root: str | Path) -> Path | None:
-    root = Path(case_root)
-    if not root.is_dir() or is_link_or_reparse_point(root.lstat()):
-        return None
-    return root.resolve()
-
-
 def _text(root: Path, relative: str) -> str | None:
     try:
         text = read_safe_bytes(root / relative, root).decode("utf-8-sig")
@@ -152,20 +152,22 @@ def _collect(root: Path, build: Part | None, inspect_env: Part | None,
     return {name: fields[name] for name in FIELD_NAMES}, errors
 
 
-def run_arm0(case_root: str | Path, *, case_id: str, commit: str, build: Part | None = None,
+def run_arm0(case_root: str | Path, *, case_id: str, commit: str, service_root: str | Path = ".", build: Part | None = None,
              inspect_env: Part | None = None, inspect_stack: Part | None = None) -> dict[str, Any]:
-    root = _root(case_root)
+    root = service_root_in(case_root, service_root)
+    inside, stop = None, None                                # 받은 글자는 사례 밖의 절대 경로일 수 있어, 확인한 상대 경로만 남긴다
     if root is None:
         collected = ({name: field("unknown", reason="invalid_root") for name in FIELD_NAMES},
                      [{"code": "invalid_root", "path": None}])
         measurements = {"elapsed_ms": 0, "cpu_ms": 0, "max_memory_mb": None}
-        status = "failure"
+        status, stop = "failure", "error"
     else:
+        inside = root.relative_to(Path(case_root).resolve()).as_posix()
         collected, measurements = measure(_collect, root, build, inspect_env, inspect_stack)
         status = "success"                                   # 분석 하나의 오류는 `errors`에만 남긴다. 중간에 멈춘 것이 아니다
     fields, errors = collected
-    return {"schema_version": "draft-1", "case_id": case_id, "arm": 0, "commit": commit, "service_root": ".",
-            "rule_version": commit, "model_config": None, "run_status": status, "stop_reason": None, "errors": errors,
+    return {"schema_version": "draft-1", "case_id": case_id, "arm": 0, "commit": commit, "service_root": inside,
+            "rule_version": commit, "model_config": None, "run_status": status, "stop_reason": stop, "errors": errors,
             "fields": fields, "measurements": {**measurements, "github_api_calls": 0},
             "usage": {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0, "unmeasured_calls": 0, **_NO_TOOLS},
             "llm_calls": []}
@@ -245,8 +247,9 @@ def _prompt(targets: list[str], sent: dict[str, str]) -> str:
         '응답 모양: {"fields": {"<이름>": {"status": "confirmed|candidate|not_applicable|unknown", "value": ..., '
         '"candidates": [{"value": ...}], "evidence": [{"path": "...", "line_start": 1, "line_end": 1}]}}}\n'
         f"근거 줄이 없으면 unknown으로 답한다. not_applicable은 {', '.join(sorted(NOT_APPLICABLE_FIELDS))}에만 쓴다. "
-        "value 모양: is_server=true/false, port=정수, env_names·db_candidates=문자열 목록, "
-        'start_command={"argv": ["..."], "condition": "docker|package_script"}, 그 밖=문자열.\n'
+        "value 모양: is_server=true/false, port=정수, env_names=문자열 목록, "
+        'start_command={"argv": ["..."], "condition": "docker|package_script"}, 그 밖=문자열. '
+        'db_candidates는 confirmed여도 value를 비우고 candidates에 하나씩 담는다.\n'
         "새로 찾은 값에 절대 경로를 적지 않는다. start_command에는 컨테이너 안의 경로를 적어도 된다.\n\n" + files)
 
 
@@ -284,47 +287,86 @@ def _option_value(name: str, option: dict[str, Any]) -> Any:
     return option.get("value")
 
 
-def _options(name: str, values: list, proof: list) -> list[dict[str, Any]]:
-    return [{**(value if name == "start_command" else {"value": value}), "evidence": proof} for value in values]
-
-
 def _usable(name: str, values: list, known: list) -> bool:
     """하나씩 본 값이 모두 받을 수 있는 것인지. 규칙이 이미 후보로 낸 값(`known`)은 경로를 보지 않는다 — 0안의 후보가 1안에서만 빠지지 않게."""
     return all(valid_value(name, [value] if name in SET_FIELDS else value) and (value in known or not _carries_local_path(name, value))
                for value in values)
 
 
-def _accept(name: str, item: Any, sent: dict[str, str], ruled: dict[str, Any]) -> dict[str, Any] | None:
-    """LLM이 낸 필드 하나를 검사한다. `ruled`는 같은 필드의 0안 결과다. 받아들일 수 없으면 None."""
-    if not isinstance(item, dict) or item.get("status") not in STATUSES or item["status"] == "unknown":
-        return None
-    proof = item.get("evidence")
-    if not isinstance(proof, list) or not proof:
-        return None
-    clean = []
-    for entry in proof:
+def _names_case_folder(value: Any, case_paths: set[str]) -> bool:
+    """실행한 컴퓨터의 사례 폴더가 값에 들어 있는지. `value`는 `valid_value`를 통과한 것이다."""
+    texts = value["argv"] if isinstance(value, dict) else [value] if isinstance(value, str) else []
+    return any(_is_whole_path(text, match) for given in texts for text in _path_spellings(given) for path in case_paths
+               for match in re.finditer(re.escape(path), text))
+
+
+def _joined_before(text: str) -> str:
+    """경로 바로 앞에 붙어 있는 글자. 비어 있으면 그 자리에서 경로가 시작한다."""
+    if text.endswith(")"):
+        # `$(pwd)/사례`·`release(blue)/사례`는 이어진 경로, 셸의 `case … in dev)/사례`는 새 명령의 시작이다.
+        # `case` 문은 공백 없이 쓸 수 없으므로, 셸을 해석하지 않고 앞에 공백이 있으면 새 명령으로 본다(드문 정상 후보도 버린다)
+        return "" if re.search(r"\s", text) else ")"
+    return re.split(_PATH_START, text)[-1]
+
+
+def _path_spellings(text: str) -> list[str]:
+    """경로를 돌려 쓴 표기(`//`·`/./`·`/x/..`)를 푼 글자. `..`은 풀기 전과 뒤를 모두 본다."""
+    spellings = [re.sub(r"/(?:\.?/)+", "/", _URL_HOST.sub("url-", text))]       # 주소의 `//host`를 경로로 풀지 않는다
+    while (shorter := _STEP_BACK.sub("", spellings[-1], count=1)) != spellings[-1]:
+        spellings.append(shorter)
+    return spellings
+
+
+def _is_whole_path(text: str, match: re.Match[str]) -> bool:
+    """찾은 자리가 그 폴더 자체이거나 그 안의 경로인지. 앞뒤로 이름이 이어지면(`/srv/사례`·`사례-data`) 다른 폴더다."""
+    before = _joined_before(text[:match.start()])
+    attached = before.startswith("-") and "/" not in before      # `-C/사례`처럼 옵션에 붙여 쓴 경로
+    return (not before or attached) and re.match(rf"$|/|{_PATH_EDGE}", text[match.end():]) is not None
+
+
+def _proof(given: Any, sent: dict[str, str]) -> list[dict[str, Any]]:
+    """보낸 파일의 실제 줄을 가리키는 근거만 남긴다."""
+    kept = []
+    for entry in given if isinstance(given, list) else ():
         if not isinstance(entry, dict) or not isinstance(entry.get("path"), str) or entry["path"] not in sent:
-            return None
+            continue
         start, end = entry.get("line_start"), entry.get("line_end")
-        if type(start) is not int or type(end) is not int or not 1 <= start <= end <= len(sent[entry["path"]].split("\n")):
-            return None
-        clean.append({"path": entry["path"], "line_start": start, "line_end": end})
-    status = item["status"]
+        if type(start) is int and type(end) is int and 1 <= start <= end <= len(sent[entry["path"]].split("\n")):
+            kept.append({"path": entry["path"], "line_start": start, "line_end": end})
+    return kept
+
+
+def _accept(name: str, item: Any, sent: dict[str, str], ruled: dict[str, Any], case_paths: set[str]) -> dict[str, Any] | None:
+    """LLM이 낸 필드 하나를 검사한다. `ruled`는 같은 필드의 0안 결과다. 받아들일 수 없으면 None.
+
+    근거와 후보는 틀린 것만 뺀다. 하나 때문에 필드를 버리면 2안·3안(#517 4절)보다 1안의 누락만 늘어난다."""
+    status = item.get("status") if isinstance(item, dict) else None
+    if status not in ("confirmed", "candidate", "not_applicable"):
+        return None
+    proof = _proof(item.get("evidence"), sent)
+    if status == "not_applicable":
+        return field(status, evidence=proof, reason="llm") if proof and name in NOT_APPLICABLE_FIELDS else None
     known = [_option_value(name, option) for option in ruled["candidates"]]
-    if status == "confirmed":
-        value = item.get("value")
-        if not valid_value(name, value) or not _usable(name, value if name in SET_FIELDS else [value], known):
-            return None
-        if name == "db_candidates":      # 결과 기록 형식(#459): DB는 확정이어도 `candidates`에 두고 `value`는 비운다
-            return field(status, candidates=_options(name, value, clean), evidence=clean, reason="llm")
-        return field(status, value, clean, reason="llm")
-    if status == "candidate":
-        options = item.get("candidates")
-        if not isinstance(options, list) or not options or not all(isinstance(o, dict) for o in options):
-            return None
-        values = [_option_value(name, option) for option in options]
-        return field(status, candidates=_options(name, values, clean), evidence=clean, reason="llm") if _usable(name, values, known) else None
-    return field(status, evidence=clean, reason="llm") if name in NOT_APPLICABLE_FIELDS else None
+
+    def fits(value: Any) -> bool:                                # 규칙이 낸 후보는 경로를 보지 않는다
+        return _usable(name, [value], known) and (value in known or not _names_case_folder(value, case_paths))
+
+    value, options = item.get("value"), item.get("candidates")
+    if status == "confirmed" and name != "db_candidates":
+        taken = proof and valid_value(name, value) and all(map(fits, value if name in SET_FIELDS else [value]))
+        return field(status, value, proof, reason="llm") if taken else None
+    if status == "confirmed" and not options and isinstance(value, list):    # DB는 확정이어도 `candidates`에 둔다(#459). `value`에 적은 답도 옮긴다
+        options = [{"value": found} for found in value]
+    kept = []
+    for option in options if isinstance(options, list) else ():
+        if not isinstance(option, dict):
+            continue
+        value, lines = _option_value(name, option), _proof(option["evidence"], sent) if "evidence" in option else proof
+        if lines and fits(value):
+            kept.append({**(value if name == "start_command" else {"value": value}), "evidence": lines})
+    if not kept:
+        return None
+    return field(status, candidates=kept, evidence=proof or [line for option in kept for line in option["evidence"]], reason="llm")
 
 
 @contextmanager
@@ -403,7 +445,7 @@ def _entry(call_id: str | None, status: str, billed: bool | None) -> dict[str, A
 
 def _usage(entries: list[dict[str, Any]], bad_lines: int | None) -> dict[str, Any]:
     """측정하지 못한 값은 null이다. 토큰을 모르는 요청이나 읽을 수 없는 감사 줄이 하나라도 있으면 토큰 합계도 null이다."""
-    if bad_lines is None:
+    if bad_lines is None or any(e["call_id"] and e["ts"] is None for e in entries):   # 파일에 줄이 하나도 없던 요청(`_attempts`가 채운 것)
         return {"calls": None, "input_tokens": None, "output_tokens": None, "cost_usd": None, "unmeasured_calls": None, **_NO_TOOLS}
     tokens = [((e["usage"] or {}).get("prompt_tokens"), (e["usage"] or {}).get("completion_tokens")) for e in entries]
     unmeasured = bad_lines + sum(not (type(sent) is int and type(got) is int) for sent, got in tokens)
@@ -428,8 +470,14 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     record = copy.deepcopy(record0)
     record.update(arm=1, model_config=getattr(chat, "model", None))
     targets = [name for name, item in record["fields"].items() if item["status"] not in ("confirmed", "not_applicable")]
-    root = _root(case_root)
-    if root is None or not targets:
+    # 0안이 시작을 거절한 기록. 예전 기록에는 `service_root`가 "."로 남아 있고, 분석 하나가 낸 `invalid_root`는 `success`로 온다
+    if record["run_status"] == "failure" and any(error["code"] == "invalid_root" for error in record["errors"]):
+        record.update(service_root=None, stop_reason="error")
+        return record
+    root = service_root_in(case_root, record["service_root"])
+    if root is None:                                             # 0안이 분석한 뒤에 폴더가 바뀌었다
+        return _stopped(record, "error", "invalid_root")
+    if not targets:
         return record
     if restrict_demo_tools():
         return _stopped(record, "error", "service_disabled")
@@ -444,9 +492,11 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     def call() -> Any:
         nonlocal failure, stop, unreadable
         try:
-            return chat.json_call(prompt)
+            return chat.json_call(prompt, strict=True)
         except CallCapReached:
             failure, stop = "llm_call_cap", "calls"
+        except AuditFailed:
+            failure = "audit_failed"
         except (Exception, SystemExit) as exc:               # `Chat`은 API 오류를 SystemExit으로 알린다. 문구는 남기지 않는다
             failure, unreadable = "llm_call_failed", isinstance(exc, (ValueError, LookupError, TypeError, RecursionError))
         return None
@@ -454,13 +504,16 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     reply, measurements = measure(call)
     entries, bad_lines = _attempts(chat, offset, before, reserved)
     record["llm_calls"] = entries
-    record["usage"] = _usage(entries, bad_lines)
+    # 감사 파일을 읽지 못했거나, 보낸 요청의 줄이 통째로 없어졌다. 깨진 줄이 있어도 그 요청의 것인지는 알 수 없다
+    uncounted = bad_lines is None or len(entries) < len(getattr(chat, "call_ids", [])) - reserved
+    audited = getattr(chat, "audit_path", None) is not None      # 감사 기록을 쓰지 않는 `Chat`은 셀 수 없을 뿐 실패가 아니다
+    record["usage"] = _usage(entries, None if uncounted else bad_lines)
     if bad_lines:
         record["errors"].append({"code": "audit_bad_line", "path": None})
     for key in ("elapsed_ms", "cpu_ms"):
         record["measurements"][key] = record["measurements"][key] + measurements[key]
     record["measurements"]["max_memory_mb"] = measurements["max_memory_mb"]
-    if any(entry["status"] == "unknown" for entry in entries):   # 요청은 끝났는데 완료 줄이 없다. 답이 있어도 호출 기록이 빠져 비교에 쓸 수 없다
+    if audited and uncounted or any(entry["status"] == "unknown" for entry in entries):   # 요청은 끝났는데 완료 줄이 없다. 답이 있어도 호출 기록이 빠져 비교에 쓸 수 없다
         if failure == "llm_call_cap":                            # 다시 실행하려면 추가 승인이 필요하다는 표시라 가리지 않는다
             record["errors"].append({"code": "audit_failed", "path": None})
         else:
@@ -471,13 +524,18 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
         failure = "invalid_answer"
     if failure:
         return _stopped(record, stop, failure)
+    case_paths = {os.path.abspath(case_root), os.path.realpath(case_root)} - {os.sep}
     for name, item in reply["fields"].items():
-        accepted = _accept(name, item, sent, record["fields"][name]) if name in targets else None
+        accepted = _accept(name, item, sent, record["fields"][name], case_paths) if name in targets else None
         if accepted is not None:
             record["fields"][name] = accepted
         elif not (isinstance(item, dict) and item.get("status") == "unknown"):
             record["errors"].append({"code": "llm_field_rejected", "path": None, "field": name if name in FIELD_NAMES else None})
     return record
+
+
+# 2안·3안의 실행 함수(`agent_run`)가 같은 규칙을 쓴다
+audit_end, audit_attempts, audit_usage, option_value, usable = _audit_end, _attempts, _usage, _option_value, _usable
 
 
 def write_record(out_dir: str | Path, record: dict[str, Any]) -> Path:
@@ -494,11 +552,12 @@ def write_record(out_dir: str | Path, record: dict[str, Any]) -> Path:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="#417 PoC 0안(규칙) 실행. 사례마다 새 프로세스로 부른다(최대 메모리 측정).")
     parser.add_argument("--case", required=True)
-    parser.add_argument("--case-root", required=True)
+    parser.add_argument("--case-root", required=True, help="사례 폴더")
+    parser.add_argument("--service-root", default=".", help="사례 폴더 안의 서비스 폴더(기본: 사례 폴더 자체)")
     parser.add_argument("--commit", required=True)
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
-    print(write_record(args.out, run_arm0(args.case_root, case_id=args.case, commit=args.commit)))
+    print(write_record(args.out, run_arm0(args.case_root, case_id=args.case, commit=args.commit, service_root=args.service_root)))
 
 
 if __name__ == "__main__":
