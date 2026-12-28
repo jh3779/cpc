@@ -425,10 +425,13 @@ def test_the_cap_continues_from_the_calls_already_in_the_audit_file(monkeypatch,
     assert "누적 5회" in str(e.value.code) and len(sent) == 5                     # 456회 상한이 재실행마다 0에서 다시 시작하지 않는다
 
 
+OLD = {"ts": "2026-01-01T00:00:00+00:00", "prompt_sha256": "a" * 64}               # 예약 줄이 없던 예전 형식에도 있는 칸
+
+
 def test_prior_calls_count_successes_billed_errors_and_broken_lines_but_not_unbilled_errors(monkeypatch, tmp_path, fresh_counter):
     log = tmp_path / "mix.jsonl"
     log.write_text("\n".join([
-        json.dumps({"status": "ok", "prompt": "a"}),
+        json.dumps({"status": "ok", "prompt": "a", **OLD}),
         json.dumps({"status": "error", "billed": False, "detail": "API 오류 400"}),      # 응답이 없던 호출 — 세지 않는다
         json.dumps({"status": "error", "billed": True, "usage": {"total_tokens": 9}}),    # 과금된 오류 — 센다
         '{"status": "ok", "prompt": "쓰다가 끊긴 줄',                                   # 깨진 줄 — 호출이 있었다고 보고 센다(보수적)
@@ -445,7 +448,7 @@ def test_prior_calls_count_successes_billed_errors_and_broken_lines_but_not_unbi
 
 def test_the_existing_calls_are_added_once_per_file_even_with_several_chats(monkeypatch, tmp_path, fresh_counter):
     log = tmp_path / "two.jsonl"
-    log.write_text("\n".join(json.dumps({"status": "ok"}) for _ in range(2)) + "\n", encoding="utf-8")
+    log.write_text("\n".join(json.dumps({"status": "ok", **OLD}) for _ in range(2)) + "\n", encoding="utf-8")
     monkeypatch.setattr(llm_arm, "_open", _fake_urlopen([]))
     a, b = llm_arm.Chat(KEY, "m", max_calls=4, audit_path=str(log)), llm_arm.Chat(KEY, "m", max_calls=4, audit_path=str(log))
     a.json_call("1"); b.json_call("2")                                           # 2 + 1 + 1 = 4 (기존 2회를 두 번 더하지 않는다)
@@ -465,7 +468,7 @@ def test_an_audit_file_that_cannot_be_read_stops_the_run_instead_of_guessing(mon
 
 def test_without_a_cap_prior_calls_are_not_counted(monkeypatch, tmp_path, fresh_counter):
     log = tmp_path / "many.jsonl"
-    log.write_text("\n".join(json.dumps({"status": "ok"}) for _ in range(500)) + "\n", encoding="utf-8")
+    log.write_text("\n".join(json.dumps({"status": "ok", **OLD}) for _ in range(500)) + "\n", encoding="utf-8")
     monkeypatch.setattr(llm_arm, "_open", _fake_urlopen([]))
     chat = llm_arm.Chat(KEY, "m", audit_path=str(log))                           # 상한이 없으면 기록 수와 무관하다
     assert chat.json_call("x") == {"ok": True}

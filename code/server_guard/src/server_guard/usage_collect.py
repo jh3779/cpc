@@ -198,7 +198,9 @@ def _left_behind(kept: tuple[UsageEvent, ...], scope: tuple[str, str], seen: Obs
                     and (disk := replace(key, kind=VOLUME, resource_id=v.volume_id)) in seen.storage
                     and not any(e.key == disk and e.occurred_at > end.made for e in deleted)}
             if left:
-                volumes = [replace(v, deleted_with_server=False) if v.volume_id in left else v for v in end.volumes]
+                # 앞서 「모름」이 된 디스크도 함께 적는다. 이 값은 저장된 「모름」을 바꾸지 않는다
+                volumes = [replace(v, deleted_with_server=False) if v.volume_id in left or v.deleted_with_server is None else v
+                           for v in end.volumes]
                 out += [created_server(key, e.occurred_at, e.source, instance_type=None, public_ip=None, volumes=volumes)
                         for e in kept if e.key == key and e.event_type == CREATED and e.occurred_at == end.made]
     return out
