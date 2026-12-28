@@ -13,6 +13,8 @@
 **한 계획은 만든 컴퓨터에서만 지운다.** 잠금과 의도 기록은 컴퓨터 안에만 있어서, 다른 컴퓨터는 지난 삭제의 결과를 모른다. 그래서 계획 ID는
 이 실행기가 만들고(`--new-plan`) 그 컴퓨터의 기록 폴더에 묶는다. 다른 컴퓨터에서 새 계획을 만들어도 브로커 정책이 계획 하나의 삭제 세션만
 허용하므로, 사람이 그 정책을 바꾸기 전에는 지우지 못한다. **지난 실행이 「결과 불명」이면 정책의 계획 ID를 바꾸지 않는다.**
+한계: 기록 폴더를 지난 삭제 **이전** 상태로 되돌리면(디스크 통째 복원, 파일 일부 삭제) 그 삭제를 모른다. 컴퓨터 안의 기록만으로는 알아낼 수
+없으므로, 계획을 만든 뒤 시험이 끝날 때까지 그 컴퓨터를 복원하지 않는다. 복원했다면 그 계획은 버리고 CloudTrail에서 삭제 기록부터 확인한다.
 
 준비(사람이 한다 — 1단계 `l2_org_check`의 준비에 더해):
 1. 계획 ID는 `--new-plan`으로 만든다(AWS 호출 없음). 만든 사람 ID: `python -c "import secrets; print('own_' + secrets.token_hex(8))"`
@@ -118,15 +120,26 @@ _METHODS = {                                              # 프로파일이 자�
 }
 
 
-def require_keyless_profile(profile: str) -> BotocoreSession:
-    """프로파일의 자격이 로그인(`aws login`·SSO)에서 시작할 때만, **검사한 설정을 담은** SDK 세션을 준다. 맡은 역할의 이름만으로는 장기 키로 맡았는지
-    알 수 없다. AWS를 부르지 않고 AWS 설정 파일만 읽는다. 첫 프로파일은 역할을 맡는 것이어야 한다(아니면 SDK가 서버·컨테이너 자격까지 찾는다)."""
-    session = BotocoreSession()
+_PASSED_ON = ("region", "mfa_serial", "role_session_name", "duration_seconds", "external_id")   # 자격의 출처를 바꾸지 않아 사본에 같이 옮기는 설정
+Settings = dict[str, dict[str, str]]
+
+
+@dataclass(frozen=True)
+class CheckedSettings:
+    """검사를 통과한 프로파일들과 그 로그인 설정. 여기 없는 것은 자격을 얻을 때 쓰지 않는다."""
+    profiles: Settings
+    sso_sessions: Settings
+
+
+def require_keyless_profile(profile: str) -> CheckedSettings:
+    """프로파일의 자격이 로그인(`aws login`·SSO)에서 시작할 때만 검사한 설정을 준다. 맡은 역할의 이름만으로는 장기 키로 맡았는지 알 수 없다.
+    AWS를 부르지 않고 AWS 설정 파일만 읽는다. 첫 프로파일은 역할을 맡는 것이어야 한다(아니면 SDK가 서버·컨테이너 자격까지 찾는다)."""
     try:
-        config = session.full_config                      # 세션이 이 값을 계속 쓴다 — 검사 뒤 파일이 바뀌어도 다시 읽지 않는다
+        config = BotocoreSession().full_config
     except BotoCoreError as exc:
         raise CheckConfigError(f"AWS 설정 파일을 읽지 못했다({type(exc).__name__})") from None
-    profiles, name, seen = config.get("profiles", {}), profile, set()      # type: dict[str, Any], str | None, set[str]
+    profiles, sso_sessions = config.get("profiles", {}), config.get("sso_sessions", {})
+    name, seen = profile, {}                              # type: str | None, Settings
     while name is not None and name in profiles and name not in seen:
         settings = profiles[name]
         methods = [method for method, keys in _METHODS.items() if any(key in settings for key in keys)]
@@ -134,9 +147,10 @@ def require_keyless_profile(profile: str) -> BotocoreSession:
             raise CheckConfigError(f"{ENV_BROKER_PROFILE}가 파일에 저장된 키에서 시작한다 — 로그인(aws login·SSO)한 프로파일을 원본으로 쓴다")
         if len(methods) != 1 or (not seen and methods != ["role"]):
             break
-        seen.add(name)
-        if _signs_in(methods[0], settings, config.get("sso_sessions", {})):
-            return session
+        seen[name] = _kept(settings, (*_METHODS[methods[0]], *_PASSED_ON))
+        if _signs_in(methods[0], settings, sso_sessions):
+            used = settings.get("sso_session")
+            return CheckedSettings(seen, {used: _kept(sso_sessions[used], ("sso_start_url", "sso_region", "sso_registration_scopes"))} if used else {})
         name = _next_profile(methods[0], settings)
     raise CheckConfigError(f"{ENV_BROKER_PROFILE}가 로그인(aws login·SSO)에서 시작하는지 확인하지 못했다 — 역할 프로파일의 원본마다 방식 하나만, 빠짐없이 적는다")
 
@@ -158,6 +172,38 @@ def _next_profile(method: str, settings: Mapping[str, Any]) -> str | None:
     if method == "role" and settings.get("role_arn") and not {"credential_source", "web_identity_token_file"} & set(settings):
         return settings.get("source_profile")
     return None
+
+
+def _kept(settings: Mapping[str, Any], keys: tuple[str, ...]) -> dict[str, str]:
+    return {key: settings[key] for key in keys if key in settings}
+
+
+def _config_text(checked: CheckedSettings, path: Path) -> str:
+    """검사한 설정만 담은 AWS 설정 파일. `aws` 명령은 따로 도는 프로그램이라, 그 명령에도 이 파일(`path`)만 읽으라고 적는다."""
+    lines = []
+    for kind, sections in (("profile", checked.profiles), ("sso-session", checked.sso_sessions)):
+        for name, settings in sections.items():
+            lines += [f"[{kind} {shlex.quote(name)}]", *(f"{key} = {_only_reading(path, value) if key == 'credential_process' else value}" for key, value in settings.items())]
+    return "\n".join([*lines, ""])
+
+
+def _only_reading(path: Path, command: str) -> str:
+    source = shlex.quote(str(_exported_profile(command)))
+    return f"env AWS_CONFIG_FILE={shlex.quote(str(path))} AWS_SHARED_CREDENTIALS_FILE={os.devnull} aws configure export-credentials --profile {source} --format process"
+
+
+def _pinned_session(checked: CheckedSettings, folder: Path) -> BotocoreSession:
+    """검사한 설정의 사본만 읽는 SDK 세션. 검사 뒤에 원래 파일이 바뀌어도 다른 자격을 고르지 않는다. `folder`는 실행이 끝날 때까지 있어야 한다."""
+    path = folder / "aws-config"
+    path.write_text(_config_text(checked, path), encoding="utf-8")
+    session = BotocoreSession()
+    session.set_config_variable("config_file", str(path))
+    session.set_config_variable("credentials_file", os.devnull)
+    copied = session.full_config
+    without_command = lambda profiles: {name: {k: v for k, v in s.items() if k != "credential_process"} for name, s in profiles.items()}
+    if without_command(copied.get("profiles", {})) != without_command(checked.profiles) or copied.get("sso_sessions", {}) != checked.sso_sessions:
+        raise CheckConfigError("검사한 설정을 그대로 옮기지 못했다 — 프로파일 이름과 값을 단순하게 적는다")
+    return session
 
 
 def _exported_profile(command: Any) -> str | None:
@@ -374,13 +420,13 @@ def run(*, config_path: Path, env: Mapping[str, str], group_id: str, plan_id: st
         raise CheckConfigError("같은 계정·리전에서 이 시험이 이미 실행 중이다 — 끝난 뒤 다시 실행한다")
     try:
         return _run_locked(request, profile=profile, claims=claims, state=state, out_dir=out_dir,
-                           session_factory=partial(session_factory, botocore_session=checked), ask=ask, now=now, sleep=sleep, say=say)
+                           session_factory=session_factory, checked=checked, ask=ask, now=now, sleep=sleep, say=say)
     finally:
         lock.release()
 
 
 def _run_locked(request: DeleteRequest, *, profile: str, claims: Any, state: Path, out_dir: Path, session_factory: Callable[..., Any],
-                ask: Callable[[str], str], now: Callable[[], datetime], sleep: Callable[[float], None], say: Callable[[str], None]) -> int:
+                checked: CheckedSettings, ask: Callable[[str], str], now: Callable[[], datetime], sleep: Callable[[float], None], say: Callable[[str], None]) -> int:
     """실행 잠금을 쥔 채 도는 부분. 시작 기록부터는 멈춰도 예외 대신 「중단」으로 남긴다."""
     audit = FileAuditLog(state / "audit.jsonl", now)
     intents, ledger = DurableIntentLog(state / "intents.json"), Ledger()
@@ -391,7 +437,8 @@ def _run_locked(request: DeleteRequest, *, profile: str, claims: Any, state: Pat
                    document("시작함 — 끝나지 않음", ["이 문구가 남아 있으면 끝나기 전에 멈춘 것이다. 삭제 호출이 있었을 수 있다 — 콘솔에서 대상을 확인한다."]))
     try:
         with tempfile.TemporaryDirectory(prefix="cpc-org-delete-") as private:
-            sts = _broker_sts(session_factory, profile, request.region, request.target.broker_principal_arn)
+            pinned = partial(session_factory, botocore_session=_pinned_session(checked, Path(private)))
+            sts = _broker_sts(pinned, profile, request.region, request.target.broker_principal_arn)
             cloud = _open_cloud(request, sts, Path(private) / "org.db", clouds, now)
             if UNRESOLVED_RESULTS & set(resume(cloud, ledger, intents, audit=audit).values()):
                 raise NotDeleted("지난 실행의 삭제 결과를 아직 모른다 — 콘솔과 CloudTrail에서 확인하고, 기록 폴더는 지우지 않는다")

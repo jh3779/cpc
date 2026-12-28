@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import shutil
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import boto3
 import pytest
@@ -335,20 +337,87 @@ def test_a_key_in_the_shared_credentials_file_is_seen_too(stage):
 ])
 def test_a_broker_profile_that_starts_from_a_sign_in_is_accepted(stage, profiles):
     _profiles(stage.tmp, profiles)
-    assert stage.run() == 0
-
-
-def test_the_session_is_made_from_the_checked_settings_not_from_the_name_again(stage):
-    """검사한 뒤 설정 파일이 바뀌어도 세션은 검사한 설정으로 만든다."""
-    made = []
+    copied = []
 
     def factory(**kw):
-        _profiles(stage.tmp, {"cpc-broker": {"role_arn": BROKER, "source_profile": "signin"}, "signin": {"credential_process": "print-my-keys"}})
-        real = boto3.Session(**kw)
-        made.append((real.profile_name, real._session.full_config["profiles"]["signin"]))
+        config = kw["botocore_session"].full_config
+        copied.append({**config["profiles"], **{f"sso-session {name}": values for name, values in config["sso_sessions"].items()}})
         return stage.broker(**kw)
     assert stage.run(session_factory=factory) == 0
-    assert made == [("cpc-broker", KEYLESS["signin"])]
+    signed_in = {name: values for name, values in profiles.items() if "credential_process" not in values}
+    assert copied[0].keys() == profiles.keys() and {name: copied[0][name] for name in signed_in} == signed_in
+
+
+def _fake_aws_command(stage, monkeypatch):
+    """자격 대신 자기가 읽게 된 설정을 `seen`에 남기는 `aws` 명령."""
+    seen, folder = stage.tmp / "seen", stage.tmp / "bin"
+    folder.mkdir()
+    (folder / "aws").write_text(f'''#!/bin/sh
+{{ echo "args=$*"; echo "credentials=$AWS_SHARED_CREDENTIALS_FILE"; cat "$AWS_CONFIG_FILE"; }} > "{seen}"
+echo '{{"Version": 1, "AccessKeyId": "testing", "SecretAccessKey": "testing"}}'
+''')
+    (folder / "aws").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:/usr/bin:/bin")
+    return seen
+
+
+def test_the_credentials_come_from_the_checked_settings_even_through_the_aws_command(stage, monkeypatch):
+    """검사한 뒤 설정 파일이 저장된 키로 바뀌어도, SDK와 SDK가 부르는 `aws` 명령은 검사한 설정만 읽는다."""
+    seen, methods = _fake_aws_command(stage, monkeypatch), []
+    _profiles(stage.tmp, {"cpc-broker": {**VIA_HOP, "region": REGION}, "hop": {"credential_process": EXPORT.format("signin")},
+                          "signin": {"login_session": "checked", "region": REGION}, "unrelated": {"login_session": "elsewhere"}})
+
+    def factory(**kw):
+        _profiles(stage.tmp, {"cpc-broker": STATIC, "hop": STATIC, "signin": STATIC})
+        _profiles(stage.tmp, {"cpc-broker": STATIC, "hop": STATIC, "signin": STATIC}, "aws-credentials")
+        real = boto3.Session(**kw)
+        credentials = real.get_credentials()
+        credentials.get_frozen_credentials()
+        methods.append((real.profile_name, credentials.method))
+        return stage.broker(**kw)
+    assert stage.run(session_factory=factory) == 0
+    assert methods == [("cpc-broker", "assume-role")]
+    read = seen.read_text()
+    assert "args=configure export-credentials --profile signin --format process\n" in read and "credentials=/dev/null\n" in read
+    assert "login_session = checked" in read and read.count(f"region = {REGION}") == 2 and "aws_access_key_id" not in read and "elsewhere" not in read
+
+
+def test_the_copied_settings_are_private_and_gone_after_the_run(stage):
+    folders = []
+
+    def factory(**kw):
+        path = Path(kw["botocore_session"].get_config_variable("config_file"))
+        folders.append((path, path.stat().st_mode & 0o077, path.parent.stat().st_mode & 0o077))
+        return stage.broker(**kw)
+    assert stage.run(session_factory=factory) == 0
+    (path, file_mode, folder_mode), = folders
+    assert folder_mode == 0 and not path.exists()
+
+
+@pytest.mark.parametrize("name", ["with space", "quo'te", "한글"])
+def test_a_profile_name_survives_the_copy(stage, monkeypatch, name):
+    seen = _fake_aws_command(stage, monkeypatch)
+    quoted = shlex.quote(name)
+    (stage.tmp / "aws-config").write_text(f"""[profile cpc-broker]
+role_arn = {BROKER}
+source_profile = hop
+[profile hop]
+credential_process = aws configure export-credentials --profile {quoted}
+[profile {quoted}]
+login_session = checked
+""")
+
+    def factory(**kw):
+        boto3.Session(**kw).get_credentials().get_frozen_credentials()
+        return stage.broker(**kw)
+    assert stage.run(session_factory=factory) == 0
+    assert f"--profile {name}\n" in seen.read_text() or f"--profile {name} --format process\n" in seen.read_text()
+
+
+def test_settings_that_do_not_survive_the_copy_stop_before_any_session(stage, monkeypatch):
+    monkeypatch.setattr(runner, "_config_text", lambda _checked, _path: "[profile cpc-broker]\nregion = x\n")
+    assert stage.run() == 2
+    assert stage.broker.made == 0 and "검사한 설정" in stage.report()
 
 
 # ---------------------------------------------------------------- 이 컴퓨터에서 만든 계획
