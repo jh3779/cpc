@@ -56,6 +56,12 @@ def _shows(engine, path, text, *lines, alone=False):
     ("redis", "a.py", "url = os.environ[\"REDIS_URL\"]", 1),
     ("redis", "a.py", "REDIS_HOST = 'cache'", 1),
     ("redis", "A.java", "@Value(\"${spring.data.redis.host}\") String host;", 1),
+    ("postgres", "x.properties", "spring.datasource.url jdbc:postgresql://db/x", 1),                       # 공백도 구분자다
+    ("postgres", "x.properties", "spring.datasource.url : jdbc:postgresql://db/x", 1),
+    ("redis", "x.properties", "spring.data.redis.host\tcache", 1),
+    ("redis", "Dockerfile", "ENV REDIS_HOST cache", 1),
+    ("postgres", "Dockerfile", "ENV DATABASE_URL postgres://db/x", 1),
+    ("postgres", "x.json", "{\"db\": {\"url\": \"postgres://db/x\"}, \"port\": 1}", 1),
     ("h2", "x.properties", "spring.datasource.url=jdbc:h2:mem:x", 1),
     ("cassandra", "app.yml", "cassandra_hosts: a\ncassandra_host: b", 2),                        # 표에 없는 DB도 이름이 든 접속 설정이면 받는다
 ])
@@ -116,6 +122,18 @@ POOL = "const { Pool } = require('pg');\nconst mysql = require('mysql2');\nnew P
     ("postgres", "Dockerfile", "RUN echo postgres://db/x", 1),
     ("postgres", "Dockerfile", "url=postgres://db/x", 1),
     ("postgres", "pyproject.toml", "url = 'postgres://db/x'", 1),
+    ("postgres", "a.py", "tip = \"Try url='postgres://db/x'\"\nprint(tip)", 1),                            # 안내 문구 안의 설정 모양
+    ("postgres", "a.py", "tip = \"Try 'postgres://db/x'\"", 1),
+    ("postgres", "a.js", "const tip = `Try { url: 'postgres://db/x' }`", 1),
+    ("postgres", "a.js", "const tip = \"set type: 'postgres'\"", 1),
+    ("postgres", "a.go", "tip := `sql.Open(\"postgres\", dsn)`", 1),
+    ("redis", "a.py", "tip = \"use os.environ['REDIS_URL']\"", 1),
+    ("redis", "a.js", "const tip = \"add 'REDIS_URL': 'x'\"", 1),
+    ("postgres", "x.json", "{\"tip\": \"use {\\\"url\\\": \\\"postgres://db/x\\\"}\"}", 1),
+    ("postgres", "x.yml", "tip: \"Try url=postgres://db/x\"", 1),
+    ("postgres", "x.yml", "use postgres://db/x", 1),                                                        # 공백으로 가르지 않는 파일
+    ("postgres", "x.yml", "tip: 'x, \"url\": \"postgres://db/x\"'", 1),
+    ("postgres", "x.properties", "tip Try url=postgres://db/x", 1),
     ("postgres", "x.yml", "name: a\nurl: postgres://db/x", 1),
     ("postgres", "a.js", "throw 'postgres://db/x'", 1),
     ("redis", "a.py", "usage = 'run with redis_url=x'", 1),
@@ -131,7 +149,7 @@ def test_a_line_that_is_not_its_connection_is_not_enough(engine, path, text, lin
 
 
 @pytest.mark.parametrize("path, line", [
-    ("x.properties", "spring.datasource.url=${DB_URL}"), ("a.py", "engine = create_engine(url)"), ("a.py", "engine = sa.create_async_engine(url)"),
+    ("x.properties", "spring.datasource.url=${DB_URL}"), ("x.properties", "spring.datasource.url ${DB_URL}"), ("a.py", "engine = create_engine(url)"), ("a.py", "engine = sa.create_async_engine(url)"),
     ("a.py", "url = os.environ['DATABASE_URL']"), ("A.java", "DriverManager.getConnection(url)"), ("a.js", "new Sequelize(process.env.DATABASE_URL)"),
 ])
 def test_a_line_that_does_not_name_the_database_counts_only_for_the_one_declared(path, line):
@@ -147,7 +165,9 @@ def test_a_line_that_names_another_database_never_counts(line):
 
 @pytest.mark.parametrize("path, text", [
     ("a.py", "engine = create_engine(\n    'mysql+pymysql://db/x')"), ("a.py", "url = 'mysql://db/x'\n\nengine = create_engine(url)"),
-    ("a.py", "import pymysql\n\nengine = create_engine(url)"), ("a.py", "engine = create_engine(\n    URL.create(drivername='mysql+pymysql'))"), ("a.js", "new Sequelize(\n  { dialect: 'mysql' })"),
+    ("a.py", "engine = create_engine(\"\"\"mysql+pymysql://db/x\"\"\")"), ("a.py", "engine = create_engine(\n    \'\'\'mysql://db/x\'\'\')"),
+    ("A.java", "DriverManager.getConnection(\"\"\"\n    jdbc:mysql://db/x\"\"\")"), ("a.js", "new Sequelize(`\nmysql://db/x`)"),
+    ("a.js", "import mysql from 'mysql2'\n\nnew Sequelize(url)"), ("a.py", "import pymysql\n\nengine = create_engine(url)"), ("a.py", "engine = create_engine(\n    URL.create(drivername='mysql+pymysql'))"), ("a.js", "new Sequelize(\n  { dialect: 'mysql' })"),
     ("x.properties", "spring.datasource.url=${DB_URL}\nspring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver"),
 ])
 def test_an_unnamed_connection_does_not_count_when_the_file_names_another_sql_database(path, text):
@@ -171,10 +191,10 @@ def test_only_the_cited_lines_are_judged():
     assert _shows("postgres", "a.py", text, 1, 2, 3)
 
 
-@pytest.mark.parametrize("piece", ["redis", "import ", "import\n", "{", "from x import (", "a.", "a = ", "\"\"\"", "/*", "'", "redis url", "a (", " ", "(", "{", "f({", "redis_url=", "['redis_url']"])
+@pytest.mark.parametrize("piece", ["redis", "import ", "import\n", "{", "from x import (", "a.", "a = ", "\"\"\"", "/*", "'", "redis url", "a (", " ", "(", "{", "f({", "redis_url=", ',"a', "['redis_url']"])
 def test_a_long_file_is_judged_quickly(piece):
     text = piece * (64 * 1024 // len(piece))
     start = time.perf_counter()
-    for path in ("a.py", "a.js", "a.yml"):
+    for path in ("a.py", "a.js", "a.yml", "a.properties", "a.json"):
         _shows("redis", path, text)
     assert time.perf_counter() - start < 5

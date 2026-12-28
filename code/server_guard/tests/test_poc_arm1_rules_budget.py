@@ -212,11 +212,19 @@ def test_an_unnamed_connection_confirms_only_the_one_declared_sql_database(tmp_p
 @pytest.mark.parametrize("name, text", [
     ("Dockerfile", "FROM eclipse-temurin:21-jdk\n"), ("store.py", "engine = create_engine(\n    'mysql+pymysql://db/x')\n"),
     ("application.properties", "! spring.datasource.url=jdbc:postgresql://db/x\n"), ("Store.java", 'log.info("jdbc:postgresql://db/x");\n'),
+    ("store.py", 'engine = create_engine("""mysql+pymysql://db/x""")\n'), ("store.py", "tip = \"Try url='postgres://db/x'\"\nprint(tip)\n"),
 ])
 def test_a_line_that_only_mentions_a_database_does_not_confirm_it(tmp_path, name, text):
     """이미지 선언, 다른 DB로 이어지는 호출의 첫 줄, 주석, 로그 문구."""
     got, errors = _alone(tmp_path, name, text, 1, ruled=_declared("postgres"))
     assert (got["status"], errors) == ("candidate", REFUSED)
+
+
+@pytest.mark.parametrize("between", ["=", " ", ": "])
+def test_a_spring_setting_confirms_with_any_separator(tmp_path, between):
+    text = f"spring.datasource.url{between}jdbc:postgresql://db/x\n"
+    got, errors = _alone(tmp_path, "application.properties", text, 1, ruled=_declared("postgres"))
+    assert (got["status"], errors) == ("confirmed", [])
 
 
 def test_a_masked_connection_line_still_counts(tmp_path):

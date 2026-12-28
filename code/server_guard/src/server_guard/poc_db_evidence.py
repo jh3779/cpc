@@ -67,7 +67,9 @@ _JS_REQUIRE = re.compile(r"(\{[^{}]{0,2000}\}|(?<![\w$])[A-Za-z_$][\w$]*)\s{0,9}
 _JS_IMPORT = re.compile(r"^[ \t]*import\s([^'\";]{1,500}?)\sfrom\s{0,9}['\"]([^'\"\n]+)['\"]", re.MULTILINE)
 
 _QUOTED = r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\''
-_PY_TOKEN = re.compile(rf'(?P<drop>"""(?:.*?"""|.*)|\'\'\'(?:.*?\'\'\'|.*)|#[^\n]*)|{_QUOTED}', re.DOTALL)    # 세 따옴표 글은 설명문이 많아 함께 지운다
+_TRIPLE = r'"""(?:.*?"""|.*)|\'\'\'(?:.*?\'\'\'|.*)'
+_PY_TOKEN = re.compile(rf"(?P<drop>{_TRIPLE}|#[^\n]*)|{_QUOTED}", re.DOTALL)              # 세 따옴표 글은 설명문이 많아 함께 지운다
+_PY_COMMENT = re.compile(rf"(?P<drop>#[^\n]*)|{_TRIPLE}|{_QUOTED}", re.DOTALL)            # 다른 DB의 이름을 찾을 때는 세 따옴표 글도 본다
 _C_TOKEN = re.compile(rf"(?P<drop>//[^\n]*|/\*(?:.*?\*/|.*))|{_QUOTED}|`(?:\\.|[^`\\])*`", re.DOTALL)
 _XML_TOKEN = re.compile(r"(?P<drop><!--(?:.*?-->|.*))", re.DOTALL)
 _HASH_TOKEN = re.compile(r"(?P<drop>(?<!\S)#[^\n]*)")
@@ -92,29 +94,32 @@ def connects(engine: str, path: str, text: str, lines: Collection[int], *, alone
         source = _Source(text, suffix, set(lines))
         shown = source.names(known)
         unnamed = unnamed and not shown and source.unnamed()
-        code = source.imports
+        code = _uncommented(_PY_COMMENT, text) if suffix == ".py" else source.imports
     else:
         code = _uncommented(_HASH_TOKEN if docker else _CONFIG[suffix], text)
         wanted = set(lines)
         cited = [line for number, line in enumerate(code.split("\n"), 1) if number in wanted and (not docker or re.match(r"\s*(?:ENV|ARG)\s", line, re.IGNORECASE))]
-        shown = any(_config(known.names).search(line) for line in cited)
-        unnamed = unnamed and not shown and any(_config_key(rf"[\w.-]{{0,80}}?{_UNNAMED}").search(line) for line in cited)
+        spaced = docker or suffix == ".properties"               # 이름과 값을 공백으로도 가른다
+        shown = any(_config(known.names, spaced, suffix == ".json").search(line) for line in cited)
+        unnamed = unnamed and not shown and any(_config_key(rf"[\w.-]{{0,80}}?{_UNNAMED}", spaced).search(line) for line in cited)
     return shown or unnamed and not any(re.search(other.names, code, re.IGNORECASE) for key, other in _ENGINES.items() if key in SQL_ENGINES and key != engine)
 
 
 # ---- 설정 파일: 한 줄에 이름과 값이 있다 ----
 @lru_cache(maxsize=64)
-def _config(names: str) -> re.Pattern[str]:
+def _config(names: str, spaced: bool, json: bool) -> re.Pattern[str]:
     setting = rf"[\w.-]{{0,80}}?(?:{names})[\w.-]{{0,40}}?{_PLACE}"
-    any_key = _config_key(r"[\w.-]{1,80}").pattern
+    any_key = _config_key(r"[\w.-]{1,80}", spaced).pattern
     value = rf"(?:{any_key}|\bvalue=)\s{{0,9}}['\"]?(?:{_address(names)}\S*\s*$|\$\{{{setting})"
     kind = rf"(?<![\w-]){_KIND}['\"]?\s{{0,9}}[:=]\s{{0,9}}['\"]?(?:{names})['\"]?,?\s*$"
-    return re.compile(rf"{_config_key(setting).pattern}|{value}|{kind}", re.IGNORECASE)
+    inline = rf"|[{{,]\s{{0,9}}\"(?:[\w.-]{{1,80}}\"\s{{0,9}}:\s{{0,9}}\"{_address(names)}|{setting}\"\s{{0,9}}:)" if json else ""     # 한 줄에 쓴 JSON
+    return re.compile(rf"{_config_key(setting, spaced).pattern}|{value}|{kind}{inline}", re.IGNORECASE)
 
 
 @lru_cache(maxsize=64)
-def _config_key(setting: str) -> re.Pattern[str]:
-    return re.compile(rf"^\s*(?:-\s+|(?:ENV|ARG|export)\s+)?['\"]?(?:{setting})['\"]?\s{{0,9}}[:=]", re.IGNORECASE)
+def _config_key(setting: str, spaced: bool) -> re.Pattern[str]:
+    between = r"(?:\s{0,9}[:=]|[ \t]+(?=\S))" if spaced else r"\s{0,9}[:=]"
+    return re.compile(rf"^\s*(?:-\s+|(?:ENV|ARG|export)\s+)?['\"]?(?:{setting})['\"]?{between}", re.IGNORECASE)
 
 
 def _address(names: str) -> str:
@@ -136,6 +141,7 @@ class _Source:
         self.imports = _uncommented(token, text)
         self.code = _IMPORT_LINE.sub(lambda found: " " * len(found[0]), self.imports)
         self.blank = token.sub(lambda found: '"' + re.sub(r"[^\n]", " ", found[0][1:-1]) + '"', self.code)       # 문자열의 내용만 비운다. 자리는 그대로다
+        self.strings = {found.start(): found.end() for found in token.finditer(self.code) if found["drop"] is None}
         self.starts = [0] + [found.end() for found in re.finditer("\n", self.code)]
         self.offsets, self.frames = self._brackets()
 
@@ -190,7 +196,7 @@ class _Source:
 
     def _addresses(self, names: str) -> bool:
         for found in re.finditer(rf"[\"'`]{_address(names)}[^\s\"'`]*[\"'`]", self.code, re.IGNORECASE):
-            if not self._cited(found.start()):
+            if self.strings.get(found.start()) != found.end() or not self._cited(found.start()):    # 더 큰 문구 안에 적힌 주소는 값이 아니다
                 continue
             _, callee, says = self._around(found.start())
             start = max(0, found.start() - 120)
@@ -209,7 +215,9 @@ class _Source:
                 continue
             bracket, callee, says = self._around(found.start())
             before, after = self.code[max(0, found.start() - 40):found.start()], self.code[found.end():found.end() + 80]
-            quoted = re.search(r"[\"'`](?:\$\{)?$", before) and re.match(r"(?::[^\"'`}\n]*)?\}?[\"'`]", after)
+            opening = re.search(r"[\"'`](?:\$\{)?$", before)
+            closing = re.match(r"(?::[^\"'`}\n]*)?\}?[\"'`]", after)
+            quoted = opening and closing and self.strings.get(found.start() - len(opening[0])) == found.end() + closing.end()
             if quoted:
                 read = _reads(callee) or re.search(r"env\w*\s?\[\s?[\"'`]$", before, re.IGNORECASE)
                 put = re.match(r"[\"'`]\s?(?::|\]\s?=(?!=))", after)
@@ -223,8 +231,9 @@ class _Source:
         return False
 
     def _kinds(self, names: str) -> bool:
-        kind = rf"\b{_KIND}['\"]?\s{{0,9}}[:=]\s{{0,9}}['\"](?:django\.db\.backends\.)?(?:{names})['\"]|\bsql\.Open\(\s{{0,9}}\"(?:{names})x?\""
-        return any(self._cited(found.start()) and not self._around(found.start())[2] for found in re.finditer(kind, self.code, re.IGNORECASE))
+        kind = rf"(?:\b{_KIND}['\"]?\s{{0,9}}[:=]|\bsql\.Open\()\s{{0,9}}(?P<value>['\"](?:django\.db\.backends\.)?(?:{names})x?['\"])"
+        return any(self._cited(found.start()) and self.strings.get(found.start("value")) == found.end() and not self._around(found.start())[2]
+                   for found in re.finditer(kind, self.code, re.IGNORECASE))
 
 
 def _reads(callee: str) -> bool:
