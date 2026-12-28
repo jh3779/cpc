@@ -67,6 +67,16 @@ def test_a_stored_life_costs_what_it_should_after_reading_it_back(store):
     assert round(result.storage, 6) == round(uc.Decimal("0.096") * 8 * 3 / 730, 6)       # 서버와 함께 지워진 디스크는 3시간
 
 
+def test_a_disk_made_again_right_after_its_server_was_deleted_keeps_its_cost(store):
+    """리뷰에서 찾은 경우(#580). 두 출처가 09:00과 09:02로 적은 디스크가 09:03에 서버와 함께 지워지고 09:04에 다시 생겼다."""
+    other = replace(SERVER, resource_id="i-2")
+    store.save([server(at(8)), created_storage(DISK, at(8), AUDIT, size_gb=8), changed(DISK, uc.DELETED, at(8, 50), AUDIT),
+                changed(SERVER, uc.DELETED, at(9, 1), AUDIT), server(at(9), key=other), changed(other, uc.DELETED, at(9, 3), AUDIT),
+                *(created_storage(DISK, at(9, m), s, size_gb=8) for m, s in ((0, READ), (2, AUDIT), (4, CPC)))], collected_at=NOW)
+    disk = next(r for r in total(store, at(10)).resources if r.key == DISK)
+    assert [i.seconds(at(10)) // 60 for i in disk.intervals] == [50, 1, 56]
+
+
 def test_the_order_and_repeats_of_collection_change_nothing(store, db):  # noqa: F811
     store.save(RUN, collected_at=NOW)
     before = rows(db)

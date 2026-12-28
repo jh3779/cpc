@@ -697,6 +697,31 @@ def test_when_the_server_surely_took_the_disk_the_earlier_time_ends_it(own, end,
     assert disk_of([with_disk(at(9)), *HOLD[:1], ev("deleted", at(12)), ev("deleted", own, DISK)])[:2] == ([(at(9), end)], reasons)
 
 
+@pytest.mark.parametrize("sources", [(uc.RESOURCE_READ, uc.CLOUD_AUDIT, uc.CPC_RECORD), (uc.CLOUD_AUDIT, uc.CPC_RECORD, uc.RESOURCE_READ)])
+def test_a_deletion_found_on_the_second_look_still_starts_a_new_disk(sources):
+    """리뷰에서 찾은 경우(#580): 09:01의 서버 삭제는 앞 디스크의 것이고, 09:03의 삭제는 09:00과 09:02를 한 디스크로 합친 뒤에야 확실해진다."""
+    first = [with_disk(at(8)), ev("created", at(8), DISK), ev("deleted", at(8, 50), DISK), ev("deleted", at(9, 1))]
+    second = [with_disk(at(9), key=RESTORED), ev("deleted", at(9, 3), RESTORED)]
+    disks = [made(at(9, m), source=s) for m, s in zip((0, 2, 4), sources)]
+    start = at(9, 2) if sources[1] == uc.CLOUD_AUDIT else at(9)
+    assert disk_of([*first, *second, *disks], at(10))[:2] == ([(at(8), at(8, 50)), (start, at(9, 3)), (at(9, 4), None)], (
+        (uc.WEAK_SOURCE,) if sources[2] == uc.CPC_RECORD else ()))
+
+
+def test_a_judgement_that_keeps_flipping_is_unconfirmed_and_drops_no_time():
+    """09:08의 서버 삭제로 09:06과 09:11을 나누면 그 삭제가 디스크를 끝내지 않고, 나누지 않으면 끝낸다."""
+    events = [with_disk(at(9)), made(at(9)), made(at(9, 6), source=uc.CPC_RECORD), ev("deleted", at(9, 8)), made(at(9, 11), source=uc.RESOURCE_READ)]
+    line = uc.timelines(events, as_of=at(10))[DISK]
+    assert [(i.start, i.end) for i in line.intervals] == [(at(9), at(9, 6)), (at(9, 6), at(9, 11)), (at(9, 11), None)]
+    assert line.missing == (uc.DELETE_MISSING, uc.DISK_END_UNKNOWN)
+
+
+def test_records_that_can_be_read_only_once_give_the_same_answer():
+    records, ends = [made(at(9)), ev("deleted", at(9, 20), DISK)], [uc.DiskEnd(at(9, 2), uc.CLOUD_AUDIT, at(9), None)]
+    expected = rebuild(uc.VOLUME, records, as_of=at(10), server_ends=ends)
+    assert rebuild(uc.VOLUME, iter(records), as_of=at(10), server_ends=iter(ends)) == expected and len(expected.intervals) == 1
+
+
 def test_neither_the_order_of_records_nor_later_records_change_the_answer():
     """무작위: 서버 둘이 같은 이름의 디스크를 만들고 지운다."""
     rnd = random.Random(580)

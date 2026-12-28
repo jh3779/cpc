@@ -287,13 +287,17 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
     """
     as_of = _utc(as_of, "as_of")
     ends = [e for e in server_ends if e.at <= as_of]
-    # 생성 기록은 이 디스크를 정말 끝낸 서버 삭제의 앞뒤에서만 나눈다. 모두 나눠 본 뒤 끝내지 않은 것을 빼며 다시 잇는다
-    cuts = {e.at for e in ends}
+    # 생성 기록은 이 디스크를 정말 끝낸 서버 삭제의 앞뒤에서만 나눈다. 나눈 시각과 끝낸 시각이 같아질 때까지 다시 잇는다
+    events, cuts, tried = list(events), {e.at for e in ends}, []
     while True:
         line, closed = _walk(kind, _merge(events, as_of, cuts), ends, as_of)
-        if cuts <= closed:
+        if closed == cuts:
             return line
-        cuts &= closed
+        if closed in tried:                              # 판단이 되풀이해서 뒤집힌다. 서버가 지워진 시각마다 나누고 미확정으로 둔다
+            line, _ = _walk(kind, _merge(events, as_of, {e.at for e in ends}), ends, as_of)
+            return replace(line, missing=tuple(sorted({*line.missing, DISK_END_UNKNOWN})))
+        tried.append(cuts)
+        cuts = closed
 
 
 def _walk(kind: str, events: list[UsageEvent], ends: list[DiskEnd], as_of: datetime) -> tuple[Timeline, set[datetime]]:
