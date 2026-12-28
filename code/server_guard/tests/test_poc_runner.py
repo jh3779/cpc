@@ -927,6 +927,22 @@ def test_not_applicable_is_taken_only_for_the_build_command(tmp_path, name):
         assert {"code": "llm_field_rejected", "path": None, "field": name} in record["errors"]
 
 
+def test_a_record_that_utf8_cannot_hold_is_still_saved(tmp_path):
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000") | {"commit": "끝\ud800"}
+    assert json.loads(poc_runner.write_record(tmp_path / "out", record).read_text(encoding="utf-8")) == record
+
+
+def test_the_prompt_explains_only_the_asked_fields(tmp_path):
+    (tmp_path / "Dockerfile").write_text("FROM python:3.12\nEXPOSE 8000\n", encoding="utf-8")
+    base = poc_runner.run_arm0(tmp_path, case_id="x", commit="c")
+    base["fields"]["port"] = {"status": "confirmed", "value": 8000, "candidates": [], "evidence": [], "reason": None}
+    chat = FakeChat({"fields": {}})
+    poc_runner.run_arm1(base, tmp_path, chat, synthetic_case=True)
+    rules = chat.prompts[0].split("\n필드 기준\n")[1].split("\n\n=== ")[0]
+    assert "- db_candidates: " in rules and "PostgreSQL은 postgres로 적는다" in rules
+    assert "- port: " not in rules                                       # 규칙이 확정한 필드는 묻지 않는다
+
+
 def test_the_prompt_allows_not_applicable_only_for_the_build_command(tmp_path):
     chat = FakeChat()
     _arm1(tmp_path, chat)
