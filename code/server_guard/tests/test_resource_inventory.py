@@ -38,10 +38,6 @@ def _plans(database):
     return {row["resource_id"]: row["plan_id"] for row in _rows(database)}
 
 
-def _number(database, resource_id):
-    return next(row["resource_no"] for row in _rows(database) if row["resource_id"] == resource_id)
-
-
 def test_a_tagged_resource_is_registered_with_the_owner_and_no_expiry(seeded):  # noqa: F811
     result = _run(seeded, _server())
     row, = _rows(seeded)
@@ -84,25 +80,35 @@ def test_a_disk_of_another_location_or_account_does_not_lend_its_plan(seeded):  
 def test_a_resource_without_a_readable_expiry_is_registered_and_listed(seeded, tags, unknown):  # noqa: F811
     result = _run(seeded, _server(tags=tags))
     assert _plans(seeded) == {"i-1": "p1"}
-    assert result.without_expiry == ((_number(seeded, "i-1"),) if unknown else ())
+    assert result.without_expiry == ((("instance", "i-1"),) if unknown else ())
 
 
 def test_a_snapshot_a_person_made_is_listed_when_it_has_no_expiry(seeded):  # noqa: F811
     result = _run(seeded, _disk(), Snapshot("snap-1", {}, NOW, volume_id="vol-1"))
     assert _plans(seeded)["snap-1"] == "p1"
-    assert result.without_expiry == (_number(seeded, "snap-1"),)
+    assert result.without_expiry == (("snapshot", "snap-1"),)
 
 
 @pytest.mark.parametrize("tags", [{}, {"env": "test", "expires": "2027-01-20"}, _tags("none"), _tags("elsewhere"), _tags("p1 "), _tags("")])
 def test_a_resource_of_no_known_plan_is_reported_and_not_registered(seeded, tags):  # noqa: F811
     result = _run(seeded, _server(tags=tags))
-    assert result.without_plan == (("instance", "i-1"),) and result.without_expiry == ()
+    assert result.without_plan == (("instance", "i-1"),)
+    assert result.without_expiry == (() if tags.get("expires") else (("instance", "i-1"),))     # 등록하지 않아도 만료일이 없으면 알린다
     assert _rows(seeded) == []
 
 
-def test_a_plan_moved_without_an_account_is_used(seeded):  # noqa: F811
-    _run(seeded, _server(tags=_tags("old")))
-    assert _plans(seeded) == {"i-1": "old"}
+def test_a_plan_moved_without_an_account_is_not_joined_by_a_tag(seeded):  # noqa: F811
+    for account in ("acc", "other"):                     # 두 계정에 같은 옛 계획의 태그가 있다
+        assert _run(seeded, _server(tags=_tags("old")), cloud_account_id=account).without_plan == (("instance", "i-1"),)
+    assert _rows(seeded) == []
+    register_resource(seeded, cloud_account_id="acc", location=SEOUL, resource_type="instance", resource_id="i-1", now=NOW, plan_id="old")
+    assert _run(seeded, _server(tags=_tags("old"))).without_plan == ()       # 다른 근거로 이미 이은 것은 그대로 둔다
+
+
+def test_a_disk_left_by_a_restore_check_is_not_taken_for_a_backup(seeded):  # noqa: F811
+    left = _disk("vol-2", {"env": "test", "purpose": "restore-check", "cleanup-request-id": "bk-1"})
+    result = _run(seeded, _disk(), _backup(), left)
+    assert (result.without_expiry, result.without_plan) == ((("volume", "vol-2"),), (("volume", "vol-2"),))
 
 
 def test_a_log_group_has_no_tags_to_read(seeded):  # noqa: F811
@@ -113,10 +119,10 @@ def test_a_log_group_has_no_tags_to_read(seeded):  # noqa: F811
 
 
 def test_removed_or_changed_tags_do_not_change_what_is_registered(seeded):  # noqa: F811
-    number = register_resource(seeded, cloud_account_id="acc", location=SEOUL, resource_type="instance", resource_id="i-1", now=NOW,
-                               plan_id="p1", expires_at=NOW + timedelta(days=3))
+    register_resource(seeded, cloud_account_id="acc", location=SEOUL, resource_type="instance", resource_id="i-1", now=NOW,
+                      plan_id="p1", expires_at=NOW + timedelta(days=3))
     before = _rows(seeded)
-    assert _run(seeded, _server(tags={})).without_expiry == (number,)
+    assert _run(seeded, _server(tags={})).without_expiry == (("instance", "i-1"),)
     result = _run(seeded, _server(tags=_tags("p2", expires="2027-03-01")))
     assert (result.without_expiry, result.without_plan) == ((), ())
     assert _rows(seeded) == before
