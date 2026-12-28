@@ -184,12 +184,29 @@ def test_a_result_saved_there_after_the_start_is_left_alone(arms, ran, sent, tmp
     assert [e["code"] for e in _read(tmp_path / "once", "01_arm1.json")["errors"]] == ["audit_failed"]
 
 
+HEAD = '{"status": "reserved", "call_id": "' + "0f" * 16 + '"'
+
+
+@pytest.mark.parametrize("text", [HEAD + ',\n "queue": "a"}\n', HEAD + ',\n "queue": "a"\n', HEAD + '\n}\n', HEAD + ', "ts":\n"a"}\n',
+                                  HEAD + ', "ts":\n{"status": "ok", "ts": "a", "prompt_sha256": "' + "a" * 64 + '"}\n}\n'],
+                         ids=["document", "unfinished", "closed", "value", "nested"])
+def test_a_document_that_starts_like_a_cut_reservation_is_left_alone(arms, ran, sent, tmp_path, text):
+    """첫 줄만 보면 쓰다가 끊긴 예약 줄과 같은 여러 줄짜리 문서."""
+    other = tmp_path / "other.jsonl"
+    other.write_text(text, encoding="utf-8")
+    with pytest.raises(SystemExit, match="감사 파일"):
+        arms.main(_once(tmp_path, **{"audit-log": other}))
+    with pytest.raises(llm_arm.AuditFailed):                                         # 스크립트를 거치지 않아도 같다
+        llm_arm.Chat("k", "m", audit_path=str(other)).json_call("p")
+    assert ran == sent == [] and other.read_text(encoding="utf-8") == text
+
+
 RESERVED = '{"status": "reserved", "call_id": "earlier", "ts": "2026-01-01T00:00:00+00:00", "prompt_sha256": "' + "a" * 64 + '"}\n'
 CUT = '{"status": "reserved", "call_id": "0f0f'
 
 
-@pytest.mark.parametrize("text, used", [(CUT + "\n" + RESERVED, 2), (CUT, 1), (RESERVED + "{\n", 2)],
-                         ids=["first", "only", "last"])
+@pytest.mark.parametrize("text, used", [(CUT + "\n" + RESERVED, 2), (CUT + "\n" + HEAD + "\n" + RESERVED, 3), (CUT, 1), (RESERVED + "{\n", 2)],
+                         ids=["first", "twice", "only", "last"])
 def test_a_broken_line_does_not_lock_out_the_audit_file(arms, ran, sent, tmp_path, text, used):
     """쓰다가 끊긴 줄도 호출 1회로 세고 이어 쓴다."""
     audit = tmp_path / "audit.jsonl"
