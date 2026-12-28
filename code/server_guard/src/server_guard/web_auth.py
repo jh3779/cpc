@@ -189,6 +189,7 @@ class WebAuth:
         env = os.environ if env is None else env
         mode = env.get(ENV_AUTH, "").strip()
         if not mode:
+            require_login_for_public_address(env)
             return cls(enabled=False)
         if mode != "github":
             raise AuthConfigError(f"{ENV_AUTH}는 github만 받는다")
@@ -407,6 +408,12 @@ class WebAuth:
         row = self._run(lambda db: db.execute("""SELECT s.github_id, s.expires_at, a.seen_at FROM sessions s
             LEFT JOIN session_activity a ON a.token_hash=s.token_hash WHERE s.token_hash=?""", (_hash(token),)).fetchone())
         return row[0] if row and self._valid(*row, _now()) else None
+
+
+def require_login_for_public_address(env: Mapping[str, str]) -> None:
+    """로그인 없는 서버는 이 컴퓨터에서만 쓴다 — 공개 주소를 정했으면 로그인도 켜야 뜬다. 파일이나 클라우드를 건드리지 않으므로 서버 준비보다 먼저 부를 수 있다."""
+    if not env.get(ENV_AUTH, "").strip() and restrict_demo_tools(env):
+        raise AuthConfigError(f"{ENV_PUBLIC_URL}가 이 컴퓨터(127.0.0.1·localhost)의 주소가 아니면 {ENV_AUTH}=github이 필요하다(로그인 없이는 누구나 승인할 수 있다)")
 
 
 def restrict_demo_tools(env: Mapping[str, str] | None = None) -> bool:
