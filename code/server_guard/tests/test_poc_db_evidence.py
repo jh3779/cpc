@@ -453,6 +453,59 @@ def test_an_unnamed_connection_counts_next_to_a_cache_or_a_comment(path, text):
     assert _shows("postgres", path, text, 1, alone=True)
 
 
+@pytest.mark.parametrize("path, text, shown, live", [                  # 같은 이름과 주소가 두 곳에 있다
+    ("a.json", '{"example": {\n"url": "postgres://db/x"\n},\n"live": {\n"url": "postgres://db/x"\n}}', 2, 5),
+    ("a.json", '{"live": {\n"url": "postgres://db/x"\n},\n"example": {\n"url": "postgres://db/x"\n}}', 5, 2),
+    ("a.json", '{\n"url": "postgres://db/x",\n"url": "postgres://db/x"\n}', 2, 3),                     # 뒤의 것이 앞의 것을 덮는다
+    ("a.json", '/* 예시\n"url": "postgres://db/x"\n*/ {\n"url": "postgres://db/x"\n}', 2, 4),
+    ("a.toml", '[example]\nurl = "postgres://db/x"\n[live]\nurl = "postgres://db/x"', 2, 4),
+    ("a.toml", '[live]\nurl = "postgres://db/x"\n[example]\nurl = "postgres://db/x"', 4, 2),
+    ("a.toml", 'start = """\nurl = "postgres://db/x"\n"""\n[database]\nurl = "postgres://db/x"', 2, 5),
+    ("a.toml", "start = '''\nurl = 'postgres://db/x' # 끝 '''\n[database]\nurl = 'postgres://db/x' # 운영", 2, 4),
+    ("a.toml", '[[env]]\nname = "example"\nvalue = "postgres://db/x"\n[[env]]\nname = "DATABASE_URL"\nvalue = "postgres://db/x"', 3, 6),
+    ("a.ini", "[example]\nurl = postgres://db/x\n[live]\nurl = postgres://db/x", 2, 4),
+    ("a.ini", "note = 예시\n  url = postgres://db/x\nurl = postgres://db/x", 2, 3),
+    ("a.cfg", "[live]\nurl = postgres://db/x\n[example]\nurl = postgres://db/x", 4, 2),
+    ("a.json", '{"example": {\n"url": "postgres://db/x"\n},\n"url": "cited-line2",\n"dsn": "postgres://db/x"\n}', 2, 5),   # 안에서 쓰는 표시와 같은 글자
+])
+def test_a_shown_line_does_not_borrow_the_live_item_with_the_same_value(path, text, shown, live):
+    assert [_shows("postgres", path, text, *lines) for lines in ([shown], [live], [shown, live])] == [False, True, True]
+
+
+@pytest.mark.parametrize("path, text, line", [
+    ("a.toml", 'description = """\n글\n"""\n[database]\nurl = "postgres://db/x"', 5),
+    ("a.toml", "description = '''글'''\nurl = 'postgres://db/x'", 2),
+    ("a.toml", 'ports = [\n  1,  # "\n]\nurl = "postgres://db/x"', 4),
+    ("a.ini", 'url = "postgres://db/x"', 1),
+])
+def test_an_address_after_a_long_text_is_still_shown(path, text, line):
+    assert _shows("postgres", path, text, line)
+
+
+def test_the_whole_dotted_name_is_judged():
+    assert _shows("redis", "a.toml", 'redis.host = "cache"', 1)
+
+
+@pytest.mark.parametrize("path, text", [
+    ("a.ini", "url = postgres://db/x\n= 1"), ("a.json", '{\n"url": "postgres://db/x\\q"\n}'), ("a.toml", '\nurl = "postgres://db/x\\q"'),
+    ("a.json", '{\n"url": "postgres://db/x",\n"a":' + '{"a":' * 100_000),
+], ids=["ini", "json_escape", "toml_escape", "deep"])
+def test_a_file_that_cannot_be_read_shows_nothing(path, text):
+    assert not _shows("postgres", path, text, 1, 2)
+
+
+def test_citing_the_name_and_the_value_together_keeps_both():
+    text = '[[env]]\nname = "%s"\nvalue = "postgres://db/x"'
+    assert _shows("postgres", "a.toml", text % "DATABASE_URL", 2, 3)
+    assert not _shows("postgres", "a.toml", text % "example", 2, 3)
+
+
+@pytest.mark.parametrize("path, text", [("a.json", '{\n"redis_url": "%s"\n}'), ("a.toml", '\nredis_url = "%s"')])
+def test_an_escaped_space_is_read_as_a_space(path, text):
+    assert _shows("redis", path, text % "cache", 2)
+    assert not _shows("redis", path, text % "see\\nthe\\tguide", 2)
+
+
 def test_only_the_cited_lines_are_judged():
     text = "import psycopg\nPORT = 1\npsycopg.connect(URL)"
     assert [_shows("postgres", "a.py", text, n) for n in (1, 2, 3, 99)] == [False, False, True, False]

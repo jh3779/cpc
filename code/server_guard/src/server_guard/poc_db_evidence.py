@@ -11,7 +11,7 @@ connects(engine, path, text, lines, *, alone=False) -> bool
 - 그래서 불러오기 줄, 의존성 선언 파일, 컨테이너 이미지, 주석, 로그·오류 문구, 시험·빌드 폴더, 다른 DB의 연결은 인정하지 않는다. 주석 규칙을 모르는 파일도 인정하지 않는다.
 - **설정 파일은 한 줄이 「이름 하나와 값 하나」로 끝까지 읽힐 때만 본다.** 여러 값을 한 줄에 쓴 JSON, 값 안에 적힌 설정 모양(`tip: value=postgres://…`),
   여러 줄 글 안의 줄은 인정하지 않는다. 이름이 무엇이든 값 전체가 접속 주소이면 접속 설정으로 본다.
-  XML·JSON·TOML·INI는 표준 파서로도 읽어 **그 이름과 값이 실제 항목일 때만** 인정하고, 해석되지 않는 파일은 인정하지 않는다. YAML은 들여쓰기로 묶음을 따라간다.
+  XML·JSON·TOML·INI는 표준 파서로도 읽어 **그 이름과 값이 실제 항목일 때만** 인정하고, 해석되지 않는 파일은 인정하지 않는다. 같은 이름과 값이 예시와 실제 설정에 함께 있으면 댄 줄이 어느 쪽인지 가린다. YAML은 들여쓰기로 묶음을 따라간다.
 - 안내용 이름(`help`·`label`·`placeholder`)에 넣은 값, `example`·`help` 아래에 적은 설정, 접속 설정 이름에 넣은 문장(공백이 든 글)은 인정하지 않는다.
   **값을 받는 이름은 줄의 글자 배치가 아니라 구조로 찾는다.** `name="url" value="…"`처럼 이름과 값을 나란히 적으면 `url`이 그 이름이다.
 - 주소에 공백이나 따옴표가 있으면 값을 끼워 넣는 자리(Python `f"{…}"`, JavaScript `` `${…}` ``) 안일 때만 받는다.
@@ -103,7 +103,7 @@ _CONFIG = {".properties": _LINE_TOKEN, ".ini": _LINE_TOKEN, ".cfg": _LINE_TOKEN,
            ".yml": _HASH_TOKEN, ".yaml": _HASH_TOKEN, ".toml": _PY_COMMENT}
 _KEY = r"(?!jdbc:)(?P<quote>['\"]?)(?P<key>[\w.-]{1,200})(?P=quote)"                          # `jdbc:…`만 적은 줄은 이름이 아니라 주소다
 _COLON_OR_EQUALS = re.compile(rf"{_KEY}\s{{0,9}}[:=](?P<value>.*)")
-_YAML = (".yml", ".yaml")
+_YAML, _INI = (".yml", ".yaml"), (".ini", ".cfg")
 _PAIR = {                                                        # YAML 말고는 파일마다 한 줄에 이름과 값을 적는 모양. 줄 전체가 맞아야 한다
     ".json": re.compile(r'"(?P<key>[\w.-]{1,200})"\s{0,9}:\s{0,9}(?P<value>"(?:[^"\\]|\\.)*"),?'),
     ".properties": re.compile(rf"{_KEY}(?:\s{{0,9}}[:=]|\s)(?P<value>.*)"),
@@ -159,33 +159,37 @@ def _pairs(kind: str, text: str, wanted: Collection[int]) -> Iterator[tuple[str,
         settings = _yaml_settings(text.split("\n"))
         yield from (settings[number] for number in sorted(wanted) if number in settings)
         return
-    items = None
-    if kind in (".properties", "dockerfile"):
-        lines = _logical_lines(text.split("\n"), docker=kind == "dockerfile")
-    else:
-        text = _uncommented({".json": _C_TOKEN, ".toml": _PY_TOKEN}.get(kind), text)
-        lines, items = text.split("\n"), _items(kind, text)
+    if kind not in (".properties", "dockerfile"):
+        yield from _parsed_pairs(kind, _uncommented(_C_TOKEN, text) if kind == ".json" else text, wanted)
+        return
+    lines = _logical_lines(text.split("\n"), docker=kind == "dockerfile")
     for number in sorted(wanted):
         line = lines[number - 1].strip() if 0 < number <= len(lines) else ""
         found = (_DOCKER_PAIR if kind == "dockerfile" else _PAIR[kind]).fullmatch(line)
         value = _unquoted(found["value"].strip()) if found else ""
+        if found and value:
+            yield found["key"], value
+
+
+def _parsed_pairs(kind: str, text: str, wanted: Collection[int]) -> Iterator[tuple[str, str]]:
+    """댄 줄의 값을 줄마다 다른 표시로 바꾼 뒤 파일을 읽어, **그 표시가 항목의 값으로 나온 줄만** 낸다. 같은 이름과 값이 다른 곳에 또 있어도 섞이지 않는다."""
+    lines, cited, mark = text.split("\n"), {}, "cited-line"
+    while mark in text:
+        mark += "-"
+    for number in sorted(wanted):
+        line = lines[number - 1] if 0 < number <= len(lines) else ""
+        found = _PAIR[kind].fullmatch(_uncommented(_PY_COMMENT, line).rstrip() if kind == ".toml" else line.rstrip(), len(line) - len(line.lstrip()))
+        written = found["value"].strip() if found else ""
+        value = _value(kind, written)
         if not found or not value:
             continue
-        if items is None:
-            yield found["key"], value
-            continue
-        last = found["key"].rsplit(".", 1)[-1] if kind == ".toml" and not found["quote"] else found["key"]
-        for name in items.get((last, value), ()):
-            yield (found["key"] if name == last else name), value
-
-
-def _items(kind: str, text: str) -> dict[tuple[str, str], set[str]]:
-    """파서가 읽은 (이름, 글자 값)마다 그 값을 받는 이름. `example`·`help` 아래의 것은 넣지 않는다."""
-    items: dict[tuple[str, str], set[str]] = {}
+        start, name = line.index(written, found.start("value")), f"{mark}{number}"
+        cited[name] = found["key"], value
+        lines[number - 1] = line[:start] + (name if kind in _INI else f'"{name}"') + line[start + len(written):]
     try:
-        left: list[Any] = [_parsed(kind, text)]
+        left: list[Any] = [_parsed(kind, "\n".join(lines))]
     except (ValueError, RecursionError, configparser.Error):
-        return items
+        return
     while left:
         node = left.pop()
         if isinstance(node, list):
@@ -195,11 +199,23 @@ def _items(kind: str, text: str) -> dict[tuple[str, str], set[str]]:
             for name, value in node.items():
                 if _shown(name):
                     continue
-                if isinstance(value, str):
-                    items.setdefault((name, _unquoted(value) if kind in (".ini", ".cfg") else value), set()).add(named if named and name.lower() in _VALUE_OF else name)
-                else:
+                if not isinstance(value, str):
                     left.append(value)
-    return items
+                elif value in cited:
+                    key, original = cited[value]
+                    yield (cited[named][1] if named in cited else named) if named and name.lower() in _VALUE_OF else key, original
+
+
+def _value(kind: str, written: str) -> str:
+    """파일에 적은 글자가 뜻하는 값. 따옴표로 다 감싸지 않은 글이나 숫자·목록이면 빈 글자."""
+    if kind in _INI:
+        return _unquoted(written)
+    if not _WHOLE_QUOTED.fullmatch(written):
+        return ""
+    try:
+        return json.loads(written) if kind == ".json" else tomllib.loads(f"value = {written}")["value"]
+    except ValueError:
+        return ""
 
 
 def _parsed(kind: str, text: str) -> Any:
