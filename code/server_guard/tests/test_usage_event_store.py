@@ -50,9 +50,8 @@ def rows(db):  # noqa: F811
 
 
 def total(store, now=NOW):
-    kept = store.load(ACCT)
-    facts = {e.key: Resource(REGION, deleted_with=kept.deleted_with.get(e.key)) for e in kept.events}
-    return usage_cost(kept.events, facts, as_of=now, collected_until={(ACCT, REGION): now})
+    events = store.load(ACCT)
+    return usage_cost(events, {e.key: Resource(REGION) for e in events}, as_of=now, collected_until={(ACCT, REGION): now})
 
 
 RUN = [server(), changed(SERVER, uc.STARTED, at(9), AUDIT), changed(SERVER, uc.STOPPED, at(10), AUDIT),
@@ -97,21 +96,54 @@ def test_two_sources_at_the_same_instant_fill_each_others_gaps(store, db, first)
     (row,) = rows(db)
     assert row["event_source"] == AUDIT
     assert json.loads(row["details"])["other_sources"] == [READ]
-    kept = store.load(ACCT)
-    assert {(e.source, e.instance_type, e.public_ip) for e in kept.events} == {(AUDIT, "t3.micro", True), (READ, "t3.micro", True)}
-    assert kept.deleted_with == {DISK: SERVER}
+    assert {(e.source, e.instance_type, e.public_ip, e.volumes) for e in store.load(ACCT)} == {
+        (AUDIT, "t3.micro", True, BOOT), (READ, "t3.micro", True, BOOT)}
 
 
-@pytest.mark.parametrize("name,values", [("instance_type", ("t3.micro", "t3.small")), ("public_ip", (True, False)),
-                                         ("volumes", (BOOT, (AttachedVolume("vol-1", False),)))])
+@pytest.mark.parametrize("name,values", [("instance_type", ("t3.micro", "t3.small")), ("public_ip", (True, False))])
 def test_a_value_the_sources_disagree_on_stays_unknown(store, db, name, values):  # noqa: F811
     for value in (*values, values[0], None):
         store.save([server(source=READ, **{name: value})], collected_at=NOW)
     (row,) = rows(db)
     assert json.loads(row["details"])[name] is None and json.loads(row["details"])["disputed"] == [name]
-    kept = store.load(ACCT)
-    assert kept.events[0].disputed == ({name} - {"volumes"})
-    assert bool(kept.deleted_with) == (name != "volumes")
+    assert store.load(ACCT)[0].disputed == {name}
+
+
+@pytest.mark.parametrize("values", [(BOOT, (AttachedVolume("vol-1", False),)), (BOOT, ())])
+def test_only_the_disk_the_records_disagree_on_becomes_unknown(store, db, values):  # noqa: F811
+    sure = AttachedVolume("vol-0", True)
+    for value in (*values, values[0], None):
+        store.save([server(source=READ, volumes=None if value is None else [*value, sure])], collected_at=NOW)
+    (row,) = rows(db)
+    details = json.loads(row["details"])
+    assert details["volumes"] == [{"id": "vol-0", "deleted_with_server": True}, {"id": "vol-1", "deleted_with_server": None}]
+    assert "disputed" not in details
+    assert store.load(ACCT)[0].volumes == (sure, AttachedVolume("vol-1", None))
+
+
+@pytest.mark.parametrize("second", [at(9), at(9, 1)])
+def test_a_disk_the_records_disagree_on_is_not_confirmed(store, second):
+    """리뷰에서 찾은 경우(#580): 같은 시각이면 6시간, 1분 다르면 3시간으로 확정됐다."""
+    store.save([server(), server(second, READ, volumes=[AttachedVolume("vol-1", False)]), *RUN[1:]], collected_at=NOW)
+    result = total(store)
+    disk = next(r for r in result.resources if r.key == DISK)
+    assert (disk.reasons, result.confirmed) == ((uc.DISK_END_UNKNOWN,), False)
+    store.save([changed(DISK, uc.DELETED, at(12, 1), AUDIT)], collected_at=NOW)
+    assert total(store).confirmed
+
+
+def test_reusing_a_disk_name_does_not_change_the_past(store):
+    """리뷰에서 찾은 경우(#580): 서버 B가 같은 이름의 디스크를 만들자 10:30 기준의 앞 디스크가 1시간에서 1시간 30분이 됐다."""
+    other = replace(SERVER, resource_id="i-2")
+    store.save([server(), created_storage(DISK, at(9), AUDIT, size_gb=8), changed(SERVER, uc.DELETED, at(10), AUDIT)], collected_at=NOW)
+
+    def disk(now):
+        return next(r for r in total(store, now).resources if r.key == DISK)
+    before = disk(at(10, 30))
+    assert [i.seconds(at(10, 30)) for i in before.intervals] == [3600]
+    store.save([server(at(11), key=other), created_storage(DISK, at(11), AUDIT, size_gb=8)], collected_at=NOW)
+    assert disk(at(10, 30)) == before
+    assert [i.seconds(at(12)) for i in disk(at(12)).intervals] == [3600, 3600] and not disk(at(12)).reasons
 
 
 def test_a_disk_that_outlives_its_server_keeps_costing(store):
@@ -140,20 +172,23 @@ def test_storing_never_changes_what_the_calculator_says(store, db):  # noqa: F81
     """무작위 기록: 저장했다 읽은 계산과 바로 한 계산이 같다."""
     rnd = random.Random(20261227)
     for n in range(120):
-        key, records = replace(SERVER, resource_id=f"i-{n}"), []
+        key, disk = replace(SERVER, resource_id=f"i-{n}"), replace(DISK, resource_id=f"vol-{n}")
+        records = [created_storage(disk, at(9, m), AUDIT, size_gb=8) for m in rnd.sample(range(60), rnd.randint(0, 3))]
+        listed = [None, (), *([AttachedVolume(disk.resource_id, together)] for together in (True, True, False))]
         for minute in rnd.sample(range(0, 60, 2), rnd.randint(1, 7)):
             kind = rnd.choice([uc.CREATED, uc.STARTED, uc.STOPPED, uc.DELETED])
             for source in rnd.sample([AUDIT, READ, CPC], rnd.randint(1, 3)):
                 records.append(changed(key, kind, at(9, minute), source) if kind != uc.CREATED else server(
-                    at(9, minute), source, key, volumes=None, instance_type=rnd.choice(["t3.micro", None, "t3.small"]),
+                    at(9, minute), source, key, instance_type=rnd.choice(["t3.micro", None, "t3.small"]),
+                    volumes=rnd.choice(listed),
                     public_ip=rnd.choice([True, None, False])))
         rnd.shuffle(records)
         store.save(records, collected_at=NOW)
-        loaded = [e for e in store.load(ACCT).events if e.key == key]
+        loaded = [e for e in store.load(ACCT) if e.key in (key, disk)]
 
         def cost(events):
-            return usage_cost(events, {key: Resource(REGION, instance_type="t3.micro", public_ip=False)}, as_of=NOW,
-                              collected_until={(ACCT, REGION): NOW})
+            facts = {key: Resource(REGION, instance_type="t3.micro", public_ip=False), disk: Resource(REGION)}
+            return usage_cost(events, facts, as_of=NOW, collected_until={(ACCT, REGION): NOW})
         assert cost(loaded) == cost([r.event for r in records]), records
 
 
@@ -180,7 +215,7 @@ def test_only_the_asked_account_is_read(store, db):  # noqa: F811
     with db.transaction() as tx:
         account(tx, "other")
     store.save([RUN[0], server(key=replace(SERVER, account="other"))], collected_at=NOW)
-    assert {e.key.account for e in store.load("other").events} == {"other"}
+    assert {e.key.account for e in store.load("other")} == {"other"}
 
 
 GOOD = {"v": 1, "instance_type": "t3.micro", "public_ip": None, "volumes": None}
@@ -190,6 +225,7 @@ GOOD = {"v": 1, "instance_type": "t3.micro", "public_ip": None, "volumes": None}
     None, "", "[]", "{", {**GOOD, "v": 2}, {k: v for k, v in GOOD.items() if k != "v"},
     *({k: v for k, v in GOOD.items() if k != name} for name in ("instance_type", "public_ip", "volumes")),
     {**GOOD, "public_ip": 1}, {**GOOD, "instance_type": ""}, {**GOOD, "size_gb": 8}, {**GOOD, "volumes": [{"id": "vol-1"}]},
+    *({**GOOD, "volumes": v} for v in ("", {}, 0, False, "vol-1", [{"id": "vol-1", "deleted_with_server": 1}])), {**GOOD, "disputed": ["volumes"]},
     {**GOOD, "disputed": ["instance_type"]}, {**GOOD, "disputed": ["size_gb"]}, {**GOOD, "other_sources": ["cloud_audit"]},
     {**GOOD, "other_sources": ["guess"]}, {**GOOD, "disputed": 1}])
 def test_a_row_that_is_not_as_promised_stops_the_calculation(store, db, details):  # noqa: F811
@@ -223,9 +259,9 @@ def test_a_record_that_makes_no_sense_is_refused(make):
 
 
 def test_a_hand_made_record_is_checked_too(store, db):  # noqa: F811
-    broken = Record(replace(RUN[1].event, instance_type="t3.micro"))
-    with pytest.raises(ValueError):
-        store.save([RUN[0], broken], collected_at=NOW)
+    for spec in ({"instance_type": "t3.micro"}, {"volumes": ()}):
+        with pytest.raises(ValueError):
+            store.save([RUN[0], Record(replace(RUN[1].event, **spec))], collected_at=NOW)
     with pytest.raises(ValueError):
         store.save(RUN, collected_at=datetime(2026, 12, 27))
     assert rows(db) == []
@@ -266,11 +302,3 @@ def test_the_time_a_deleted_disk_leaves_the_bin_is_kept(store, db):  # noqa: F81
 def test_a_bin_time_that_makes_no_sense_is_refused(make):
     with pytest.raises(ValueError):
         make()
-
-
-def test_a_server_knows_the_disks_made_with_it(store):
-    pair = (AttachedVolume("vol-1", True), AttachedVolume("vol-2", False))
-    store.save([server(volumes=pair), server(key=replace(SERVER, resource_id="i-2"), volumes=None)], collected_at=NOW)
-    kept = store.load(ACCT)
-    assert kept.created_with == {DISK: SERVER, replace(DISK, resource_id="vol-2"): SERVER} and kept.deleted_with == {DISK: SERVER}
-    assert kept.disks_unknown == {replace(SERVER, resource_id="i-2")}
