@@ -12,6 +12,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -109,6 +110,73 @@ def _read_calls(f: Any) -> tuple[int, set[str]]:
         else:
             completed.add(cid)
     return n + len(reserved - released) + len(completed - reserved), reserved | released | completed | {f"line {i}" for i in range(n)}
+
+
+def _audit_name(path: str) -> bool:
+    """감사 기록은 `.jsonl` 파일에만 쓴다. 다른 실행이 저장하는 중인 결과(`.json`·`.md`)는 아직 비어 있을 수 있어 내용으로는 가릴 수 없다."""
+    return os.path.realpath(path).lower().endswith(".jsonl")
+
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_CUT_RESERVATION = re.compile(r'\{"status": "reserved", "call_id": "(?:[0-9a-f]{1,31}|[0-9a-f]{32}(?:"(?:, ?)?|", "ts.*)?)')
+
+
+def _is_entry(value: Any) -> bool:
+    """`_append_line`이 남긴 요청 기록 한 줄인가. 상태·시각·프롬프트 해시는 예약·완료·오류 줄과, 예약 줄이 없던 예전 줄에도 모두 있다."""
+    return (isinstance(value, dict) and value.get("status") in ("reserved", "ok", "error") and isinstance(value.get("ts"), str)
+            and isinstance(sha := value.get("prompt_sha256"), str) and _SHA256.fullmatch(sha) is not None)
+
+
+def _is_audit(f: Any, *, known: bool) -> bool:
+    """이어 써도 되는 감사 기록인가: 비었거나 **처음 읽히는 줄**이 요청 기록이다. 이 파일은 첫 줄부터 `_append_line`만 쓰므로 뒤에 비슷한 줄이 있는 다른 문서는 받지 않는다.
+    그 앞줄은 쓰다가 끊긴, 요청 번호까지 적힌 예약 줄일 때만 받는다(그 앞에서 끊긴 예약은 요청이 나가지 않았으므로 새 파일을 써도 잃는 기록이 없다).
+    끊긴 줄이 있으면 언제나 파일 전체가 여러 줄로 쓴 JSON 문서 하나가 아닌지도 본다.
+    `known`은 실행기가 이어 쓰는 경로다. 예전 완료 줄이 끊겼을 수 있어, 글자열 도중에 끊긴 상태 줄과 JSON일 수 없는 `{…` 줄도 받는다."""
+    f.seek(0)
+    cut = False
+    for text in f:
+        try:
+            entry = json.loads(text)
+        except ValueError:
+            line = text.rstrip("\n")
+            cut = True
+            if known and _never_json(line):
+                break
+            if _CUT_RESERVATION.fullmatch(line) is None:
+                return False
+            continue
+        if not _is_entry(entry):
+            return False
+        break
+    return not (cut and _is_document(f))
+
+
+def _never_json(line: str) -> bool:
+    """글자열 도중에 끊긴 상태 줄이거나 JSON일 수 없는 `{…` 줄인가. 이스케이프한 따옴표는 글자열을 닫지 않으므로 세지 않는다."""
+    return re.match(r'\{[^"\s}]', line) is not None or (line.startswith('{"status": "') and re.sub(r"\\.", "", line).count('"') % 2 == 1)
+
+
+def _is_document(f: Any) -> bool:
+    """파일 전체가 JSON 문서 하나인가."""
+    f.seek(0)
+    try:
+        json.loads(f.read())
+    except ValueError:
+        return False
+    return True
+
+
+def is_audit_file(path: str) -> bool:
+    """이 경로에 감사 기록을 써도 되는가(`_audit_name`과 `_is_audit`). 없는 파일은 새로 만들 수 있으므로 참이다(폴더 등은 예약할 때 열지 못해 멈춘다). 글로 읽을 수 없으면 거짓이다."""
+    if not _audit_name(path):
+        return False
+    if not os.path.isfile(path):
+        return True
+    try:
+        with open(path, encoding="utf-8") as f:
+            return _is_audit(f, known=False)
+    except UnicodeDecodeError:
+        return False
 
 
 def prior_calls(path: str) -> int:
@@ -232,7 +300,7 @@ class Chat:
     max_calls(없으면 환경 변수 SG_LLM_MAX_CALLS)를 주면 **실제 요청 수**가 그 값에 닿았을 때 **다음 요청 전에** 중단한다(소유자 승인 상한, 초과는 재승인).
     audit_path(없으면 환경 변수 SG_LLM_AUDIT_LOG)를 주면 상한은 **그 파일에 기록된 요청 수**로 세고, 요청마다(재시도 포함) 그 파일의 OS 잠금 안에서
     「상한 확인 → 예약 줄(status=reserved, call_id) 기록·디스크 확정」을 한 번에 한 뒤에만 요청한다 — 재실행·여러 프로세스에서도 합계가 유지된다.
-    예약을 못 쓰면 요청하지 않고 멈춘다. 결과(프롬프트·출력·메타, 실패는 status=error)는 같은 call_id로 바로 덧붙인다.
+    이 파일은 `.jsonl`이어야 한다. 예약을 못 쓰면 요청하지 않고 멈춘다. 결과(프롬프트·출력·메타, 실패는 status=error)는 같은 call_id로 바로 덧붙인다.
     예약은 서버가 4xx(408·429 제외)로 거절했을 때만 돌려준다 — 그 밖의 HTTP 상태(408·429·5xx·3xx 등)·응답 뒤 기록 실패·시간 초과·연결 오류·강제 종료는 요청이 처리됐을 수 있어 계속 센다(재시작해도).
     감사 기록이 없으면 상한은 이 프로세스 안에서만 센다.
     budget은 사례별 예산이다(#417 PoC). `reserve()`와 `record(usage)`가 있는 객체면 되고, 요청마다(재시도 포함) 감사 기록 예약보다 먼저 `reserve()`를,
@@ -269,6 +337,8 @@ class Chat:
                 self.call_ids.append(cid)
                 return cid
             file = os.path.realpath(self.audit_path)
+            if not _audit_name(file):
+                raise AuditFailed(f"감사 기록은 .jsonl 파일에만 씁니다. {self.audit_path}에는 쓰지 않고, 요청도 보내지 않고 멈춥니다")
             try:
                 os.makedirs(os.path.dirname(file), exist_ok=True)
                 f = open(file, "a+", encoding="utf-8")
@@ -278,6 +348,12 @@ class Chat:
                 fcntl.flock(f.fileno(), fcntl.LOCK_EX)           # 다른 프로세스의 「확인 → 예약」과 겹치지 않게(파일 실체에 걸려 링크로 넘겨도 같다)
                 if not _opens(self.audit_path, f):
                     raise AuditFailed(f"감사 기록 {self.audit_path}이 여는 동안 다른 파일로 바뀌어 요청을 보내지 않고 멈춥니다")
+                try:
+                    ours = _is_audit(f, known=True)                          # 시작할 때 확인했어도 그사이 다른 실행이 결과를 저장했을 수 있다
+                except UnicodeDecodeError:
+                    ours = False
+                if not ours:
+                    raise AuditFailed(f"{self.audit_path}은 감사 기록이 아니어서 덧붙이지 않고, 요청도 보내지 않고 멈춥니다")
                 known = [_SEEN_CALLS.setdefault(path, set()) for path in {os.path.abspath(self.audit_path), file}]
                 seen = set(self.call_ids).union(*known)          # 링크의 대상이 바뀌어도, 다른 링크로 넘겨도 알아챈다
                 if self.max_calls is not None or seen:
