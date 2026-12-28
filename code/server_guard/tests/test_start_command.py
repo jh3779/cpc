@@ -442,8 +442,18 @@ def test_a_heredoc_mark_that_is_never_closed_does_not_hide_the_next_command(tmp_
     assert field["value"]["argv"] == ["node", "server.js"] and field["evidence"][0]["line_start"] == 3
 
 
-def test_a_mark_inside_an_exec_array_is_not_closed_by_a_later_heredoc(tmp_path):
-    text = 'FROM node:20\nRUN ["echo", "<<EOF"]\nCMD ["node", "server.js"]\nRUN cat <<EOF\nx\nEOF\n'
+@pytest.mark.parametrize("mark, end", [
+    ("<<BUILD-SCRIPT", "BUILD-SCRIPT"), ("<<'BUILD-SCRIPT'", "BUILD-SCRIPT"), ('<<-"a.b c"', "\ta.b c"), ("<<\\EOF", "EOF"), ("<<END.1 > /f", "END.1"),
+    ("0<<EOF", "EOF"), ("<<끝", "끝"), ("<<EOF;", "EOF"),
+])
+def test_a_heredoc_name_is_the_whole_word(tmp_path, mark, end):
+    text = f'FROM node:20\nCMD ["node", "server.js"]\nRUN cat {mark}\nCMD ["node", "fake.js"]\n{end}\n'
+    assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
+
+
+@pytest.mark.parametrize("line", ['RUN ["echo", "<<EOF"]', 'RUN echo "<<EOF"', "RUN echo '<<EOF'", 'RUN echo "a \\" <<EOF"'])
+def test_a_quoted_mark_is_not_closed_by_a_later_heredoc(tmp_path, line):
+    text = f'FROM node:20\n{line}\nCMD ["node", "server.js"]\nRUN cat <<EOF\nx\nEOF\n'
     assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
 
 

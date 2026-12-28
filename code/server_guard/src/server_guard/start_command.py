@@ -41,7 +41,9 @@ _NOT_A_PROGRAM = frozenset({"exec", "!", "time", "command", "builtin", "eval", "
                             "typeset", "shopt", "enable", "logout", ":", "true", "false", "echo", "printf", "test", "[", "[[",
                             "then", "else", "elif", "fi", "do", "done", "esac", "select", "function", "coproc", "in"})
 _SHELL_OPERATORS = re.compile(r"&|\||;|<|>|\$|`|\*|\n|(?:^|\s)#")
-_HEREDOC = re.compile(r"<<(-?)\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\2")
+# 따옴표 안의 `<<`는 글자라 먼저 지나간다. 이름은 낱말 끝까지다(`<<BUILD-SCRIPT`)
+_HEREDOC = re.compile(r""""(?:\\.|[^"\\])*"|'[^']*'|\\.|(?<!<)<<(-?)\s*((?:"[^"]*"|'[^']*'|\\.|[^\s<"'\\])+)""")
+_HEREDOC_NAME = re.compile(r"\w+")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
 _JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]:,]')
 # 비밀값은 일부만 가리면 모양마다 새는 자리가 생긴다. 흔적이 하나라도 있으면 그 명령을 통째로 내보내지 않는다.
@@ -78,8 +80,10 @@ def read_service_text(root: Path, name: str) -> tuple[str | None, str | None]:
         return None, "unreadable"
 
 
-def _close(out: list[tuple[str, str, int, int]], buffer: str, start: int, end: int) -> list[tuple[bool, str]]:
-    """모은 줄을 명령 하나로 닫아 `out`에 넣고, 그 명령이 연 heredoc의 (탭 제거 여부, 끝 표시)를 돌려준다."""
+def _close(out: list[tuple[str, str, int, int]], buffer: str, start: int, end: int) -> list[list[tuple[bool, str]]]:
+    """모은 줄을 명령 하나로 닫아 `out`에 넣고, 그 명령이 연 heredoc마다 (탭 제거 여부, 끝 표시)의 후보를 돌려준다.
+
+    끝 표시는 따옴표를 뺀 낱말 전체이고, 그런 줄이 없을 때만 뒤에 붙은 기호를 뺀 이름으로 본다(`<<EOF;`)."""
     parts = buffer.split(None, 1)
     if not parts:
         return []
@@ -87,7 +91,14 @@ def _close(out: list[tuple[str, str, int, int]], buffer: str, start: int, end: i
     out.append((name, args, start, end))
     if name not in ("RUN", "COPY", "ADD") or _exec_form(args) is not None:      # 배열 안의 `<<`는 프로그램에 넘기는 글자다
         return []
-    return [(match.group(1) == "-", match.group(3)) for match in _HEREDOC.finditer(args)]
+    marks = []
+    for match in _HEREDOC.finditer(args):
+        if match.group(2) is None:
+            continue
+        word = re.sub(r"\\(.)|[\"']", r"\1", match.group(2))
+        short = _HEREDOC_NAME.match(word)
+        marks.append([(match.group(1) == "-", name) for name in (word, short.group() if short else word)])
+    return marks
 
 
 def _instructions(text: str) -> list[tuple[str, str, int, int]]:
@@ -115,7 +126,8 @@ def _instructions(text: str) -> list[tuple[str, str, int, int]]:
         if stripped.endswith("\\"):
             buffer += line.rstrip()[:-1]                        # `\`와 줄바꿈만 지운다. 공백을 끼우면 `ser\`+`ver.js`가 두 낱말이 된다
             continue
-        waiting, buffer = [mark for mark in _close(out, buffer + line, start, end) if ends.get(mark, 0) > number], ""
+        marks, buffer = _close(out, buffer + line, start, end), ""
+        waiting = [found for options in marks if (found := next((mark for mark in options if ends.get(mark, 0) > number), None))]
     if buffer:
         _close(out, buffer, start, end)
     return out
