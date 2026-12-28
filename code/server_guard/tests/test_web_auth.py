@@ -522,7 +522,22 @@ def test_the_server_process_does_not_start_on_a_public_address_without_login(tmp
                               capture_output=True, text=True, timeout=60)
     refused = start("https://cpc.example.com")
     assert refused.returncode != 0 and "AuthConfigError" in refused.stderr
+    assert "make_backend" in refused.stderr                                    # 백엔드를 준비하기 전에 멈춘다
     assert start("http://127.0.0.1:5173").returncode == 0                      # 막는 것은 공개 주소뿐이다
+
+
+@pytest.mark.parametrize("mode", ["engine", "aws", "aws-start"])
+def test_a_refused_address_starts_no_backend_work(monkeypatch, mode):
+    """인증 코드를 묻거나 자동 정리를 예약하거나 「서버 시작」을 기록하기 전에 멈춰야 한다."""
+    started = []
+    for name in ("_engine_cleanup", "_make_aws_backend", "_make_aws_start_backend"):
+        monkeypatch.setattr(wb, name, lambda *a, _name=name, **k: started.append(_name))
+    env = {wb.ENV_WEB_BACKEND: mode}
+    with pytest.raises(wa.AuthConfigError):
+        wb.make_backend(env | {wa.ENV_PUBLIC_URL: "https://cpc.example.com"})
+    assert started == []
+    wb.make_backend(env | {wa.ENV_PUBLIC_URL: "http://127.0.0.1:5173"})
+    assert len(started) == 1
 
 
 def test_a_public_https_address_makes_cookies_secure(tmp_path, monkeypatch):
