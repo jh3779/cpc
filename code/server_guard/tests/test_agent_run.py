@@ -343,7 +343,7 @@ def test_an_audit_file_that_disappears_stops_the_run(run):
         return reply(answer())()
     result = run(ask(analyze), gone)
     assert result["stop_reason"] == "error" and codes(result) == ["audit_failed"]
-    assert (result["usage"]["calls"], result["usage"]["input_tokens"], result["usage"]["unreadable_audit_lines"]) == (None, None, 0)
+    assert (result["usage"]["calls"], result["usage"]["input_tokens"], result["usage"]["unreadable_audit_lines"]) == (None, None, None)   # 파일이 없어 깨진 줄도 셀 수 없다
 
 
 def test_a_lost_request_is_not_hidden_by_someone_elses_broken_line(run):

@@ -1,6 +1,7 @@
 """#417 PoC 0안·1안 실행기. LLM은 가짜 객체로 대신한다(실제 호출 없음)."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import fcntl
 import io
@@ -988,6 +989,8 @@ def test_a_new_value_may_not_name_the_case_folder(tmp_path, link):
     ("{case}/../case-data", False), ("//srv{case}/boot.js", True), ("{above}//case+data", True),
     ("https:/{case}/boot.js", True), ("--from=https:/{case}", True), ("https://host{case}/boot.js", True), ("https://[::1]{case}", True),
     ("${{ROOT}}{case}/boot.js", True), ("$(pwd){case}/boot.js", True), ("file://{case}/boot.js", False), ("PATH=/bin:/{case}/bin", False),
+    ("case $M in dev){case}/boot.sh;; esac", False), ("case $M in (dev){case}/boot.sh;; esac", False), ("(true){case}", False),
+    ("$((1)){case}/boot.js", True), ("$(case $M in dev){case}/boot.sh;; esac)", False),
     ("cd {case} && node boot.js", False), ("cd '{case}'; node boot.js", False), ("node {case}/*.js", False), ("ls {case}*", False),
 ])
 def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, argument, taken):
@@ -1175,3 +1178,87 @@ def test_a_relative_audit_path_in_another_folder_is_not_a_fresh_start(tmp_path, 
     with pytest.raises(SystemExit):
         chat.json_call("b")
     assert len(chat.call_ids) == 1
+
+
+@pytest.mark.parametrize("how", ["link", "replaced"])
+def test_an_audit_file_swapped_between_opening_and_locking_sends_nothing(tmp_path, monkeypatch, how):
+    """승인 1회는 이전 실행이 썼다. 파일을 연 직후 같은 경로가 빈 파일을 가리켜도 0회로 세지 않는다."""
+    from server_guard import llm_arm
+    path, old, new = tmp_path / "audit.jsonl", tmp_path / "old.jsonl", tmp_path / "new.jsonl"
+    earlier = '{"status": "reserved", "call_id": "earlier"}\n'
+    (old if how == "link" else path).write_text(earlier, encoding="utf-8")
+    new.touch()
+    if how == "link":
+        path.symlink_to(old)
+    lock = fcntl.flock
+
+    def swap(fd, flag):
+        monkeypatch.setattr(llm_arm.fcntl, "flock", lock)
+        path.unlink() if how == "link" else path.rename(old)
+        path.symlink_to(new) if how == "link" else new.rename(path)
+        return lock(fd, flag)
+
+    chat = _real_chat(tmp_path, monkeypatch, max_calls=1)
+    monkeypatch.setattr(llm_arm.fcntl, "flock", swap)
+    with pytest.raises(llm_arm.AuditFailed):
+        chat.json_call("a", strict=True)
+    assert (chat.call_ids, old.read_text(encoding="utf-8"), path.read_text(encoding="utf-8")) == ([], earlier, "")
+
+
+@pytest.mark.parametrize("code,status", [(None, "ok"), (400, "error")], ids=["answered", "refused"])
+def test_the_result_is_written_where_the_request_was_reserved(tmp_path, monkeypatch, code, status):
+    """요청을 보내는 동안 링크가 다른 파일로 바뀌어도 예약 줄과 결과 줄이 갈라지지 않는다."""
+    from server_guard import llm_arm
+    link, first, second = tmp_path / "audit.jsonl", tmp_path / "first.jsonl", tmp_path / "second.jsonl"
+    link.symlink_to(first)
+    chat = _real_chat(tmp_path, monkeypatch, *([code] if code else []))
+    send = llm_arm._open
+
+    def move_then_send(request, timeout):
+        link.unlink()
+        link.symlink_to(second)
+        return send(request, timeout)
+
+    monkeypatch.setattr(llm_arm, "_open", move_then_send)
+    with pytest.raises(SystemExit) if code else contextlib.nullcontext():
+        chat.json_call("a")
+    assert [json.loads(line)["status"] for line in first.read_text(encoding="utf-8").splitlines()] == ["reserved", status]
+    assert not second.exists()
+
+
+def test_a_link_moved_between_resolving_and_opening_sends_nothing(tmp_path, monkeypatch):
+    from server_guard import llm_arm
+    link, first, second = tmp_path / "audit.jsonl", tmp_path / "first.jsonl", tmp_path / "second.jsonl"
+    link.symlink_to(first)
+    chat, make = _real_chat(tmp_path, monkeypatch), llm_arm.os.makedirs
+
+    def move(*args, **kwargs):
+        monkeypatch.setattr(llm_arm.os, "makedirs", make)
+        link.unlink()
+        link.symlink_to(second)
+        second.touch()
+
+    monkeypatch.setattr(llm_arm.os, "makedirs", move)
+    with pytest.raises(llm_arm.AuditFailed):
+        chat.json_call("a", strict=True)
+    assert (chat.call_ids, second.read_text(encoding="utf-8")) == ([], "")
+
+
+@pytest.mark.parametrize("left", ["empty", "gone"])
+def test_a_file_replaced_during_the_request_stops_and_gets_no_result(tmp_path, monkeypatch, left):
+    """요청을 보내는 동안 감사 파일이 치워졌으면 결과를 남의 파일에 쓰지 않고 멈춘다."""
+    from server_guard import llm_arm
+    path, moved = tmp_path / "audit.jsonl", tmp_path / "moved.jsonl"
+    chat, send = _real_chat(tmp_path, monkeypatch), llm_arm._open
+
+    def replace_then_send(request, timeout):
+        path.rename(moved)
+        if left == "empty":
+            path.touch()
+        return send(request, timeout)
+
+    monkeypatch.setattr(llm_arm, "_open", replace_then_send)
+    with pytest.raises(llm_arm.AuditFailed):
+        chat.json_call("a", strict=True)
+    assert [json.loads(line)["status"] for line in moved.read_text(encoding="utf-8").splitlines()] == ["reserved"]
+    assert not path.exists() or path.read_text(encoding="utf-8") == ""

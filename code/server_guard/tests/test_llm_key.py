@@ -612,7 +612,7 @@ BROKEN = '{"status": "ok", "prompt": "쓰다가 끊긴 줄'                     
 def test_n_a_reservation_after_a_truncated_line_is_counted_separately(tmp_path):
     log = tmp_path / "t.jsonl"
     log.write_text(BROKEN, encoding="utf-8")
-    with open(log, "a", encoding="utf-8") as f:
+    with open(log, "a+", encoding="utf-8") as f:
         llm_arm._append_line(f, {"status": "reserved", "call_id": "x1"})
     assert llm_arm._prior_calls(str(log)) == 2                                      # 깨진 줄 1 + 결과 없는 예약 1
     assert log.read_text(encoding="utf-8").splitlines()[1].startswith('{"status": "reserved"')

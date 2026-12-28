@@ -302,6 +302,18 @@ def _names_case_folder(value: Any, case_paths: set[str]) -> bool:
                for match in re.finditer(re.escape(path), text))
 
 
+def _joined_before(text: str) -> str:
+    """경로 바로 앞에 붙어 있는 글자. 비어 있으면 그 자리에서 경로가 시작한다."""
+    if text.endswith(")"):                                       # `$(pwd)/사례`는 이어진 경로, `case … in dev)/사례`는 새 명령의 시작
+        depth = 0
+        for at in range(len(text) - 1, -1, -1):
+            depth += {")": 1, "(": -1}.get(text[at], 0)
+            if depth == 0:
+                return text[at:] if text[:at].endswith("$") and not re.search(r"\bcase\b", text[at:]) else ""
+        return ""
+    return re.split(_PATH_START, text)[-1]
+
+
 def _path_spellings(text: str) -> list[str]:
     """경로를 돌려 쓴 표기(`//`·`/./`·`/x/..`)를 푼 글자. `..`은 풀기 전과 뒤를 모두 본다."""
     spellings = [re.sub(r"/(?:\.?/)+", "/", _URL_HOST.sub("url-", text))]       # 주소의 `//host`를 경로로 풀지 않는다
@@ -312,7 +324,7 @@ def _path_spellings(text: str) -> list[str]:
 
 def _is_whole_path(text: str, match: re.Match[str]) -> bool:
     """찾은 자리가 그 폴더 자체이거나 그 안의 경로인지. 앞뒤로 이름이 이어지면(`/srv/사례`·`사례-data`) 다른 폴더다."""
-    before = re.split(_PATH_START, text[:match.start()])[-1]
+    before = _joined_before(text[:match.start()])
     attached = before.startswith("-") and "/" not in before      # `-C/사례`처럼 옵션에 붙여 쓴 경로
     return (not before or attached) and re.match(rf"$|/|{_PATH_EDGE}", text[match.end():]) is not None
 

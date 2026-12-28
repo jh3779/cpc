@@ -63,49 +63,50 @@ class AuditFailed(SystemExit):
 
 
 def _prior_calls(path: str) -> int:
-    """감사 기록 파일에 **이미 있는** 호출 수(`_read_calls`의 규칙)."""
-    return _read_calls(path)[0]
+    """감사 기록 파일에 **이미 있는** 호출 수(`_read_calls`의 규칙). 파일이 없으면 0건. 읽지 못하면 이전 호출 수를 알 수 없으므로 **중단**한다."""
+    try:
+        f = open(path, "r", encoding="utf-8")
+    except FileNotFoundError:
+        return 0
+    except OSError as e:
+        raise AuditFailed(f"감사 기록 {path}을 읽지 못해 이전 호출 수를 알 수 없어 중단합니다: {e}")
+    with f:
+        return _read_calls(f)[0]
 
 
-def _read_calls(path: str) -> tuple[int, set[str]]:
-    """감사 기록 파일에 **이미 있는** 호출 수와, 그 수를 셀 때 읽은 `call_id`들(없는 줄은 순번). 이전 실행의 호출을 이어 세어, 프로그램을 다시 실행해도 승인한 상한이 0에서 다시 시작하지 않게 한다.
+def _read_calls(f: Any) -> tuple[int, set[str]]:
+    """열린 감사 기록 파일에 **이미 있는** 호출 수와, 그 수를 셀 때 읽은 `call_id`들(없는 줄은 순번). 이전 실행의 호출을 이어 세어, 프로그램을 다시 실행해도 승인한 상한이 0에서 다시 시작하지 않게 한다.
     - 요청 전에 쓴 예약 줄(`status=reserved`, `call_id`)은 **서버가 HTTP 오류로 거절했다는 줄**(같은 `call_id`의 `billed=false`)이 없는 한 센다
       — 응답을 받은 뒤 기록 실패·시간 초과·강제 종료로 완료 줄이 없어도 과금됐을 수 있기 때문이다. 같은 `call_id`의 완료 줄은 다시 세지 않는다.
     - 예약 없는 예전 형식 줄은 예전 규칙대로(성공 + 과금된 오류) 센다. 예약 줄이 없는 `call_id` 완료 줄도 센다.
-    파일이 없으면 0건. 읽지 못하면 이전 호출 수를 알 수 없으므로 **중단**한다. 깨진 줄(쓰는 도중 종료 등)은 호출이 있었다고 보고 센다(보수적)."""
+    깨진 줄(쓰는 도중 종료 등)은 호출이 있었다고 보고 센다(보수적)."""
     reserved: set[str] = set()
     released: set[str] = set()
     completed: set[str] = set()
     n = 0
-    try:
-        f = open(path, "r", encoding="utf-8")
-    except FileNotFoundError:
-        return 0, set()
-    except OSError as e:
-        raise AuditFailed(f"감사 기록 {path}을 읽지 못해 이전 호출 수를 알 수 없어 중단합니다: {e}")
-    with f:
-        for line in f:
-            s = line.strip()
-            if not s:
-                continue
-            try:
-                d = json.loads(s)
-            except ValueError:
+    f.seek(0)
+    for line in f:
+        s = line.strip()
+        if not s:
+            continue
+        try:
+            d = json.loads(s)
+        except ValueError:
+            n += 1
+            continue
+        if not isinstance(d, dict):
+            n += 1
+            continue
+        cid = d.get("call_id")
+        if not cid:                                          # 예약을 쓰기 전의 예전 형식
+            if d.get("status") == "ok" or (d.get("status") == "error" and d.get("billed") is True):
                 n += 1
-                continue
-            if not isinstance(d, dict):
-                n += 1
-                continue
-            cid = d.get("call_id")
-            if not cid:                                          # 예약을 쓰기 전의 예전 형식
-                if d.get("status") == "ok" or (d.get("status") == "error" and d.get("billed") is True):
-                    n += 1
-            elif d.get("status") == "reserved":
-                reserved.add(cid)
-            elif d.get("status") == "error" and d.get("billed") is False:
-                released.add(cid)
-            else:
-                completed.add(cid)
+        elif d.get("status") == "reserved":
+            reserved.add(cid)
+        elif d.get("status") == "error" and d.get("billed") is False:
+            released.add(cid)
+        else:
+            completed.add(cid)
     return n + len(reserved - released) + len(completed - reserved), reserved | released | completed | {f"line {i}" for i in range(n)}
 
 
@@ -148,13 +149,19 @@ def _append_line(f: Any, entry: dict[str, Any]) -> None:
     f.flush()
     size = os.fstat(f.fileno()).st_size
     if size:
-        with open(f.name, "rb") as r:
-            r.seek(size - 1)
-            if r.read(1) != b"\n":
-                f.write("\n")
+        if os.pread(f.fileno(), 1, size - 1) != b"\n":           # 경로를 다시 열면 그사이 바뀐 다른 파일을 볼 수 있다
+            f.write("\n")
     f.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
     f.flush()
     os.fsync(f.fileno())
+
+
+def _opens(path: str, f: Any) -> bool:
+    """지금 `path`가 열어 둔 파일 `f`를 가리키는지."""
+    try:
+        return os.path.samestat(os.stat(path), os.fstat(f.fileno()))
+    except OSError:
+        return False
 
 
 def _append_audit(path: str | None, entry: dict[str, Any]) -> None:
@@ -163,7 +170,7 @@ def _append_audit(path: str | None, entry: dict[str, Any]) -> None:
         return
     with _CALL_LOCK:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        with open(path, "a", encoding="utf-8") as f:
+        with open(path, "a+", encoding="utf-8") as f:
             fcntl.flock(f.fileno(), fcntl.LOCK_EX)               # 긴 줄도 다른 프로세스의 줄과 섞이지 않게(닫을 때 풀린다)
             _append_line(f, entry)
 
@@ -227,6 +234,7 @@ class Chat:
             raise PermissionError("local experiment disabled on service")
         self._key, self.model, self.calls, self.record = key, model, 0, []
         self.call_ids: list[str] = []                  # 이 객체가 예약한 요청의 call_id — 감사 파일을 여러 실행이 함께 써도 내 요청만 고른다
+        self._audit_files: dict[str, tuple[str, os.stat_result]] = {}   # 요청마다 예약 줄을 쓴 실제 파일. 결과 줄도 여기에 쓴다
         self.max_calls = _max_calls(max_calls)
         self.audit_path = audit_path or os.environ.get(AUDIT_LOG_ENV, "").strip() or None
         if max_output_tokens is not None and (type(max_output_tokens) is not int or max_output_tokens < 1):
@@ -238,7 +246,8 @@ class Chat:
 
     def _reserve(self, sha: str) -> str:
         """요청 하나의 자리를 잡는다. 감사 기록이 있으면 파일 잠금 안에서 기록된 요청 수로 상한을 확인하고 예약 줄을 확정한다.
-        파일은 덧붙이기만 하므로 이 프로세스가 앞서 읽거나 예약한 호출은 모두 남아 있어야 한다 — 하나라도 없으면 센 수가 실제보다 작아 상한을 넘길 수 있다."""
+        파일은 덧붙이기만 하므로 이 프로세스가 앞서 읽거나 예약한 호출은 모두 남아 있어야 한다 — 하나라도 없으면 센 수가 실제보다 작아 상한을 넘길 수 있다.
+        세고 예약하는 동안 경로를 다시 열지 않는다 — 그사이 링크나 파일이 바뀌면 다른 파일을 세게 된다."""
         global _PROCESS_CALLS
         cid = uuid.uuid4().hex
         with _CALL_LOCK:
@@ -248,17 +257,20 @@ class Chat:
                 _PROCESS_CALLS += 1
                 self.call_ids.append(cid)
                 return cid
+            file = os.path.realpath(self.audit_path)
             try:
-                os.makedirs(os.path.dirname(os.path.abspath(self.audit_path)), exist_ok=True)
-                f = open(self.audit_path, "a", encoding="utf-8")
+                os.makedirs(os.path.dirname(file), exist_ok=True)
+                f = open(file, "a+", encoding="utf-8")
             except OSError as e:
                 raise AuditFailed(f"감사 기록 {self.audit_path}을 읽지 못해(열 수 없음) 이전 호출 수를 알 수 없어 요청을 보내지 않고 멈춥니다: {e}")
             with f:
                 fcntl.flock(f.fileno(), fcntl.LOCK_EX)           # 다른 프로세스의 「확인 → 예약」과 겹치지 않게(파일 실체에 걸려 링크로 넘겨도 같다)
-                known = [_SEEN_CALLS.setdefault(path, set()) for path in {os.path.abspath(self.audit_path), os.path.realpath(self.audit_path)}]
+                if not _opens(self.audit_path, f):
+                    raise AuditFailed(f"감사 기록 {self.audit_path}이 여는 동안 다른 파일로 바뀌어 요청을 보내지 않고 멈춥니다")
+                known = [_SEEN_CALLS.setdefault(path, set()) for path in {os.path.abspath(self.audit_path), file}]
                 seen = set(self.call_ids).union(*known)          # 링크의 대상이 바뀌어도, 다른 링크로 넘겨도 알아챈다
                 if self.max_calls is not None or seen:
-                    used, logged = _read_calls(self.audit_path)  # 매번 파일에서 다시 센다(다른 프로세스의 예약 포함)
+                    used, logged = _read_calls(f)               # 매번 파일에서 다시 센다(다른 프로세스의 예약 포함)
                     if not logged >= seen:
                         raise AuditFailed(f"감사 기록 {self.audit_path}에 있던 호출이 사라져 더 보내지 않고 멈춥니다")
                     for calls in known:
@@ -275,9 +287,20 @@ class Chat:
                     raise AuditFailed(f"감사 기록 {self.audit_path}에 호출 예약을 쓰지 못해 요청을 보내지 않고 멈춥니다: {e}")
                 for calls in known:
                     calls.add(cid)
+                reserved_in = file, os.fstat(f.fileno())
             _PROCESS_CALLS += 1
             self.call_ids.append(cid)
+            self._audit_files[cid] = reserved_in
         return cid
+
+    def _append_result(self, cid: str, line: dict[str, Any]) -> None:
+        """결과 줄을 그 요청을 예약한 파일에 쓴다. 그 파일이 요청 사이에 치워졌으면 쓰지 않고 OSError를 올린다."""
+        if cid not in self._audit_files:                         # 감사 기록을 쓰지 않는 실행
+            return
+        path, reserved_in = self._audit_files[cid]
+        if not os.path.samestat(os.stat(path), reserved_in):
+            raise OSError(f"감사 기록 {path}이 요청을 보내는 동안 다른 파일로 바뀌었습니다")
+        _append_audit(path, line)
 
     def _finish_error(self, cid: str, sha: str, billed: bool | None, err: BaseException, exc: BaseException) -> OSError | None:
         """오류 줄을 남긴다. 쓰지 못했으면 그 오류를 돌려준다."""
@@ -290,7 +313,7 @@ class Chat:
         if billed:                                               # 과금된 호출은 받은 응답의 사용량·실제 모델을 남겨 사후 합계가 실제보다 작아지지 않게 한다
             line["usage"], line["model_actual"] = exc.usage, exc.model_actual   # type: ignore[attr-defined]
         try:
-            _append_audit(self.audit_path, line)
+            self._append_result(cid, line)
         except OSError as failed:
             return failed                                        # 오류 줄을 못 써도 예약 줄이 남아 상한은 보수적으로 센다(거절이었다면 과대 계산)
         return None
@@ -396,7 +419,7 @@ class Chat:
             self.calls += 1
             self.record.append(entry)
             kind = _AuditLost
-            _append_audit(self.audit_path, {"status": "ok", "call_id": cid, **entry})
+            self._append_result(cid, {"status": "ok", "call_id": cid, **entry})
         except BaseException as e:
             raise kind(e, data) from None
         return out, data.get("usage")
