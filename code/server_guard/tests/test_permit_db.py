@@ -3,7 +3,9 @@
 ㉠ 같은 허가를 동시에 갱신해도 하나만 성공하고 삭제 호출이 1회를 넘지 않는다.
 ㉡ 오래된 백업을 복원해도 끝난 허가가 되살아나지 않고 삭제 호출이 0회다(허가 표 범위. 연장·연결 변경은 다루지 않는다).
 """
+import os
 import sqlite3
+import stat
 import threading
 import time
 from datetime import timedelta
@@ -297,11 +299,49 @@ def test_the_intent_log_id_belongs_to_the_file(tmp_path):
     for worker in workers:
         worker.join(30)
     assert len(seen) == 8 and set(seen) == {load_intent_log_id(path)}
-    (tmp_path / "link.json").symlink_to(path)
-    assert load_intent_log_id(tmp_path / "link.json") == seen[0] != load_intent_log_id(tmp_path / "other.json")
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["intents.json.id", "link.json", "other.json.id"]
+    assert load_intent_log_id(tmp_path / "other.json") != seen[0]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["intents.json.id", "other.json.id"]
     (tmp_path / "intents.json.id").write_text("")
     with pytest.raises(ValueError):
+        load_intent_log_id(path)
+
+
+def test_an_intent_log_opened_through_a_link_keeps_its_id_after_it_is_saved(db, tmp_path):
+    """의도 기록은 저장할 때 바로가기를 새 파일로 바꾼다. 그 뒤에 같은 경로로 다시 열어도 자기 허가를 복구한다."""
+    _seed(db, "i-1")
+    path = tmp_path / "link.json"
+    (tmp_path / "intents.json").write_text("[]")
+    path.symlink_to(tmp_path / "intents.json")
+
+    def started():
+        log = DurableIntentLog(path)
+        log.permits = _store(db, load_intent_log_id(path))
+        return log
+    first = started()
+    assert first.permits.issue_or_get(_permit()).ok and first.permits.confirm("p1", T0).ok
+    assert first.claim("p1", "delete", "i-1") and not path.is_symlink()
+    world = World()
+    resume(world.cloud, world.ledger, started())
+    assert first.permits.get("p1").state is PermitState.ABORTED_BEFORE_CALL and _active(db) == [None]
+
+
+def test_an_id_another_process_just_made_is_on_disk_before_it_is_used(tmp_path, monkeypatch):
+    """만든 프로세스가 `os.link` 직후 멈췄다. 뒤에 온 프로세스는 디렉터리를 디스크에 남긴 뒤에만 번호를 쓴다."""
+    path, link, fsync, saved = tmp_path / "intents.json", os.link, os.fsync, []
+
+    def link_then_stop(*args):
+        link(*args)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(os, "link", link_then_stop)
+    with pytest.raises(KeyboardInterrupt):
+        load_intent_log_id(path)
+    monkeypatch.setattr(os, "fsync", lambda fd: (saved.append(stat.S_ISDIR(os.fstat(fd).st_mode)), fsync(fd)))
+    assert load_intent_log_id(path) and saved == [True]
+
+    def fail(fd):
+        raise OSError("disk")
+    monkeypatch.setattr(os, "fsync", fail)
+    with pytest.raises(OSError):
         load_intent_log_id(path)
 
 

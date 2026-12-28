@@ -63,10 +63,10 @@ def load_intent_log_id(path: str | os.PathLike[str]) -> str:
     """의도 기록 파일을 가리키는 번호. 처음 부를 때 무작위로 만들어 `<경로>.id`에 두고, 그 뒤에는 늘 같은 값을 돌려준다.
 
     서버 이름이나 경로가 아니라 파일 옆의 번호를 쓴다: 복구할 수 있는지는 그 의도 기록을 갖고 있는지에 달렸고, 이름과 경로는 서버끼리 같거나 재시작 때 바뀔 수 있다.
-    같은 파일을 쓰는 프로세스들은 번호도 같다. 번호 파일을 잃으면 전에 확정한 허가를 남의 것으로 보고 건드리지 않는다.
+    같은 파일을 쓰는 프로세스들은 번호도 같다. 바로가기 경로는 풀지 않는다: 의도 기록이 저장할 때 바로가기를 새 파일로 바꾸므로, 잠금 파일처럼 받은 경로를 따라간다. 번호 파일을 잃으면 전에 확정한 허가를 남의 것으로 보고 건드리지 않는다.
     [알려진 한계] 디스크를 복제한 두 서버는 번호가 같아 서로를 가르지 못한다. 의도 기록만 잃고 번호가 남으면 호출이 나간 허가도 `호출 전 중단`으로 닫는다.
     """
-    target = Path(os.path.realpath(path) + ".id")
+    target = Path(f"{path}.id")
     if not target.exists():
         fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".", suffix=".tmp")
         try:
@@ -80,11 +80,11 @@ def load_intent_log_id(path: str | os.PathLike[str]) -> str:
                 pass
         finally:
             os.unlink(tmp)
-        directory = os.open(target.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)                          # 전원이 나가 번호를 잃으면 확정해 둔 허가를 복구하지 못한다
-        finally:
-            os.close(directory)
+    directory = os.open(target.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)                              # 전원이 나가 번호를 잃으면 확정해 둔 허가를 복구하지 못한다. 다른 프로세스가 방금 만든 것일 수 있어 늘 한다
+    finally:
+        os.close(directory)
     value = target.read_text(encoding="ascii")
     if not re.fullmatch(r"[0-9a-f]{32}", value):
         raise ValueError(f"의도 기록 번호 파일을 읽을 수 없다: {target}")
