@@ -243,6 +243,19 @@ def test_the_answer_says_what_the_amount_is(world, monkeypatch):
         "snapshot_usd": "0.000000", "resources": 1, "unconfirmed": [{"reason": "no_price", "resources": 1, "message": pc.REASONS["no_price"]}], "note": plan_cost_api.NOTE}
 
 
+def test_the_amount_and_the_note_of_snapshots_do_not_take_in_the_disks(world, monkeypatch):
+    world.own(DISK)
+    world.save(created_volume(DISK, at(9), READ, size_gb=8, volume_type="gp3"))
+    monkeypatch.setattr(api, "PLAN_COSTS", world.source())
+    client = TestClient(api.app, base_url="http://127.0.0.1")
+    body = client.get("/api/ops/p1/cost").json()
+    assert (body["snapshot_usd"], body["storage_usd"], body["note"]) == ("0.000000", "0.006312", plan_cost_api.NOTE)
+    world.own(SNAP)
+    world.save(created_snapshot(SNAP, at(9), READ, size_gb=8))
+    body = client.get("/api/ops/p1/cost").json()
+    assert (body["snapshot_usd"], body["storage_usd"]) == ("0.003616", "0.009929")
+
+
 def test_a_snapshot_amount_is_said_to_be_the_most_it_can_be(world, monkeypatch):
     world.own(SNAP)
     world.save(created_snapshot(SNAP, at(9), READ, size_gb=8))
