@@ -99,7 +99,7 @@ class UsageStore:
         self._lock, self._writing = threading.Lock(), threading.Lock()
         self._rows: dict[tuple[int, str], _Row] = {}
         self._active: dict[str, int] = {}
-        self._seen, self._seen_at = self._minute(), elapsed()          # 처리 중인 수를 여기까지는 분마다 남겼다(시스템 시계의 분, 시계 보정과 상관없이 흐르는 시각)
+        self._seen = clock(), elapsed()                                # 처리 중인 수를 여기까지는 분마다 남겼다(시스템 시계, 보정과 상관없이 흐르는 시계)
         self._cpu = time.process_time()
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -121,16 +121,16 @@ class UsageStore:
         return int(self._clock() // 60)
 
     def _row(self, module: str) -> _Row:
-        """지금 분의 줄. 먼저 마지막으로 본 뒤 **실제로 흐른 시간**에 든 분 중 시작도 끝도 없이 처리 중이기만 한 분을 채운다. `_active`를 바꾸기 전에 부른다."""
-        clock, at = self._clock(), self._elapsed()
-        now, first = int(clock // 60), int((clock - (at - self._seen_at)) // 60)          # 시계가 보정됐으면 그사이를 흐르지 않은 시간으로 본다
-        if now >= self._seen:
-            first = max(first, self._seen + 1)
-        for minute in range(max(first, now - KEEP_DAYS * 24 * 60), now + 1):              # 보관하지 않을 옛 분은 만들지 않는다
+        """지금 분의 줄. 먼저 마지막으로 본 뒤 시작도 끝도 없이 처리 중이기만 한 분을 채운다. `_active`를 바꾸기 전에 부른다.
+        그사이 시스템 시계가 보정됐으면(두 시계가 1초 넘게 다르게 흘렀으면) 어느 분을 지났는지 알 수 없어, 지금 분만 남긴다."""
+        clock, elapsed = self._clock(), self._elapsed()
+        last, now = int(self._seen[0] // 60), int(clock // 60)
+        corrected = abs((clock - self._seen[0]) - (elapsed - self._seen[1])) > 1
+        for minute in range(now if corrected else max(last + 1, now - KEEP_DAYS * 24 * 60), now + 1):     # 보관하지 않을 옛 분은 만들지 않는다
             for name, active in self._active.items():
                 if active:
                     self._row_at(minute, name)
-        self._seen, self._seen_at = now, at
+        self._seen = clock, elapsed
         return self._row_at(now, module)
 
     def _row_at(self, minute: int, module: str) -> _Row:

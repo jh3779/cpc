@@ -222,9 +222,10 @@ async def _accept(message):
 
 
 @pytest.mark.parametrize("next_event", ["flush", "end"])
-@pytest.mark.parametrize("shift, spent, minutes", [(3600, 2, [0, 60]), (3600, 62, [0, 60, 61]), (-3600, 2, [-60, 0]), (-3600, 62, [-60, -59, 0]), (0, 62, [0, 1]), (-11, 60, [0])])
+@pytest.mark.parametrize("shift, spent, minutes", [(3600, 2, [0, 60]), (3600, 62, [0, 61]), (-3600, 2, [-60, 0]), (-3600, 62, [-59, 0]), (-11, 60, [0]),
+                                                    (0, 182, [0, 1, 2, 3]), (0.5, 182, [0, 1, 2, 3]), (-0.5, 182, [0, 1, 2, 3])])
 def test_a_corrected_clock_does_not_invent_minutes(tmp_path, shift, spent, minutes, next_event):
-    """시스템 시계의 표시가 바뀌어도, 실제로 흐른 시간에 든 분에만 처리 중이던 수를 남긴다."""
+    """시스템 시계가 보정됐으면 언제 바뀌었는지 알 수 없다. 그사이의 분은 추정해 채우지 않고 관측한 분에만 남긴다. 1초 안의 차이는 보정으로 보지 않는다."""
     clock = Clock()
     clock.now += 60 - clock.now % 60 + 10
     store = make_store(tmp_path / "u.db", clock)
@@ -232,12 +233,24 @@ def test_a_corrected_clock_does_not_invent_minutes(tmp_path, shift, spent, minut
     start = clock.now // 60
     store.enter("design")
     store.enter("deploy")                                                               # 끝까지 처리 중인 다른 모듈도 같다
-    clock.shift += shift
     clock.now += spent
+    clock.shift += shift                                                                # 끝나기 직전에 보정된다. 집계는 사건이 있을 때만 하므로 처음에 보정된 것과 구별되지 않는다
     if next_event == "end":
         store.leave("design", 200, 9, mu._Call())
     found = {name: [r["minute"] - start for r in rows(store) if r["module"] == name] for name in ("design", "deploy")}
     assert found == {"design": minutes, "deploy": minutes}
+
+
+@pytest.mark.parametrize("shift, minutes", [(3600, [0, 60, 61, 62, 63]), (-3600, [-60, -59, -58, -57, 0])])
+def test_minutes_after_a_corrected_clock_are_filled_again(tmp_path, shift, minutes):
+    """보정은 다른 모듈의 요청이 들어올 때 처음 드러난다. 그 분에도 처리 중이던 요청이 남고, 그 뒤는 다시 분마다 이어진다."""
+    clock = Clock()
+    store, start = make_store(tmp_path / "u.db", clock), clock.now // 60
+    store.enter("design")
+    clock.shift += shift
+    store.enter("deploy")
+    clock.now += 180
+    assert [r["minute"] - start for r in rows(store) if r["module"] == "design"] == minutes
 
 
 def test_a_long_pause_does_not_fill_more_than_what_is_kept(tmp_path):
