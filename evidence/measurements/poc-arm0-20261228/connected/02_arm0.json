@@ -1,0 +1,191 @@
+{
+  "schema_version": "draft-1",
+  "case_id": "02",
+  "arm": 0,
+  "commit": "9bd7fcb9591d56866c05bd747f6a88c5e1a08bcd",
+  "service_root": ".",
+  "rule_version": "9bd7fcb9591d56866c05bd747f6a88c5e1a08bcd",
+  "model_config": null,
+  "run_status": "success",
+  "stop_reason": null,
+  "errors": [],
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "3.12",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".python-version",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "fastapi",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "requirements.txt",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "app.main:app",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 8000,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_implemented"
+    },
+    "db_candidates": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_implemented"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "pip",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": "install_only"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "uvicorn",
+          "app.main:app",
+          "--host",
+          "0.0.0.0",
+          "--port",
+          "8000"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": null
+    }
+  },
+  "measurements": {
+    "elapsed_ms": 4,
+    "cpu_ms": 4,
+    "max_memory_mb": 35.0,
+    "github_api_calls": 0
+  },
+  "usage": {
+    "calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cost_usd": 0,
+    "unmeasured_calls": 0,
+    "tool_calls": 0,
+    "tool_calls_rejected": 0
+  },
+  "llm_calls": []
+}
