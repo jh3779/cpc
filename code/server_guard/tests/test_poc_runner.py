@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from server_guard import poc_runner
-from server_guard.poc_fields import FIELD_NAMES, field
+from server_guard.poc_fields import FIELD_NAMES, SKIPPED_DIRS, field
 
 
 class FakeChat:
@@ -332,6 +332,16 @@ def test_a_manifest_in_a_test_folder_is_not_another_runtime(tmp_path, folder):
         (root / name).write_text(text, encoding="utf-8")
     fields = poc_runner.run_arm0(root, case_id="01", commit="0000000")["fields"]
     assert (fields["language"]["status"], fields["language"]["value"]) == ("confirmed", "python"), fields["language"]
+
+
+@pytest.mark.parametrize("folder", sorted(SKIPPED_DIRS))
+def test_the_built_in_rules_skip_the_same_folders_as_the_other_analyses(tmp_path, folder):
+    root = tmp_path / "case"
+    (root / folder).mkdir(parents=True)
+    (root / folder / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
+    (root / folder / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
+    fields = poc_runner.run_arm0(root, case_id="01", commit="0000000")["fields"]
+    assert {fields[name]["status"] for name in ("is_server", "language", "framework")} == {"unknown"}, fields
 
 
 def test_arm0_on_a_linked_root_records_every_field(tmp_path):
