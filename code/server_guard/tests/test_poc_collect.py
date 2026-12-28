@@ -239,6 +239,21 @@ def test_equal_case_counts_from_different_cases_are_told_apart(tmp_path):
     assert "사례 목록이 다른 방식끼리는 점수를 바로 비교하지 않는다" in section
 
 
+def test_filled_values_and_budget_stops_are_counted_per_arm(tmp_path):
+    left = [{"code": "tool_not_called", "tool": "analyze_stack"}, {"code": "tool_not_called", "tool": "analyze_env_db"}, {"code": "llm_field_replaced", "field": "port"}]
+    _save(tmp_path / "runs", _record("01", 0))
+    _save(tmp_path / "runs", _record("01", 2, errors=left))
+    _save(tmp_path / "runs", _record("01", 3, run_status="partial_failure", stop_reason="tokens"))
+    result = collect([tmp_path / "runs"], ANSWERS, ["01"])
+    assert [(row["arm"], row["tools_not_called"], row["fields_replaced"]) for row in result["rows"]] == [
+        (0, [], []), (2, ["analyze_stack", "analyze_env_db"], ["port"]), (3, [], [])]
+    _, report = write_report(tmp_path / "out", result)
+    section = report.read_text(encoding="utf-8").split("## 코드가 채운 값과 예산 상한")[1].split("## 시간")[0]
+    assert "| 0 | 1 | 0 | 0 | 0 |" in section and "| 2 | 1 | 2 | 1 | 0 |" in section and "| 3 | 1 | 0 | 0 | 1 |" in section
+    assert "| 01 | 2 | analyze_stack, analyze_env_db | port | 아님 |" in section and "| 01 | 3 | 없음 | 없음 | tokens |" in section
+    assert "| 01 | 0 |" not in section
+
+
 def test_out_folder_must_differ_from_the_run_folder(tmp_path):
     _save(tmp_path, _record("01", 0))
     with pytest.raises(SystemExit):

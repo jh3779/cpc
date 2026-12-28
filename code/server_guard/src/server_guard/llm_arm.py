@@ -251,6 +251,7 @@ class Chat:
         if max_output_tokens is not None and (type(max_output_tokens) is not int or max_output_tokens < 1):
             raise ValueError("max_output_tokens는 1 이상의 정수여야 합니다")
         self.budget, self.role, self.max_output_tokens = budget, role, max_output_tokens
+        self.at_cap = False                            # 마지막으로 예약한 요청이 전체 호출 상한의 마지막 자리인지. 다시 실행하려면 추가 승인이 필요하다
 
     def _cap_message(self, used: int) -> str:
         return f"실제 호출 상한 {self.max_calls}회에 닿아 중단합니다(초과는 소유자 재승인 필요, 이 감사 기록을 포함한 누적 {used}회)"
@@ -266,6 +267,7 @@ class Chat:
                 if self.max_calls is not None and _PROCESS_CALLS >= self.max_calls:
                     raise CallCapReached(self._cap_message(_PROCESS_CALLS))
                 _PROCESS_CALLS += 1
+                self.at_cap = self.max_calls is not None and _PROCESS_CALLS >= self.max_calls
                 self.call_ids.append(cid)
                 return cid
             file = os.path.realpath(self.audit_path)
@@ -298,6 +300,7 @@ class Chat:
                     raise AuditFailed(f"감사 기록 {self.audit_path}에 호출 예약을 쓰지 못해 요청을 보내지 않고 멈춥니다: {e}")
                 for calls in known:
                     calls.add(cid)
+                self.at_cap = self.max_calls is not None and used + 1 >= self.max_calls
                 reserved_in = file, os.fstat(f.fileno())
             _PROCESS_CALLS += 1
             self.call_ids.append(cid)
@@ -324,6 +327,8 @@ class Chat:
             self._append_result(cid, line)
         except OSError as failed:
             return failed                                        # 오류 줄을 못 써도 예약 줄이 남아 상한은 보수적으로 센다(거절이었다면 과대 계산)
+        if billed is False:                                      # 거절이 기록돼 자리를 돌려받았다
+            self.at_cap = False
         return None
 
     def _spend(self, usage: Any) -> None:

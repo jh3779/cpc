@@ -16,6 +16,7 @@ write_report(out_dir, result) -> (scores.json 경로, report.md 경로)
 - 전체 호출 상한(`llm_call_cap`)으로 멈췄거나 감사 기록이 빠지거나 깨진(`audit_failed`·`audit_bad_line`) 결과는 채점·변화표에서 빼고,
   시간·자원·비용에는 남긴다(`excluded`). 값의 모양이 어긋나도 이 표시와 사용량은 남긴다. 사례별 예산을 다 쓴 결과는 비교에 넣는다.
 - 원본 결과 파일은 읽기만 한다. 채점 결과는 결과 폴더가 아닌 곳에 새로 쓰고, 있는 파일은 덮어쓰지 않는다.
+- 모델이 부르지 않아 코드가 대신 실행한 분석 도구, 그 결과로 바뀐 필드, 사례별 예산 상한으로 멈춘 결과를 따로 센다(#595).
 - `version`은 따로 진단하므로 방식별 합계에 넣지 않고 칸을 나눈다. 필드별 표와 변화표에는 다른 필드와 같이 들어간다.
 - 「DB 이름 대조」는 확정이든 후보든 찾은 이름을 센다(`poc_db_scoring`). 판정이 누락이어도 이름을 다 찾은 것과 못 찾은 것이 구분된다.
   방식별 정밀도·재현율·F1은 사례의 건수를 더해 계산하고, 나눌 수가 0이면 `-`로 적는다. DB 칸이 없는 기록은 세지 않는다.
@@ -43,6 +44,7 @@ ARMS = (0, 1, 2, 3)
 PAIRS = ((0, 1), (1, 2), (2, 3))
 OUTCOMES = ("correct", "wrong_confirmed", "missed", "correct_abstain", "needs_review", "execution_error")
 NOT_COMPARED = ("llm_call_cap", "audit_failed", "audit_bad_line")
+BUDGET_STOPS = ("calls", "tokens", "cost")
 HIDDEN = "(가림: 비밀값일 수 있음)"
 _NAME = re.compile(r"^(?P<case>[A-Za-z0-9][A-Za-z0-9_-]*?)_arm(?P<arm>[0-3])\.json$")
 _USAGE = ("calls", "input_tokens", "output_tokens", "cost_usd", "unmeasured_calls")
@@ -203,6 +205,10 @@ def _resources(record: dict[str, Any]) -> dict[str, Any]:
     return {**{key: usage.get(key) for key in _USAGE}, **{key: measured.get(key) for key in _MEASURES}}
 
 
+def _noted(record: dict[str, Any], code: str, key: str) -> list[str]:
+    return [error[key] for error in record.get("errors") or [] if error.get("code") == code and isinstance(error.get(key), str)]
+
+
 def _row(case: str, arm: int, record: dict[str, Any], scored: dict[str, Any]) -> dict[str, Any]:
     totals = dict.fromkeys(OUTCOMES, 0)
     for name, result in scored["fields"].items():
@@ -212,6 +218,7 @@ def _row(case: str, arm: int, record: dict[str, Any], scored: dict[str, Any]) ->
             "totals": totals, "version": scored["fields"].get("version", {}).get("outcome"),
             "fields": scored["fields"],
             "shown": {name: _shown(name, record["fields"].get(name)) for name in scored["fields"]},
+            "tools_not_called": _noted(record, "tool_not_called", "tool"), "fields_replaced": _noted(record, "llm_field_replaced", "field"),
             **_resources(record)}
 
 
@@ -311,6 +318,23 @@ def _database_names(rows: list[dict[str, Any]]) -> list[str]:
             *_table(("안", "사례", "사례 수", "맞음", "더 냄", "빠짐", "정밀도", "재현율", "F1"), sums)]
 
 
+def _filled_and_stopped(rows: list[dict[str, Any]]) -> list[str]:
+    """코드가 채운 것과 예산 상한으로 멈춘 것. 점수만 보면 모델이 맞힌 것과 구분되지 않는다."""
+    each = [[row["case"], row["arm"], ", ".join(row["tools_not_called"]) or "없음", ", ".join(row["fields_replaced"]) or "없음",
+             row["stop_reason"] if row["stop_reason"] in BUDGET_STOPS else "아님"] for row in rows
+            if row["tools_not_called"] or row["fields_replaced"] or row["stop_reason"] in BUDGET_STOPS]
+    sums = []
+    for arm in sorted({row["arm"] for row in rows}):
+        own = [row for row in rows if row["arm"] == arm]
+        sums.append([arm, len(own), sum(len(row["tools_not_called"]) for row in own), sum(len(row["fields_replaced"]) for row in own),
+                     sum(row["stop_reason"] in BUDGET_STOPS for row in own)])
+    return ["## 코드가 채운 값과 예산 상한", "",
+            "모델이 답을 마쳤지만 부르지 않은 분석 도구는 코드가 대신 실행해 채운다. 「바꾼 필드」는 모델의 답이 도구의 확정값과 달라 바꾼 것이다.",
+            "예산 상한으로 멈춘 2안·3안은 채우지 않으므로, 부르지 않은 도구의 필드가 비어 있을 수 있다.", "",
+            *_table(("안", "사례 수", "부르지 않은 도구", "바꾼 필드", "예산 상한으로 멈춤"), sums),
+            *(_table(("사례", "안", "부르지 않은 도구", "바꾼 필드", "예산 상한"), each) if each else ["해당하는 사례 없음", ""])]
+
+
 def _markdown(result: dict[str, Any]) -> str:
     rows = result["rows"]
     lines = ["# #417 PoC 결과 취합", "", "## 문제와 빠진 결과", ""]
@@ -320,6 +344,7 @@ def _markdown(result: dict[str, Any]) -> str:
     lines += _table(("사례", "안", "run_status", "stop_reason", *OUTCOMES, "version"),
                     ([r["case"], r["arm"], r["run_status"], r["stop_reason"],
                       *(r["totals"][name] for name in OUTCOMES), r["version"]] for r in rows))
+    lines += _filled_and_stopped(rows)
     lines += ["## 시간·자원·비용", ""]
     lines += _table(("사례", "안", *_MEASURES, *_USAGE),
                     ([r["case"], r["arm"], *(r[key] for key in (*_MEASURES, *_USAGE))]
