@@ -18,7 +18,7 @@ RESTORED = ResourceKey(*SCOPE, uc.INSTANCE, "i-2")
 DISK = ResourceKey(*SCOPE, uc.VOLUME, "vol-1")
 SNAP = ResourceKey(*SCOPE, uc.SNAPSHOT, "snap-1")
 MICRO = Resource(SYDNEY, instance_type="t3.micro", public_ip=False)
-DISK_8 = Resource(SYDNEY, size_gb=8)
+DISK_8 = Resource(SYDNEY, size_gb=8, volume_type="gp3")
 
 
 def at(hour, minute=0, second=0):
@@ -331,7 +331,7 @@ def test_a_disk_created_again_after_its_server_was_deleted_is_not_merged_into_th
 
 
 def made(when, key=DISK, source=uc.CLOUD_AUDIT, **spec):
-    return UsageEvent(key, "created", when, source, **spec)
+    return UsageEvent(key, "created", when, source, **{**({"volume_type": "gp3"} if key.kind == uc.VOLUME else {}), **spec})
 
 
 TWICE = [ev("deleted", at(10), DISK), ev("deleted", at(12), DISK)]
@@ -340,6 +340,37 @@ TWICE = [ev("deleted", at(10), DISK), ev("deleted", at(12), DISK)]
 def test_each_disk_of_the_same_name_is_charged_by_its_own_size():
     result = cost([made(at(9), size_gb=10), made(at(11), size_gb=30)] + TWICE, {DISK: Resource(SYDNEY, size_gb=30)}, at(13))
     assert (result.storage, result.confirmed) == (D("0.096") * 40 / 730, True)      # 10GB 1시간 + 30GB 1시간
+
+
+GCP_DISK = ResourceKey("acct", "asia-northeast3-a", uc.VOLUME, "disk-1")
+
+
+@pytest.mark.parametrize("key,region,volume_type,expected,uncosted", [
+    (DISK, SYDNEY, "gp3", D("0.096"), ()), (DISK, SYDNEY, "gp2", D(0), ("no_price",)), (DISK, SYDNEY, None, D(0), ("disk_type_unknown",)),
+    (DISK, SYDNEY, "pd-standard", D(0), ("no_price",)), (GCP_DISK, "asia-northeast3", "pd-standard", D("0.052"), ()),
+    (GCP_DISK, "asia-northeast3", "pd-ssd", D(0), ("no_price",))])
+def test_a_disk_is_costed_only_at_the_price_of_its_own_type(key, region, volume_type, expected, uncosted):
+    """단가표의 디스크 단가는 AWS가 gp3, GCP가 pd-standard다. 다른 종류를 그 단가로 계산하지 않는다."""
+    result = usage_cost([made(at(9), key, size_gb=73, volume_type=volume_type)], {key: Resource(region)}, as_of=at(19),
+                        collected_until={(key.account, key.location): at(19)})
+    assert (result.storage, result.resources[0].uncosted) == (expected, uncosted)      # 73GB × 10시간 = 1GB-월
+    assert not (uncosted and result.confirmed)
+
+
+def test_every_missing_fact_about_a_disk_is_told():
+    result = cost([made(at(9), volume_type=None)], {DISK: Resource(SYDNEY)}, at(10))
+    assert result.resources[0].uncosted == ("bad_size", "disk_type_unknown")
+
+
+def test_sources_that_disagree_on_the_type_leave_it_unknown():
+    events = [made(at(9), size_gb=8), made(at(9, 1), source=uc.RESOURCE_READ, size_gb=8, volume_type="gp2")]
+    assert cost(events, {DISK: DISK_8}, at(10)).resources[0].uncosted == ("disk_type_unknown",)
+
+
+def test_each_disk_of_the_same_name_is_costed_by_its_own_type():
+    events = [made(at(9), size_gb=73, volume_type="gp2"), ev("deleted", at(12), DISK), made(at(13), size_gb=73)]
+    result = cost(events, {DISK: DISK_8}, at(23))
+    assert (result.storage, result.resources[0].uncosted) == (D("0.096"), ("no_price",))      # 앞의 gp2 구간만 빠진다
 
 
 def test_the_size_of_an_earlier_disk_is_not_guessed():

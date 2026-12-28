@@ -53,7 +53,7 @@ class Aws:
         self.record("RunInstances", {"instancesSet": {"items": [{"instanceId": "i-1", "instanceType": kind}]}})
 
     def disk(self, volume, size):
-        self.disks[volume] = {"VolumeId": volume, "Size": size, "State": "in-use", "CreateTime": self.now}
+        self.disks[volume] = {"VolumeId": volume, "Size": size, "VolumeType": "gp3", "State": "in-use", "CreateTime": self.now}
 
     def switch(self, name, before, after, *, logged=True):
         server = self.servers["i-1"]
@@ -317,12 +317,37 @@ def test_a_grown_disk_is_not_costed_at_the_old_size(run, aws):
     assert run.cost()[1][DISK].uncosted == ("bad_size",)
 
 
+def test_a_disk_of_another_type_is_not_costed_as_gp3(run, aws):
+    """부트 디스크의 종류는 이미지가 정한다. gp3가 아니면 그 사실이 결과에 드러나야 한다."""
+    aws.run()
+    aws.disks["vol-1"]["VolumeType"] = "gp2"
+    run(at(10))
+    disk = run.cost()[1][DISK]
+    assert (disk.storage, disk.uncosted) == (0, ("no_price",))
+
+
+def test_a_disk_changed_to_another_type_is_not_costed_at_the_old_price(run, aws):
+    aws.run()
+    aws.disks["vol-1"]["VolumeType"] = "gp2"
+    run(at(10))
+    aws.disks["vol-1"]["VolumeType"] = "gp3"
+    run(at(11))
+    disk = run.cost()[1][DISK]
+    assert (disk.storage, disk.uncosted) == (0, ("disk_type_unknown",))
+
+
+@pytest.mark.parametrize("answer,expected", [({"volumeType": "gp2"}, "gp2"), ({"volumeType": ""}, None), ({"volumeType": None}, None), ({}, None)])
+def test_the_type_of_a_disk_is_read_from_the_audit(aws, answer, expected):
+    aws.record("CreateVolume", {"volumeId": "vol-1", "size": "8", **answer})
+    assert [r.event.volume_type for r in reader(aws).audit(at(0), at(23))] == [expected]
+
+
 def test_a_disk_attached_later_is_not_part_of_the_creation(run, aws):
     aws.run()
     run(at(9, 10))
     aws.now = at(10)
     aws.disk("vol-2", 10)
-    aws.record("CreateVolume", {"volumeId": "vol-2", "size": "10"})
+    aws.record("CreateVolume", {"volumeId": "vol-2", "size": "10", "volumeType": "gp3"})
     aws.servers["i-1"]["BlockDeviceMappings"].append({"Ebs": {"VolumeId": "vol-2", "AttachTime": at(10), "DeleteOnTermination": True}})
     run(at(10, 10))
     assert disks_of_the_server(run) == {("vol-1", True)}
@@ -379,7 +404,7 @@ def test_disks_are_not_read_while_the_server_is_still_coming_up(run, aws):
 
 
 def test_storage_made_and_deleted_between_rounds_is_complete(run, aws):
-    aws.record("CreateVolume", {"volumeId": "vol-1", "size": "8"})
+    aws.record("CreateVolume", {"volumeId": "vol-1", "size": "8", "volumeType": "gp3"})
     aws.record("CreateSnapshot", {"snapshotId": "snap-1", "volumeSize": 8})
     aws.now = at(11)
     aws.record("DeleteVolume", {"_return": True}, {"volumeId": "vol-1"})
@@ -433,7 +458,7 @@ def test_a_record_that_cannot_be_read_is_not_skipped(run, aws, name, response, b
 
 @pytest.mark.parametrize("size,expected", [("8", 8), (8, 8), ("0", None), ("", None), ("8.5", None), (True, None), (None, None), ("٨", None)])
 def test_only_a_plain_size_is_trusted(aws, size, expected):
-    aws.record("CreateVolume", {"volumeId": "vol-1", "size": size})
+    aws.record("CreateVolume", {"volumeId": "vol-1", "size": size, "volumeType": "gp3"})
     assert [r.event.size_gb for r in reader(aws).audit(at(0), at(23))] == [expected]
 
 

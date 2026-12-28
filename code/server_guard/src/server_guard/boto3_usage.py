@@ -23,7 +23,7 @@ from .aws_session import AwsSession
 from .boto3_common import _DENIED
 from .port import AccessDenied, CloudUnavailable
 from .usage_cost import CLOUD_AUDIT, DELETED, INSTANCE, RESOURCE_READ, SNAPSHOT, STARTED, STOPPED, VOLUME, AttachedVolume, ResourceKey
-from .usage_event_store import Record, changed, created_server, created_storage
+from .usage_event_store import Record, changed, created_server, created_snapshot, created_volume
 
 LOOKUP_GAP_SECONDS = 1.1
 _EC2 = "ec2.amazonaws.com"                               # 같은 이름의 호출이 다른 서비스에도 있다(FSx의 `CreateVolume` 등)
@@ -129,7 +129,9 @@ class AwsUsageReader:
         if name in _CREATES:
             kind, field, size = _CREATES[name]
             made = body["responseElements"]
-            return [created_storage(self._key(kind, made[field]), at, CLOUD_AUDIT, size_gb=_size(made.get(size)))]
+            key, size_gb = self._key(kind, made[field]), _size(made.get(size))
+            return [created_snapshot(key, at, CLOUD_AUDIT, size_gb=size_gb) if kind == SNAPSHOT else
+                    created_volume(key, at, CLOUD_AUDIT, size_gb=size_gb, volume_type=made.get("volumeType") or None)]
         kind, field = _DELETES[name]
         return [changed(self._key(kind, body["requestParameters"][field]), DELETED, at, CLOUD_AUDIT)]
 
@@ -152,12 +154,12 @@ class AwsUsageReader:
                     if item["State"] not in ("deleting", "deleted"):
                         key = self._key(VOLUME, item["VolumeId"])
                         storage.add(key)
-                        records.append(created_storage(key, item["CreateTime"], RESOURCE_READ, size_gb=item["Size"]))
+                        records.append(created_volume(key, item["CreateTime"], RESOURCE_READ, size_gb=item["Size"], volume_type=item["VolumeType"]))
             for page in self._ec2.get_paginator("describe_snapshots").paginate(OwnerIds=["self"]):
                 for item in page["Snapshots"]:
                     key = self._key(SNAPSHOT, item["SnapshotId"])
                     storage.add(key)
-                    records.append(created_storage(key, item["StartTime"], RESOURCE_READ, size_gb=item["VolumeSize"]))
+                    records.append(created_snapshot(key, item["StartTime"], RESOURCE_READ, size_gb=item["VolumeSize"]))
         return Observed(tuple(records), servers, frozenset(storage))
 
 
