@@ -1133,10 +1133,28 @@ def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, arg
     ("/tmp/a%20b", "NODE_PATH=\"/x y:file:/tmp/a%20b\" node boot.mjs", True), ("/tmp/a%20b", "PATH=\"$PATH\":file:/tmp/a%20b node boot.mjs", True),
     ("/tmp/a%20b", "PATH=/bin node --import=file:///tmp/a%20b/boot.mjs", False), ("/tmp/a%20b", "PATH=/bin node --import=file:///tmp/a%2520b/boot.mjs", True),
     ("/tmp/my case", "PATH=/bin node --import=file:///tmp/my%20case/boot.mjs", True), ("/tmp/my case", "PATH=file:/tmp/my%20case:/bin node boot.mjs", False),
+    ("/tmp/a%20b", "PATH=/usr/bin:\"file:/tmp/a%20b\" node boot.mjs", True), ("/tmp/a%20b", "PATH=/usr/bin:'file:/tmp/a%20b' node boot.mjs", True),      # 값의 일부만 감싸도 셸에서는 한 값이다
+    ("/tmp/a%20b", "sh -c 'PATH=/bin:\"file:/tmp/a%20b\" node boot.mjs'", True), ("/tmp/a%20b", "sh -c \"PATH=/bin:'file:/tmp/a%20b' node boot.mjs\"", True),
+    ("/tmp/a%20b", "env 'PATH=/bin:file:/tmp/a%20b' node boot.mjs", True), ("/tmp/a%20b", "env 'PATH=/bin:'\"file:/tmp/a%20b\" node boot.mjs", True),
+    ("/tmp/a%20b", "PATH=$(echo /bin):file:/tmp/a%20b node boot.mjs", True), ("/tmp/my case", "PATH=/bin:\"file:/tmp/my%20case\" node boot.mjs", False),
+    ("/tmp/a%20b", "env 'PATH=/bin' node '--import=file:///tmp/a%20b/boot.mjs'", False), ("/tmp/a%20b", "PATH=\"/bin\" node \"--import=file:///tmp/a%20b/boot.mjs\"", False),
+    ("/tmp/my case", "env 'PATH=/bin' node '--import=file:///tmp/my%20case/boot.mjs'", True), ("/tmp/my case", "PATH=\"/bin\" node \"--import=file:///tmp/my%20case/boot.mjs\"", True),
     ("/tmp/my case", "CONFIG_PATH=file:///tmp/my%20case/config.json", True),                 # 이름이 비슷해도 목록이 아닌 변수는 주소로 읽는다
 ])
 def test_a_case_folder_with_letters_a_file_url_must_escape_is_found(folder, argument, found):
     assert poc_runner.names_case_folder({"argv": ["node", argument], "condition": "docker"}, {folder}) is found
+
+
+@pytest.mark.parametrize("value, status", [("typescript", "confirmed"), ("go", "unknown"), ("Python", "unknown")])
+def test_only_a_supported_language_is_taken_from_the_model(tmp_path, value, status):
+    """지시문에 적은 네 언어만 받는다. 후보도 넷에 든 것만 남긴다."""
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000", inspect_stack=_stack(language=field("unknown", reason="no_signal")))
+    record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", {"status": "confirmed", "value": value, "evidence": _PROOF})), synthetic_case=True)
+    assert record["fields"]["language"]["status"] == status and any(e["code"] == "llm_field_rejected" for e in record["errors"]) is (status == "unknown")
+    options = [{"value": name, "evidence": _PROOF} for name in ("java", value)]
+    record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", {"status": "candidate", "candidates": options})), synthetic_case=True)
+    assert _values(record, "language") == ["java", value][:1 if status == "unknown" else 2]
 
 
 # ---- 보낸 요청의 감사 기록이 사라졌을 때 ----
