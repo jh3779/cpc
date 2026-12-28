@@ -1,8 +1,11 @@
 """웹 GitHub 로그인(설계 v2) — 로그인한 허용 사용자만, 자기 계획·기록만. GitHub는 가짜로 대신한다(네트워크 없음)."""
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -495,6 +498,46 @@ def test_login_is_off_by_default_and_cannot_be_mixed_with_real_aws(tmp_path):
     with pytest.raises(wa.AuthConfigError):
         api.check_startup(wa.WebAuth.from_env(_env(tmp_path / "web.db"), github=FakeGitHub()), "aws")
     api.check_startup(wa.WebAuth.from_env({}), "aws")
+
+
+@pytest.mark.parametrize("url", ["https://cpc.example.com", "http://cpc.example.com", "https://CPC.example.com:8443/", "http://127.0.0.1.example.com",
+                                 "http://0.0.0.0:8000", "cpc.example.com", "https://cpc.example.com/app", "http://127.0.0.1:99999"])
+def test_a_public_address_without_login_stops_the_server(url):
+    """공개 주소를 정했다는 것은 밖에서 쓰겠다는 뜻이다. 로그인이 꺼진 채로 뜨면 누구나 계획을 보고 정리를 승인할 수 있다."""
+    for off in ({}, {wa.ENV_AUTH: ""}, {wa.ENV_AUTH: "  "}):
+        with pytest.raises(wa.AuthConfigError, match=wa.ENV_AUTH):
+            wa.WebAuth.from_env({wa.ENV_PUBLIC_URL: url} | off)
+
+
+@pytest.mark.parametrize("url", ["", "  ", "http://127.0.0.1:5173", "http://localhost", "https://LOCALHOST:443/"])
+def test_a_local_address_without_login_still_starts(url):
+    assert not wa.WebAuth.from_env({wa.ENV_PUBLIC_URL: url}).enabled
+
+
+def test_the_server_process_does_not_start_on_a_public_address_without_login(tmp_path):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SERVER_GUARD_")} | {"PYTHONPATH": str(Path(wa.__file__).parents[1])}
+
+    def start(url):
+        return subprocess.run([sys.executable, "-c", "import server_guard.api"], env=env | {wa.ENV_PUBLIC_URL: url}, cwd=tmp_path,
+                              capture_output=True, text=True, timeout=60)
+    refused = start("https://cpc.example.com")
+    assert refused.returncode != 0 and "AuthConfigError" in refused.stderr
+    assert "make_backend" in refused.stderr                                    # 백엔드를 준비하기 전에 멈춘다
+    assert start("http://127.0.0.1:5173").returncode == 0                      # 막는 것은 공개 주소뿐이다
+
+
+@pytest.mark.parametrize("mode", ["engine", "aws", "aws-start"])
+def test_a_refused_address_starts_no_backend_work(monkeypatch, mode):
+    """인증 코드를 묻거나 자동 정리를 예약하거나 「서버 시작」을 기록하기 전에 멈춰야 한다."""
+    started = []
+    for name in ("_engine_cleanup", "_make_aws_backend", "_make_aws_start_backend"):
+        monkeypatch.setattr(wb, name, lambda *a, _name=name, **k: started.append(_name))
+    env = {wb.ENV_WEB_BACKEND: mode}
+    with pytest.raises(wa.AuthConfigError):
+        wb.make_backend(env | {wa.ENV_PUBLIC_URL: "https://cpc.example.com"})
+    assert started == []
+    wb.make_backend(env | {wa.ENV_PUBLIC_URL: "http://127.0.0.1:5173"})
+    assert len(started) == 1
 
 
 def test_a_public_https_address_makes_cookies_secure(tmp_path, monkeypatch):
