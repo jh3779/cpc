@@ -139,7 +139,7 @@ Table usage_events {
   occurred_at text [not null, note: '사건이 일어난 시각, UTC 소수 여섯 자리까지 YYYY-MM-DDTHH:MM:SS.ffffffZ, 초 단위 출처는 .000000으로 채움']
   collected_at text [note: '수집 시각']
   event_source text [note: 'cloud_audit, resource_read, cpc_record']
-  details text [note: '함께 생긴 디스크 ID, 서버 삭제 때 같이 지워지는지']
+  details text [note: '함께 생긴 디스크 ID, 서버 삭제 때 같이 지워지는지, 서버 사양, 디스크·스냅샷 크기(GB), 공인 IPv4']
 
   Note: '과금의 원본 사건, 사건 하나가 한 행. usage_records는 이 사건으로 계산한 결과. 보관 기간 미정'
 
