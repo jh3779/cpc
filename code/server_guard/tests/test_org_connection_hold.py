@@ -10,7 +10,7 @@ import pytest
 from server_guard.org_connection_store import SharedConnectionStore
 from server_guard.org_registration import disconnect, reopen
 from server_guard.permit_db import PermitStoreUnavailable, SharedPermitStore
-from server_guard.port import AccessDenied
+from server_guard.port import AccessDenied, CloudUnavailable, NotPermitted
 from server_guard.shared_claims import connector
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 from test_org_registration import NOW, _register, checks  # noqa: F401 — fixture 포함
@@ -230,6 +230,31 @@ def test_disconnecting_during_a_delete_is_stored_only_after_the_delete(store, db
     seen[0].finish()
     with pytest.raises(AccessDenied):
         cloud.get(o.rid)
+
+
+def test_losing_the_lock_after_the_last_permission_check_deletes_nothing(store, db):
+    """잠금을 쥔 DB 접속만 끊기고 그 틈에 해제가 저장된다. 권한은 이미 다시 읽었으므로 잠금을 직접 확인해야 안다."""
+    if not db.mysql:
+        pytest.skip("SQLite에는 끊길 서버 접속이 없다")
+    o, asked = Org(), []
+    cloud = o.connect(resolve_plan=store.binding, hold_connection=store.hold)
+
+    def recheck(final=False):
+        asked.append(final)
+        cloud.get(o.rid)
+        if len(asked) == 2:                                            # 붙잡은 뒤의 재확인이 끝났다
+            _kill_the_lock(db)
+            _disconnect(db)
+    with pytest.raises((AccessDenied, NotPermitted, CloudUnavailable)):
+        cloud.delete(o.rid, recheck=recheck)
+    assert asked == [False, False] and o.deletes == []
+
+
+def _kill_the_lock(database):
+    with database.transaction() as tx:
+        others = tx.all("SELECT id AS id FROM information_schema.processlist WHERE db = DATABASE() AND id <> CONNECTION_ID()")
+        assert len(others) == 1
+        tx.execute(f"KILL {others[0]['id']}")
 
 
 def test_disconnecting_before_the_connection_is_held_deletes_nothing(store, db):

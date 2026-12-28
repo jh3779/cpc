@@ -9,12 +9,12 @@
 
 `binding`·`hold`는 `org_session.OrgCloud`의 `resolve_plan`·`hold_connection` 자리에 넣는다. 둘 다 같은 표(소속·계획·연결·기관)를 읽는다.
 `hold`는 그 행들의 공유 잠금이라, 잡고 있는 동안 연결 해제·재연결·소속 회수는 저장되지 않고 기다린다. 오래 걸리면 기다리던 쪽이 실패한다.
-DB 접속이 끊기면 잠금도 풀린다. 그 순간 이미 보낸 삭제 호출은 되돌리지 못한다.
+DB 접속이 끊기면 잠금도 풀린다. 그래서 `hold`가 주는 함수로 삭제 직전에 한 번 더 확인한다. 이미 보낸 삭제 호출은 되돌리지 못한다.
 SQLite는 시험과 로컬용이다. 잡고 있는 동안 `Database.transaction()`은 읽기만 해도 끝나지 못해, 허가까지 같은 SQLite에 두면 삭제가 거부된다.
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from datetime import datetime
 from typing import Any
@@ -103,18 +103,23 @@ class SharedConnectionStore:
             return _binding(tx.one(_BINDING, (plan_id, member, org_ref)), member, org_ref, account_id, plan_id)
 
     @contextmanager
-    def hold(self, expected: ReadBinding, plan_id: str) -> Iterator[None]:
-        """`expected`가 지금도 그대로일 때만 열린다. 열려 있는 동안 소속·계획·연결·기관 행의 변경은 저장되지 않고 기다린다."""
+    def hold(self, expected: ReadBinding, plan_id: str) -> Iterator[Callable[[], None]]:
+        """`expected`가 지금도 그대로일 때만 열린다. 열려 있는 동안 소속·계획·연결·기관 행의 변경은 저장되지 않고 기다린다.
+
+        주는 함수는 같은 접속에서 잠금과 대조를 되풀이한다. 접속이 끊겼거나 그사이 연결이 바뀌었으면 예외를 낸다."""
         with self._reading() as tx:
             if not self._database.mysql and tx.one("PRAGMA journal_mode")["journal_mode"] == "wal":
                 raise PermissionError("WAL에서는 읽는 동안의 저장을 막지 못한다")
             for_share = " FOR SHARE" if self._database.mysql else ""
             # 쓰는 쪽처럼 기관 행부터 잠근다 — 순서가 다르면 연결 해제와 서로를 기다린다.
             tx.one("SELECT institution_id FROM institutions WHERE institution_id = ?" + for_share, (expected.org,))
-            row = tx.one(_BINDING + for_share, (plan_id, expected.member, expected.org))
-            if _binding(row, expected.member, expected.org, expected.account.account_id, plan_id) != expected:
-                raise PermissionError("inactive binding")
-            yield
+
+            def still_held() -> None:
+                row = tx.one(_BINDING + for_share, (plan_id, expected.member, expected.org))
+                if _binding(row, expected.member, expected.org, expected.account.account_id, plan_id) != expected:
+                    raise PermissionError("inactive binding")
+            still_held()
+            yield still_held
 
     @contextmanager
     def _reading(self) -> Iterator[Transaction]:
