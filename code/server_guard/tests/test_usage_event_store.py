@@ -53,7 +53,7 @@ def rows(db):  # noqa: F811
 
 def total(store, now=NOW):
     events = store.load(ACCT)
-    return usage_cost(events, {e.key: Resource(REGION) for e in events}, as_of=now, collected_until={(ACCT, REGION): now})
+    return usage_cost(events, {e.key: Resource(REGION) for e in events}, as_of=now, collected_from={(ACCT, REGION): now}, collected_until={(ACCT, REGION): now})
 
 
 RUN = [server(), changed(SERVER, uc.STARTED, at(9), AUDIT), changed(SERVER, uc.STOPPED, at(10), AUDIT),
@@ -214,7 +214,7 @@ def test_storing_never_changes_what_the_calculator_says(store, db):  # noqa: F81
 
         def cost(events):
             facts = {key: Resource(REGION, instance_type="t3.micro", public_ip=False), disk: Resource(REGION)}
-            return usage_cost(events, facts, as_of=NOW, collected_until={(ACCT, REGION): NOW})
+            return usage_cost(events, facts, as_of=NOW, collected_from={(ACCT, REGION): NOW}, collected_until={(ACCT, REGION): NOW})
         assert cost(loaded) == cost([r.event for r in records]), records
 
 

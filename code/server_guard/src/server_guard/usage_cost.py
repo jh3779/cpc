@@ -228,7 +228,8 @@ def _next_volumes(before: tuple[AttachedVolume, ...] | None, now: tuple[Attached
 def _merge(events: Iterable[UsageEvent], as_of: datetime, deletions: Iterable[datetime] = ()) -> list[UsageEvent]:
     """`as_of`까지의 기록에서 출처가 다른 같은 사건을 하나로 합친다.
 
-    앞선 출처의 기록 하나는 다른 출처마다 가장 가까운 기록 하나만 흡수한다. `deletions`는 디스크가 서버와 함께 지워진
+    앞선 출처의 기록 하나는 다른 출처마다 가장 가까운 기록 하나만 흡수한다. CPC가 적은 중지·삭제는 끝난 것을 나중에 본 시각이라,
+    그 앞에 클라우드의 같은 기록이 있고 사이에 다시 시작하거나 만든 기록이 없으면 폭을 넘어도 같은 사건이다. `deletions`는 디스크가 서버와 함께 지워진
     시각이며, 그 앞뒤의 생성 기록은 합치지 않는다.
     """
     same: dict[tuple[str, datetime, str], UsageEvent] = {}
@@ -247,10 +248,15 @@ def _merge(events: Iterable[UsageEvent], as_of: datetime, deletions: Iterable[da
             return True
         return any(e.event_type in _OPPOSITE[a.event_type] and low <= e.occurred_at <= high for e in distinct)
 
+    def same_time(k: UsageEvent, event: UsageEvent) -> bool:
+        seen_later = event.source == CPC_RECORD and event.event_type in (STOPPED, DELETED) and k.occurred_at <= event.occurred_at \
+            and not any(e.event_type in (CREATED, STARTED) and k.occurred_at <= e.occurred_at <= event.occurred_at for e in distinct)
+        return seen_later or abs(k.occurred_at - event.occurred_at) <= SAME_EVENT_WINDOW
+
     for event in distinct:
         near = [i for i, k in enumerate(kept) if k.event_type == event.event_type and k.source != event.source
                 and (i, event.source) not in absorbed
-                and abs(k.occurred_at - event.occurred_at) <= SAME_EVENT_WINDOW and not separated(k, event)]
+                and same_time(k, event) and not separated(k, event)]
         if near:
             i = min(near, key=lambda i: (abs(kept[i].occurred_at - event.occurred_at), kept[i].occurred_at))
             absorbed.add((i, event.source))
@@ -423,17 +429,22 @@ def timelines(events: Iterable[UsageEvent], *, as_of: datetime) -> dict[Resource
 
 
 def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Resource], *, as_of: datetime,
+               collected_from: Mapping[tuple[str, str], datetime | None],
                collected_until: Mapping[tuple[str, str], datetime | None], allowed_lag: timedelta = timedelta(0),
                prices: dict[tuple[str, str], Price] | None = None) -> UsageCost:
     """`as_of`까지의 누적 예상 비용.
 
     `collected_until`은 봐야 할 (계정, 위치)마다 기록을 빠짐없이 읽은 마지막 시각이다. 읽지 못했으면 None을 넣는다.
     비어 있으면 아무것도 확인하지 못한 것이므로 미확정이다. 마지막 수집이 `allowed_lag`보다 늦으면 금액은 내되 미확정이다.
+    `collected_from`은 그 기록을 읽기 시작한 시각이다. `as_of`가 그보다 앞이면 읽은 적이 없는 때라 읽지 못한 것과 같다. `as_of`가
+    뒤여도 읽기 시작하기 전에 지워진 자원은 금액에 없으므로, 기간의 비용을 내는 쪽이 기간의 시작을 이 시각과 견줘야 한다.
     """
     as_of = _utc(as_of, "as_of")
     if allowed_lag < timedelta(0):
         raise ValueError("allowed_lag")
-    until = {scope: None if at is None else _utc(at, "collected_until") for scope, at in collected_until.items()}
+    began = {scope: _utc(at, "collected_from") for scope, at in collected_from.items() if at is not None}
+    until = {scope: None if at is None or scope not in began or as_of < began[scope] else _utc(at, "collected_until")
+             for scope, at in collected_until.items()}
     events = list(events)
     lines = timelines(events, as_of=as_of)
     newest = max((e.occurred_at for e in events), default=as_of)
