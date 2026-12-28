@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from contextlib import closing
 from dataclasses import replace
 
@@ -236,7 +237,7 @@ def test_losing_the_lock_after_the_last_permission_check_deletes_nothing(store, 
     """잠금을 쥔 DB 접속만 끊기고 그 틈에 해제가 저장된다. 권한은 이미 다시 읽었으므로 잠금을 직접 확인해야 안다."""
     if not db.mysql:
         pytest.skip("SQLite에는 끊길 서버 접속이 없다")
-    o, asked = Org(), []
+    o, asked, prepared = Org(), [], []
     cloud = o.connect(resolve_plan=store.binding, hold_connection=store.hold)
 
     def recheck(final=False):
@@ -244,17 +245,25 @@ def test_losing_the_lock_after_the_last_permission_check_deletes_nothing(store, 
         cloud.get(o.rid)
         if len(asked) == 2:                                            # 붙잡은 뒤의 재확인이 끝났다
             _kill_the_lock(db)
+            prepared.append("잠금 접속 종료")
             _disconnect(db)
+            assert store.get(ORG, CONNECTION).disconnected_at is not None
+            prepared.append("해제 저장")
     with pytest.raises((AccessDenied, NotPermitted, CloudUnavailable)):
         cloud.delete(o.rid, recheck=recheck)
+    assert prepared == ["잠금 접속 종료", "해제 저장"]                  # 준비가 실패해도 삭제는 0회라, 따로 확인한다
     assert asked == [False, False] and o.deletes == []
 
 
 def _kill_the_lock(database):
+    others = "SELECT id AS id FROM information_schema.processlist WHERE db = DATABASE() AND id <> CONNECTION_ID()"
     with database.transaction() as tx:
-        others = tx.all("SELECT id AS id FROM information_schema.processlist WHERE db = DATABASE() AND id <> CONNECTION_ID()")
-        assert len(others) == 1
-        tx.execute(f"KILL {others[0]['id']}")
+        [lock] = tx.all(others)
+        tx.execute(f"KILL {lock['id']}")
+        until = time.monotonic() + 5
+        while tx.all(others):                                          # 종료는 요청한 뒤에 일어난다
+            assert time.monotonic() < until, "잠금 접속이 끊기지 않았다"
+            time.sleep(0.01)
 
 
 def test_disconnecting_before_the_connection_is_held_deletes_nothing(store, db):
