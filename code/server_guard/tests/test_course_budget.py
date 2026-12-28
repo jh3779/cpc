@@ -12,11 +12,11 @@ from server_guard import course_budget as cb
 from server_guard import usage_cost as uc
 from server_guard.course_budget import KST, CourseBudgets, UnreadableBudget
 from server_guard.model import ResourceSpec
-from server_guard.usage_event_store import AttachedVolume, changed, created_server, created_snapshot, created_volume
+from server_guard.usage_event_store import AttachedVolume, changed, created_server, created_snapshot, created_volume, deleted_storage
 from test_cost_in_request import SYDNEY_AWS, prepare
 from test_cost_in_request import design as design_dict
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
-from test_plan_cost import ACCT, AUDIT, NOW, READ, REGION, SERVER, SNAP, World, at
+from test_plan_cost import ACCT, AUDIT, DISK, NOW, READ, REGION, SERVER, SNAP, World, at
 from test_web_auth import A, B, browser, design, login, site  # noqa: F401 — fixture
 
 ALICE, BOB = A[0], B[0]
@@ -427,7 +427,13 @@ def test_snapshots_are_said_to_be_the_most_they_can_be(course):
     now, before = course_budget_api._out(course.of()), course_budget_api._out(course.of(now=at(9) - timedelta(days=1)))
     assert (now.snapshot_usd, now.confirmed) == ("0.003616", True)
     assert D(now.cloud_usd) == D(plain.cloud_usd) + D(now.snapshot_usd)
-    for body in (now, before):                                     # 과정이 시작되기 전에는 앞으로 쓸 비용에만 들어 있다
+    course.own(DISK)
+    course.save(created_volume(DISK, at(9), READ, size_gb=8, volume_type="gp3"))
+    assert course_budget_api._out(course.of()).snapshot_usd == now.snapshot_usd
+    course.save(deleted_storage(SNAP, at(15), READ, kept_until=at(15)))
+    gone = course.of()                                             # 지운 스냅샷은 이미 쓴 금액에만 들어 있다
+    assert (gone.planned_snapshot, gone.cloud.snapshot > 0) == (0, True)
+    for body in (now, before, course_budget_api._out(gone)):       # 과정이 시작되기 전에는 앞으로 쓸 비용에만 들어 있다
         assert body.note.endswith("스냅샷은 원본 디스크 전체 크기로 계산한 최대 추정이에요.")
 
 
