@@ -66,8 +66,9 @@ class ClaimingDeletePort:
     """공용 선점으로 호출이 지연되는 어댑터. 선점 후 공급자 위임 직전에 전달받은 검사를 실행한다.
 
     `recheck()`는 대상·백업을 다시 읽는 검사다(시간이 걸린다). 어댑터는 그 뒤에 자기 점유·세대·동결을 대조하고,
-    마지막으로 `recheck(final=True)`를 부른다 — 파일·클라우드를 읽지 않고 시계로 승인 만료만 보는 검사라서, 이 뒤에
-    남는 대기는 공급자 호출뿐이다."""
+    마지막으로 `recheck(final=True)`를 부른다 — 대상·백업을 다시 읽지 않고 승인 만료를 시계로 본다. 공용 선점으로 감쌌으면
+    그 전에 선점 DB와 원장 파일을 읽어 점유·동결을 다시 본다. 이 뒤에 남는 대기는 공급자 호출뿐이다. 어댑터가 `final=True`
+    앞에서 끝낸 자기 확인은 이 조회를 기다리는 동안 바뀔 수 있다."""
 
     def delete(self, resource_id: str, kind: str | None = None, *, recheck: Callable[..., None] | None = None) -> None:
         raise NotImplementedError
