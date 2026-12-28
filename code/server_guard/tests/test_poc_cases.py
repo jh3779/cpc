@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from server_guard.poc_collect import CASES
+from server_guard.poc_collect import CASES, _values_ok
 from server_guard.poc_fields import FIELD_NAMES, STATUSES
 from server_guard.poc_runner import valid_value
 from server_guard.poc_scoring import score_record
@@ -33,6 +33,7 @@ def test_answer_shape_and_evidence_lines(case_id):
             assert valid_value(name, item["value"]), name
         else:
             assert item["value"] is None, name
+        assert _values_ok(name, item), name
         assert item["status"] not in ("confirmed", "candidate") or item["evidence"] or item["candidates"], name
         for proof in item["evidence"] + [e for c in item["candidates"] for e in c["evidence"]]:
             path = root / proof["path"]
@@ -45,3 +46,10 @@ def test_answer_shape_and_evidence_lines(case_id):
 def test_an_answer_scores_as_right_against_itself(case_id):
     fields = _answer(case_id)["fields"]
     assert set(score_record(fields, fields)["totals"]) <= {"correct", "correct_abstain"}
+
+
+def test_a_port_candidate_written_as_text_is_refused():
+    port = _answer("06")["fields"]["port"]
+    assert _values_ok("port", port)
+    port["candidates"][0]["value"] = str(port["candidates"][0]["value"])
+    assert not _values_ok("port", port)
