@@ -439,6 +439,7 @@ CREATE TABLE permits (
   expires_at VARCHAR(40) NOT NULL,
   bound MEDIUMTEXT NOT NULL,
   retry_mark BIGINT NOT NULL,
+  confirmed_by VARCHAR(191),
   intent_log VARCHAR(191),
   decision_id VARCHAR(191),
   expiry_alert_id VARCHAR(255),
