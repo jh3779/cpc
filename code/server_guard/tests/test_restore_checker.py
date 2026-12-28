@@ -109,7 +109,7 @@ def test_the_disk_is_write_blocked_before_a_read_only_mount(tmp_path):
     assert blocked == {"/dev/nvme1n1", "/dev/nvme1n1p1", "/dev/nvme1n1p2"}
     assert max(i for i, n in enumerate(names) if n == "blockdev") < names.index("blkid") < names.index("mount")
     mounts = [c for c in shell.calls if c[0] == "mount"]
-    assert all("ro" in c[4].split(",") and {"noload", "nodev", "nosuid", "noexec"} <= set(c[4].split(",")) for c in mounts)
+    assert all("ro" in c[4].split(",") and {"nodev", "nosuid", "noexec"} <= set(c[4].split(",")) for c in mounts)
     assert names.count("umount") == 2
 
 
@@ -117,7 +117,24 @@ def test_a_disk_without_partitions_is_read_whole(tmp_path):
     _disk(tmp_path, parts=())
     shell = _Shell("xfs")
     assert parse_result(_check(tmp_path, shell))["files"] == len(FILES)
-    assert "norecovery" in next(c for c in shell.calls if c[0] == "mount")[4]
+    assert "nouuid" in next(c for c in shell.calls if c[0] == "mount")[4]
+
+
+@pytest.mark.parametrize("kind", ["ext4", "xfs"])
+def test_the_kernel_is_never_told_to_ignore_an_unfinished_journal(tmp_path, kind):
+    """이 옵션을 주면 비정상 종료한 디스크도 마운트돼 저널에만 있는 파일이 빠진 목록이 성공으로 나온다."""
+    _disk(tmp_path)
+    shell = _Shell(kind)
+    _check(tmp_path, shell)
+    options = {o for c in shell.calls if c[0] == "mount" for o in c[4].split(",")}
+    assert options and not options & {"noload", "norecovery"}
+
+
+def test_a_name_that_is_not_utf8_gives_the_same_value_on_both_sides():
+    """이름을 문자로 정렬하면 바이트 순서와 달라진다: 이모지(f0…)는 읽지 못한 바이트(ff)의 대리 문자보다 뒤에 온다."""
+    names = ["a", "\U0001f600", os.fsdecode(b"\xff"), os.fsdecode(b"\xed\x95")]
+    service = build_manifest([(n, 1, "0" * 64) for n in names])
+    assert parse_result(rc.result_line([(n.encode("utf-8", "surrogateescape"), 1, "0" * 64) for n in names])) == service
 
 
 @pytest.mark.parametrize("answers, code", [

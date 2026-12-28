@@ -7,10 +7,11 @@ from typing import Any, Iterable
 
 
 def build_manifest(entries: Iterable[tuple[str, int, str]]) -> dict[str, Any]:
-    items = sorted(entries)
+    # 이름은 바이트로 바꿔 정렬한다. UTF-8이 아닌 이름(`surrogateescape`)도 임시 서버(`restore_checker.py`)와 같은 값이 나오고, UTF-8 이름의 값은 문자로 정렬할 때와 같다.
+    items = sorted((path.encode("utf-8", "surrogateescape"), size, digest) for path, size, digest in entries)
     h = hashlib.sha256()
     for path, size, digest in items:
-        h.update(f"{path}\0{size}\0{digest}\n".encode())
+        h.update(path + f"\0{size}\0{digest}\n".encode())
     return {"files": len(items), "bytes": sum(s for _, s, _ in items), "checksum": h.hexdigest()}
 
 

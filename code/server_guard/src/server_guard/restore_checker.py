@@ -18,8 +18,9 @@ import time
 from pathlib import Path
 from typing import Callable, List, Tuple
 
-# 저널을 재생하지 않는다 — 재생은 디스크에 쓰는 일이다.
-MOUNT_OPTIONS = {"ext4": "noload", "xfs": "norecovery,nouuid"}
+# `noload`·`norecovery`를 주지 않는다: 저널을 무시하면 비정상 종료한 디스크에서 파일이 빠진 목록이 성공으로 나온다.
+# 장치를 읽기 전용으로 바꿔 두었으므로, 재생할 저널이 있으면 커널이 마운트를 거부한다(`mount_failed`).
+MOUNT_OPTIONS = {"ext4": "ro", "xfs": "ro,nouuid"}
 DISK_WAIT_SECONDS = 300
 _CHUNK = 1 << 20
 
@@ -86,7 +87,7 @@ def _hash_file(path: bytes) -> Tuple[int, str]:
 
 
 def result_line(entries: List[Entry]) -> str:
-    """`manifest.build_manifest`와 같은 값. 이름이 UTF-8이 아닌 파일도 다루려고 바이트로 계산한다(UTF-8에서는 정렬 순서도 같다)."""
+    """`manifest.build_manifest`와 같은 값. 이름이 UTF-8이 아닌 파일도 다루려고 바이트로 정렬하고 계산한다."""
     total = hashlib.sha256()
     for path, size, digest in sorted(entries):
         total.update(path + b"\0" + str(size).encode() + b"\0" + digest.encode() + b"\n")
@@ -112,7 +113,7 @@ def inspect(disk: str, sys_block: Path, run: Callable[..., Tuple[int, str]] = _r
     entries: List[Entry] = []
     for number, device, kind in kinds:
         target = tempfile.mkdtemp(prefix="cpc-")
-        if run("mount", "-t", kind, "-o", "ro,nodev,nosuid,noexec," + MOUNT_OPTIONS[kind], device, target)[0] != 0:
+        if run("mount", "-t", kind, "-o", "nodev,nosuid,noexec," + MOUNT_OPTIONS[kind], device, target)[0] != 0:
             raise CheckError("mount_failed")
         try:
             entries += tree_entries(os.fsencode(target), b"p%d/" % number)
