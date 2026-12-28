@@ -12,7 +12,7 @@ from server_guard import usage_cost as uc
 from server_guard.plan_cost import PlanCosts
 from server_guard.resource_registry import register_resource
 from server_guard.usage_cost import ResourceKey
-from server_guard.usage_event_store import (AttachedVolume, UsageEventStore, changed, created_server, created_storage, deleted_storage)
+from server_guard.usage_event_store import (AttachedVolume, UsageEventStore, changed, created_server, created_snapshot, created_volume, deleted_storage)
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 from test_usage_event_store import account
 from test_web_auth import A, B, browser, design, login, site  # noqa: F401 — fixture
@@ -50,7 +50,7 @@ class World:
         volume = replace(key, kind=uc.VOLUME, resource_id=disk)
         self.save(created_server(key, at(9), AUDIT, instance_type="t3.micro", public_ip=True, volumes=[AttachedVolume(disk, True)]),
                   *(changed(key, what, when, AUDIT) for what, when in ((uc.STARTED, at(9)), (uc.STOPPED, at(10)), (uc.STARTED, at(11)), (uc.DELETED, at(12)))),
-                  created_storage(volume, at(9), READ, size_gb=8), deleted_storage(volume, at(12), READ, kept_until=at(14)))
+                  created_volume(volume, at(9), READ, size_gb=8, volume_type="gp3"), deleted_storage(volume, at(12), READ, kept_until=at(14)))
 
     def cost(self, plan="p1"):
         return self.source().of(plan)
@@ -95,7 +95,7 @@ def test_a_disk_registered_alone_still_ends_with_its_server(world):
 def test_a_disk_with_no_deletion_record_of_its_own_ends_with_its_server(world):
     world.own(DISK)
     world.save(created_server(SERVER, at(9), AUDIT, instance_type="t3.micro", public_ip=True, volumes=[AttachedVolume("vol-1", True)]),
-               changed(SERVER, uc.STARTED, at(9), AUDIT), changed(SERVER, uc.DELETED, at(12), AUDIT), created_storage(DISK, at(9), READ, size_gb=8))
+               changed(SERVER, uc.STARTED, at(9), AUDIT), changed(SERVER, uc.DELETED, at(12), AUDIT), created_volume(DISK, at(9), READ, size_gb=8, volume_type="gp3"))
     found = world.cost()
     assert round(found.storage, 9) == round(D("0.096") * 8 * 3 / 730, 9) and found.unconfirmed == {pc.BIN_UNKNOWN: 1}
 
@@ -167,7 +167,7 @@ def test_a_disk_that_may_have_outlived_its_server_still_belongs_to_the_plan(worl
     """「서버와 함께 삭제」가 기록끼리 달랐던 디스크. 디스크 자체의 삭제 기록이 올 때까지 이어서 세고 미확정으로 둔다."""
     world.own(SERVER)
     world.save(*(created_server(SERVER, at(9), AUDIT, instance_type="t3.micro", public_ip=True, volumes=[AttachedVolume("vol-1", gone)]) for gone in (True, False)),
-               changed(SERVER, uc.STARTED, at(9), AUDIT), changed(SERVER, uc.DELETED, at(12), AUDIT), created_storage(DISK, at(9), READ, size_gb=8))
+               changed(SERVER, uc.STARTED, at(9), AUDIT), changed(SERVER, uc.DELETED, at(12), AUDIT), created_volume(DISK, at(9), READ, size_gb=8, volume_type="gp3"))
     found, hourly = world.cost(), D("0.096") * 8 / 730
     assert (round(found.storage, 9), found.unconfirmed, found.resources) == (round(hourly * 6, 9), {pc.DISK_END_UNKNOWN: 1}, 2)
     world.save(deleted_storage(DISK, at(13), AUDIT, kept_until=at(13)))
@@ -176,20 +176,28 @@ def test_a_disk_that_may_have_outlived_its_server_still_belongs_to_the_plan(worl
 
 def test_a_deleted_disk_that_may_be_in_the_bin_is_unconfirmed(world):
     world.own(DISK)
-    world.save(created_storage(DISK, at(9), READ, size_gb=8), changed(DISK, uc.DELETED, at(10), AUDIT))
+    world.save(created_volume(DISK, at(9), READ, size_gb=8, volume_type="gp3"), changed(DISK, uc.DELETED, at(10), AUDIT))
     assert world.cost().unconfirmed == {pc.BIN_UNKNOWN: 1}
 
 
 def test_each_reason_counts_resources_not_intervals(world):
     world.own(SNAP)
     world.own(replace(SNAP, resource_id="snap-2"))
-    world.save(*(created_storage(k, at(9), READ, size_gb=8) for k in (SNAP, replace(SNAP, resource_id="snap-2"))))
+    world.save(*(created_snapshot(k, at(9), READ, size_gb=8) for k in (SNAP, replace(SNAP, resource_id="snap-2"))))
     assert world.cost().unconfirmed == {"no_price": 2}
+
+
+@pytest.mark.parametrize("volume_type, reason", [("gp2", "no_price"), (None, "disk_type_unknown")])
+def test_a_disk_of_another_or_unknown_type_is_left_out_and_said_so(world, volume_type, reason):
+    world.own(DISK)
+    world.save(created_volume(DISK, at(9), READ, size_gb=8, volume_type=volume_type))
+    assert (world.cost().storage, world.cost().unconfirmed) == (0, {reason: 1})
 
 
 def test_every_reason_has_words_for_the_screen():
     calculator = {uc.NOT_COLLECTED, uc.RECORDS_STALE, uc.NO_EVENTS, uc.START_MISSING, uc.CREATE_MISSING, uc.STOP_MISSING, uc.DELETE_MISSING,
-                  uc.WEAK_SOURCE, uc.ORDER_UNKNOWN, uc.DISKS_UNKNOWN, uc.DISK_END_UNKNOWN, "price_table_unreadable", "region_mismatch", "no_price", "public_ip_unknown", "bad_size"}
+                  uc.WEAK_SOURCE, uc.ORDER_UNKNOWN, uc.DISKS_UNKNOWN, uc.DISK_END_UNKNOWN, "price_table_unreadable", "region_mismatch",
+                  "no_price", "public_ip_unknown", "bad_size", "disk_type_unknown"}
     ours = {pc.NO_RESOURCES, pc.NOT_MEASURED, pc.BIN_UNKNOWN, pc.UNVERIFIED_PRICE}
     assert pc.REASONS.keys() == calculator | ours
 
@@ -214,7 +222,7 @@ def test_only_the_owner_of_a_plan_sees_its_cost(world, site, monkeypatch):  # no
 
 def test_the_answer_says_what_the_amount_is(world, monkeypatch):
     world.own(SNAP)
-    world.save(created_storage(SNAP, at(9), READ, size_gb=8))
+    world.save(created_snapshot(SNAP, at(9), READ, size_gb=8))
     monkeypatch.setattr(api, "PLAN_COSTS", world.source())
     body = TestClient(api.app, base_url="http://127.0.0.1").get("/api/ops/p1/cost").json()
     assert body == {

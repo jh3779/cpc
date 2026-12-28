@@ -24,7 +24,7 @@ from .org_registration import ConnectionStateError, ConnectionStore
 from .port import AccessDenied, CloudError
 from .usage_cost import (CPC_RECORD, CREATED, DELETED, DISK_END_UNKNOWN, INSTANCE, SAME_EVENT_WINDOW, SOURCE_RANK, STOPPED, VOLUME,
                          ResourceKey, Timeline, UsageEvent, timelines)
-from .usage_event_store import Record, UsageEventStore, changed, created_server, created_storage, deleted_storage
+from .usage_event_store import Record, UsageEventStore, changed, created_server, deleted_storage
 
 INTERVAL = timedelta(minutes=10)
 AUDIT_DELAY = timedelta(minutes=15)
@@ -110,7 +110,7 @@ class UsageCollector:
             still = {key: waiting[key] if waiting.get(key, ("",))[0] == what else (what, seen_at) for key, what in found.items()}
             due = {key: ending for key, ending in still.items() if until is not None and ending[1] <= until}
             self._store.save([changed(key, what, at, CPC_RECORD) if what != CREATED else
-                              created_storage(key, at, CPC_RECORD, size_gb=seen.storage[key]) for key, (what, at) in due.items()],
+                              Record(replace(seen.storage[key], occurred_at=at, source=CPC_RECORD)) for key, (what, at) in due.items()],
                              collected_at=seen_at)
             waiting = {k: v for k, v in waiting.items() if (k.kind != INSTANCE) != storage} | {k: v for k, v in still.items() if k not in due}
         self._unrecorded[scope] = waiting

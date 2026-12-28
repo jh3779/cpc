@@ -23,8 +23,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 from .aws_session import AwsSession
 from .boto3_common import _DENIED
 from .port import AccessDenied, CloudUnavailable
-from .usage_cost import CLOUD_AUDIT, DELETED, INSTANCE, RESOURCE_READ, SNAPSHOT, STARTED, STOPPED, VOLUME, AttachedVolume, ResourceKey
-from .usage_event_store import Record, changed, created_server, created_storage, deleted_storage
+from .usage_cost import CLOUD_AUDIT, DELETED, INSTANCE, RESOURCE_READ, SNAPSHOT, STARTED, STOPPED, VOLUME, AttachedVolume, ResourceKey, UsageEvent
+from .usage_event_store import Record, changed, created_server, created_snapshot, created_volume, deleted_storage
 
 LOOKUP_GAP_SECONDS = 1.1
 _EC2 = "ec2.amazonaws.com"                               # 같은 이름의 호출이 다른 서비스에도 있다(FSx의 `CreateVolume` 등)
@@ -52,7 +52,7 @@ class ServerSeen:
 class Observed:
     records: tuple[Record, ...]
     servers: dict[ResourceKey, ServerSeen]
-    storage: dict[ResourceKey, int]                      # 지금 있는 디스크와 스냅샷 → 크기(GB)
+    storage: dict[ResourceKey, UsageEvent]               # 지금 있는 디스크와 스냅샷 → 지금 읽은 사양을 실은 생성 기록
 
 
 @contextmanager
@@ -130,7 +130,9 @@ class AwsUsageReader:
         if name in _CREATES:
             kind, field, size = _CREATES[name]
             made = body["responseElements"]
-            return [created_storage(self._key(kind, made[field]), at, CLOUD_AUDIT, size_gb=_size(made.get(size)))]
+            key, size_gb = self._key(kind, made[field]), _size(made.get(size))
+            return [created_snapshot(key, at, CLOUD_AUDIT, size_gb=size_gb) if kind == SNAPSHOT else
+                    created_volume(key, at, CLOUD_AUDIT, size_gb=size_gb, volume_type=made.get("volumeType") or None)]
         kind, field = _DELETES[name]
         return [changed(self._key(kind, body["requestParameters"][field]), DELETED, at, CLOUD_AUDIT)]
 
@@ -138,7 +140,7 @@ class AwsUsageReader:
     def observe(self) -> Observed:
         records: list[Record] = []
         servers: dict[ResourceKey, ServerSeen] = {}
-        storage: dict[ResourceKey, int] = {}
+        storage: dict[ResourceKey, UsageEvent] = {}
         with _reading("ec2"):
             for page in self._ec2.get_paginator("describe_instances").paginate():
                 for reservation in page["Reservations"]:
@@ -152,13 +154,13 @@ class AwsUsageReader:
                 for item in page["Volumes"]:
                     if item["State"] not in ("deleting", "deleted"):
                         key = self._key(VOLUME, item["VolumeId"])
-                        storage[key] = item["Size"]
-                        records.append(created_storage(key, item["CreateTime"], RESOURCE_READ, size_gb=item["Size"]))
+                        records.append(_volume(key, item))
+                        storage[key] = records[-1].event
             for page in self._ec2.get_paginator("describe_snapshots").paginate(OwnerIds=["self"]):
                 for item in page["Snapshots"]:
                     key = self._key(SNAPSHOT, item["SnapshotId"])
-                    storage[key] = item["VolumeSize"]
-                    records.append(created_storage(key, item["StartTime"], RESOURCE_READ, size_gb=item["VolumeSize"]))
+                    records.append(created_snapshot(key, item["StartTime"], RESOURCE_READ, size_gb=item["VolumeSize"]))
+                    storage[key] = records[-1].event
         return Observed(tuple(records), servers, storage)
 
     def recycle_bin(self) -> list[Record]:
@@ -166,7 +168,7 @@ class AwsUsageReader:
             out = []
             for item in self._listed(self._ec2.list_volumes_in_recycle_bin, "Volumes"):
                 key = self._key(VOLUME, item["VolumeId"])
-                out += [created_storage(key, item["CreateTime"], RESOURCE_READ, size_gb=item["Size"]), _binned(key, item)]
+                out += [_volume(key, item), _binned(key, item)]
             return out + [_binned(self._key(SNAPSHOT, item["SnapshotId"]), item)
                           for item in self._listed(self._ec2.list_snapshots_in_recycle_bin, "Snapshots")]
 
@@ -177,6 +179,10 @@ class AwsUsageReader:
         while page.get("NextToken"):
             page = call(NextToken=page["NextToken"])
             yield from page[name]
+
+
+def _volume(key: ResourceKey, item: dict[str, Any]) -> Record:
+    return created_volume(key, item["CreateTime"], RESOURCE_READ, size_gb=item["Size"], volume_type=item["VolumeType"])
 
 
 def _binned(key: ResourceKey, item: dict[str, Any]) -> Record:

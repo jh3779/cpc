@@ -43,6 +43,7 @@ REASONS = {                                               # 화면에 보일 문
     "no_price": "맞는 단가가 없어 금액에서 뺐어요.",
     "public_ip_unknown": "공인 IP가 있는지 몰라 주소 비용을 뺐어요.",
     "bad_size": "크기를 몰라 금액에서 뺐어요.",
+    "disk_type_unknown": "디스크 종류를 몰라 금액에서 뺐어요.",
     "price_table_unreadable": "단가표를 읽지 못해 금액에서 뺐어요.",
     "region_mismatch": "자원의 위치와 단가의 리전이 달라 금액에서 뺐어요.",
 }

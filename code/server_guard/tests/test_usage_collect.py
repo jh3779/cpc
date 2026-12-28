@@ -15,7 +15,7 @@ from server_guard.org_registration import Connection, ConnectionStateError
 from server_guard.port import AccessDenied, CloudUnavailable
 from server_guard.usage_collect import AUDIT_DELAY, UsageCollector, open_reader
 from server_guard.usage_cost import Resource, ResourceKey, usage_cost
-from server_guard.usage_event_store import AccountNotConnected, AttachedVolume, UsageEventStore, changed, created_server, created_storage
+from server_guard.usage_event_store import AccountNotConnected, AttachedVolume, UsageEventStore, changed, created_server, created_volume
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 from test_usage_event_store import account
 
@@ -55,7 +55,7 @@ class Aws:
         self.record("RunInstances", {"instancesSet": {"items": [{"instanceId": "i-1", "instanceType": kind}]}})
 
     def disk(self, volume, size):
-        self.disks[volume] = {"VolumeId": volume, "Size": size, "State": "in-use", "CreateTime": self.now}
+        self.disks[volume] = {"VolumeId": volume, "Size": size, "VolumeType": "gp3", "State": "in-use", "CreateTime": self.now}
 
     def switch(self, name, before, after, *, logged=True):
         server = self.servers["i-1"]
@@ -340,12 +340,37 @@ def test_a_grown_disk_is_not_costed_at_the_old_size(run, aws):
     assert run.cost()[1][DISK].uncosted == ("bad_size",)
 
 
+def test_a_disk_of_another_type_is_not_costed_as_gp3(run, aws):
+    """부트 디스크의 종류는 이미지가 정한다. gp3가 아니면 그 사실이 결과에 드러나야 한다."""
+    aws.run()
+    aws.disks["vol-1"]["VolumeType"] = "gp2"
+    run(at(10))
+    disk = run.cost()[1][DISK]
+    assert (disk.storage, disk.uncosted) == (0, ("no_price",))
+
+
+def test_a_disk_changed_to_another_type_is_not_costed_at_the_old_price(run, aws):
+    aws.run()
+    aws.disks["vol-1"]["VolumeType"] = "gp2"
+    run(at(10))
+    aws.disks["vol-1"]["VolumeType"] = "gp3"
+    run(at(11))
+    disk = run.cost()[1][DISK]
+    assert (disk.storage, disk.uncosted) == (0, ("disk_type_unknown",))
+
+
+@pytest.mark.parametrize("answer,expected", [({"volumeType": "gp2"}, "gp2"), ({"volumeType": ""}, None), ({"volumeType": None}, None), ({}, None)])
+def test_the_type_of_a_disk_is_read_from_the_audit(aws, answer, expected):
+    aws.record("CreateVolume", {"volumeId": "vol-1", "size": "8", **answer})
+    assert [r.event.volume_type for r in reader(aws).audit(at(0), at(23))] == [expected]
+
+
 def test_a_disk_attached_later_is_not_part_of_the_creation(run, aws):
     aws.run()
     run(at(9, 10))
     aws.now = at(10)
     aws.disk("vol-2", 10)
-    aws.record("CreateVolume", {"volumeId": "vol-2", "size": "10"})
+    aws.record("CreateVolume", {"volumeId": "vol-2", "size": "10", "volumeType": "gp3"})
     aws.servers["i-1"]["BlockDeviceMappings"].append({"Ebs": {"VolumeId": "vol-2", "AttachTime": at(10), "DeleteOnTermination": True}})
     run(at(10, 10))
     assert disks_of_the_server(run) == {("vol-1", True)}
@@ -402,7 +427,7 @@ def test_disks_are_not_read_while_the_server_is_still_coming_up(run, aws):
 
 
 def test_storage_made_and_deleted_between_rounds_is_complete(run, aws):
-    aws.record("CreateVolume", {"volumeId": "vol-1", "size": "8"})
+    aws.record("CreateVolume", {"volumeId": "vol-1", "size": "8", "volumeType": "gp3"})
     aws.record("CreateSnapshot", {"snapshotId": "snap-1", "volumeSize": 8})
     aws.now = at(11)
     aws.record("DeleteVolume", {"_return": True}, {"volumeId": "vol-1"})
@@ -416,7 +441,7 @@ def test_storage_made_and_deleted_between_rounds_is_complete(run, aws):
 def test_a_snapshot_is_seen_with_its_size(aws):
     aws.snaps["snap-1"] = {"SnapshotId": "snap-1", "StartTime": at(9), "VolumeSize": 8}
     seen = reader(aws).observe()
-    assert seen.storage == {SNAP: 8} and [(r.event.source, r.event.size_gb) for r in seen.records] == [(uc.RESOURCE_READ, 8)]
+    assert seen.storage == {SNAP: seen.records[0].event} and [(r.event.source, r.event.size_gb) for r in seen.records] == [(uc.RESOURCE_READ, 8)]
 
 
 @pytest.mark.parametrize("name,before", [("StartInstances", "running"), ("StopInstances", "stopped"), ("StopInstances", "stopping"),
@@ -456,7 +481,7 @@ def test_a_record_that_cannot_be_read_is_not_skipped(run, aws, name, response, b
 
 @pytest.mark.parametrize("size,expected", [("8", 8), (8, 8), ("0", None), ("", None), ("8.5", None), (True, None), (None, None), ("٨", None)])
 def test_only_a_plain_size_is_trusted(aws, size, expected):
-    aws.record("CreateVolume", {"volumeId": "vol-1", "size": size})
+    aws.record("CreateVolume", {"volumeId": "vol-1", "size": size, "volumeType": "gp3"})
     assert [r.event.size_gb for r in reader(aws).audit(at(0), at(23))] == [expected]
 
 
@@ -669,7 +694,8 @@ def test_a_disk_whose_end_was_only_noticed_is_not_said_to_be_unkept(run, aws):
 def test_a_disk_deleted_on_its_own_without_a_bin_is_known_to_be_gone(run, aws, also_noticed):
     """서버와 상관없이 지운 디스크. 같은 시각에 `cpc_record`가 함께 있어도 감사 로그의 삭제로 판단한다."""
     sources = [uc.CLOUD_AUDIT, *([uc.CPC_RECORD] if also_noticed else [])]
-    run.store.save([created_storage(DISK, at(9), uc.RESOURCE_READ, size_gb=8), *(changed(DISK, uc.DELETED, at(12), s) for s in sources)], collected_at=at(12))
+    run.store.save([created_volume(DISK, at(9), uc.RESOURCE_READ, size_gb=8, volume_type="gp3"),
+                    *(changed(DISK, uc.DELETED, at(12), s) for s in sources)], collected_at=at(12))
     run(at(13))
     aws.now = at(13)
     assert bin_state(run) == (3, False, False, ())
@@ -680,7 +706,7 @@ def test_a_disk_that_may_have_ended_earlier_is_not_said_to_be_unkept(run, aws):
     first, second = SERVER, replace(SERVER, resource_id="i-2")
     made = [created_server(k, when, uc.CLOUD_AUDIT, instance_type="t3.micro", public_ip=True, volumes=[AttachedVolume("vol-1", gone)])
             for k, when, gone in ((first, at(9), True), (first, at(9), False), (second, at(11), True))]
-    run.store.save([*made, created_storage(DISK, at(9), uc.RESOURCE_READ, size_gb=8),
+    run.store.save([*made, created_volume(DISK, at(9), uc.RESOURCE_READ, size_gb=8, volume_type="gp3"),
                     changed(first, uc.DELETED, at(10), uc.CLOUD_AUDIT), changed(second, uc.DELETED, at(12), uc.CLOUD_AUDIT)], collected_at=at(12))
     run(at(13))
     aws.now = at(13)
@@ -704,9 +730,36 @@ def test_a_restored_disk_is_costed_once_and_without_a_break(run, aws):
     assert (total_hours, unknown, reasons) == (4, False, (uc.WEAK_SOURCE,)) and run.cost()[1][DISK].uncosted == ()
 
 
+def test_a_restored_disk_keeps_the_type_read_now(run, aws):
+    """단가를 받아 둔 종류가 아니다. 되살린 뒤의 구간도 다른 종류의 단가로 계산하지 않는다."""
+    aws.keep_days = 7
+    aws.run(disks=(("vol-1", 8, False),))
+    aws.disks["vol-1"]["VolumeType"] = "io2"
+    run(at(9, 10))
+    aws.now = at(10)
+    disk = aws.disks["vol-1"]
+    aws.drop("vol-1")
+    aws.record("DeleteVolume", None, {"volumeId": "vol-1"})
+    run(at(10, 30))
+    aws.binned.clear()
+    aws.disks["vol-1"] = disk
+    for when in (at(11), at(11, 30)):
+        run(when)
+    made = [e for e in run.store.load(ACCT) if e.key == DISK and e.event_type == uc.CREATED]
+    assert {(e.source, e.size_gb, e.volume_type) for e in made} == {(uc.RESOURCE_READ, 8, "io2"), (uc.CPC_RECORD, 8, "io2")}
+    assert (run.cost()[1][DISK].storage, run.cost()[1][DISK].uncosted) == (0, ("no_price",))
+
+
+def test_a_disk_first_seen_in_the_bin_is_recorded_with_its_size_and_type(aws):
+    aws.binned["vol-1"] = {"VolumeId": "vol-1", "Size": 20, "VolumeType": "gp2", "CreateTime": at(8), "RecycleBinEnterTime": at(9), "RecycleBinExitTime": at(23)}
+    made, gone = (r.event for r in reader(aws).recycle_bin())
+    assert (made.event_type, made.occurred_at, made.size_gb, made.volume_type) == (uc.CREATED, at(8), 20, "gp2")
+    assert (gone.event_type, gone.occurred_at, gone.kept_until) == (uc.DELETED, at(9), at(23))
+
+
 def test_every_page_of_the_bin_is_read(aws):
     for n in range(3):
-        aws.binned[f"vol-{n}"] = {"VolumeId": f"vol-{n}", "Size": 8, "CreateTime": at(8), "RecycleBinEnterTime": at(9), "RecycleBinExitTime": at(23)}
+        aws.binned[f"vol-{n}"] = {"VolumeId": f"vol-{n}", "Size": 8, "VolumeType": "gp3", "CreateTime": at(8), "RecycleBinEnterTime": at(9), "RecycleBinExitTime": at(23)}
         aws.binned[f"snap-{n}"] = {"SnapshotId": f"snap-{n}", "RecycleBinEnterTime": at(9), "RecycleBinExitTime": at(23)}
     found = [r.event for r in reader(aws).recycle_bin() if r.event.event_type == uc.DELETED]
     assert len(found) == 6 and {e.kept_until for e in found} == {at(23)}
@@ -714,7 +767,7 @@ def test_every_page_of_the_bin_is_read(aws):
 
 @pytest.mark.parametrize("missing", [None, "RecycleBinEnterTime", "RecycleBinExitTime"])
 def test_a_bin_answer_without_its_times_is_not_read(aws, missing):
-    item = {"VolumeId": "vol-1", "Size": 8, "CreateTime": at(8), "RecycleBinEnterTime": at(9), "RecycleBinExitTime": at(23)}
+    item = {"VolumeId": "vol-1", "Size": 8, "VolumeType": "gp3", "CreateTime": at(8), "RecycleBinEnterTime": at(9), "RecycleBinExitTime": at(23)}
     item.pop(missing, None)
     aws._bin = lambda name, *_: ([item] if name == "volumes_bin" else [], {})
     if missing is None:
