@@ -2064,7 +2064,10 @@ def make_backend(env: Mapping[str, str] | None = None, *, token_provider: Callab
                  deploy_options: Mapping[str, Any] | None = None, restore_port_factory: Callable[[], Any] | None = None) -> WebBackend:
     """서버 시작 때 한 번 부른다. 알 수 없는 모드는 `WebBackendConfigError`, aws 모드의 승인·설정 문제는 `aws_session`의 예외로 **세션을 만들기 전에** 멈춘다.
     `token_provider`·`sts`·`recovery_cloud`는 시험용(가짜 MFA 입력·가짜 STS·가짜 읽기 클라우드)이다."""
+    from .web_auth import require_login_for_public_address
+
     env = os.environ if env is None else env
+    require_login_for_public_address(env)                # 뜨지 못할 서버가 인증 코드를 묻거나 자동 정리를 예약하지 않게 맨 먼저 본다
     mode = resolve_mode(env)
     restore_check = env.get(ENV_WEB_RESTORE_CHECK, "")
     if restore_check and mode != "engine":
