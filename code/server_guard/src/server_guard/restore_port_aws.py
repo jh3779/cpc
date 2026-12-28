@@ -17,8 +17,8 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .boto3_cloud import _translate
-from .boto3_common import _THROTTLE
+from .boto3_cloud import translate_error
+from .boto3_common import THROTTLE_CODES
 from .port import CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported
 from .restore_checker_io import new_nonce, read_console, user_data
 from .restore_journal import CreationJournal
@@ -48,9 +48,9 @@ def _aws_errors() -> Iterator[None]:
     except CloudError:
         raise
     except ClientError as exc:
-        raise (_translate(exc) or CloudUnavailable(exc.response.get("Error", {}).get("Code", "unknown"))) from exc
+        raise (translate_error(exc) or CloudUnavailable(exc.response.get("Error", {}).get("Code", "unknown"))) from exc
     except BotoCoreError as exc:
-        raise (_translate(exc) or CloudUnavailable(type(exc).__name__)) from exc
+        raise (translate_error(exc) or CloudUnavailable(type(exc).__name__)) from exc
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise CloudUnavailable(f"unexpected_response:{type(exc).__name__}") from exc
 
@@ -60,7 +60,7 @@ def _surely_refused(exc: Exception) -> bool:
     if not isinstance(exc, ClientError):
         return False
     status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
-    return 400 <= status < 500 and exc.response.get("Error", {}).get("Code") not in _THROTTLE
+    return 400 <= status < 500 and exc.response.get("Error", {}).get("Code") not in THROTTLE_CODES
 
 
 def _tag_spec(resource_type: str, tags: dict[str, str]) -> dict[str, Any]:
@@ -98,7 +98,7 @@ class AwsIsolatedRestore:
         # 루트 디스크에는 요청 태그를 붙이지 않는다. 서버와 함께 지워지며, 붙이면 기록에 없는 임시 볼륨으로 보인다.
         checker = self._create("instance", tags, lambda token, named: self._ec2.run_instances(
             ImageId=self._network.image_id, InstanceType=INSTANCE_TYPE, MinCount=1, MaxCount=1, ClientToken=token,
-            UserData=user_data(volume_id, nonce), InstanceInitiatedShutdownBehavior="terminate",
+            UserData=user_data(volume_id, nonce),
             MetadataOptions={"HttpTokens": "required", "HttpPutResponseHopLimit": 1},
             CreditSpecification={"CpuCredits": "standard"},
             NetworkInterfaces=[{"DeviceIndex": 0, "SubnetId": self._network.subnet_id, "Groups": [self._network.security_group_id],
