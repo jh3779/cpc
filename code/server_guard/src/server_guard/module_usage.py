@@ -126,7 +126,7 @@ class UsageStore:
         clock, elapsed = self._clock(), self._elapsed()
         last, now = int(self._seen[0] // 60), int(clock // 60)
         corrected = abs((clock - self._seen[0]) - (elapsed - self._seen[1])) > 1
-        for minute in range(now if corrected else max(last + 1, now - KEEP_DAYS * 24 * 60), now + 1):     # 보관하지 않을 옛 분은 만들지 않는다
+        for minute in range(now if corrected else min(now, max(last + 1, now - KEEP_DAYS * 24 * 60)), now + 1):     # 보관하지 않을 옛 분은 만들지 않는다
             for name, active in self._active.items():
                 if active:
                     self._row_at(minute, name)
@@ -134,11 +134,10 @@ class UsageStore:
         return self._row_at(now, module)
 
     def _row_at(self, minute: int, module: str) -> _Row:
-        """그 분의 줄. 새 줄의 동시 처리 수는 처리 중이던 요청 수에서 시작한다."""
-        if (minute, module) not in self._rows:
-            self._rows[minute, module] = _Row()
-            self._rows[minute, module].peaks["peak_active"] = self._active.get(module, 0)
-        return self._rows[minute, module]
+        """그 분의 줄. 동시 처리 수는 지금 처리 중인 요청 수보다 작지 않다. 시계가 되돌아가면 앞에서 만든 줄을 다시 만난다."""
+        row = self._rows.setdefault((minute, module), _Row())
+        row.peaks["peak_active"] = max(row.peaks["peak_active"], self._active.get(module, 0))
+        return row
 
     def enter(self, module: str) -> None:
         with self._lock:

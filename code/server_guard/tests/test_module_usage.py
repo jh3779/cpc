@@ -241,6 +241,31 @@ def test_a_corrected_clock_does_not_invent_minutes(tmp_path, shift, spent, minut
     assert found == {"design": minutes, "deploy": minutes}
 
 
+def test_a_small_step_back_into_the_last_minute_counts_everyone_running(tmp_path):
+    """0.5초만 되돌아가도 앞 분을 다시 관측한 것이다. 그 분에는 이번에 들어온 요청뿐 아니라 이미 처리 중이던 요청도 남는다."""
+    clock = Clock()
+    clock.now = clock.now // 60 * 60 + 0.25
+    store, start = make_store(tmp_path / "u.db", clock), clock.now // 60
+    store.enter("design")
+    clock.shift -= 0.5
+    store.enter("deploy")
+    clock.now += 60
+    assert {(r["module"], r["minute"] - start) for r in rows(store)} == {("design", -1), ("deploy", -1), ("design", 0), ("deploy", 0)}
+
+
+def test_a_minute_seen_twice_keeps_the_larger_number_running(tmp_path):
+    """앞 분에 1건으로 남긴 뒤 다음 분에 2건이 됐고, 시계가 되돌아가 앞 분을 다시 봤다. 앞 분의 값도 2건이다."""
+    clock = Clock()
+    clock.now = clock.now // 60 * 60 - 0.25
+    store, start = make_store(tmp_path / "u.db", clock), clock.now // 60
+    store.enter("design")
+    clock.now += 0.5
+    store.enter("design")
+    clock.shift -= 0.5
+    store.enter("deploy")
+    assert {(r["module"], r["minute"] - start): r["peak_active"] for r in rows(store)} == {("design", 0): 2, ("design", 1): 2, ("deploy", 0): 1}
+
+
 @pytest.mark.parametrize("shift, minutes", [(3600, [0, 60, 61, 62, 63]), (-3600, [-60, -59, -58, -57, 0])])
 def test_minutes_after_a_corrected_clock_are_filled_again(tmp_path, shift, minutes):
     """보정은 다른 모듈의 요청이 들어올 때 처음 드러난다. 그 분에도 처리 중이던 요청이 남고, 그 뒤는 다시 분마다 이어진다."""
