@@ -9,7 +9,7 @@ import pytest
 from server_guard import agent_run, llm_arm, poc_runner
 from server_guard.build_rules import detect_build
 from server_guard.db_env import analyze_env_db
-from server_guard.poc_budget import Budget
+from server_guard.poc_budget import Budget, BudgetExceeded
 from server_guard.poc_fields import FIELD_NAMES, evidence, field
 from server_guard.poc_role_prompts import ROLE_INSTRUCTIONS
 from server_guard.poc_runner import run_arm0, run_arm1
@@ -304,6 +304,30 @@ def test_a_lost_earlier_call_is_an_audit_failure_when_the_budget_stops_the_run(t
     base, record = _spent(tmp_path, chat)
     assert (record["stop_reason"], record["errors"]) == ("error", [*base["errors"], {"code": "audit_failed", "path": None}])
     assert len(chat.call_ids) == 1 + sends
+
+
+def test_an_audit_file_swapped_while_it_is_checked_is_a_failure(tmp_path, monkeypatch):
+    chat = _with(_real_chat(tmp_path, monkeypatch), _budget(calls=1))
+    chat.json_call("x")
+    path, lock = Path(chat.audit_path), llm_arm.fcntl.flock
+
+    def swap(handle, how):
+        if path.exists() and path.stat().st_size and chat.budget.refused:
+            path.rename(tmp_path / "moved.jsonl")
+            path.write_text("", encoding="utf-8")
+        lock(handle, how)
+    chat.budget = _Refusing()
+    monkeypatch.setattr(llm_arm.fcntl, "flock", swap)
+    with pytest.raises(llm_arm.AuditFailed):
+        chat.json_call("y")
+
+
+class _Refusing:
+    refused = False
+
+    def reserve(self):
+        self.refused = True
+        raise BudgetExceeded("calls")
 
 
 def test_checking_the_audit_file_writes_nothing(tmp_path, monkeypatch):

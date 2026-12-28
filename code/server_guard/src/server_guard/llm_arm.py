@@ -325,6 +325,8 @@ class Chat:
             try:
                 with open(file, encoding="utf-8") as f:
                     fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+                    if not _opens(self.audit_path, f):
+                        raise AuditFailed(f"감사 기록 {self.audit_path}이 여는 동안 다른 파일로 바뀌어 이전 호출이 남아 있는지 알 수 없습니다")
                     self._read_all(f, seen)
             except (OSError, ValueError) as e:
                 raise AuditFailed(f"감사 기록 {self.audit_path}을 읽지 못해 이전 호출이 남아 있는지 알 수 없습니다: {e}") from e
