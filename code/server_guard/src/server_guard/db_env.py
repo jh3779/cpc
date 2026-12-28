@@ -57,6 +57,8 @@ _JAVA_VALUE = re.compile(r"@(?:org\.springframework\.beans\.factory\.annotation\
 _JAVA_VALUE_TEXT = re.compile(r'"((?:[^"\\\n]|\\.)*)"\s*\)')
 _SPRING_CONFIG = re.compile(r"^(?:application|bootstrap)(?:-[\w.-]+)?\.(?:properties|ya?ml)$")
 _SPRING_NAME = re.compile(r"\b[A-Z_][A-Z0-9_]*\b")
+_SPRING_ESCAPE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|\n[ \t\f]*)?")          # 다음 줄로 이은 자리, `\u0041`, 그 밖의 역슬래시
+_YAML_COMMENT = re.compile(r"""^((?:[^"']|"(?:\\.|[^"\\])*"|'[^']*')*?)(?<!\S)#.*""")       # 따옴표 안의 `#`는 주석이 아니다
 _SPRING_PLACEHOLDER = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?=[:}])")     # 점이 있는 이름은 다른 설정 키 참조라 뺀다
 
 _PY_MARKERS = {**{m: e for e, ms in DB_ENGINE_MARKERS.items() for m in ms if m != "mysql2"},
@@ -169,6 +171,8 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
         text = _read(path, root, errors)
         if not text:
             continue
+        if scan is _spring_env:
+            text = _without_spring_comments(name, text)
         try:
             hits = scan(text)
             if scan is _spring_env:
@@ -309,15 +313,30 @@ def _java_value(text: str) -> list[tuple[str | None, int]]:
     return out
 
 
-def _spring_env(text: str) -> list[tuple[str, int]]:
-    return [(m.group(1), number) for number, line in enumerate(text.split("\n"), 1)
-            if not line.lstrip().startswith(("#", "!")) for m in _SPRING_PLACEHOLDER.finditer(line)]
+def _without_spring_comments(name: str, text: str) -> str:
+    """주석을 지운 설정. 줄 번호는 그대로다. `.properties`는 `#`·`!`로 시작하는 줄, YAML은 `#`부터 줄 끝까지가 주석이다."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if name.endswith(".properties"):
+        return "\n".join("" if line.lstrip().startswith(("#", "!")) else line for line in lines)
+    return "\n".join(_YAML_COMMENT.sub(r"\1", line) for line in lines)
+
+
+def _spring_unescaped(text: str) -> str:
+    """역슬래시로 이은 줄을 붙이고 `\\u0041`을 글자로 바꾼다. 줄 번호가 달라져 근거에는 쓰지 않는다."""
+    return _SPRING_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)) if m.group(1) else "", text)
+
+
+def _spring_env(text: str) -> list[tuple[str | None, int]]:
+    hits: list[tuple[str | None, int]] = [(m.group(1), number) for number, line in enumerate(text.split("\n"), 1)
+                                          for m in _SPRING_PLACEHOLDER.finditer(line)]
+    if set(_SPRING_PLACEHOLDER.findall(_spring_unescaped(text))) - {name for name, _ in hits}:
+        hits.append((None, 1))                                        # 줄을 나눠 쓴 이름은 근거 줄을 댈 수 없다
+    return hits
 
 
 def _spring_names(text: str) -> set[str]:
     """`${…}` 밖에 나오는 대문자 이름. 값을 주는 모양(`A=x`·`A x`·`{A: x}`)이 여럿이라 가리지 않고 나오는지만 본다."""
-    return {name for line in text.split("\n") if not line.lstrip().startswith("#")
-            for name in _SPRING_NAME.findall(_SPRING_PLACEHOLDER.sub(" ", line))}
+    return {name for shape in (text, _spring_unescaped(text)) for name in _SPRING_NAME.findall(_SPRING_PLACEHOLDER.sub(" ", shape))}
 
 
 def _find_db_candidates(root: Path, paths: list[Path], errors: list[dict[str, Any]]) -> dict[str, Any]:

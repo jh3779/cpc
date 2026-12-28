@@ -262,7 +262,11 @@ def test_an_unreadable_java_value_keeps_the_list_open(tmp_path, argument):
                                               ("application.properties", "APP_MODE local\n"),
                                               ("application.yml", "{APP_MODE: local}\n"),
                                               ("application.yml", "!!map {x: 1, APP_MODE: local}\n"),
-                                              ("application.properties", "APP_MODE=${APP_MODE:local}\n")])
+                                              ("application.properties", "APP_MODE=${APP_MODE:local}\n"),
+                                              ("application.properties", "APP_\\\n  MODE=local\n"),
+                                              ("application.properties", "x=a\\\nb\nAPP_\\\r\n\tMODE=local\r\n"),
+                                              ("application.properties", "\\u0041PP\\_MODE=local\n"),
+                                              ("application.yml", "{x: 'a # b', y: \"\\\" # \", APP_MODE: local}\n")])
 @pytest.mark.parametrize("use", ['@Value("${APP_MODE}") String m;', None])
 def test_a_name_the_config_file_supplies_is_not_confirmed(tmp_path, config, text, use):
     files = {"src/main/resources/" + config: text}
@@ -279,12 +283,29 @@ def test_a_name_the_config_file_supplies_is_not_confirmed(tmp_path, config, text
 
 @pytest.mark.parametrize(("config", "java"), [
     ("APP_MODE=local\n", 'String m = System.getenv("APP_MODE");\n@Value("${APP_MODE}") String v;'),   # 코드가 직접 읽는다
+    ("APP_\\\n  MODE=local\n", 'String m = System.getenv("APP_MODE");\n@Value("${APP_MODE}") String v;'),
     ("app.mode=${APP_MODE:local}-${x.y:${APP_MODE}}\nmy_APP_MODE_2=x\n", '@Value("${APP_MODE}") String v;'),   # `${…}` 안과 다른 이름의 일부
     ("# APP_MODE=local\nOTHER=x\napp.mode=${APP_MODE}\n", '@Value("${APP_MODE}") String v;'),         # 주석과 쓰지 않는 키
 ])
 def test_config_keys_do_not_hide_real_environment_names(tmp_path, config, java):
     root = _project(tmp_path, {"src/main/resources/application.properties": config, "src/A.java": "class A {\n" + java + "\n}\n"})
     assert (_env(analyze_env_db(root))["status"], _env(analyze_env_db(root))["value"]) == ("confirmed", ["APP_MODE"])
+
+
+@pytest.mark.parametrize(("config", "text"), [
+    ("application.properties", "! APP_MODE is set by deployment\n  # APP_MODE=x ${NOT_READ}\n"),
+    ("application.yml", 'mode: "${APP_MODE}" # APP_MODE는 배포 때 넣음 ${NOT_READ}\nurl: http://x/#a # APP_MODE\n# APP_MODE: x\n'),
+])
+def test_a_name_in_a_config_comment_changes_nothing(tmp_path, config, text):
+    root = _project(tmp_path, {"src/main/resources/" + config: text,
+                               "src/A.java": 'class A {\n@Value("${APP_MODE}") String v;\nString p = System.getenv("APP_PORT");\n}\n'})
+    assert (_env(analyze_env_db(root))["status"], _env(analyze_env_db(root))["value"]) == ("confirmed", ["APP_MODE", "APP_PORT"])
+
+
+def test_a_placeholder_split_over_lines_keeps_the_list_open(tmp_path):
+    root = _project(tmp_path, {"application.properties": "url=${KNOWN}\napp.mode=${APP_\\\n  MODE}\n"})
+    field = _env(analyze_env_db(root))
+    assert (field["status"], field["reason"], [item["value"] for item in field["candidates"]]) == ("candidate", "dynamic_name", ["KNOWN"])
 
 
 def test_evidence_points_into_dependencies_not_other_sections(tmp_path):
