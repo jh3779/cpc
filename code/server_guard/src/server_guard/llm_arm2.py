@@ -21,6 +21,7 @@ from .fake_cloud import FakeCloud
 from .interpreters import GOLD_DRAFT, MON, Reply, RuleInterpreter, llm_prompt, score
 from .llm_arm import AUDIT_LOG_ENV, MAX_CALLS_ENV, Chat, INJECTION, load_key, parse_reply
 from .llm_prompts import inventory_facts, judgement_prompt
+from .utf8_json import save_json
 
 WED, FRI = date(2026, 11, 25), date(2026, 11, 27)
 HELD_OUT: list[tuple[str, date, Reply]] = [
@@ -236,8 +237,8 @@ def judge_only(key: str, out: str) -> None:
             records.extend({"model": model, "run": i, **r} for r in chat.record)
             print(f"{model} run {i + 1}/{runs}: judge {e['judge'][-1]['correct']}/{len(gold)} false_cleanup {e['judge'][-1]['false_cleanup']} missed {e['judge'][-1]['missed_cleanup']}", flush=True)
         res["models"][model] = e
-    json.dump(res, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2, default=str)
-    json.dump(records, open(out.replace("arm2", "record2"), "w", encoding="utf-8"), ensure_ascii=False, default=str)
+    save_json(out, res, indent=2, default=str)
+    save_json(out.replace("arm2", "record2"), records, default=str)
 
 
 def main() -> None:
@@ -282,8 +283,8 @@ def main() -> None:
             entry["error"] = str(e)[:200]
             print(model, "중단:", entry["error"], flush=True)
         result["models"][model] = entry
-    json.dump(result, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=2, default=str)
-    json.dump(records, open(a.out.replace("arm2", "record2"), "w", encoding="utf-8"), ensure_ascii=False, default=str)
+    save_json(a.out, result, indent=2, default=str)
+    save_json(a.out.replace("arm2", "record2"), records, default=str)
     print(json.dumps({"rule_held_out_exact": rule_ho["exact"], "rule_old15_exact": rule_old["exact"], "rule_big": {k: rule_big[k] for k in ("correct", "false_cleanup", "missed_cleanup")}}, ensure_ascii=False))
 
 
