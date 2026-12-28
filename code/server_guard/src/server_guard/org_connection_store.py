@@ -34,7 +34,7 @@ _BINDING = ("SELECT c.*, i.tag_prefix, m.member_id, m.membership_version, p.plan
             "JOIN members m ON m.institution_id = c.institution_id "
             "WHERE p.plan_id = ? AND m.member_id = ? AND m.status = 'active' AND c.institution_id = ? AND c.provider = 'aws'")
 
-_PASSED = "passed"                                                       # `check_result`의 「통과」. 이 모듈은 다른 값을 적지 않는다
+PASSED = "passed"                                                       # `check_result`의 「통과」. 이 모듈은 다른 값을 적지 않는다
 
 
 class SharedConnectionStore:
@@ -146,7 +146,7 @@ def _columns(connection: Connection) -> dict[str, Any]:
     return {"account_ref": connection.account_id, "external_id": connection.external_id, "template_version": connection.template_version,
             **{f"{p}_role_ref": None if account is None else account.role_arn(p) for p in PURPOSES},
             "region": connection.region, "checked_at": None if connection.checked_at is None else timestamp(connection.checked_at),
-            "check_result": None if account is None else _PASSED, "connection_version": connection.version,
+            "check_result": None if account is None else PASSED, "connection_version": connection.version,
             "disconnected_at": None if connection.disconnected_at is None else timestamp(connection.disconnected_at)}
 
 
@@ -168,7 +168,7 @@ def _binding(row: dict[str, Any] | None, member: str, org_ref: str, account_id: 
 
 
 def _account(row: dict[str, Any]) -> OrgCloudAccount | None:
-    if row["check_result"] != _PASSED or row["checked_at"] is None:
+    if row["check_result"] != PASSED or row["checked_at"] is None:
         return None
     try:
         return OrgCloudAccount(org_ref=row["institution_id"], account_id=row["account_ref"], tag_prefix=row["tag_prefix"],

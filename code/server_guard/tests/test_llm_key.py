@@ -198,6 +198,68 @@ def test_each_call_records_utc_time_models_and_prompt_hash(monkeypatch, fresh_co
     assert chat.calls == 1 and KEY not in json.dumps(chat.record)             # 키는 기록에 남지 않는다
 
 
+@pytest.mark.parametrize("choice,recorded,fails", [
+    ({"finish_reason": "stop", "message": {"content": "{}"}}, "stop", False),
+    ({"message": {"content": "{}"}}, None, False),                             # 알려 주지 않는 서버
+    ({"finish_reason": "length", "message": {"content": '{"fields": {'}}, "length", True),
+    ({"finish_reason": "length", "message": {"content": ""}}, "length", True),  # 출력 상한을 생각하는 데 다 썼다
+    ({"finish_reason": "content_filter", "message": {"content": None}}, "content_filter", True),
+    ({"finish_reason": {"a": 1}, "message": {"content": ""}}, None, True),
+    (None, None, True),
+    ("x", None, True),
+])
+def test_the_audit_line_tells_a_cut_off_answer_from_a_bad_one(tmp_path, monkeypatch, fresh_counter, choice, recorded, fails):
+    body = {"model": "m-1", "usage": {"total_tokens": 3}, "choices": [] if choice is None else [choice]}
+    monkeypatch.setattr(llm_arm, "_open", lambda req, timeout=0: _FakeResp(json.dumps(body).encode()))
+    audit = tmp_path / "audit.jsonl"
+    chat = llm_arm.Chat(KEY, "m", audit_path=str(audit))
+    if fails:
+        with pytest.raises((ValueError, LookupError, TypeError)):
+            chat.json_call("문장")
+    else:
+        chat.json_call("문장")
+    line = json.loads(audit.read_text(encoding="utf-8").splitlines()[-1])
+    assert (line["status"], line["finish_reason"], line["usage"]) == ("error" if fails else "ok", recorded, {"total_tokens": 3})
+
+
+@pytest.mark.parametrize("place", ["finish_reason", "model", "content", "unreadable"])
+def test_a_reply_that_utf8_cannot_hold_still_leaves_its_usage(tmp_path, monkeypatch, fresh_counter, place):
+    odd = "끝\ud800"                                                        # 짝이 없는 대리 문자
+    body = {"model": odd if place == "model" else "m-1", "usage": {"total_tokens": 3}, "choices": [{
+        "finish_reason": odd if place in ("finish_reason", "unreadable") else "stop",
+        "message": {"content": "" if place == "unreadable" else json.dumps({"v": odd if place == "content" else 1})}}]}
+    monkeypatch.setattr(llm_arm, "_open", lambda req, timeout=0: _FakeResp(json.dumps(body).encode()))
+    audit = tmp_path / "audit.jsonl"
+    chat = llm_arm.Chat(KEY, "m", audit_path=str(audit))
+    if place == "unreadable":
+        with pytest.raises(ValueError):
+            chat.json_call("문장", strict=True)
+    else:
+        chat.json_call("문장", strict=True)
+    lines = audit.read_text(encoding="utf-8").splitlines()
+    line = json.loads(lines[-1])
+    assert len(lines) == 2 and line["status"] == ("error" if place == "unreadable" else "ok")
+    assert line["usage"] == {"total_tokens": 3}
+    assert (line["model_actual"], line["finish_reason"]) == (body["model"], body["choices"][0]["finish_reason"])
+    assert place == "unreadable" or line["output"] == json.loads(body["choices"][0]["message"]["content"])
+
+
+def test_the_replay_and_result_files_are_complete_when_utf8_cannot_hold_a_reply(tmp_path, monkeypatch, fresh_counter, capsys):
+    odd = "끝\ud800"
+    body = {"model": "m-1", "usage": {"total_tokens": 3}, "choices": [{"finish_reason": odd, "message": {"content": json.dumps({"v": odd})}}]}
+    monkeypatch.setattr(llm_arm, "_open", lambda req, timeout=0: _FakeResp(json.dumps(body).encode()))
+    monkeypatch.setattr(llm_arm, "load_key", lambda: KEY)
+    monkeypatch.setattr(llm_arm, "experiment_s05", lambda chat: chat.json_call("문장"))
+    monkeypatch.setattr(llm_arm, "experiment_judgement", lambda chat: {})
+    monkeypatch.setattr("sys.argv", ["llm_arm", "--out", str(tmp_path / "arm.json"), "--audit-log", str(tmp_path / "audit.jsonl")])
+    llm_arm.main()
+    saved, replay = (json.loads((tmp_path / name).read_text(encoding="utf-8")) for name in ("arm.json", "record.json"))
+    assert saved["s05"] == {"v": odd} and [r["output"] for r in replay] == [{"v": odd}]
+    assert "finish_reason" not in replay[0]                                    # 끝난 이유는 감사 기록에만 남긴다
+    assert json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])["finish_reason"] == odd
+    assert json.loads(capsys.readouterr().out)["s05"] == {"v": odd}
+
+
 def test_call_limit_stops_before_the_next_call_and_counts_across_chats(monkeypatch, fresh_counter):
     sent = []
     monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))

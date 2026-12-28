@@ -27,6 +27,7 @@ from .detectors import Finding, find_idle_instances, find_leftovers, verify_evid
 from .fake_cloud import FakeCloud
 from .interpreters import GOLD_DRAFT, MON, Reply, RuleInterpreter, llm_prompt, score
 from .llm_prompts import inventory_facts
+from .utf8_json import json_text, save_json
 
 URL = "https://api.openai.com/v1/chat/completions"
 
@@ -198,13 +199,23 @@ class _Rejected(SystemExit):
     """서버가 HTTP 오류로 요청을 거절했다(응답 본문이 없어 과금되지 않음) — 이때만 예약을 돌려준다. 기존처럼 SystemExit로 프로그램을 멈춘다."""
 
 
+def _finish_reason(data: Any) -> str | None:
+    """모델이 답을 끝낸 이유(`stop`·`length` 등). `length`면 출력 상한에서 잘린 답이다. 서버가 알려 주지 않았으면 None."""
+    try:
+        reason = data["choices"][0]["finish_reason"]
+    except (LookupError, TypeError):
+        return None
+    return reason if isinstance(reason, str) else None
+
+
 class _Billed(Exception):
-    """응답은 받았는데(과금됨) 그 뒤 해석에서 실패 — 상한에서 돌려주지 않는다. 받은 응답의 사용량·실제 모델을 함께 들고 가 오류 기록에도 남긴다."""
+    """응답은 받았는데(과금됨) 그 뒤 해석에서 실패 — 상한에서 돌려주지 않는다. 받은 응답의 사용량·실제 모델·끝난 이유를 함께 들고 가 오류 기록에도 남긴다."""
 
     def __init__(self, orig: BaseException, data: Any) -> None:
         super().__init__(orig)
         usage, self.model_actual = (data.get("usage"), data.get("model")) if isinstance(data, dict) else (None, None)
         self.usage = usage if isinstance(usage, dict) else {}
+        self.finish_reason = _finish_reason(data)
 
 
 class _AuditLost(_Billed):
@@ -219,7 +230,7 @@ def _append_line(f: Any, entry: dict[str, Any]) -> None:
     if size:
         if os.pread(f.fileno(), 1, size - 1) != b"\n":           # 경로를 다시 열면 그사이 바뀐 다른 파일을 볼 수 있다
             f.write("\n")
-    f.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+    f.write(json_text(entry, default=str) + "\n")
     f.flush()
     os.fsync(f.fileno())
 
@@ -384,7 +395,7 @@ class Chat:
         line = {"status": "error", "billed": billed, "call_id": cid, "ts": datetime.now(timezone.utc).isoformat(),
                 "model_requested": self.model, "prompt_sha256": sha, "detail": str(err)[:200]}
         if billed:                                               # 과금된 호출은 받은 응답의 사용량·실제 모델을 남겨 사후 합계가 실제보다 작아지지 않게 한다
-            line["usage"], line["model_actual"] = exc.usage, exc.model_actual   # type: ignore[attr-defined]
+            line.update(usage=exc.usage, model_actual=exc.model_actual, finish_reason=exc.finish_reason)   # type: ignore[attr-defined]
         try:
             self._append_result(cid, line)
         except OSError as failed:
@@ -492,7 +503,7 @@ class Chat:
             self.calls += 1
             self.record.append(entry)
             kind = _AuditLost
-            self._append_result(cid, {"status": "ok", "call_id": cid, **entry})
+            self._append_result(cid, {"status": "ok", "call_id": cid, **entry, "finish_reason": _finish_reason(data)})
         except BaseException as e:
             raise kind(e, data) from None
         return out, data.get("usage")
@@ -614,9 +625,9 @@ def main() -> None:
     result = {"model": a.model, "s05": experiment_s05(chat), "judgement": experiment_judgement(chat), "api_calls": chat.calls}
     def default(o):
         return o.isoformat() if hasattr(o, "isoformat") else str(o)
-    json.dump(result, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=2, default=default)
-    json.dump(chat.record, open(a.out.replace("arm", "record"), "w", encoding="utf-8"), ensure_ascii=False, indent=2, default=default)
-    print(json.dumps(result, ensure_ascii=False, indent=2, default=default))
+    save_json(a.out, result, indent=2, default=default)
+    save_json(a.out.replace("arm", "record"), chat.record, indent=2, default=default)
+    print(json_text(result, indent=2, default=default))
 
 
 if __name__ == "__main__":
