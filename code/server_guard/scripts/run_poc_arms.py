@@ -93,6 +93,12 @@ def _read(args: argparse.Namespace, arm: int, case: str) -> dict:
     return json.loads(_result(args, arm, case).read_text(encoding="utf-8"))
 
 
+def _inside(file: str, folder: str) -> bool:
+    """링크를 풀어 본 위치가 그 폴더이거나 그 안인가. 이름이 아니라 실제 폴더로 비교한다."""
+    place = Path(os.path.realpath(file))
+    return any(step.exists() and step.samefile(folder) for step in (place, *place.parents))
+
+
 def _in_new_process(*args: object) -> bool:
     child = multiprocessing.get_context("spawn").Process(target=run_case, args=args)
     child.start()
@@ -125,7 +131,7 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     once.add_argument("--model", required=True, type=_filled)
     once.add_argument("--max-calls", required=True, type=_positive, help="승인받은 전체 요청 수(재시도 포함)")
     once.add_argument("--max-output-tokens", type=_positive, default=4000)
-    once.add_argument("--audit-log", required=True, type=_filled, help="요청을 세는 파일. 다시 돌릴 때도 같은 파일을 쓴다")
+    once.add_argument("--audit-log", required=True, type=_filled, help="요청을 세는 파일. 결과 폴더 밖에 두고, 다시 돌릴 때도 같은 파일을 쓴다")
     return parser.parse_args(argv)
 
 
@@ -160,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
         out = os.open(args.out, os.O_RDONLY)
         try:                                                              # 같은 폴더에 쓰는 실행이 둘이면 한쪽은 호출한 결과를 저장하지 못한다
             fcntl.flock(out, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if args.arm == "arm1" and _inside(args.audit_log, args.out):  # 결과 파일과 같은 이름이면 요청 기록이 결과를 망가뜨린다
+                raise SystemExit(f"{args.audit_log}: 감사 파일은 결과 폴더 밖에 둔다")
             return _run_all(args, root, cases, commit)
         except BlockingIOError:
             raise SystemExit(f"{args.out}: 다른 실행이 쓰고 있다") from None

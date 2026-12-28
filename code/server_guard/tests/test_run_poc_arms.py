@@ -110,6 +110,20 @@ def test_an_unusable_audit_file_stops_at_the_first_case(arms, ran, sent, tmp_pat
     assert [e["code"] for e in _read(tmp_path / "once", "01_arm1.json")["errors"]] == ["audit_failed"]
 
 
+@pytest.mark.parametrize("place", ["same", "case", "link", "nested"])
+def test_the_audit_file_cannot_be_inside_the_output_folder(arms, ran, sent, tmp_path, place):
+    out = tmp_path / "once"
+    audit = {"same": out / "04_arm0.json", "case": tmp_path / "ONCE" / "04_ARM0.json",
+             "link": tmp_path / "audit.jsonl", "nested": out / "new" / "audit.jsonl"}[place]
+    if place == "link":
+        audit.symlink_to(out / "04_arm0.json")                                      # 아직 없는 결과를 가리킨다
+    if place == "case" and not (out.mkdir() or audit.parent.exists()):
+        pytest.skip("대소문자를 가리는 파일시스템")
+    with pytest.raises(SystemExit, match="감사 파일"):
+        arms.main(_once(tmp_path, **{"audit-log": audit}))
+    assert ran == [] and sent == [] and list(out.iterdir()) == []
+
+
 @pytest.mark.parametrize("name", ["04_arm0.json", "04_arm1.json"])
 def test_an_existing_result_stops_the_run_before_any_request(arms, ran, sent, tmp_path, name):
     old = tmp_path / "once" / name
