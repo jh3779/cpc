@@ -13,8 +13,8 @@
 """
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
@@ -22,9 +22,9 @@ from .boto3_usage import AwsUsageReader, Observed, ServerSeen
 from .org_aws import AwsSession, assume_org_role
 from .org_registration import ConnectionStateError, ConnectionStore
 from .port import AccessDenied, CloudError
-from .usage_cost import (CPC_RECORD, CREATED, DELETED, INSTANCE, SAME_EVENT_WINDOW, SOURCE_RANK, STOPPED, ResourceKey, Timeline,
-                         UsageEvent, rebuild)
-from .usage_event_store import Record, StoredUsage, UsageEventStore, changed, created_server, created_storage, deleted_storage
+from .usage_cost import (CPC_RECORD, CREATED, DELETED, DISK_END_UNKNOWN, INSTANCE, SAME_EVENT_WINDOW, SOURCE_RANK, STOPPED, VOLUME,
+                         ResourceKey, Timeline, UsageEvent, timelines)
+from .usage_event_store import Record, UsageEventStore, changed, created_server, created_storage, deleted_storage
 
 INTERVAL = timedelta(minutes=10)
 AUDIT_DELAY = timedelta(minutes=15)
@@ -120,10 +120,10 @@ def _why(problems: list[CloudError]) -> str | None:
     return None if not problems else "denied" if any(isinstance(p, AccessDenied) for p in problems) else "unavailable"
 
 
-def _specifications(kept: StoredUsage, seen: Observed) -> list[Record]:
+def _specifications(kept: Iterable[UsageEvent], seen: Observed) -> list[Record]:
     """이미 저장된 생성 기록에 지금 읽은 사양을 얹는다. 같은 출처로 적는다 — 자원 조회가 생성을 본 것은 아니다."""
     made: dict[ResourceKey, UsageEvent] = {}
-    for event in kept.events:
+    for event in kept:
         if event.event_type == CREATED and event.key in seen.servers:
             made[event.key] = max(made.get(event.key, event), event, key=lambda e: (e.occurred_at, -SOURCE_RANK[e.source]))
     out = []
@@ -135,23 +135,14 @@ def _specifications(kept: StoredUsage, seen: Observed) -> list[Record]:
     return out
 
 
-def _timelines(kept: StoredUsage, scope: tuple[str, str], as_of: datetime) -> dict[ResourceKey, tuple[Timeline, list[UsageEvent]]]:
-    """그 계정·위치의 자원마다 구간과, 그 자원을 끝낼 수 있는 기록(디스크면 함께 지워지는 서버의 삭제도)."""
-    grouped: dict[ResourceKey, list[UsageEvent]] = {}
-    for event in kept.events:
-        if (event.key.account, event.key.location) == scope:
-            grouped.setdefault(event.key, []).append(event)
-    out = {}
-    for key, events in grouped.items():
-        parent = [e for e in grouped.get(kept.deleted_with[key], []) if e.event_type == DELETED] if key in kept.deleted_with else []
-        out[key] = (rebuild(key.kind, events, as_of=as_of, server_deletions=[(e.occurred_at, e.source) for e in parent]), events + parent)
-    return out
+def _timelines(kept: Iterable[UsageEvent], scope: tuple[str, str], as_of: datetime) -> dict[ResourceKey, Timeline]:
+    return timelines((e for e in kept if (e.key.account, e.key.location) == scope), as_of=as_of)
 
 
-def _unrecorded(kept: StoredUsage, scope: tuple[str, str], seen: Observed, seen_at: datetime, *, storage: bool) -> dict[ResourceKey, str]:
+def _unrecorded(kept: Iterable[UsageEvent], scope: tuple[str, str], seen: Observed, seen_at: datetime, *, storage: bool) -> dict[ResourceKey, str]:
     """기록과 지금 상태가 어긋난 자원. 이어지는 줄 알았는데 꺼졌거나 사라졌고, 지운 줄 알았는데 있다."""
     out: dict[ResourceKey, str] = {}
-    for key, (line, _) in _timelines(kept, scope, seen_at).items():
+    for key, line in _timelines(kept, scope, seen_at).items():
         if (key.kind != INSTANCE) != storage:
             continue
         server: ServerSeen | None = seen.servers.get(key)
@@ -166,14 +157,22 @@ def _unrecorded(kept: StoredUsage, scope: tuple[str, str], seen: Observed, seen_
     return out
 
 
-def _not_kept(kept: StoredUsage, scope: tuple[str, str], seen: Observed, read_at: datetime, until: datetime) -> list[Record]:
-    """휴지통에 들어가지 않은 것이 확실한 삭제. 처음 본 시각만 아는 삭제(`cpc_record`)는 언제 지웠는지 몰라 빼고 모르는 채로 둔다."""
+def _not_kept(kept: tuple[UsageEvent, ...], scope: tuple[str, str], seen: Observed, read_at: datetime, until: datetime) -> list[Record]:
+    """휴지통에 들어가지 않은 것이 확실한 삭제. 끝난 시각을 확실히 모르는 삭제(처음 본 시각만 아는 `cpc_record`, 언제 함께 지워졌는지
+    모르는 디스크)는 모르는 채로 둔다."""
+    lines = _timelines(kept, scope, read_at)
+    deleted = {(e.key, e.occurred_at): e.source for e in sorted(kept, key=lambda e: -SOURCE_RANK[e.source]) if e.event_type == DELETED}
+    with_server = {(replace(server, kind=VOLUME, resource_id=v.volume_id), end.at): end.source
+                   for server, line in lines.items() for end in line.server_ends for v in end.volumes}
     out = []
-    for key, (line, events) in _timelines(kept, scope, read_at).items():
+    for key, line in lines.items():
         if line.alive or not line.bin_unknown or key in seen.storage:
             continue
-        at = line.intervals[-1].end
-        source = next((e.source for e in events if e.event_type == DELETED and e.occurred_at == at and e.source != CPC_RECORD), None)
-        if at is not None and source is not None and at <= until and read_at - at < _BIN_AT_LEAST:
+        last = line.intervals[-1]
+        at = last.end
+        source = deleted.get((key, at)) or with_server.get((key, at))
+        if at is None or source in (None, CPC_RECORD) or DISK_END_UNKNOWN in last.reasons:
+            continue
+        if at <= until and read_at - at < _BIN_AT_LEAST:
             out.append(deleted_storage(key, at, source, kept_until=at))
     return out

@@ -143,6 +143,17 @@ def test_what_runs_now_is_expected_to_run_until_its_date(course):
     assert course.of().planned == HOURLY * 10
 
 
+def test_a_disk_that_may_have_outlived_its_server_keeps_using_the_budget(course):
+    """서버와 함께 지워졌는지 기록끼리 다른 디스크. 남아 있다고 보고 과정이 끝날 때까지의 비용도 넣으며 「미확정」이다."""
+    course.own(SERVER)
+    course.save(*(created_server(SERVER, at(9), AUDIT, instance_type="t3.micro", public_ip=True, volumes=[AttachedVolume("vol-1", gone)]) for gone in (True, False)),
+                changed(SERVER, uc.STARTED, at(9), AUDIT), changed(SERVER, uc.DELETED, at(12), AUDIT),
+                created_storage(replace(SERVER, kind=uc.VOLUME, resource_id="vol-1"), at(9), uc.RESOURCE_READ, size_gb=8))
+    found, hourly = course.of(), D("0.096") * 8 / 730
+    assert (round(found.cloud.storage, 9), round(found.planned, 9)) == (round(hourly * 6, 9), round(hourly * 96, 9))
+    assert found.unconfirmed == {uc.DISK_END_UNKNOWN: 1}
+
+
 @pytest.mark.parametrize("expires", [None, NOW - timedelta(hours=1), datetime(2027, 3, 1, tzinfo=timezone.utc)])
 def test_without_a_date_ahead_it_is_expected_to_run_until_the_course_ends(course, expires):
     course.running(expires=expires)

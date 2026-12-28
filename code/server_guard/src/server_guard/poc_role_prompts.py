@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-__all__ = ["ROLE_FIELDS", "ROLE_INSTRUCTIONS", "ROLE_TOOLS", "compose_instructions"]
+__all__ = ["BUILD_RUN_DUTY", "ENTRY_PORT_DUTY", "ROLE_FIELDS", "ROLE_INSTRUCTIONS", "ROLE_TOOLS", "compose_instructions"]
 
 # 역할 이름은 예산 객체 초안(#459)의 역할 이름과 같다.
 ROLE_FIELDS: dict[str, tuple[str, ...]] = {
@@ -36,6 +36,8 @@ _COMMON = """너는 저장소 분석에서 한 역할만 맡는다. 담당 필�
 - `parse_error`: 분석 도구에서 났으면 path의 파일을 read_file로 직접 본다.
 - `explore_limit`: 파일 도구는 path로 범위를 좁혀 다시 부른다. 분석 도구는 받은 결과까지만 쓴다.
 - `build_analysis_failed`: 받은 시작 명령은 쓰고, 빌드 설정 파일을 read_file로 직접 본다.
+- `stack_analysis_failed`·`env_analysis_failed`: 그 도구를 다시 부르지 않고, 담당 필드의 근거가 있을 만한 파일을 read_file로 직접 본다.
+- `tool_failed`: 도구가 고장 난 것이므로 같은 인자로 다시 부르지 않는다. 남은 도구로 근거를 찾고, 없으면 모은 근거로 답한다.
 - `call_limit_reached`: 상한이 찬 도구는 다시 부르지 않는다. 횟수가 남은 도구가 있으면 쓰고, 없으면 모은 근거로 답한다.
 
 상태
@@ -58,7 +60,7 @@ _ANSWER_RULES = """- 근거의 path는 서비스 루트 기준 상대 경로이�
 - 비밀값처럼 보이는 값과 절대 경로는 답에 넣지 않는다.
 """
 
-_ENTRY_PORT = """
+ENTRY_PORT_DUTY = """
 담당 필드
 - entry: 시작 명령이 띄우는 진입점. Python ASGI·WSGI는 "모듈:객체", Node·Python 스크립트·Spring Boot는 루트 기준 파일 경로다.
   파일이 루트 안에 실제로 있어야 confirmed다. 컨테이너 안 경로가 저장소 경로와 같은지 확인하지 못하면 candidate다.
@@ -68,7 +70,7 @@ _ENTRY_PORT = """
 이 두 필드에는 not_applicable을 쓰지 않는다.
 """
 
-_BUILD_RUN = """
+BUILD_RUN_DUTY = """
 담당 필드
 - build_tool: pip, poetry, uv, npm, yarn, pnpm, gradle, maven 중 하나. 잠금 파일은 있는 것만으로 근거다(1행을 가리킨다).
   package.json만으로 npm을, requirements.txt만으로 pip을 확정하지 않는다. 그 도구의 명령 줄이나 잠금 파일이 있어야 한다.
@@ -97,4 +99,4 @@ def compose_instructions(tool: str, duty: str) -> str:
 
 
 ROLE_INSTRUCTIONS: dict[str, str] = {role: compose_instructions(ROLE_TOOLS[role], duty)
-                                     for role, duty in (("entrypoint", _ENTRY_PORT), ("build_run", _BUILD_RUN))}
+                                     for role, duty in (("entrypoint", ENTRY_PORT_DUTY), ("build_run", BUILD_RUN_DUTY))}

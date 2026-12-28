@@ -217,3 +217,7 @@ def analyze_build_run(project_root: str | Path, *, build: Callable[[Path], dict[
     errors = start["errors"] + [e for e in errors if e not in start["errors"]]
     return {"run_status": "partial_failure" if errors else "success",
             "fields": {**fields, "start_command": start["field"]}, "errors": errors}
+
+
+# ---- 다른 모듈(`stack`)이 같은 규칙을 쓰기 위한 공개 이름. 동작은 위와 같다. ----
+valid_version = _version
