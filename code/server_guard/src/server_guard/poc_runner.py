@@ -50,6 +50,7 @@ _JSON_PAIR = re.compile(r'\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?\d+|
 _VALUE_LINE = re.compile(r"(?i)^\s*(?:-\s*)?(?:<value\b|[\"']?value[\"']?\s*[=:])")     # 이름과 값을 두 줄로 적는 설정
 _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 _META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage")
+_PATH_EDGE = r"[\s\"'`;&|<>(){}\[\]:,=*?$]"               # 셸 문장이나 옵션 안에서 경로가 끝나는 글자
 NOT_APPLICABLE_FIELDS = frozenset({"build_command"})     # 1안이 「해당 없음」을 낼 수 있는 필드. 다른 필드의 「없음」은 근거 줄로 보일 수 없다
 # 개인 컴퓨터 경로. 시작 명령에는 `/app/…` 같은 컨테이너 경로가 정상이라 절대 경로를 모두 막지 않는다(`/home/node/…`도 걸리는 어림 검사다).
 _PERSONAL_PATH = re.compile(r"(?:^|[=\s\"':,(;|&<>]|(?:^|[\s\"'=])-[A-Za-z])(?:/+(?:Users|home)/|~|[A-Za-z]:[\\/])")
@@ -294,7 +295,14 @@ def _usable(name: str, values: list, known: list) -> bool:
 def _names_case_folder(value: Any, case_paths: set[str]) -> bool:
     """실행한 컴퓨터의 사례 폴더가 값에 들어 있는지. `value`는 `valid_value`를 통과한 것이다."""
     texts = value["argv"] if isinstance(value, dict) else [value] if isinstance(value, str) else []
-    return any(re.search(re.escape(path) + r"(?![\w.-])", text) for text in texts for path in case_paths)   # `사례-data`는 다른 폴더다
+    return any(_is_whole_path(text, match) for text in texts for path in case_paths for match in re.finditer(re.escape(path), text))
+
+
+def _is_whole_path(text: str, match: re.Match[str]) -> bool:
+    """찾은 자리가 그 폴더 자체이거나 그 안의 경로인지. 앞뒤로 이름이 이어지면(`/srv/사례`·`사례-data`) 다른 폴더다."""
+    before = re.split(_PATH_EDGE, text[:match.start()])[-1]
+    attached = before.startswith("-") and "/" not in before      # `-C/사례`처럼 옵션에 붙여 쓴 경로
+    return (not before or attached) and re.match(rf"$|/|{_PATH_EDGE}", text[match.end():]) is not None
 
 
 def _proof(given: Any, sent: dict[str, str]) -> list[dict[str, Any]]:

@@ -5,6 +5,7 @@ import copy
 import fcntl
 import io
 import json
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -974,12 +975,24 @@ def test_a_new_value_may_not_name_the_case_folder(tmp_path, link):
     reply = _reply("start_command", {"status": "candidate", "candidates": [*options, _COMMAND]})
     record = poc_runner.run_arm1(base, given, FakeChat(reply), synthetic_case=True)
     assert _values(record, "start_command") == [_COMMAND["argv"]]
-    near = {"argv": ["node", f"{root.resolve()}-data/boot.js"], "condition": "docker"}      # 이름 앞부분만 같은 다른 폴더다
-    record = poc_runner.run_arm1(base, given, FakeChat(_reply("start_command", {"status": "candidate", "candidates": [near]})), synthetic_case=True)
-    assert _values(record, "start_command") == [near["argv"]]
     base["fields"]["start_command"] = field("candidate", candidates=[{**options[0], "evidence": []}], reason="x")
     record = poc_runner.run_arm1(base, given, FakeChat(_reply("start_command", {"status": "confirmed", "value": options[0]})), synthetic_case=True)
     assert record["fields"]["start_command"]["value"] == options[0]          # 규칙이 낸 후보는 경로를 보지 않는다
+
+
+@pytest.mark.parametrize("argument,taken", [
+    ("{case}-data/boot.js", True), ("{case}.old/boot.js", True), ("{case}+data/boot.js", True), ("{case}@2/boot.js", True),
+    ("/srv{case}/boot.js", True), ("--dir=/srv{case}", True), ("-C/srv{case}", True), ("$HOME{case}/boot.js", True),
+    ("{case}", False), ("{case}/boot.js", False), ("--dir={case}", False), ("-C{case}", False), ("{case}:/app", False),
+    ("cd {case} && node boot.js", False), ("cd '{case}'; node boot.js", False), ("node {case}/*.js", False), ("ls {case}*", False),
+])
+def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, argument, taken):
+    """이름의 앞이나 뒤가 이어진 경로는 컨테이너 안의 다른 폴더다."""
+    root = _case(tmp_path)
+    option = {"argv": ["run", argument.format(case=root.resolve())], "condition": "docker"}
+    reply = _reply("start_command", {"status": "candidate", "candidates": [option]})
+    record = poc_runner.run_arm1(poc_runner.run_arm0(root, case_id="01", commit="0000000"), root, FakeChat(reply), synthetic_case=True)
+    assert (option["argv"] in _values(record, "start_command")) is taken
 
 
 # ---- 보낸 요청의 감사 기록이 사라졌을 때 ----
@@ -998,7 +1011,8 @@ def _lose_first_request(monkeypatch):
     _tamper(monkeypatch, change)
 
 
-@pytest.mark.parametrize("codes,max_calls", [((), 10), ((429,), 10), ((429,), 1)], ids=["answered", "retryable", "retryable_at_the_cap"])
+@pytest.mark.parametrize("codes,max_calls", [((), 10), ((429,), 10), ((429,), 1), ((429,), None)],
+                         ids=["answered", "retryable", "retryable_at_the_cap", "without_a_cap"])
 def test_a_request_that_left_no_audit_line_stops_the_run_with_an_unknown_count(tmp_path, monkeypatch, codes, max_calls):
     """재시도할 수 있는 오류여도 앞 요청의 예약 줄이 없으면 더 보내지 않는다. 파일로 세는 승인 상한을 넘길 수 있다."""
     chat = _real_chat(tmp_path, monkeypatch, *codes, max_calls=max_calls)
@@ -1052,3 +1066,42 @@ def test_a_reservation_that_cannot_be_written_sends_nothing_and_is_an_audit_fail
     _, record = _arm1(tmp_path, chat)
     assert (chat.call_ids, record["llm_calls"], record["usage"]["calls"]) == ([], [], 0)
     assert ([e["code"] for e in record["errors"]], record["stop_reason"]) == (["audit_failed"], "error")
+
+
+@pytest.mark.parametrize("status", ["reserved", "error"])
+def test_no_request_is_sent_past_the_cap_when_the_file_is_emptied_during_a_retry(tmp_path, monkeypatch, status):
+    """승인 2회. 둘째 요청 중에 파일이 비워지면 남은 줄이 하나라 1회로 보인다. 앞 요청이 하나라도 빠졌으면 보내지 않는다."""
+    chat = _real_chat(tmp_path, monkeypatch, 429, 429, max_calls=2)
+
+    def change(f, entry, write):
+        if len(chat.call_ids) == (1 if status == "reserved" else 2) and entry["status"] == status:
+            os.truncate(f.name, 0)
+        write(f, entry)
+    _tamper(monkeypatch, change)
+    _, record = _arm1(tmp_path, chat)
+    assert len(chat.call_ids) == 2 and "audit_failed" in [e["code"] for e in record["errors"]]
+    assert record["usage"]["calls"] is None
+
+
+@pytest.mark.parametrize("earlier", ['{"status": "reserved", "call_id": "earlier"}\n', '{"status": "ok"}\n', "{broken\n"], ids=["reserved", "old_format", "broken"])
+def test_calls_of_earlier_runs_may_not_vanish_from_the_file_either(tmp_path, monkeypatch, earlier):
+    """승인 2회 중 1회는 이전 실행이 썼다. 그 줄이 이번 첫 요청 중에 사라져도 셋째 요청을 보내지 않는다."""
+    chat = _real_chat(tmp_path, monkeypatch, 429, max_calls=2)
+    Path(chat.audit_path).write_text(earlier, encoding="utf-8")
+
+    def change(f, entry, write):
+        if entry["status"] == "error":
+            os.truncate(f.name, 0)
+        write(f, entry)
+    _tamper(monkeypatch, change)
+    _, record = _arm1(tmp_path, chat)
+    assert len(chat.call_ids) == 1 and record["errors"][-1]["code"] == "audit_failed"
+
+
+def test_a_request_known_only_by_its_error_line_still_counts_and_may_be_retried(tmp_path, monkeypatch):
+    """예약 줄만 사라졌다. 오류 줄로 그 요청을 셀 수 있으므로 상한 안에서 재시도한다."""
+    chat = _real_chat(tmp_path, monkeypatch, 429, max_calls=2)
+    _tamper(monkeypatch, lambda f, entry, write: None if entry["status"] == "reserved" and not chat.call_ids else write(f, entry))
+    _, record = _arm1(tmp_path, chat)
+    assert len(chat.call_ids) == 2 and [call["status"] for call in record["llm_calls"]] == ["error", "ok"]
+    assert record["errors"] == []

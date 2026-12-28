@@ -61,17 +61,17 @@ class AuditFailed(SystemExit):
     응답 뒤의 기록 실패는 `Chat.turn`과 `json_call(strict=True)`만 이 예외로 알린다(`json_call`의 기본은 예전 동작 유지)."""
 
 
-def _logged(path: str, call_id: str) -> bool:
-    with open(path, "rb") as f:
-        return call_id.encode() in f.read()
-
-
 def _prior_calls(path: str) -> int:
-    """감사 기록 파일에 **이미 있는** 호출 수. 이전 실행의 호출을 이어 세어, 프로그램을 다시 실행해도 승인한 상한이 0에서 다시 시작하지 않게 한다.
+    """감사 기록 파일에 **이미 있는** 호출 수(`_read_calls`의 규칙)."""
+    return _read_calls(path)[0]
+
+
+def _read_calls(path: str) -> tuple[int, set[str]]:
+    """감사 기록 파일에 **이미 있는** 호출 수와, 그 수를 셀 때 읽은 `call_id`들(없는 줄은 순번). 이전 실행의 호출을 이어 세어, 프로그램을 다시 실행해도 승인한 상한이 0에서 다시 시작하지 않게 한다.
     - 요청 전에 쓴 예약 줄(`status=reserved`, `call_id`)은 **서버가 HTTP 오류로 거절했다는 줄**(같은 `call_id`의 `billed=false`)이 없는 한 센다
       — 응답을 받은 뒤 기록 실패·시간 초과·강제 종료로 완료 줄이 없어도 과금됐을 수 있기 때문이다. 같은 `call_id`의 완료 줄은 다시 세지 않는다.
     - 예약 없는 예전 형식 줄은 예전 규칙대로(성공 + 과금된 오류) 센다. 예약 줄이 없는 `call_id` 완료 줄도 센다.
-    파일이 없으면 0. 읽지 못하면 이전 호출 수를 알 수 없으므로 **중단**한다. 깨진 줄(쓰는 도중 종료 등)은 호출이 있었다고 보고 센다(보수적)."""
+    파일이 없으면 0건. 읽지 못하면 이전 호출 수를 알 수 없으므로 **중단**한다. 깨진 줄(쓰는 도중 종료 등)은 호출이 있었다고 보고 센다(보수적)."""
     reserved: set[str] = set()
     released: set[str] = set()
     completed: set[str] = set()
@@ -79,7 +79,7 @@ def _prior_calls(path: str) -> int:
     try:
         f = open(path, "r", encoding="utf-8")
     except FileNotFoundError:
-        return 0
+        return 0, set()
     except OSError as e:
         raise AuditFailed(f"감사 기록 {path}을 읽지 못해 이전 호출 수를 알 수 없어 중단합니다: {e}")
     with f:
@@ -105,7 +105,7 @@ def _prior_calls(path: str) -> int:
                 released.add(cid)
             else:
                 completed.add(cid)
-    return n + len(reserved - released) + len(completed - reserved)
+    return n + len(reserved - released) + len(completed - reserved), reserved | released | completed | {f"line {i}" for i in range(n)}
 
 
 def prior_calls(path: str) -> int:
@@ -226,6 +226,7 @@ class Chat:
             raise PermissionError("local experiment disabled on service")
         self._key, self.model, self.calls, self.record = key, model, 0, []
         self.call_ids: list[str] = []                  # 이 객체가 예약한 요청의 call_id — 감사 파일을 여러 실행이 함께 써도 내 요청만 고른다
+        self._logged: set[str] = set()                 # 상한을 셀 때 마지막으로 읽은 호출들
         self.max_calls = _max_calls(max_calls)
         self.audit_path = audit_path or os.environ.get(AUDIT_LOG_ENV, "").strip() or None
         if max_output_tokens is not None and (type(max_output_tokens) is not int or max_output_tokens < 1):
@@ -235,9 +236,9 @@ class Chat:
     def _cap_message(self, used: int) -> str:
         return f"실제 호출 상한 {self.max_calls}회에 닿아 중단합니다(초과는 소유자 재승인 필요, 이 감사 기록을 포함한 누적 {used}회)"
 
-    def _reserve(self, sha: str, previous: str | None = None) -> str:
+    def _reserve(self, sha: str) -> str:
         """요청 하나의 자리를 잡는다. 감사 기록이 있으면 파일 잠금 안에서 기록된 요청 수로 상한을 확인하고 예약 줄을 확정한다.
-        재시도면 앞 요청의 `call_id`(`previous`)가 파일에 남아 있어야 한다 — 사라졌으면 파일로 센 수가 실제보다 작아 상한을 넘길 수 있다."""
+        파일은 덧붙이기만 하므로 앞서 읽은 기록과 이 `Chat`이 예약한 요청은 모두 남아 있어야 한다 — 하나라도 없으면 센 수가 실제보다 작아 상한을 넘길 수 있다."""
         global _PROCESS_CALLS
         cid = uuid.uuid4().hex
         with _CALL_LOCK:
@@ -254,11 +255,12 @@ class Chat:
                 raise AuditFailed(f"감사 기록 {self.audit_path}을 읽지 못해(열 수 없음) 이전 호출 수를 알 수 없어 요청을 보내지 않고 멈춥니다: {e}")
             with f:
                 fcntl.flock(f.fileno(), fcntl.LOCK_EX)           # 다른 프로세스의 「확인 → 예약」과 겹치지 않게(파일 실체에 걸려 링크로 넘겨도 같다)
-                if previous is not None and not _logged(self.audit_path, previous):
-                    raise AuditFailed(f"감사 기록 {self.audit_path}에서 앞 요청의 예약을 찾지 못해 다시 보내지 않고 멈춥니다")
-                if self.max_calls is not None:
-                    used = _prior_calls(self.audit_path)         # 매번 파일에서 다시 센다(다른 프로세스의 예약 포함)
-                    if used >= self.max_calls:
+                if self.max_calls is not None or self.call_ids:
+                    used, logged = _read_calls(self.audit_path)  # 매번 파일에서 다시 센다(다른 프로세스의 예약 포함)
+                    if not logged >= self._logged.union(self.call_ids):
+                        raise AuditFailed(f"감사 기록 {self.audit_path}에 있던 호출이 사라져 더 보내지 않고 멈춥니다")
+                    self._logged = logged
+                    if self.max_calls is not None and used >= self.max_calls:
                         raise CallCapReached(self._cap_message(used))
                 line = {"status": "reserved", "call_id": cid, "ts": datetime.now(timezone.utc).isoformat(),
                         "model_requested": self.model, "prompt_sha256": sha}
@@ -331,12 +333,11 @@ class Chat:
 
     def _send(self, prompt: Any, sha: str, body: dict[str, Any], read: Callable[[Any], Any], *, strict: bool) -> Any:
         """strict면 감사 기록 실패를 모두 `AuditFailed`로 올린다. 사용자의 중단(KeyboardInterrupt)은 가리지 않는다."""
-        cid = None
         for attempt in range(4):                                 # 재시도도 요청마다 새로 예약하고 상한을 확인한다
             if self.budget is not None:
                 self.budget.reserve()                            # 예산이 거절하면 예약 줄을 쓰지 않아 승인받은 전체 호출 수가 줄지 않는다
             try:
-                cid = self._reserve(sha, cid)                    # 여기서 멈추면 보내지 않은 요청이라 record()를 부르지 않는다
+                cid = self._reserve(sha)                         # 여기서 멈추면 보내지 않은 요청이라 record()를 부르지 않는다
             except (OSError, ValueError) as e:                   # 읽는 도중의 오류·깨진 글자
                 if strict:
                     raise AuditFailed(f"감사 기록을 읽지 못해 요청을 보내지 않고 멈춥니다: {e}") from e
