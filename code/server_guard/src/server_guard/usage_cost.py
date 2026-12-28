@@ -1,6 +1,7 @@
 """사용 구간 복원과 누적 예상 비용 계산(D-121 ②, D-141). 파일(단가표 제외)·네트워크·클라우드·LLM을 쓰지 않는다.
 
 - `rebuild`: 자원 하나의 생성·시작·중지·삭제 기록에서 서버가 켜져 있던 구간, 디스크·스냅샷을 보유한 구간을 만든다.
+- `timelines`: 여러 자원의 기록을 한 번에 복원한다. 서버의 생애마다 함께 생긴 디스크를 짝지어, 그 서버의 삭제만 그 디스크에 적용한다.
 - `usage_cost`: 그 구간에 단가표를 곱해 조회 시각까지의 누적액을 서버·공인 IPv4·저장 자원으로 나눠 낸다.
 
 입력 순서와 중복은 결과를 바꾸지 않는다. 근거가 모자라면 0원으로 넘기지 않고 이유와 함께 「미확정」으로 둔다.
@@ -34,6 +35,8 @@ START_MISSING, CREATE_MISSING = "start_missing", "create_missing"
 STOP_MISSING, DELETE_MISSING = "stop_missing", "delete_missing"
 WEAK_SOURCE = "weak_source"                   # CPC 기록만 있고 클라우드 자료로 확인하지 못했다
 ORDER_UNKNOWN = "order_unknown"               # 같은 시각의 삭제·재생성과 시작·중지. 어느 자원의 것인지 알 수 없다
+DISK_END_UNKNOWN = "disk_end_unknown"         # 서버는 지워졌는데 이 디스크도 함께 지워졌는지 모른다
+DISKS_UNKNOWN = "disks_unknown"               # 지워진 서버와 함께 생긴 디스크가 무엇인지 모른다
 _SPEC = ("size_gb", "instance_type", "public_ip")   # 생성 기록이 싣는 사양
 
 
@@ -51,6 +54,13 @@ class ResourceKey:
 
 
 @dataclass(frozen=True)
+class AttachedVolume:
+    """서버와 함께 생긴 디스크."""
+    volume_id: str
+    deleted_with_server: bool | None          # 서버를 지우면 함께 지워지는가. None은 기록끼리 달라 모름
+
+
+@dataclass(frozen=True)
 class UsageEvent:
     key: ResourceKey
     event_type: str
@@ -61,6 +71,7 @@ class UsageEvent:
     instance_type: str | None = None
     public_ip: bool | None = None
     disputed: frozenset[str] = frozenset()    # 합친 기록끼리 값이 달랐던 사양. 다른 값으로 채우지 않는다
+    volumes: tuple[AttachedVolume, ...] | None = None     # 서버 생성: 함께 생긴 디스크. 빈 값은 「디스크 없음」, None은 「모름」
     first_seen: datetime | None = None        # 합친 기록 가운데 가장 이른 시각. 합치지 않았으면 None(`occurred_at`과 같다)
 
     def __post_init__(self) -> None:
@@ -83,7 +94,24 @@ class Resource:
     instance_type: str | None = None          # 서버
     public_ip: bool | None = None             # 서버. 켜져 있는 동안만 붙는 자동 할당 주소
     size_gb: int | None = None                # 디스크, 스냅샷(원본 디스크 전체 크기 — 최대 추정)
-    deleted_with: ResourceKey | None = None   # 디스크. 이 서버를 지우면 함께 지워진다
+
+
+@dataclass(frozen=True)
+class ServerEnd:
+    """서버의 한 생애가 삭제로 끝난 일. 함께 생긴 디스크를 끝낼 때 쓴다."""
+    at: datetime
+    source: str
+    made: datetime                            # 그 생애의 생성 시각. 이름을 다시 쓴 디스크 가운데 어느 것인지 가린다
+    volumes: tuple[AttachedVolume, ...]
+
+
+@dataclass(frozen=True)
+class DiskEnd:
+    """디스크 하나에서 본 `ServerEnd`."""
+    at: datetime
+    source: str
+    made: datetime
+    together: bool | None                     # 함께 지워졌는가. None은 모름
 
 
 @dataclass(frozen=True)
@@ -113,6 +141,7 @@ class Timeline:
     alive: bool                               # 마지막 기록까지 지워지지 않았는가
     last_life: int = 0                        # 마지막으로 만든 자원의 번호(`Interval.life`)
     last_made: datetime | None = None         # 그 자원의 가장 이른 생성 기록 시각. 삭제 뒤 시작만 보았으면 그 삭제 시각. 둘 다 없으면 None
+    server_ends: tuple[ServerEnd, ...] = ()   # 서버만. 함께 생긴 디스크를 아는 생애의 삭제
 
 
 @dataclass(frozen=True)
@@ -174,13 +203,29 @@ def combine(a: UsageEvent, b: UsageEvent) -> UsageEvent:
             disputed.add(f)
         known[f] = None if f in disputed else y if x is None else x
     first = min(e.first_seen or e.occurred_at for e in (a, b))
-    return replace(a, disputed=frozenset(disputed), first_seen=first, **known)
+    return replace(a, disputed=frozenset(disputed), first_seen=first, volumes=_same_volumes(a.volumes, b.volumes), **known)
+
+
+def _same_volumes(a: tuple[AttachedVolume, ...] | None, b: tuple[AttachedVolume, ...] | None) -> tuple[AttachedVolume, ...] | None:
+    """한쪽만 알면 그 목록. 둘 다 알면 디스크마다 견주고, 값이 다르거나 한쪽에만 있는 디스크는 모름으로 남긴다."""
+    if a is None or b is None:
+        return b if a is None else a
+    x, y = ({v.volume_id: v.deleted_with_server for v in found} for found in (a, b))
+    return tuple(AttachedVolume(i, x.get(i) if x.get(i) == y.get(i) else None) for i in sorted(x | y))
+
+
+def _next_volumes(before: tuple[AttachedVolume, ...] | None, now: tuple[AttachedVolume, ...] | None) -> tuple[AttachedVolume, ...] | None:
+    """삭제 기록 없이 서버가 또 생겼을 때의 목록. 새 목록에만 있는 디스크는 그대로 믿고, 나머지는 `_same_volumes`를 따른다."""
+    if before is None or now is None:
+        return now if before is None else before
+    old = {v.volume_id for v in before}
+    return (*(v for v in _same_volumes(before, now) if v.volume_id in old), *(v for v in now if v.volume_id not in old))
 
 
 def _merge(events: Iterable[UsageEvent], as_of: datetime, deletions: Iterable[datetime] = ()) -> list[UsageEvent]:
     """`as_of`까지의 기록에서 출처가 다른 같은 사건을 하나로 합친다.
 
-    앞선 출처의 기록 하나는 다른 출처마다 가장 가까운 기록 하나만 흡수한다. `deletions`는 서버와 함께 지워진 시각이며,
+    앞선 출처의 기록 하나는 다른 출처마다 가장 가까운 기록 하나만 흡수한다. `deletions`는 디스크와 함께 생긴 서버가 지워진 시각이며,
     그 앞뒤의 생성 기록은 합치지 않는다.
     """
     same: dict[tuple[str, datetime, str], UsageEvent] = {}
@@ -222,16 +267,18 @@ def _tie_order(types: set[str], *, alive: bool, running: bool) -> list[str]:
 
 
 def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
-            server_deletions: Iterable[tuple[datetime, str]] = ()) -> Timeline:
+            server_ends: Iterable[DiskEnd] = ()) -> Timeline:
     """자원 하나의 기록을 발생 시각 순으로 이어 구간을 만든다. `as_of` 뒤의 기록은 아직 없는 것으로 본다.
 
-    `server_deletions`는 함께 지워지는 디스크에만 준다: 그 서버가 지워진 (시각, 출처).
+    `server_ends`는 디스크에만 준다: 그 디스크와 함께 생긴 서버들이 지워진 일. 이 디스크도 함께 지워졌는지 모르면 구간을 닫지
+    않고 「미확정」으로 둔다. 디스크 자체의 삭제 기록이 있으면 그 시각을 쓴다.
     """
     as_of = _utc(as_of, "as_of")
-    deletions = [(_utc(at, "server_deletions"), source) for at, source in server_deletions]
-    entries = [(e.occurred_at, e.event_type, e.source, e) for e in _merge(events, as_of, [at for at, _ in deletions])]
-    entries += [(at, _WITH_SERVER, source, None) for at, source in deletions if at <= as_of]
-    by_time: dict[datetime, list[tuple[str, str, UsageEvent | None]]] = {}
+    ends = [e for e in server_ends if e.at <= as_of]
+    entries: list[tuple[datetime, str, str, UsageEvent | DiskEnd]] = [
+        (e.occurred_at, e.event_type, e.source, e) for e in _merge(events, as_of, [e.at for e in ends])]
+    entries += [(e.at, _WITH_SERVER, e.source, e) for e in ends]
+    by_time: dict[datetime, list[tuple[str, str, UsageEvent | DiskEnd]]] = {}
     for at, event_type, source, event in entries:
         by_time.setdefault(at, []).append((event_type, source, event))
 
@@ -247,7 +294,11 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
     opened: dict[str, object] = {}
     unordered = False                                    # 지금 시각의 시작·중지가 어느 자원의 것인지 모르는가
     last_made: datetime | None = None
-    gone_at: datetime | None = None                      # 마지막 삭제 시각
+    gone_at: datetime | None = None                      # 그 자원의 기록(삭제·재생성)으로 앞 자원이 끝난 마지막 시각
+    server_made: datetime | None = None                  # 지금 서버의 생성 기록 시각. 생성 기록을 못 봤으면 None
+    volumes: tuple[AttachedVolume, ...] | None = None    # 지금 서버와 함께 생긴 디스크
+    server_ended: list[ServerEnd] = []
+    end_unknown = False                                  # 지금 디스크가 이미 서버와 함께 지워졌을 수 있는가
 
     def open_(at: datetime, source: str, *reasons: str) -> None:
         nonlocal open_at, notes, opened
@@ -274,6 +325,9 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
                 if alive:                                # 삭제 기록 없이 또 생겼다. 앞 자원은 이때까지로 본다
                     close(at, source, DELETE_MISSING)
                     missing.add(DELETE_MISSING)
+                    gone_at = at
+                volumes, end_unknown = _next_volumes(volumes, event.volumes), False
+                server_made = at if kind == INSTANCE else None
                 life, spec = life + used, {f: getattr(event, f) for f in (*_SPEC, "disputed")}
                 last_made = event.first_seen or at
                 alive, gone, started_once = True, False, kind != INSTANCE
@@ -294,8 +348,13 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
                 alive, started_once = not gone, True
             elif event_type == _WITH_SERVER:
                 if alive:
-                    close(at, source)
-                    alive, gone, closed_with_server = False, True, at
+                    # 그 서버와 함께 생긴 것이 이 디스크인가. 서버를 만든 뒤에 끝난 앞 디스크가 있고 이 디스크가 뒤늦게 생겼으면 앞 디스크다
+                    late, another = last_made > event.made + SAME_EVENT_WINDOW, gone_at is not None and gone_at > event.made
+                    if event.together and not late and not another:
+                        close(at, source, *((DISK_END_UNKNOWN,) if end_unknown else ()))
+                        alive, gone, closed_with_server = False, True, at
+                    elif not (late and another):
+                        end_unknown = True
             else:                                        # DELETED
                 if alive or open_at is not None:
                     if not started_once:
@@ -303,15 +362,39 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
                     close(at, source)
                     if source == CPC_RECORD:             # 이미 중지된 서버의 삭제를 CPC 기록만으로 알았다
                         missing.add(WEAK_SOURCE)
+                    if server_made is not None and volumes is None:
+                        missing.add(DISKS_UNKNOWN)
+                    elif server_made is not None:
+                        server_ended.append(ServerEnd(at, source, server_made, volumes))
                 elif closed_with_server is None or at - closed_with_server > SAME_EVENT_WINDOW:
                     missing.add(CREATE_MISSING)
-                alive, gone, gone_at = False, True, at
+                if not gone:                             # 이미 끝난 자원의 삭제 기록이 늦게 또 온 것이면 앞의 시각을 둔다
+                    gone_at = at
+                alive, gone, server_made, volumes = False, True, None, None
             seen = used = True
     if open_at is not None:
+        notes |= {DISK_END_UNKNOWN} if end_unknown else set()
         intervals.append(Interval(open_at, None, tuple(sorted(notes)), **opened))
     if alive and not started_once:
         missing.add(START_MISSING)
-    return Timeline(tuple(intervals), tuple(sorted(missing)), alive or not seen, life, last_made)
+    return Timeline(tuple(intervals), tuple(sorted(missing)), alive or not seen, life, last_made, tuple(server_ended))
+
+
+def timelines(events: Iterable[UsageEvent], *, as_of: datetime) -> dict[ResourceKey, Timeline]:
+    """기록이 있는 자원마다의 구간. 디스크에는 함께 생긴 서버들의 삭제를 생애별로 건넨다."""
+    grouped: dict[ResourceKey, list[UsageEvent]] = {}
+    for event in events:
+        grouped.setdefault(event.key, []).append(event)
+    lines = {key: rebuild(key.kind, found, as_of=as_of) for key, found in grouped.items() if key.kind == INSTANCE}
+    ends: dict[ResourceKey, list[DiskEnd]] = {}
+    for key, line in lines.items():
+        for end in line.server_ends:
+            for volume in end.volumes:
+                disk = replace(key, kind=VOLUME, resource_id=volume.volume_id)
+                if volume.deleted_with_server is not False:
+                    ends.setdefault(disk, []).append(DiskEnd(end.at, end.source, end.made, volume.deleted_with_server))
+    return lines | {key: rebuild(key.kind, found, as_of=as_of, server_ends=ends.get(key, ()))
+                    for key, found in grouped.items() if key.kind != INSTANCE}
 
 
 def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Resource], *, as_of: datetime,
@@ -326,9 +409,10 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
     if allowed_lag < timedelta(0):
         raise ValueError("allowed_lag")
     until = {scope: None if at is None else _utc(at, "collected_until") for scope, at in collected_until.items()}
-    grouped: dict[ResourceKey, list[UsageEvent]] = {key: [] for key in resources}
-    for event in events:
-        grouped.setdefault(event.key, []).append(event)
+    events = list(events)
+    lines = timelines(events, as_of=as_of)
+    newest = max((e.occurred_at for e in events), default=as_of)
+    latest = timelines(events, as_of=newest) if newest > as_of else lines
     unreadable = False
     if prices is None:
         try:
@@ -341,17 +425,10 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
 
     def one(key: ResourceKey) -> ResourceCost:
         facts = resources.get(key)
-        parent = facts.deleted_with if facts is not None and key.kind == VOLUME else None
-
-        def timeline(until: datetime) -> Timeline:
-            gone = [(e.occurred_at, e.source) for e in _merge(grouped.get(parent, ()), until) if e.event_type == DELETED] if parent else []
-            return rebuild(key.kind, grouped[key], as_of=until, server_deletions=gone)
-
-        line = timeline(as_of)
-        newest = max((e.occurred_at for e in grouped[key]), default=as_of)
+        line = lines.get(key) or rebuild(key.kind, (), as_of=as_of)
         # `facts`는 전체 기록에서 마지막으로 만든 자원의 것이다. 그 자원이 조회 시각까지의 마지막 자원과 다르면 쓰지 않는다.
         # 뒤에 온 기록이 합쳐져도 바뀌지 않는 시각(`last_made`)을 견준다
-        made_later = newest > as_of and timeline(newest).last_made != line.last_made
+        made_later = key in lines and latest[key].last_made != line.last_made
         seen_until = until.get((key.account, key.location))
         intervals = []
         for item in line.intervals:
@@ -362,7 +439,7 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
                 why.add(RECORDS_STALE)
             intervals.append(replace(item, reasons=tuple(sorted(why))))
         reasons = set(line.missing).union(*(i.reasons for i in intervals))
-        if not grouped[key]:
+        if key not in lines:
             reasons.add(NO_EVENTS)
         if seen_until is None:
             reasons.add(NOT_COLLECTED)
@@ -370,7 +447,7 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
             reasons.add(RECORDS_STALE)
         return _cost(key, facts, tuple(intervals), line.last_life, tuple(sorted(reasons)), as_of, prices, unreadable, made_later)
 
-    costs = tuple(one(key) for key in sorted(grouped))
+    costs = tuple(one(key) for key in sorted(lines.keys() | resources.keys()))
     behind = tuple(sorted(scope for scope, at in until.items() if stale(at)))
     return UsageCost(as_of, costs, behind, bool(until) and not behind and all(c.confirmed for c in costs))
 

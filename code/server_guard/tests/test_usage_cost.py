@@ -8,7 +8,7 @@ import pytest
 
 from server_guard import usage_cost as uc
 from server_guard.cost_compare import usage_report
-from server_guard.usage_cost import Resource, ResourceKey, UsageEvent, rebuild, usage_cost
+from server_guard.usage_cost import AttachedVolume, Resource, ResourceKey, UsageEvent, rebuild, usage_cost
 
 SYDNEY = "ap-southeast-2"
 SCOPE = ("acct", SYDNEY)
@@ -25,7 +25,12 @@ def at(hour, minute=0, second=0):
 
 
 def ev(kind, when, key=SERVER, source=uc.CLOUD_AUDIT):
-    return UsageEvent(key, kind, when, source)
+    return UsageEvent(key, kind, when, source, volumes=() if (key.kind, kind) == (uc.INSTANCE, uc.CREATED) else None)
+
+
+def with_disk(when, together=True, key=SERVER, source=uc.CLOUD_AUDIT):
+    """디스크 `vol-1`과 함께 만든 서버. `together`: 서버를 지우면 그 디스크도 지워지는가."""
+    return UsageEvent(key, uc.CREATED, when, source, volumes=(AttachedVolume("vol-1", together),))
 
 
 def cost(events, resources, now, until="now", **kw):
@@ -167,8 +172,8 @@ def test_an_interval_known_only_from_cpc_records_is_not_confirmed():
 
 @pytest.mark.parametrize("own_delete", [None, at(12, 1)])
 def test_a_disk_deleted_with_its_server_ends_when_the_server_is_deleted(own_delete):
-    events = RUN + HOLD[:1] + ([ev("deleted", own_delete, DISK)] if own_delete else [])
-    result = cost(events, {SERVER: MICRO, DISK: Resource(SYDNEY, size_gb=8, deleted_with=SERVER)}, at(15))
+    events = [with_disk(at(9))] + RUN[1:] + HOLD[:1] + ([ev("deleted", own_delete, DISK)] if own_delete else [])
+    result = cost(events, {SERVER: MICRO, DISK: DISK_8}, at(15))
     disk = next(r for r in result.resources if r.key == DISK)
     assert [(i.start, i.end) for i in disk.intervals] == [(at(9), at(12))]
     assert result.confirmed
@@ -292,8 +297,8 @@ def test_a_record_after_the_asked_time_does_not_swallow_an_earlier_one():
 
 
 def test_a_future_server_delete_record_does_not_swallow_the_one_that_already_happened():
-    events = RUN[:2] + HOLD[:1] + [ev("deleted", at(10), source=uc.RESOURCE_READ), ev("deleted", at(10, 4))]
-    result = cost(events, {SERVER: MICRO, DISK: Resource(SYDNEY, size_gb=8, deleted_with=SERVER)}, at(10, 2))
+    events = [with_disk(at(9)), RUN[1]] + HOLD[:1] + [ev("deleted", at(10), source=uc.RESOURCE_READ), ev("deleted", at(10, 4))]
+    result = cost(events, {SERVER: MICRO, DISK: DISK_8}, at(10, 2))
     assert [r.intervals[0].end for r in result.resources] == [at(10), at(10)]
 
 
@@ -318,8 +323,8 @@ def test_an_unclear_start_stays_unclear_after_it_stops_but_not_for_the_next_run(
 
 
 def test_a_disk_created_again_after_its_server_was_deleted_is_not_merged_into_the_old_one():
-    events = RUN[:2] + HOLD[:1] + [ev("deleted", at(9, 2)), ev("created", at(9, 4), DISK, uc.RESOURCE_READ)]
-    result = cost(events, {SERVER: MICRO, DISK: Resource(SYDNEY, size_gb=8, deleted_with=SERVER)}, at(11))
+    events = [with_disk(at(9)), RUN[1]] + HOLD[:1] + [ev("deleted", at(9, 2)), ev("created", at(9, 4), DISK, uc.RESOURCE_READ)]
+    result = cost(events, {SERVER: MICRO, DISK: DISK_8}, at(11))
     disk = next(r for r in result.resources if r.key == DISK)
     assert [(i.start, i.end) for i in disk.intervals] == [(at(9), at(9, 2)), (at(9, 4), None)]
 
@@ -463,8 +468,8 @@ def test_a_creation_record_that_moves_to_a_later_disk_does_not_lend_its_spec():
 
 
 def test_a_disk_remade_after_its_server_was_deleted_is_a_later_disk():
-    events = RUN[:2] + [ev("deleted", at(9, 2)), made(at(9)), made(at(9, 4), source=uc.RESOURCE_READ)]
-    result = cost(events, {SERVER: MICRO, DISK: Resource(SYDNEY, size_gb=30, deleted_with=SERVER)}, at(9, 1))
+    events = [with_disk(at(9)), RUN[1], ev("deleted", at(9, 2)), made(at(9)), made(at(9, 4), source=uc.RESOURCE_READ)]
+    result = cost(events, {SERVER: MICRO, DISK: Resource(SYDNEY, size_gb=30)}, at(9, 1))
     disk = next(r for r in result.resources if r.key == DISK)
     assert (disk.storage, disk.uncosted) == (D(0), ("bad_size",))
 
@@ -486,7 +491,7 @@ def test_a_public_address_is_charged_by_the_time_it_ran():
 
 
 def test_a_server_delete_after_the_asked_time_does_not_close_the_disk():
-    line = rebuild(uc.VOLUME, HOLD[:1], as_of=at(10), server_deletions=[(at(11), uc.CLOUD_AUDIT)])
+    line = rebuild(uc.VOLUME, HOLD[:1], as_of=at(10), server_ends=[uc.DiskEnd(at(11), uc.CLOUD_AUDIT, at(9), True)])
     assert (spans(line), line.alive) == ([(9, None)], True)
 
 
@@ -494,3 +499,140 @@ def test_a_server_seen_running_again_without_a_create_record_leaves_the_earlier_
     events = RUN[:3] + [ev("deleted", at(10, 30)), ev("started", at(11)), ev("stopped", at(12))]
     result = cost(events, {SERVER: MICRO}, at(13))
     assert result.server == D("0.0132") and "no_price" in result.resources[0].uncosted
+
+
+def disk_of(events, now=at(15)):
+    result = cost(events, {SERVER: MICRO, DISK: DISK_8}, now)
+    disk = next(r for r in result.resources if r.key == DISK)
+    return [(i.start, i.end) for i in disk.intervals], disk.reasons, result.confirmed
+
+
+KEPT_ON = ([(at(9), None)], (uc.DISK_END_UNKNOWN,), False)       # 끝을 모르면 계속 있는 것으로 세고 「미확정」으로 둔다
+
+
+@pytest.mark.parametrize("later", [at(9), at(9, 1), at(9, 5), at(10)])
+@pytest.mark.parametrize("first", [True, False])
+def test_a_disk_the_records_disagree_on_is_not_confirmed_after_its_server_is_deleted(first, later):
+    events = [with_disk(at(9), first), with_disk(later, not first, source=uc.RESOURCE_READ), RUN[1], *HOLD[:1]]
+    spans_, reasons, confirmed = disk_of(events, at(11))
+    assert (spans_, reasons) == ([(at(9), None)], ())             # 서버가 있는 동안은 달라질 것이 없다
+    assert disk_of([*events, ev("deleted", at(12))]) == KEPT_ON
+    ended = disk_of([*events, ev("deleted", at(12)), ev("deleted", at(12, 1), DISK)])
+    assert ended[:2] == ([(at(9), at(12, 1))], ())                # 디스크 자체의 삭제 기록이 있으면 그 시각이다
+    assert ended[2] == (later != at(10))                          # 5분 넘게 다른 두 생성 기록은 서버를 미확정으로 만든다
+
+
+@pytest.mark.parametrize("other", [ev("created", at(9), source=uc.RESOURCE_READ), ev("created", at(9, 1), source=uc.RESOURCE_READ)])
+def test_a_disk_only_one_record_lists_is_not_confirmed(other):
+    assert disk_of([with_disk(at(9)), other, *HOLD[:1], ev("deleted", at(12))]) == KEPT_ON
+
+
+def test_a_third_record_does_not_settle_a_disagreement():
+    events = [with_disk(at(9)), with_disk(at(9, 1), False, source=uc.RESOURCE_READ), with_disk(at(9, 2), source=uc.CPC_RECORD),
+              *HOLD[:1], ev("deleted", at(12))]
+    for order in itertools.permutations(events):
+        assert disk_of(order) == KEPT_ON
+
+
+OLD = [with_disk(at(9)), *HOLD[:1], ev("deleted", at(10))]
+
+
+@pytest.mark.parametrize("together", [True, False])
+@pytest.mark.parametrize("server", [SERVER, RESTORED])
+def test_reusing_a_disk_name_does_not_change_what_the_earlier_disk_cost(server, together):
+    again = [with_disk(at(11), together, server), ev("created", at(11), DISK), ev("deleted", at(13), server)]
+    for now in (at(9, 30), at(10), at(10, 30), at(10, 59)):
+        assert disk_of(OLD + again, now) == disk_of(OLD, now)
+    assert disk_of(OLD, at(10, 30))[0] == [(at(9), at(10))]
+    spans_, reasons, _ = disk_of(OLD + again)
+    assert (spans_, reasons) == ([(at(9), at(10)), (at(11), at(13) if together else None)], ())
+
+
+def test_a_disk_made_again_while_the_first_server_still_runs_is_not_that_servers():
+    events = [with_disk(at(9)), *HOLD[:1], ev("deleted", at(10), DISK), ev("created", at(11), DISK), ev("deleted", at(12))]
+    assert disk_of(events) == ([(at(9), at(10)), (at(11), None)], (), False)      # 서버는 켜진 기록이 없어 미확정
+
+
+def test_when_it_is_unclear_which_disk_the_server_took_the_disk_is_not_confirmed():
+    events = [with_disk(at(9)), *HOLD[:1], ev("deleted", at(9, 2), DISK), ev("created", at(9, 4), DISK), ev("deleted", at(12))]
+    assert disk_of(events)[:2] == ([(at(9), at(9, 2)), (at(9, 4), None)], (uc.DISK_END_UNKNOWN,))
+    late = [with_disk(at(9)), ev("created", at(9, 6), DISK), ev("deleted", at(12))]
+    assert disk_of(late)[:2] == ([(at(9, 6), None)], (uc.DISK_END_UNKNOWN,))
+
+
+def test_a_disk_older_than_its_server_still_goes_with_it():
+    assert disk_of([ev("created", at(7), DISK), with_disk(at(9)), ev("deleted", at(12))])[:2] == ([(at(7), at(12))], ())
+
+
+def test_a_disk_deleted_before_its_server_ended_at_its_own_time():
+    assert disk_of([with_disk(at(9)), *HOLD[:1], ev("deleted", at(11), DISK), ev("deleted", at(12))])[:2] == ([(at(9), at(11))], ())
+
+
+def test_a_later_deletion_does_not_hide_that_the_disk_may_have_ended_earlier():
+    events = [with_disk(at(9), None), *HOLD[:1], ev("deleted", at(10)), with_disk(at(11), True, RESTORED), ev("deleted", at(12), RESTORED)]
+    assert disk_of(events)[:2] == ([(at(9), at(12))], (uc.DISK_END_UNKNOWN,))
+
+
+def test_a_disk_of_a_server_that_was_made_again_without_a_deletion_is_not_confirmed():
+    other = UsageEvent(SERVER, uc.CREATED, at(10), uc.CLOUD_AUDIT, volumes=(AttachedVolume("vol-2", True),))
+    vol2 = ResourceKey(*SCOPE, uc.VOLUME, "vol-2")
+    events = [with_disk(at(9)), *HOLD[:1], other, ev("created", at(10), vol2), ev("deleted", at(12))]
+    assert disk_of(events) == KEPT_ON
+    ended = next(r for r in cost(events, {SERVER: MICRO, vol2: DISK_8}, at(15)).resources if r.key == vol2)
+    assert ([(i.start, i.end) for i in ended.intervals], ended.reasons) == ([(at(10), at(12))], ())
+
+
+@pytest.mark.parametrize("unknown_at", [at(10), at(8)])
+def test_an_unread_disk_list_does_not_erase_a_known_one(unknown_at):
+    unread = UsageEvent(SERVER, uc.CREATED, unknown_at, uc.CLOUD_AUDIT)
+    assert disk_of([with_disk(at(9)), unread, *HOLD[:1], ev("deleted", at(12))])[:2] == ([(at(9), at(12))], ())
+
+
+def test_a_deleted_server_whose_disks_are_unknown_is_not_confirmed():
+    unread = [UsageEvent(SERVER, uc.CREATED, at(9), uc.CLOUD_AUDIT), *RUN[1:4]]
+    assert cost(unread, {SERVER: MICRO}, at(11, 30)).confirmed    # 서버가 있는 동안은 디스크의 끝에 영향이 없다
+    result = cost([*unread, RUN[4]], {SERVER: MICRO}, at(15))
+    assert (result.confirmed, result.resources[0].reasons, result.server) == (False, (uc.DISKS_UNKNOWN,), D("0.0264"))
+    known = [*unread, RUN[4], ev("created", at(9), source=uc.RESOURCE_READ)]
+    assert cost(known, {SERVER: MICRO}, at(15)).confirmed
+
+
+def test_a_doubt_about_the_earlier_disk_does_not_move_to_the_next_one():
+    events = [with_disk(at(9), None), *HOLD[:1], ev("deleted", at(10)), ev("created", at(11), DISK)]
+    line = uc.timelines(events, as_of=at(12))[DISK]
+    assert [(i.start, i.end, i.reasons) for i in line.intervals] == [(at(9), at(11), (uc.DELETE_MISSING,)), (at(11), None, ())]
+
+
+def test_a_disk_made_twice_within_minutes_of_its_server_is_not_confirmed():
+    events = [with_disk(at(9)), *HOLD[:1], ev("created", at(9, 4), DISK), ev("deleted", at(12))]
+    line = uc.timelines(events, as_of=at(15))[DISK]
+    assert [(i.start, i.end, i.reasons) for i in line.intervals] == [
+        (at(9), at(9, 4), (uc.DELETE_MISSING,)), (at(9, 4), None, (uc.DISK_END_UNKNOWN,))]
+
+
+def test_a_server_started_again_after_its_deletion_does_not_keep_the_earlier_disks():
+    events = [with_disk(at(9)), *HOLD[:1], ev("deleted", at(10)), ev("started", at(11)), ev("created", at(11), DISK), ev("deleted", at(12))]
+    lines = uc.timelines(events, as_of=at(15))
+    assert (spans(lines[DISK]), lines[SERVER].missing) == ([(9, 10), (11, None)], (uc.START_MISSING,))
+    assert [e.at for e in lines[SERVER].server_ends] == [at(10)]
+
+
+@pytest.mark.parametrize("own_delete", [[], [ev("deleted", at(10), DISK)]])
+def test_a_replacement_in_the_same_second_is_two_disks(own_delete):
+    events = [with_disk(at(9)), *HOLD[:1], *own_delete, ev("deleted", at(10)), with_disk(at(10), key=RESTORED), ev("created", at(10), DISK),
+              ev("deleted", at(12), RESTORED)]
+    assert disk_of(events)[:2] == ([(at(9), at(10)), (at(10), at(12))], ())
+
+
+def test_the_best_source_says_when_the_server_was_made():
+    """자원 조회는 서버를 09:00에, 감사 로그는 09:04에 만들었다고 적음. 09:02에 끝난 디스크는 이 서버 전의 것이다."""
+    events = [ev("created", at(8), DISK), ev("deleted", at(9, 2), DISK), with_disk(at(9), source=uc.RESOURCE_READ), with_disk(at(9, 4)),
+              ev("created", at(9, 4), DISK), ev("deleted", at(12))]
+    assert disk_of(events)[:2] == ([(at(8), at(9, 2)), (at(9, 4), at(12))], ())
+
+
+def test_a_quick_replacement_with_the_same_names_is_two_disks():
+    """10:00에 지우고 바로 같은 이름으로 다시 만듦. 앞 디스크의 삭제 기록이 늦어도 새 디스크를 의심하지 않는다."""
+    events = [with_disk(at(9)), *HOLD[:1], ev("deleted", at(10)), ev("deleted", at(10, 0, 20), DISK), with_disk(at(10, 0, 10)),
+              ev("created", at(10, 0, 30), DISK), ev("deleted", at(12))]
+    assert disk_of(events)[:2] == ([(at(9), at(10)), (at(10, 0, 30), at(12))], ())
