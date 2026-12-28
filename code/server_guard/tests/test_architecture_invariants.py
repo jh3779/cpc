@@ -43,6 +43,10 @@ ALLOWED_PRIVATE_IMPORTS = {
     # 공용 DB판 허가 저장소는 파일판과 같은 규칙을 물려받고 `_transact`만 정한다. MemoryPermitStore를 상속하면 재정의가 빠져도
     # 오류 없이 메모리에만 저장된다(jh3779 검토, 2026-12-26).
     ("permit_db", "permit", "_MapStore"),
+    # 기관 삭제 시험은 연결 점검과 같은 브로커 확인·결과 파일 방식을 쓴다. 두 벌로 두면 한쪽만 고쳐져 확인이 약해진다.
+    ("l2_org_delete", "l2_org_check", "_broker_sts"),
+    ("l2_org_delete", "l2_org_check", "_create"),
+    ("l2_org_delete", "l2_org_check", "_finish"),
 }
 
 
