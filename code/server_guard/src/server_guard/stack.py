@@ -15,8 +15,8 @@ analyze_stack(project_root) -> {"run_status", "fields": {"is_server", "language"
 
 시작 명령은 `start_command`, 진입 파일은 `entry_port`의 판정을 쓴다. 파일은 `read_service_text`로만 읽는다(링크·키 파일 거부, 크기 상한).
 
-필드마다 확정·후보를 정하는 모듈(`stack_is_server`·`stack_language`·`stack_version`·`stack_framework`)과, 언어마다 근거를 찾는 모듈
-(`stack_python`·`stack_node`·`stack_java`)로 나눈다. 필드 모듈은 언어 이름을 모르고 `stack_base._Language`의 자리만 부른다.
+확정·후보를 정하는 필드 판정(`stack_fields`)과, 언어마다 근거를 찾는 모듈(`stack_python`·`stack_node`·`stack_java`)로 나눈다.
+필드 모듈은 언어 이름을 모르고 `stack_base._Language`의 자리만 부른다.
 """
 from __future__ import annotations
 
@@ -27,12 +27,8 @@ from .analyzer_rules import analyze_rules, is_link_or_reparse_point
 from .entry_port import analyze_entry_port
 from .poc_fields import field
 from .stack_base import _Files, _Way, _candidates
-from .stack_framework import _framework
-from .stack_is_server import _is_server
-from .stack_language import _language
-from .stack_languages import LANGUAGES
-from .stack_runtime import _Runtime
-from .stack_version import _version_field
+from .stack_fields import _framework, _is_server, _language, _version_field
+from .stack_runtime import LANGUAGES, _Runtime
 from .start_command import analyze_start_command
 
 __all__ = ["TOOL", "analyze_stack"]

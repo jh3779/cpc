@@ -1,4 +1,7 @@
-"""① 판정의 런타임: 시작 명령과 선언 파일이 어느 언어를 가리키는지, 섞였는지."""
+"""① 판정의 런타임: 시작 명령과 선언 파일이 어느 언어를 가리키는지, 섞였는지. 지원하는 언어의 목록(`LANGUAGES`)도 여기에 둔다.
+
+언어를 더하려면 `_Language`를 채운 모듈을 만들어 `LANGUAGES`에 넣는다. 시작 파일은 `entry_port`가 찾는다. 그 언어의 시작 명령(`go run main.go`)에서
+파일 경로를 찾지 못하면 `_Language.serves`는 불리지 않고, 서버 여부는 다른 근거가 없는 한 확정되지 않는다. 그러니 `entry_port`도 함께 고친다."""
 from __future__ import annotations
 
 import os
@@ -8,12 +11,14 @@ from typing import Any
 from .analyzer_rules import ProjectProfile, analyze_rules
 from .poc_fields import SKIPPED_DIRS, evidence
 from .stack_base import Found, Proof, _Files, _add
-from .stack_languages import LANGUAGES
+from .stack_java import JAVA
+from .stack_node import NODE
+from .stack_python import PYTHON
 from .start_command import program_argv
 
 MAX_WALKED_FILES = 5000
 
-
+LANGUAGES = {language.name: language for language in (PYTHON, NODE, JAVA)}
 _MANIFESTS = {**{name: language.name for language in LANGUAGES.values() for name in language.manifests},
               "go.mod": "go", "Gemfile": "ruby", "composer.json": "php", "Cargo.toml": "rust"}      # 아직 판정하지 않지만 섞였는지는 본다
 _SOURCES = {suffix: language.name for language in LANGUAGES.values() for suffix in language.suffixes}

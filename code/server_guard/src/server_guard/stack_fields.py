@@ -1,4 +1,10 @@
-"""① 판정의 `version` 필드: 선언한 값끼리, 그리고 Docker 이미지 태그와 맞는지."""
+"""① 판정의 네 필드. 찾은 근거로 확정·후보·미확인을 정한다. 언어 이름은 모르고 `stack_base._Language`의 자리만 부른다.
+
+- `_is_server`: 시작하는 방법이 모두 서버를 띄울 때만 확정한다.
+- `_language`: 시작 명령과 선언 파일이 가리키는 언어.
+- `_version_field`: 선언한 값끼리, 그리고 Docker 이미지 태그와 맞는지.
+- `_framework`: 진입 파일이 가져온 것, 없으면 실행 의존성 하나.
+"""
 from __future__ import annotations
 
 import re
@@ -6,9 +12,84 @@ from typing import Any
 
 from .build_run import valid_version
 from .poc_fields import evidence, field
-from .stack_base import Found, _Files, _Language, _add, _candidates, _pick
-from .start_command import dockerfile_instructions
+from .stack_base import Found, Proof, _Files, _Language, _Way, _add, _candidates, _pick
+from .stack_runtime import LANGUAGES, _Runtime
+from .start_command import dockerfile_instructions, program_argv
 
+# ---- is_server ----
+_SERVER_COMMANDS = {command: framework for language in LANGUAGES.values() for command, framework in language.server_commands.items()}
+_RUNNERS = [runner for language in LANGUAGES.values() for runner in language.runners]
+
+
+def _server_command(argv: list[str], framework: str | None) -> bool:
+    """실행하는 프로그램 바로 뒤의 하위 명령만 본다. 스크립트에 넘긴 인자(`python job.py flask run`)는 명령이 아니다."""
+    words = program_argv(argv)
+    for runner in _RUNNERS:
+        if words[:len(runner)] == runner:
+            words = words[len(runner):]
+    for language in LANGUAGES.values():
+        words = language.command_words(words)
+    return len(words) > 1 and framework is not None and _SERVER_COMMANDS.get((words[0].rsplit("/", 1)[-1], words[1])) == framework
+
+
+def _serves(files: _Files, language: _Language, way: _Way, framework: str | None) -> tuple[Proof, bool]:
+    """(이 방법으로 시작하면 서버가 뜬다는 근거 줄, 확실한지)."""
+    if way.module:                                               # `uvicorn 모듈:객체`는 그 자체가 서버다
+        return way.proof + way.lines, way.sure_module
+    sure = not way.replaced and not language.preloads(files, way)
+    if _server_command(way.argv, framework):
+        return way.proof, sure
+    if way.path is None:
+        return [], False
+    line, known = language.serves(files, way.path)
+    return (way.proof + way.lines + [line], sure and known) if line else ([], False)
+
+
+def _is_server(files: _Files, runtime: _Runtime, language: _Language, ways: list[_Way], guessed: str | None,
+               framework: dict[str, Any], static: str | None) -> dict[str, Any]:
+    """시작하는 방법이 모두 서버를 띄울 때만 확정한다."""
+    if ways:
+        shown = [_serves(files, language, way, framework["value"]) for way in ways]
+        proofs = [item for proof, _ in shown for item in proof]
+        if runtime.settled and all(sure for _, sure in shown):
+            return field("confirmed", True, _unique(proofs))
+    else:
+        line = language.guessed(files, guessed) if guessed else None
+        if line:
+            return field("confirmed", True, [line])
+        proofs = []
+    compiled = [item for way in ways if (lines := language.compiled_source(files, way.argv)) for item in way.proof + lines]
+    if compiled and not proofs:                                  # 확인할 자리가 빌드 원본뿐이다
+        return _candidates({True: _unique(compiled)}, "compiled_entry_unverified")
+    hints = proofs + compiled or [item for c in ([framework] if framework["status"] == "confirmed" else framework["candidates"]) for item in c["evidence"]]
+    if hints:
+        return _candidates({True: _unique(hints)}, "server_code_unverified")
+    if static:
+        return _candidates({False: [evidence(static, 1)]}, "static_site")
+    return field("unknown", reason="no_server_evidence")
+
+
+def _unique(proofs: Proof) -> Proof:
+    return [item for index, item in enumerate(proofs) if item not in proofs[:index]]
+
+
+# ---- language ----
+
+
+def _language(files: _Files, runtime: _Runtime) -> dict[str, Any]:
+    found: Found = {}
+    reason = runtime.lowered
+    for name in runtime.names:
+        proof, language = runtime.proofs.get(name, []), LANGUAGES.get(name)
+        values, unsure = language.dialects(files, runtime.sources, proof) if language and language.dialects else ({name: proof}, None)
+        found.update(values)
+        reason = reason or unsure
+    if not runtime.from_function and not runtime.has_source:
+        reason = reason or "source_not_found"
+    return _candidates(found, reason) if reason else _pick(found, "")
+
+
+# ---- version ----
 _IMAGE_VERSION = re.compile(r"\d+(?:\.\d+)*(?=$|[-_+])")
 _PLAIN_VERSION = re.compile(r"\d+(?:\.\d+)*")
 _CONSTRAINT = re.compile(r"(|=|==|>=|<=|>|<|\^|~|~=)v?(\d+(?:\.\d+)*)(?:\.[xX*])*")
@@ -118,3 +199,28 @@ def _version_field(files: _Files, language: _Language) -> dict[str, Any]:
     if len(declared) == 1 and any(_runs_on(language, value, tag) is None for value in declared for tag in image):
         return _candidates({**image, **declared}, "docker_tag_unverified")       # `node:20`이 `20.11.x`인지 태그로는 모른다
     return _pick(declared, "conflicting_evidence")
+
+
+# ---- framework ----
+
+
+def _without_underlying(found: Found) -> Found:
+    """진입 파일이 함께 가져왔으면 프레임워크가 안에서 쓰는 것은 따로 세지 않는다(FastAPI의 Starlette, NestJS의 Express·Fastify)."""
+    hidden = {name for top, below in (("fastapi", ("starlette",)), ("nestjs", ("express", "fastify"))) if top in found for name in below}
+    return {name: proof for name, proof in found.items() if name not in hidden}
+
+
+def _framework(files: _Files, language: _Language, entries: list[str]) -> dict[str, Any]:
+    declared, development = language.dependencies(files)
+    imported, unsure = language.imports(files, entries)
+    if "nestjs" in declared and "nestjs" not in imported and set(imported) & {"express", "fastify"}:
+        return _candidates({**{name: declared.get(name, []) + proof for name, proof in imported.items()}, "nestjs": declared["nestjs"]},
+                           "multiple_frameworks")                # NestJS가 안에서 쓰는 것인지, 옛 의존성이 남은 것인지 모른다
+    found = {name: declared.get(name, []) + proof for name, proof in _without_underlying(imported).items()} or declared
+    if found:                                                    # 확실하지 않은 가져오기가 다른 것을 가리키면 하나로 확정하지 않는다
+        others = {name: declared.get(name, []) + proof for name, proof in unsure.items()
+                  if name not in found and ("nestjs" not in imported or name not in ("express", "fastify"))}
+        return _pick({**found, **others}, "multiple_frameworks")
+    if development:
+        return _candidates(development, "dev_dependency_only")
+    return field("unknown", reason="no_framework_evidence")
