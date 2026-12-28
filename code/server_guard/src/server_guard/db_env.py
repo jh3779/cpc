@@ -12,6 +12,7 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
 - DB는 후보와 근거를 모두 남긴다. 드라이버 선언만으로 운영 DB를 확정하지 않는다.
 - 탐색이 잘렸거나 환경변수를 볼 폴더·파일을 읽지 못했으면 `env_names`를 확정하지 않는다. 찾은 이름이 있으면 `candidate`, 없으면 `unknown`이고 이유는 `incomplete_scan`이다.
 - 이름을 읽을 수 없는 접근(`os.getenv(f"P_{x}")`, `process.env[key]`)이 있으면 `env_names`를 확정하지 않는다. 이유는 `dynamic_name`이다.
+- Spring의 `${이름}`은 설정 파일이 값을 줄 수도 있다. 같은 이름의 값이 설정 파일에 있고 코드가 환경변수로 직접 읽지도 않으면 `env_names`를 확정하지 않는다. 이유는 `config_key`다.
 - 신호가 없으면 `unknown`이다. 못 찾은 것이지 없다고 확인한 것이 아니다.
 - 응답 모양은 `build_run_mock`(④)과 같고, 결과 기록 형식(docs/02_technical-design/PoC-결과기록-형식-20261224.md)을 따른다.
 - `test`·`build`·`dist`·`target` 같은 폴더는 서비스 실행에 쓰는 코드가 아니라고 보고 건너뛴다(②와 같은 목록).
@@ -36,7 +37,7 @@ from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import (
     C_BLOCK_COMMENT, DB_ENGINE_MARKERS, IGNORED_DIR_NAMES, JAVA_DB_ENGINE_MARKERS, JAVA_DEP_FILES, JAVA_NOSQL_MARKERS,
     MAVEN_NON_PROJECT_BLOCKS, MAX_DIRS, NODE_ONLY_DB_MARKERS, XML_COMMENT, blank_matches,
-    java_runtime_dependencies, mask_js_noncode, package_name, pep621_dependencies, rel,
+    is_secret_file, java_runtime_dependencies, mask_js_noncode, package_name, pep621_dependencies, rel,
 )
 
 MAX_READ_FILES = 2000                                                    # 읽을 파일 수 상한. ②의 `MAX_SOURCE_FILES`에 맞췄다
@@ -55,6 +56,7 @@ _JAVA_ENV = re.compile(r'''(?<![\w$])System\s*\.\s*getenv\s*\(\s*"([A-Za-z_]\w*)
 _JAVA_VALUE = re.compile(r"@(?:org\.springframework\.beans\.factory\.annotation\.)?Value\s*\((?!\s*(?!value\b)\w+\s*=(?!=))\s*(?:value\s*=\s*)?")
 _JAVA_VALUE_TEXT = re.compile(r'"((?:[^"\\\n]|\\.)*)"\s*\)')
 _SPRING_CONFIG = re.compile(r"^(?:application|bootstrap)(?:-[\w.-]+)?\.(?:properties|ya?ml)$")
+_SPRING_KEY = re.compile(r"""\s*["']?([A-Z_][A-Z0-9_]*)["']?\s*[=:]""")         # 설정 파일이 값을 주는 키(`APP_MODE=local`)
 _SPRING_PLACEHOLDER = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?=[:}])")     # 점이 있는 이름은 다른 설정 키 참조라 뺀다
 
 _PY_MARKERS = {**{m: e for e, ms in DB_ENGINE_MARKERS.items() for m in ms if m != "mysql2"},
@@ -104,7 +106,9 @@ def _is_plain_dir(path: Path) -> bool:
 
 
 def _is_wanted(name: str) -> bool:
-    """이 도구가 읽는 파일인가(소문자 파일 이름). 탐색 상한은 이 파일들만 센다."""
+    """이 도구가 읽는 파일인가(소문자 파일 이름). 탐색 상한은 이 파일들만 센다. 비밀 이름(`.env.local.py`)은 열지 않으므로 뺀다."""
+    if is_secret_file(name):
+        return False
     return name.endswith((".py", ".java", *_JS_SUFFIXES)) or name in _DB_FILES or _SPRING_CONFIG.match(name) is not None
 
 
@@ -148,6 +152,8 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
     """C-02: `os.getenv`·`os.environ`·`process.env`·`System.getenv`·Java `@Value`와 Spring 설정의 `${이름}`에서 이름을 모은다."""
     found: list[tuple[str, str, int]] = []                              # (이름, 파일, 줄)
     unnamed = False                                                      # 이름을 읽지 못한 접근이 있었나
+    direct: set[str] = set()                                             # 코드가 환경변수로 직접 읽는 이름
+    supplied: set[str] = set()                                           # Spring 설정 파일이 값을 주는 이름
     for path in paths:
         name = path.name.lower()
         if name.endswith(".py"):
@@ -165,6 +171,12 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
             continue
         try:
             hits = scan(text)
+            if scan is _spring_env:
+                supplied |= _spring_keys(text)
+            else:
+                direct |= {env for env, _ in hits if env is not None}
+            if scan is _java_env:
+                hits += _java_value(text)
             unnamed = unnamed or any(env is None for env, _ in hits)
             found += [(env, rel(root, path), line) for env, line in hits if env is not None]
         except (SyntaxError, ValueError, RecursionError):
@@ -174,12 +186,13 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
     places = sorted({(path, line) for _, path, line in found})
     names = sorted({env for env, _, _ in found})
     evidence = [_ev(path, line) for path, line in places]
-    if errors or unnamed:      # 다 보지 못했다. 확정값은 에이전트가 고칠 수 없어 후보로 남긴다
+    from_config = bool(supplied.difference(direct).intersection(names))   # 환경변수인지 설정 파일의 값인지 알 수 없는 이름
+    if errors or unnamed or from_config:      # 다 보지 못했거나 가릴 수 없다. 확정값은 에이전트가 고칠 수 없어 후보로 남긴다
         candidates = [{"value": name, "evidence": [_ev(path, line) for path, line in
                                                    sorted({(p, n) for env, p, n in found if env == name})]}
                       for name in names]
         return _field("candidate", evidence=evidence, candidates=candidates,
-                      reason="incomplete_scan" if errors else "dynamic_name")
+                      reason="incomplete_scan" if errors else "dynamic_name" if unnamed else "config_key")
     return _field("confirmed", names, evidence)
 
 
@@ -279,6 +292,12 @@ def _java_env(text: str) -> list[tuple[str | None, int]]:
         if _JAVA_ENV_HEAD.match(code, m.start()):
             named = _JAVA_ENV.match(text, m.start())
             out.append((named.group(1) if named else None, _line_of(text, m.start())))
+    return out
+
+
+def _java_value(text: str) -> list[tuple[str | None, int]]:
+    code = mask_js_noncode(text)
+    out: list[tuple[str | None, int]] = []
     for m in _JAVA_VALUE.finditer(text):
         if not code.startswith("@", m.start()):                        # 주석·문자열 안
             continue
@@ -293,6 +312,16 @@ def _java_env(text: str) -> list[tuple[str | None, int]]:
 def _spring_env(text: str) -> list[tuple[str, int]]:
     return [(m.group(1), number) for number, line in enumerate(text.split("\n"), 1)
             if not line.lstrip().startswith(("#", "!")) for m in _SPRING_PLACEHOLDER.finditer(line)]
+
+
+def _spring_keys(text: str) -> set[str]:
+    """설정 파일이 값을 주는 대문자 키. `APP_MODE=${APP_MODE:local}`처럼 자기 이름을 다시 읽는 줄은 환경변수를 받는 것이라 뺀다."""
+    keys = set()
+    for line in text.split("\n"):
+        key = _SPRING_KEY.match(line)
+        if key and key.group(1) not in _SPRING_PLACEHOLDER.findall(line):
+            keys.add(key.group(1))
+    return keys
 
 
 def _find_db_candidates(root: Path, paths: list[Path], errors: list[dict[str, Any]]) -> dict[str, Any]:

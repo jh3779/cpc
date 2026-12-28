@@ -75,6 +75,13 @@ def test_the_file_limit_is_reported_and_names_stay_candidates(tmp_path, monkeypa
     assert [c["value"] for c in _env(response)["candidates"]] == ["SEEN"]
 
 
+def test_secret_names_do_not_use_up_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(db_env, "MAX_READ_FILES", 1)
+    root = _project(tmp_path, {".env.local.py": 'SECRET = "fake"\n', "app.py": 'import os\nA = os.getenv("SEEN")\n'})
+    response = analyze_env_db(root)
+    assert response["errors"] == [] and _env(response)["value"] == ["SEEN"]
+
+
 def test_more_than_200_source_files_are_read(tmp_path):
     root = _project(tmp_path, {**{f"src/m{i:03d}.py": "" for i in range(250)}, "src/z/last.py": 'import os\nA = os.getenv("LAST")\n'})
     assert _env(analyze_env_db(root))["value"] == ["LAST"]
@@ -248,6 +255,32 @@ def test_an_unreadable_java_value_keeps_the_list_open(tmp_path, argument):
     field = _env(_java(tmp_path, f'@Value({argument}) String k;\nString u = System.getenv("DB_URL");'))
     assert field["status"] == "candidate" and field["reason"] == "dynamic_name"
     assert [item["value"] for item in field["candidates"]] == ["DB_URL"]
+
+
+@pytest.mark.parametrize(("config", "text"), [("application.properties", "APP_MODE=local\n"),
+                                              ("application-local.yml", "app:\n  x: 1\n'APP_MODE': local\n")])
+@pytest.mark.parametrize("use", ['@Value("${APP_MODE}") String m;', None])
+def test_a_name_the_config_file_supplies_is_not_confirmed(tmp_path, config, text, use):
+    files = {"src/main/resources/" + config: text}
+    if use:
+        files["src/A.java"] = "class A {\n" + use + "\n}\n"
+    else:                                                        # 설정 파일끼리 가리켜도 같다
+        files["src/main/resources/bootstrap.properties"] = "app.mode=${APP_MODE}\n"
+    response = analyze_env_db(_project(tmp_path, files))
+    field = _env(response)
+    assert (field["status"], field["reason"]) == ("candidate", "config_key")
+    assert [item["value"] for item in field["candidates"]] == ["APP_MODE"]
+    assert "local" not in json.dumps(field["candidates"][0]["value"])
+
+
+@pytest.mark.parametrize(("config", "java"), [
+    ("APP_MODE=local\n", 'String m = System.getenv("APP_MODE");\n@Value("${APP_MODE}") String v;'),   # 코드가 직접 읽는다
+    ("APP_MODE=${APP_MODE:local}\n", '@Value("${APP_MODE}") String v;'),                              # 자기 이름을 다시 읽는다
+    ("# APP_MODE=local\nOTHER=x\napp.mode=${APP_MODE}\n", '@Value("${APP_MODE}") String v;'),         # 주석과 쓰지 않는 키
+])
+def test_config_keys_do_not_hide_real_environment_names(tmp_path, config, java):
+    root = _project(tmp_path, {"src/main/resources/application.properties": config, "src/A.java": "class A {\n" + java + "\n}\n"})
+    assert (_env(analyze_env_db(root))["status"], _env(analyze_env_db(root))["value"]) == ("confirmed", ["APP_MODE"])
 
 
 def test_evidence_points_into_dependencies_not_other_sections(tmp_path):
