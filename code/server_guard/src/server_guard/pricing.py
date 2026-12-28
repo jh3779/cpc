@@ -34,7 +34,7 @@ E2_SHAPES = {"e2-micro": (Decimal("0.25"), Decimal(1)), "e2-small": (Decimal("0.
 UNCHECKED = "확인 필요"               # 단가표에서 아직 확인하지 못한 값
 # 항목별로 계산식이 전제하는 단위. 여기 없는 클라우드·항목·단위는 단가표 오류다.
 UNITS = {
-    ("aws", "t3.micro"): "Hrs", ("aws", "disk"): "GB-Mo", ("aws", "public_ipv4"): "Hrs",
+    ("aws", "t3.micro"): "Hrs", ("aws", "disk"): "GB-Mo", ("aws", "snapshot"): "GB-Mo", ("aws", "public_ipv4"): "Hrs",
     ("gcp", "e2_vcpu"): "h", ("gcp", "e2_memory"): "GiBy.h", ("gcp", "disk"): "GiBy.mo", ("gcp", "public_ipv4"): "h",
 }
 NO_CHARGE_KINDS = frozenset({"security_group", "role", "instance_profile"})

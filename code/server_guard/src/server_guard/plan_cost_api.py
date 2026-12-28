@@ -12,6 +12,7 @@ from .plan_cost import REASONS, PlanCost, PlanCosts
 
 _log = logging.getLogger(__name__)
 NOTE = "사용 기록에 공개 단가를 곱한 예상 비용이에요. 실제 청구 금액과 다를 수 있어요."
+SNAPSHOT_NOTE = "스냅샷은 원본 디스크 전체 크기로 계산한 최대 추정이에요."
 
 
 class UnconfirmedOut(BaseModel):
@@ -30,6 +31,7 @@ class PlanCostOut(BaseModel):
     public_ipv4_usd: str
     storage_usd: str
     recycle_bin_usd: str                           # `storage_usd`에 이미 들어 있다. 지운 뒤 휴지통에 있던 동안의 금액
+    snapshot_usd: str                              # `storage_usd`에 이미 들어 있다. 원본 디스크 전체 크기로 계산한 최대 추정
     resources: int
     unconfirmed: list[UnconfirmedOut]
     note: str
@@ -44,8 +46,9 @@ def _out(plan_id: str, cost: PlanCost) -> PlanCostOut:
         plan_id=plan_id, calculated_at=cost.calculated_at.isoformat(timespec="seconds"),
         collected_until=None if cost.collected_until is None else cost.collected_until.isoformat(timespec="seconds"),
         confirmed=not cost.unconfirmed, total_usd=_usd(cost.total), server_usd=_usd(cost.server), public_ipv4_usd=_usd(cost.public_ipv4),
-        storage_usd=_usd(cost.storage), recycle_bin_usd=_usd(cost.recycle_bin), resources=cost.resources,
-        unconfirmed=[UnconfirmedOut(reason=r, resources=n, message=REASONS[r]) for r, n in cost.unconfirmed.items()], note=NOTE)
+        storage_usd=_usd(cost.storage), recycle_bin_usd=_usd(cost.recycle_bin), snapshot_usd=_usd(cost.snapshot), resources=cost.resources,
+        unconfirmed=[UnconfirmedOut(reason=r, resources=n, message=REASONS[r]) for r, n in cost.unconfirmed.items()],
+        note=f"{NOTE} {SNAPSHOT_NOTE}" if cost.snapshot else NOTE)
 
 
 def router(costs: Callable[[], PlanCosts | None], own: Callable[[Request, str], None]) -> APIRouter:

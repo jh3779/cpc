@@ -156,7 +156,7 @@ def test_of_two_people_at_once_only_one_is_saved(settings):
 
 def test_the_saved_budget_and_period_are_what_the_calculation_reads(settings, db):  # noqa: F811
     first = settings.create("org", setting())
-    course = CourseBudgets(db, lambda *_: None, now=lambda: datetime(2027, 1, 10, tzinfo=KST)).of(first.course_id).course
+    course = CourseBudgets(db, lambda *_: None, lambda *_: None, now=lambda: datetime(2027, 1, 10, tzinfo=KST)).of(first.course_id).course
     assert (course.name, course.limit) == ("1기", D("1000.50"))
     assert (course.start, course.end) == (datetime(2027, 1, 4, tzinfo=KST), datetime(2027, 3, 27, tzinfo=KST))
 
