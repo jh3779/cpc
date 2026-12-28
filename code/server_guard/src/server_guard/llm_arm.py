@@ -47,7 +47,7 @@ def load_key() -> str:
 MAX_CALLS_ENV = "SG_LLM_MAX_CALLS"
 AUDIT_LOG_ENV = "SG_LLM_AUDIT_LOG"
 _PROCESS_CALLS = 0          # 이 프로세스에서 **예약했거나 끝난** 실제 호출 수(Chat이 여러 개여도 합산 — 소유자가 승인한 호출 상한은 프로세스 전체에 적용)
-_SEEN_CALLS: dict[str, set[str]] = {}   # 감사 파일마다 이 프로세스가 읽었거나 예약한 호출. 파일에서 사라진 것을 새 Chat도 알아챈다
+_SEEN_CALLS: dict[str, set[str]] = {}   # 감사 경로마다(받은 경로·실제 경로) 이 프로세스가 읽었거나 예약한 호출. 사라진 것을 새 Chat도 알아챈다
 _CALL_LOCK = threading.Lock()   # 한 프로세스 안의 상한 확인과 예약을 한 번에(병렬 호출이 둘 다 통과해 상한을 넘지 않게). 프로세스 사이는 감사 기록 파일의 OS 잠금이 맡는다
 _RETRY_CODES = (429, 500, 502, 503)   # 다시 시도하는 응답 — 서버가 처리했는지 알 수 없어 상한에서 돌려주지 않는다
 
@@ -255,12 +255,14 @@ class Chat:
                 raise AuditFailed(f"감사 기록 {self.audit_path}을 읽지 못해(열 수 없음) 이전 호출 수를 알 수 없어 요청을 보내지 않고 멈춥니다: {e}")
             with f:
                 fcntl.flock(f.fileno(), fcntl.LOCK_EX)           # 다른 프로세스의 「확인 → 예약」과 겹치지 않게(파일 실체에 걸려 링크로 넘겨도 같다)
-                seen = _SEEN_CALLS.setdefault(os.path.realpath(self.audit_path), set())
+                known = [_SEEN_CALLS.setdefault(path, set()) for path in {os.path.abspath(self.audit_path), os.path.realpath(self.audit_path)}]
+                seen = set(self.call_ids).union(*known)          # 링크의 대상이 바뀌어도, 다른 링크로 넘겨도 알아챈다
                 if self.max_calls is not None or seen:
                     used, logged = _read_calls(self.audit_path)  # 매번 파일에서 다시 센다(다른 프로세스의 예약 포함)
                     if not logged >= seen:
                         raise AuditFailed(f"감사 기록 {self.audit_path}에 있던 호출이 사라져 더 보내지 않고 멈춥니다")
-                    seen |= logged
+                    for calls in known:
+                        calls |= logged
                     if self.max_calls is not None and used >= self.max_calls:
                         raise CallCapReached(self._cap_message(used))
                 line = {"status": "reserved", "call_id": cid, "ts": datetime.now(timezone.utc).isoformat(),
@@ -271,7 +273,8 @@ class Chat:
                     _append_line(f, line)
                 except Exception as e:
                     raise AuditFailed(f"감사 기록 {self.audit_path}에 호출 예약을 쓰지 못해 요청을 보내지 않고 멈춥니다: {e}")
-                seen.add(cid)
+                for calls in known:
+                    calls.add(cid)
             _PROCESS_CALLS += 1
             self.call_ids.append(cid)
         return cid

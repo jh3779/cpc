@@ -50,7 +50,9 @@ _JSON_PAIR = re.compile(r'\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?\d+|
 _VALUE_LINE = re.compile(r"(?i)^\s*(?:-\s*)?(?:<value\b|[\"']?value[\"']?\s*[=:])")     # 이름과 값을 두 줄로 적는 설정
 _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 _META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage")
+_PATH_START = r"[\s\"'`;&|<>({\[:,=*?$]"                 # 경로 앞에 올 수 있는 글자. 닫는 괄호 뒤는 `${ROOT}/사례`처럼 이어진 경로다
 _PATH_EDGE = r"[\s\"'`;&|<>(){}\[\]:,=*?$]"               # 셸 문장이나 옵션 안에서 경로가 끝나는 글자
+_URL_HOST = re.compile(r"(?<![\w+./-])[A-Za-z][\w+.-]*://(?=[^/])")        # `https://host`. `file:///…`은 파일 경로라 뺀다
 _STEP_BACK = re.compile(rf"/(?:(?!{_PATH_EDGE})[^/])+/\.\.(?=/|$|{_PATH_EDGE})")
 NOT_APPLICABLE_FIELDS = frozenset({"build_command"})     # 1안이 「해당 없음」을 낼 수 있는 필드. 다른 필드의 「없음」은 근거 줄로 보일 수 없다
 # 개인 컴퓨터 경로. 시작 명령에는 `/app/…` 같은 컨테이너 경로가 정상이라 절대 경로를 모두 막지 않는다(`/home/node/…`도 걸리는 어림 검사다).
@@ -302,7 +304,7 @@ def _names_case_folder(value: Any, case_paths: set[str]) -> bool:
 
 def _path_spellings(text: str) -> list[str]:
     """경로를 돌려 쓴 표기(`//`·`/./`·`/x/..`)를 푼 글자. `..`은 풀기 전과 뒤를 모두 본다."""
-    spellings = [re.sub(r"/(?:\.?/)+", "/", text)]
+    spellings = [re.sub(r"/(?:\.?/)+", "/", _URL_HOST.sub("url-", text))]       # 주소의 `//host`를 경로로 풀지 않는다
     while (shorter := _STEP_BACK.sub("", spellings[-1], count=1)) != spellings[-1]:
         spellings.append(shorter)
     return spellings
@@ -310,7 +312,7 @@ def _path_spellings(text: str) -> list[str]:
 
 def _is_whole_path(text: str, match: re.Match[str]) -> bool:
     """찾은 자리가 그 폴더 자체이거나 그 안의 경로인지. 앞뒤로 이름이 이어지면(`/srv/사례`·`사례-data`) 다른 폴더다."""
-    before = re.split(_PATH_EDGE, text[:match.start()])[-1]
+    before = re.split(_PATH_START, text[:match.start()])[-1]
     attached = before.startswith("-") and "/" not in before      # `-C/사례`처럼 옵션에 붙여 쓴 경로
     return (not before or attached) and re.match(rf"$|/|{_PATH_EDGE}", text[match.end():]) is not None
 

@@ -986,6 +986,8 @@ def test_a_new_value_may_not_name_the_case_folder(tmp_path, link):
     ("{case}", False), ("{case}/boot.js", False), ("--dir={case}", False), ("-C{case}", False), ("{case}:/app", False),
     ("//{case}/boot.js", False), ("{above}//case/boot.js", False), ("{above}/./case", False), ("{above}/x/../case/boot.js", False),
     ("{case}/../case-data", False), ("//srv{case}/boot.js", True), ("{above}//case+data", True),
+    ("https:/{case}/boot.js", True), ("--from=https:/{case}", True), ("https://host{case}/boot.js", True), ("https://[::1]{case}", True),
+    ("${{ROOT}}{case}/boot.js", True), ("$(pwd){case}/boot.js", True), ("file://{case}/boot.js", False), ("PATH=/bin:/{case}/bin", False),
     ("cd {case} && node boot.js", False), ("cd '{case}'; node boot.js", False), ("node {case}/*.js", False), ("ls {case}*", False),
 ])
 def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, argument, taken):
@@ -1131,3 +1133,45 @@ def test_another_audit_file_starts_its_own_count(tmp_path, monkeypatch):
     other = llm_arm.Chat("not-a-key", "m", audit_path=str(tmp_path / "other.jsonl"), max_calls=1)
     other.json_call("b")
     assert len(other.call_ids) == 1
+
+
+@pytest.mark.parametrize("fresh", [False, True], ids=["same_chat", "new_chat"])
+def test_an_audit_link_that_moves_to_another_file_stops_the_next_request(tmp_path, monkeypatch, fresh):
+    """감사 파일을 가리키는 링크가 빈 파일로 바뀌어도 승인 1회를 다시 쓰지 않는다."""
+    from server_guard import llm_arm
+    link = tmp_path / "audit.jsonl"
+    link.symlink_to(tmp_path / "first.jsonl")
+    chat = _real_chat(tmp_path, monkeypatch, max_calls=1)
+    chat.json_call("a")
+    link.unlink()
+    link.symlink_to(tmp_path / "second.jsonl")
+    if fresh:
+        chat = llm_arm.Chat("not-a-key", "m", audit_path=str(link), max_calls=1)
+    with pytest.raises(llm_arm.AuditFailed):
+        chat.json_call("b")
+    assert len(chat.call_ids) == (0 if fresh else 1)
+
+
+def test_calls_read_when_the_cap_was_reached_are_remembered_too(tmp_path, monkeypatch):
+    """상한에 닿아 멈춘 뒤 이전 실행의 줄이 사라져도 그 자리를 다시 쓰지 않는다."""
+    from server_guard import llm_arm
+    chat = _real_chat(tmp_path, monkeypatch, max_calls=1)
+    Path(chat.audit_path).write_text('{"status": "reserved", "call_id": "earlier"}\n', encoding="utf-8")
+    with pytest.raises(llm_arm.CallCapReached):
+        chat.json_call("a")
+    os.truncate(chat.audit_path, 0)
+    with pytest.raises(llm_arm.AuditFailed):
+        chat.json_call("b")
+
+
+def test_a_relative_audit_path_in_another_folder_is_not_a_fresh_start(tmp_path, monkeypatch):
+    """같은 `Chat`이 보낸 요청은 감사 경로가 다른 파일을 가리키게 돼도 잊지 않는다."""
+    chat = _real_chat(tmp_path, monkeypatch, max_calls=1)
+    chat.audit_path = "audit.jsonl"
+    monkeypatch.chdir(tmp_path)
+    chat.json_call("a")
+    (tmp_path / "other").mkdir()
+    monkeypatch.chdir(tmp_path / "other")
+    with pytest.raises(SystemExit):
+        chat.json_call("b")
+    assert len(chat.call_ids) == 1
