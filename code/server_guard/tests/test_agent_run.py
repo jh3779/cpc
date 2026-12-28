@@ -330,7 +330,7 @@ def test_an_unreadable_line_during_the_run_is_reported_separately(run):
 def test_a_missing_completion_line_stops_the_run(run, monkeypatch):
     from server_guard import llm_arm
 
-    def lost(path, entry):
+    def lost(*_):
         raise OSError("disk")
     monkeypatch.setattr(llm_arm, "_append_audit", lost)
     result = run(answer())

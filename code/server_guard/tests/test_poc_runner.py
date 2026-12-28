@@ -989,7 +989,10 @@ def test_a_new_value_may_not_name_the_case_folder(tmp_path, link):
     ("{case}/../case-data", False), ("//srv{case}/boot.js", True), ("{above}//case+data", True),
     ("https:/{case}/boot.js", True), ("--from=https:/{case}", True), ("https://host{case}/boot.js", True), ("https://[::1]{case}", True),
     ("${{ROOT}}{case}/boot.js", True), ("$(pwd){case}/boot.js", True), ("file://{case}/boot.js", False), ("PATH=/bin:/{case}/bin", False),
-    ("case $M in dev){case}/boot.sh;; esac", False), ("case $M in (dev){case}/boot.sh;; esac", False), ("(true){case}", False),
+    ("case $M in dev){case}/boot.sh;; esac", False), ("case $M in (dev){case}/boot.sh;; esac", False), ("/srv/release(blue){case}/boot.js", True),
+    ("case $M in a|b) x;; @(c|d)){case}/boot.sh;; esac", False), ("case $M in\n(dev){case}/boot.sh;; esac", False),
+    ("case $M in dev) node /srv/release(blue){case}/boot.js;; esac", True), ("$(case $M in dev) echo a;; esac){case}/boot.js", True),
+    ("/srv/case x in (blue){case}/boot.js", True), ("-C$(dirname x){case}", True), ("$(basename -a){case}/boot.js", True),
     ("$((1)){case}/boot.js", True), ("$(case $M in dev){case}/boot.sh;; esac)", False),
     ("cd {case} && node boot.js", False), ("cd '{case}'; node boot.js", False), ("node {case}/*.js", False), ("ls {case}*", False),
 ])
@@ -1262,3 +1265,24 @@ def test_a_file_replaced_during_the_request_stops_and_gets_no_result(tmp_path, m
         chat.json_call("a", strict=True)
     assert [json.loads(line)["status"] for line in moved.read_text(encoding="utf-8").splitlines()] == ["reserved"]
     assert not path.exists() or path.read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.parametrize("left", ["empty", "gone"])
+def test_a_file_replaced_just_before_the_result_is_written_stops(tmp_path, monkeypatch, left):
+    """같은 파일인지 확인하는 일과 쓰는 일 사이에 틈이 있으면 결과가 새 파일에 남고 답은 정상으로 돌아간다."""
+    from server_guard import llm_arm
+    path, moved = tmp_path / "audit.jsonl", tmp_path / "moved.jsonl"
+    chat, append = _real_chat(tmp_path, monkeypatch), llm_arm._append_audit
+
+    def replace_then_append(*args):
+        if not moved.exists():
+            path.rename(moved)
+            if left == "empty":
+                path.touch()
+        append(*args)
+
+    monkeypatch.setattr(llm_arm, "_append_audit", replace_then_append)
+    with pytest.raises(llm_arm.AuditFailed):
+        chat.json_call("a", strict=True)
+    assert [json.loads(line)["status"] for line in moved.read_text(encoding="utf-8").splitlines()] == ["reserved"]
+    assert path.read_text(encoding="utf-8") == "" if left == "empty" else not path.exists()

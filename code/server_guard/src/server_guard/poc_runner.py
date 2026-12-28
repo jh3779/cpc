@@ -50,8 +50,10 @@ _JSON_PAIR = re.compile(r'\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?\d+|
 _VALUE_LINE = re.compile(r"(?i)^\s*(?:-\s*)?(?:<value\b|[\"']?value[\"']?\s*[=:])")     # 이름과 값을 두 줄로 적는 설정
 _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 _META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage")
-_PATH_START = r"[\s\"'`;&|<>({\[:,=*?$]"                 # 경로 앞에 올 수 있는 글자. 닫는 괄호 뒤는 `${ROOT}/사례`처럼 이어진 경로다
+_PATH_START = r"[\s\"'`;&|<>({\[:,=*?$]"                 # 경로 앞에 올 수 있는 글자. 닫는 중괄호 뒤는 `${ROOT}/사례`처럼 이어진 경로다
 _PATH_EDGE = r"[\s\"'`;&|<>(){}\[\]:,=*?$]"               # 셸 문장이나 옵션 안에서 경로가 끝나는 글자
+_CASE_WORD = re.compile(r"(?:^|[\s;(&|])case\s")
+_CASE_BRANCH = re.compile(r"(?:\sin(?=[\s(])|;;&?|;&)(?!\s*esac\b)\s*\(?(?:[^();]|\([^()]*\))*\)$")   # 셸 `case … in` 분기의 무늬와 닫는 괄호
 _URL_HOST = re.compile(r"(?<![\w+./-])[A-Za-z][\w+.-]*://(?=[^/])")        # `https://host`. `file:///…`은 파일 경로라 뺀다
 _STEP_BACK = re.compile(rf"/(?:(?!{_PATH_EDGE})[^/])+/\.\.(?=/|$|{_PATH_EDGE})")
 NOT_APPLICABLE_FIELDS = frozenset({"build_command"})     # 1안이 「해당 없음」을 낼 수 있는 필드. 다른 필드의 「없음」은 근거 줄로 보일 수 없다
@@ -304,13 +306,9 @@ def _names_case_folder(value: Any, case_paths: set[str]) -> bool:
 
 def _joined_before(text: str) -> str:
     """경로 바로 앞에 붙어 있는 글자. 비어 있으면 그 자리에서 경로가 시작한다."""
-    if text.endswith(")"):                                       # `$(pwd)/사례`는 이어진 경로, `case … in dev)/사례`는 새 명령의 시작
-        depth = 0
-        for at in range(len(text) - 1, -1, -1):
-            depth += {")": 1, "(": -1}.get(text[at], 0)
-            if depth == 0:
-                return text[at:] if text[:at].endswith("$") and not re.search(r"\bcase\b", text[at:]) else ""
-        return ""
+    if text.endswith(")"):                                       # `$(pwd)/사례`·`release(blue)/사례`는 이어진 경로, `case … in dev)/사례`는 새 명령의 시작
+        branch = _CASE_BRANCH.search(text)
+        return "" if branch and _CASE_WORD.search(text[:branch.start()]) else ")"
     return re.split(_PATH_START, text)[-1]
 
 

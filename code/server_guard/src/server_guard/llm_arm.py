@@ -164,14 +164,14 @@ def _opens(path: str, f: Any) -> bool:
         return False
 
 
-def _append_audit(path: str | None, entry: dict[str, Any]) -> None:
-    """감사 기록을 호출마다 한 줄씩 **바로** 덧붙인다(중단·종료돼도 이미 한 호출의 기록은 남는다)."""
-    if not path:
-        return
+def _append_audit(path: str, entry: dict[str, Any], reserved_in: os.stat_result) -> None:
+    """그 요청을 예약한 감사 기록 파일에 결과를 **바로** 덧붙인다(중단·종료돼도 이미 한 호출의 기록은 남는다).
+    파일이 치워졌거나 다른 파일로 바뀌었으면 쓰지 않고 OSError를 올린다 — 연 파일 자체를 확인하고 거기에 쓰므로 그사이 경로가 바뀌어도 갈라지지 않는다."""
     with _CALL_LOCK:
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        with open(path, "a+", encoding="utf-8") as f:
+        with open(path, "a+", encoding="utf-8", opener=lambda p, flags: os.open(p, flags & ~os.O_CREAT)) as f:   # 없어진 파일을 새로 만들지 않는다
             fcntl.flock(f.fileno(), fcntl.LOCK_EX)               # 긴 줄도 다른 프로세스의 줄과 섞이지 않게(닫을 때 풀린다)
+            if not os.path.samestat(os.fstat(f.fileno()), reserved_in):
+                raise OSError(f"감사 기록 {path}이 요청을 보내는 동안 다른 파일로 바뀌었습니다")
             _append_line(f, entry)
 
 
@@ -294,13 +294,10 @@ class Chat:
         return cid
 
     def _append_result(self, cid: str, line: dict[str, Any]) -> None:
-        """결과 줄을 그 요청을 예약한 파일에 쓴다. 그 파일이 요청 사이에 치워졌으면 쓰지 않고 OSError를 올린다."""
-        if cid not in self._audit_files:                         # 감사 기록을 쓰지 않는 실행
-            return
-        path, reserved_in = self._audit_files[cid]
-        if not os.path.samestat(os.stat(path), reserved_in):
-            raise OSError(f"감사 기록 {path}이 요청을 보내는 동안 다른 파일로 바뀌었습니다")
-        _append_audit(path, line)
+        """결과 줄을 그 요청을 예약한 파일에 쓴다."""
+        if cid in self._audit_files:                             # 감사 기록을 쓰지 않는 실행에는 없다
+            path, reserved_in = self._audit_files[cid]
+            _append_audit(path, line, reserved_in)
 
     def _finish_error(self, cid: str, sha: str, billed: bool | None, err: BaseException, exc: BaseException) -> OSError | None:
         """오류 줄을 남긴다. 쓰지 못했으면 그 오류를 돌려준다."""

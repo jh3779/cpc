@@ -466,10 +466,10 @@ def test_w1_if_the_reservation_cannot_be_written_no_request_is_sent(monkeypatch,
 def test_w2_an_audit_write_failure_after_the_answer_keeps_the_call_counted_after_restart(monkeypatch, tmp_path, fresh_counter):
     log, sent, real = tmp_path / "w2.jsonl", [], llm_arm._append_audit
 
-    def fail_ok(path, entry):
+    def fail_ok(path, entry, reserved_in):
         if entry.get("status") == "ok":
             raise OSError("디스크 가득 참")                                        # 응답은 받았는데(과금) 성공 줄을 못 씀
-        real(path, entry)
+        real(path, entry, reserved_in)
     monkeypatch.setattr(llm_arm, "_append_audit", fail_ok)
     monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))
     with pytest.raises(OSError):
@@ -639,7 +639,7 @@ def test_n_a_killed_request_after_a_truncated_line_still_stops_at_the_cap(monkey
 def test_n_result_lines_are_also_kept_on_their_own_line(tmp_path):
     log = tmp_path / "t3.jsonl"
     log.write_text(BROKEN, encoding="utf-8")
-    llm_arm._append_audit(str(log), {"status": "ok", "call_id": "y"})
+    llm_arm._append_audit(str(log), {"status": "ok", "call_id": "y"}, log.stat())
     assert len(log.read_text(encoding="utf-8").splitlines()) == 2
 
 
