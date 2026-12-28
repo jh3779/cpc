@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from functools import cache
 
 import boto3
 import pytest
@@ -70,6 +71,12 @@ class _Ec2:
         return {"Output": self.console and f"boot\r\nCPC-RESULT {nonce} {self.console} END\r\n"}
 
 
+@cache
+def _first_image() -> str:
+    """moto의 이미지 목록은 크고 늘 같다. 한 번만 받는다."""
+    return boto3.client("ec2", region_name="ap-northeast-2").describe_images()["Images"][0]["ImageId"]
+
+
 class World:
     def __init__(self, tmp_path) -> None:
         self.clock = 0.0
@@ -81,7 +88,7 @@ class World:
         self.zone = subnet["AvailabilityZone"]
         self.source = self.real.create_volume(AvailabilityZone=self.zone, Size=1)["VolumeId"]
         self.snapshot = self.real.create_snapshot(VolumeId=self.source)["SnapshotId"]
-        self.network = CheckerNetwork(subnet["SubnetId"], self.group, self.real.describe_images()["Images"][0]["ImageId"])
+        self.network = CheckerNetwork(subnet["SubnetId"], self.group, _first_image())
         self.now, self.ec2 = datetime.now(timezone.utc), _Ec2(self.real)
         self.before = {v["VolumeId"] for v in self.real.describe_volumes()["Volumes"]}
 
@@ -145,6 +152,20 @@ def test_a_security_group_with_any_rule_is_refused(world, direction):
         {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}])
     assert world.check().check.reason == "launch_failed:NotSupported" and world.left() == []
     assert "run_instances" not in [n for n, _ in world.ec2.calls]
+
+
+HERE = {"IpProtocol": "-1", "IpRanges": [{"CidrIp": "127.0.0.1/32"}]}
+
+
+@pytest.mark.parametrize("rule, launched", [
+    (HERE, True), ({**HERE, "IpRanges": [*HERE["IpRanges"], {"CidrIp": "10.0.0.0/8"}]}, False), ({**HERE, "Ipv6Ranges": [{"CidrIpv6": "::/0"}]}, False),
+    ({**HERE, "PrefixListIds": [{"PrefixListId": "pl-1"}]}, False), ({**HERE, "SomethingNew": [1]}, False), ({"IpProtocol": "-1"}, False)],
+    ids=["loopback", "one-more-range", "ipv6", "prefix-list", "unknown-target", "no-target"])
+def test_the_only_outbound_rule_allowed_goes_nowhere(world, monkeypatch, rule, launched):
+    """CloudFormation은 나가는 규칙이 없는 그룹을 만들지 못해, 템플릿은 127.0.0.1로만 가는 규칙을 둔다."""
+    monkeypatch.setattr(world.ec2, "describe_security_groups", lambda **kw: {"SecurityGroups": [{"IpPermissions": [], "IpPermissionsEgress": [rule]}]}, raising=False)
+    world.check()
+    assert ("run_instances" in [n for n, _ in world.ec2.calls]) is launched and world.left() == []
 
 
 @pytest.mark.parametrize("change", [{"State": "pending"}, {"Encrypted": True}, {"VolumeSize": 21}])
@@ -314,3 +335,14 @@ def test_a_crash_at_any_step_is_cleaned_by_the_next_process(world, step, after):
     else:
         assert results[0].check.reason == "recovered_cleaned" and world.left() == [] and world.intents().pending() == []
     assert world.source not in world.deleted()
+
+
+def test_a_volume_is_deleted_only_after_it_has_come_off_the_server(world, monkeypatch):
+    port = world.port()
+    vid = port.restore_volume(world.snapshot, TAGS)
+    states = iter(["in-use", "in-use", "available"])
+    real, seen = port._state, []
+    monkeypatch.setattr(port, "_state", lambda kind, rid: seen.append(next(states, None) or real(kind, rid)) or seen[-1])
+    monkeypatch.setattr(world.ec2, "delete_volume", lambda VolumeId: (seen.append("delete"), world.real.delete_volume(VolumeId=VolumeId)), raising=False)
+    port.delete_temp("volume", vid)
+    assert seen[:4] == ["in-use", "in-use", "available", "delete"]
