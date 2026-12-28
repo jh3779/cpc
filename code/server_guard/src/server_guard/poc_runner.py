@@ -1,16 +1,18 @@
 """#417 PoC 0안(규칙)·1안(규칙 + LLM 1회) 실행기.
 
-run_arm0(case_root, *, case_id, commit, build=None, inspect_env=None, inspect_stack=None) -> record
+run_arm0(case_root, *, case_id, commit, service_root=".", build=None, inspect_env=None, inspect_stack=None) -> record
+    case_root는 사례 폴더, service_root는 그 안의 서비스 폴더다. 분석과 근거 경로는 서비스 폴더 기준이다.
     build·inspect_env·inspect_stack(root) -> {"fields": {...}, "errors": [{"code", "path"}]}   넘기지 않은 자리는 지금 규칙을 쓴다.
     inspect_stack을 넘기면 is_server·language·version·framework는 그 결과만 쓴다(런타임 혼합·`tsconfig.json` 규칙도 그 함수의 몫이다).
 run_arm1(record0, case_root, chat, synthetic_case=True) -> record     record0은 바꾸지 않는다. chat.json_call은 많아야 한 번 부른다.
+    서비스 폴더는 record0에 적힌 것을 쓴다. 두 방식이 서로 다른 폴더를 볼 수 없다.
 write_record(out_dir, record) -> Path             <case_id>_arm<N>.json, 이미 있으면 FileExistsError
 
 - 기록의 모양과 `run_status` 기준은 `docs/02_technical-design/PoC-결과기록-형식-20261224.md`를 따른다.
 - 1안은 규칙이 확정하지 못한 필드만 묻고, 규칙 확정값은 덮지 않는다. **보낸 파일의 실제 줄**이 아닌 근거와 받을 수 없는 후보는 그것만 빼고, 남는 것이 없으면 필드를 버린다.
 - 파일 본문은 키 파일을 빼고, 비밀 이름이 있는 줄은 통째로 가려 보내고, 그 값이 여러 줄일 수 있는 파일은 보내지 않는다. 실제 LLM 호출은 작업별 예산 승인(D-032) 뒤에만 한다.
 
-실행(0안만): PYTHONPATH=src python -m server_guard.poc_runner --case 01 --case-root <폴더> --commit <SHA> --out <폴더>
+실행(0안만): PYTHONPATH=src python -m server_guard.poc_runner --case 01 --case-root <폴더> [--service-root <하위 폴더>] --commit <SHA> --out <폴더>
 """
 from __future__ import annotations
 
@@ -26,13 +28,14 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from .analyzer_llm import UnsafeFile, read_safe_bytes
-from .analyzer_rules import analyze_rules, is_link_or_reparse_point
+from .analyzer_rules import analyze_rules
 from .build_run import BUILD_FIELDS, VERSION_PATH, has_local_path, run_part
 from .entry_port import analyze_entry_port
 from .llm_arm import AuditFailed, CallCapReached
 from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, field
 from .poc_measure import measure
 from .secret_values import SECRET_VALUE, redact_secrets
+from .service_root import service_root_in
 from .start_command import analyze_start_command, has_secret_sign, program_argv
 from .web_auth import restrict_demo_tools
 
@@ -66,13 +69,6 @@ Part = Callable[[Path], dict[str, Any]]
 
 
 # ---- 0안 ----
-def _root(case_root: str | Path) -> Path | None:
-    root = Path(case_root)
-    if not root.is_dir() or is_link_or_reparse_point(root.lstat()):
-        return None
-    return root.resolve()
-
-
 def _text(root: Path, relative: str) -> str | None:
     try:
         text = read_safe_bytes(root / relative, root).decode("utf-8-sig")
@@ -156,20 +152,22 @@ def _collect(root: Path, build: Part | None, inspect_env: Part | None,
     return {name: fields[name] for name in FIELD_NAMES}, errors
 
 
-def run_arm0(case_root: str | Path, *, case_id: str, commit: str, build: Part | None = None,
+def run_arm0(case_root: str | Path, *, case_id: str, commit: str, service_root: str | Path = ".", build: Part | None = None,
              inspect_env: Part | None = None, inspect_stack: Part | None = None) -> dict[str, Any]:
-    root = _root(case_root)
+    root = service_root_in(case_root, service_root)
+    inside, stop = None, None                                # 받은 글자는 사례 밖의 절대 경로일 수 있어, 확인한 상대 경로만 남긴다
     if root is None:
         collected = ({name: field("unknown", reason="invalid_root") for name in FIELD_NAMES},
                      [{"code": "invalid_root", "path": None}])
         measurements = {"elapsed_ms": 0, "cpu_ms": 0, "max_memory_mb": None}
-        status = "failure"
+        status, stop = "failure", "error"
     else:
+        inside = root.relative_to(Path(case_root).resolve()).as_posix()
         collected, measurements = measure(_collect, root, build, inspect_env, inspect_stack)
         status = "success"                                   # 분석 하나의 오류는 `errors`에만 남긴다. 중간에 멈춘 것이 아니다
     fields, errors = collected
-    return {"schema_version": "draft-1", "case_id": case_id, "arm": 0, "commit": commit, "service_root": ".",
-            "rule_version": commit, "model_config": None, "run_status": status, "stop_reason": None, "errors": errors,
+    return {"schema_version": "draft-1", "case_id": case_id, "arm": 0, "commit": commit, "service_root": inside,
+            "rule_version": commit, "model_config": None, "run_status": status, "stop_reason": stop, "errors": errors,
             "fields": fields, "measurements": {**measurements, "github_api_calls": 0},
             "usage": {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0, "unmeasured_calls": 0, **_NO_TOOLS},
             "llm_calls": []}
@@ -472,8 +470,14 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     record = copy.deepcopy(record0)
     record.update(arm=1, model_config=getattr(chat, "model", None))
     targets = [name for name, item in record["fields"].items() if item["status"] not in ("confirmed", "not_applicable")]
-    root = _root(case_root)
-    if root is None or not targets:
+    # 0안이 시작을 거절한 기록. 예전 기록에는 `service_root`가 "."로 남아 있고, 분석 하나가 낸 `invalid_root`는 `success`로 온다
+    if record["run_status"] == "failure" and any(error["code"] == "invalid_root" for error in record["errors"]):
+        record.update(service_root=None, stop_reason="error")
+        return record
+    root = service_root_in(case_root, record["service_root"])
+    if root is None:                                             # 0안이 분석한 뒤에 폴더가 바뀌었다
+        return _stopped(record, "error", "invalid_root")
+    if not targets:
         return record
     if restrict_demo_tools():
         return _stopped(record, "error", "service_disabled")
@@ -548,11 +552,12 @@ def write_record(out_dir: str | Path, record: dict[str, Any]) -> Path:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="#417 PoC 0안(규칙) 실행. 사례마다 새 프로세스로 부른다(최대 메모리 측정).")
     parser.add_argument("--case", required=True)
-    parser.add_argument("--case-root", required=True)
+    parser.add_argument("--case-root", required=True, help="사례 폴더")
+    parser.add_argument("--service-root", default=".", help="사례 폴더 안의 서비스 폴더(기본: 사례 폴더 자체)")
     parser.add_argument("--commit", required=True)
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
-    print(write_record(args.out, run_arm0(args.case_root, case_id=args.case, commit=args.commit)))
+    print(write_record(args.out, run_arm0(args.case_root, case_id=args.case, commit=args.commit, service_root=args.service_root)))
 
 
 if __name__ == "__main__":
