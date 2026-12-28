@@ -32,6 +32,7 @@ NOW = at(15)
 class World:
     def __init__(self, db):  # noqa: F811
         self.db, self.store, self.until = db, UsageEventStore(db), {(ACCT, REGION): NOW - timedelta(minutes=20)}
+        self.began = NOW - timedelta(days=90)
         with db.transaction() as tx:
             tx.insert("institutions", institution_id="org")
             account(tx)
@@ -56,7 +57,7 @@ class World:
         return self.source().of(plan)
 
     def source(self):
-        return PlanCosts(self.db, lambda account, region: self.until.get((account, region)), now=lambda: NOW)
+        return PlanCosts(self.db, lambda account, region: self.began, lambda account, region: self.until.get((account, region)), now=lambda: NOW)
 
 
 @pytest.fixture
@@ -263,6 +264,15 @@ def test_a_snapshot_amount_is_said_to_be_the_most_it_can_be(world, monkeypatch):
     body = TestClient(api.app, base_url="http://127.0.0.1").get("/api/ops/p1/cost").json()
     assert (body["snapshot_usd"], body["storage_usd"], body["confirmed"]) == ("0.003616", "0.003616", True)
     assert body["note"] == "사용 기록에 공개 단가를 곱한 예상 비용이에요. 실제 청구 금액과 다를 수 있어요. 스냅샷은 원본 디스크 전체 크기로 계산한 최대 추정이에요."
+
+
+def test_a_time_before_the_first_read_is_not_collected(world):
+    world.own(SERVER)
+    world.life()
+    world.began = NOW + timedelta(minutes=1)
+    assert world.cost().unconfirmed[uc.NOT_COLLECTED] == 2
+    world.began = None
+    assert world.cost().unconfirmed[uc.NOT_COLLECTED] == 2
 
 
 def test_a_failure_to_read_is_not_an_amount(world, monkeypatch, caplog):

@@ -159,6 +159,7 @@ class Run:
         when = when or self.aws.now
         events = self.store.load(ACCT)
         result = usage_cost(events, {e.key: Resource(REGION) for e in events}, as_of=when, allowed_lag=timedelta(minutes=30),
+                            collected_from={(ACCT, REGION): self.collector.collected_from(ACCT, REGION)},
                             collected_until={(ACCT, REGION): self.collector.collected_until(ACCT, REGION)})
         return result, {r.key: r for r in result.resources}
 
@@ -628,6 +629,192 @@ def test_denied_and_unavailable_are_told_apart(aws):
         reader(aws).audit(at(0), at(23))
 
 
+def keep_the_disk(aws, index=0):
+    aws.servers["i-1"]["BlockDeviceMappings"][index]["Ebs"]["DeleteOnTermination"] = False
+
+
+def test_a_time_before_the_first_read_is_unconfirmed(run, aws):
+    """100일 전에 만들고 지운 디스크는 호출 기록에도 자원 목록에도 없다."""
+    run(at(12))
+    began = at(12) - timedelta(days=90)
+    assert run.collector.collected_from(ACCT, REGION) == began
+    assert [run.cost(when)[0].confirmed for when in (began - timedelta(days=10), began, at(12))] == [False, True, True]
+    run(at(13))
+    assert run.collector.collected_from(ACCT, REGION) == began
+
+
+def test_the_first_read_begins_when_it_succeeds(run, aws):
+    aws.fail["StopInstances"] = refused("AccessDenied")
+    run(at(9))
+    assert run.collector.collected_from(ACCT, REGION) is None
+    aws.fail.clear()
+    run(at(12))
+    assert run.collector.collected_from(ACCT, REGION) == at(12) - timedelta(days=90)
+
+
+def test_a_disk_still_there_after_its_server_is_gone_keeps_costing(run, aws):
+    """수집과 수집 사이에 설정을 끄고 서버를 지웠다. 남은 디스크만 이어지고, 함께 지워진 디스크는 그대로 끝난다."""
+    aws.run(disks=(("vol-1", 8, True), ("vol-2", 8, True)))
+    run(at(9, 10))
+    keep_the_disk(aws)
+    aws.now = at(10)
+    aws.terminate()
+    assert aws.disks.keys() == {"vol-1"}
+    run(at(10, 10))
+    for when in (at(11), at(12)):
+        run(when)
+        result, by_key = run.cost()
+        gone = by_key[ResourceKey(ACCT, REGION, uc.VOLUME, "vol-2")]
+        assert (hours(by_key[DISK], when), by_key[DISK].reasons) == (when.hour - 9, (uc.DISK_END_UNKNOWN,)) and not result.confirmed
+        assert hours(gone, when) == 1 and gone.confirmed
+    aws.now = at(13)
+    aws.disks.clear()
+    aws.record("DeleteVolume", {"_return": True}, {"volumeId": "vol-1"})
+    run(at(14))
+    result, by_key = run.cost()
+    assert hours(by_key[DISK], at(14)) == 4 and result.confirmed
+
+
+@pytest.mark.parametrize("minutes,left", [(5, False), (6, True)])
+def test_a_disk_on_its_way_out_is_not_left_behind(run, aws, minutes, left):
+    aws.run()
+    run(at(9, 10))
+    leaving = dict(aws.disks)
+    aws.now = at(10)
+    aws.terminate()
+    aws.disks.update(leaving)
+    run(at(10, minutes))
+    assert disks_of_the_server(run) == {("vol-1", None if left else True)}
+
+
+def test_a_stop_seen_before_a_restart_is_kept(run, aws):
+    aws.run()
+    run(at(9, 30))
+    aws.now = at(9, 58)
+    aws.stop(logged=False)
+    run(at(10))
+    aws.now = at(10, 5)
+    aws.start()
+    for when in (at(10, 10), at(10, 20), at(11)):
+        run(when)
+    server = run.cost()[1][SERVER]
+    assert [(i.start, i.end, i.reasons) for i in server.intervals] == [(at(9), at(10), (uc.WEAK_SOURCE,)), (at(10, 5), None, ())]
+
+
+def test_two_stops_from_inside_are_each_kept(run, aws):
+    aws.run()
+    run(at(9, 30))
+    aws.stop(logged=False)
+    run(at(10))
+    aws.now = at(10, 5)
+    aws.start()
+    aws.now = at(10, 8)
+    aws.stop(logged=False)
+    for when in (at(10, 10), at(10, 20), at(10, 30), at(12)):
+        run(when)
+    assert [(i.start, i.end) for i in run.cost()[1][SERVER].intervals] == [(at(9), at(10)), (at(10, 5), at(10, 10))]
+    assert len([e for e in run.store.load(ACCT) if e.event_type == uc.STOPPED]) == 2
+
+
+def test_a_stop_seen_before_the_server_vanishes_is_kept(run, aws):
+    aws.run()
+    run(at(9, 30))
+    aws.stop(logged=False)
+    run(at(10))
+    aws.now = at(10, 5)
+    aws.terminate(logged=False)
+    for when in (at(10, 10), at(10, 20), at(10, 30), at(12)):
+        run(when)
+    server = run.cost()[1][SERVER]
+    assert [(i.start, i.end) for i in server.intervals] == [(at(9), at(10))] and uc.WEAK_SOURCE in server.reasons
+
+
+def test_a_stop_seen_before_a_restart_leaves_no_trace_when_its_record_comes(run, aws):
+    aws.delay = timedelta(minutes=12)
+    aws.run()
+    run(at(9, 30))
+    aws.now = at(10)
+    aws.stop()
+    run(at(10, 1))
+    aws.now = at(10, 5)
+    aws.start()
+    for when in (at(10, 11), at(10, 21), at(11)):
+        run(when)
+    result, by_key = run.cost()
+    assert [(i.start, i.end) for i in by_key[SERVER].intervals] == [(at(9), at(10)), (at(10, 5), None)] and result.confirmed
+    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT)}
+
+
+@pytest.mark.parametrize("stopped_again", [False, True])
+def test_a_server_started_while_it_was_being_read_is_not_stopped(run, aws, stopped_again):
+    """꺼진 것으로 읽은 직후에 켜졌다. 본 시각(읽기를 마친 시각)이 시작보다 뒤라 새 실행 구간을 끊으면 안 된다."""
+    aws.run()
+    run(at(9, 30))
+    aws.now = at(9, 58)
+    aws.stop(logged=False)
+    ticks = iter([at(10), at(10, 0, 3), at(10, 0, 4)])
+    run.collector._now = lambda: next(ticks)
+    run.collector.collect(ACCT, reader(aws))
+    run.collector._now = lambda: aws.now
+    aws.now = at(10, 0, 1)
+    aws.start()
+    if stopped_again:
+        aws.now = at(10, 8)
+        aws.stop()
+    for when in (at(10, 20), at(10, 40), at(11)):
+        run(when)
+    assert [(i.start, i.end) for i in run.cost()[1][SERVER].intervals] == [
+        (at(9), at(10, 0, 1)), (at(10, 0, 1), at(10, 8) if stopped_again else None)]
+
+
+def test_an_explained_stop_is_not_kept_for_a_later_missing_one(run, aws):
+    aws.delay = timedelta(minutes=12)
+    aws.run()
+    run(at(9, 30))
+    aws.now = at(9, 58)
+    aws.stop()
+    run(at(10))
+    for minute, act in ((5, aws.start), (6, lambda: aws.stop(logged=False)), (8, aws.start)):
+        aws.now = at(10, minute)
+        act()
+    run(at(10, 21))
+    assert [(i.start, i.end) for i in run.cost()[1][SERVER].intervals] == [(at(9), at(9, 58)), (at(10, 5), at(10, 8)), (at(10, 8), None)]
+    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT)}
+
+
+def test_only_the_creation_of_the_ended_server_learns_of_the_disk(run, aws):
+    """같은 이름의 앞 서버와 다른 서버의 생성 기록은 건드리지 않고, 출처도 바꾸지 않는다."""
+    other = replace(SERVER, resource_id="i-2")
+    run.store.save([created_server(SERVER, at(8), uc.CLOUD_AUDIT, instance_type="t3.micro", public_ip=False, volumes=()),
+                    changed(SERVER, uc.STARTED, at(8), uc.CLOUD_AUDIT), changed(SERVER, uc.DELETED, at(8, 30), uc.CLOUD_AUDIT),
+                    created_server(other, at(9, 5), uc.CLOUD_AUDIT, instance_type="t3.micro", public_ip=False, volumes=())], collected_at=at(9))
+    aws.run()
+    run(at(9, 10))
+    keep_the_disk(aws)
+    aws.now = at(10)
+    aws.terminate()
+    run(at(10, 10))
+    made = {(e.key, e.occurred_at): (e.volumes, e.source) for e in run.store.load(ACCT) if e.event_type == uc.CREATED and e.key.kind == uc.INSTANCE}
+    assert made == {(SERVER, at(8)): ((), uc.CLOUD_AUDIT), (other, at(9, 5)): ((), uc.CLOUD_AUDIT),
+                    (SERVER, at(9)): ((uc.AttachedVolume("vol-1", None),), uc.CLOUD_AUDIT)}
+
+
+@pytest.mark.parametrize("ending", ["stop", "terminate"])
+def test_a_record_later_than_the_wait_replaces_the_time_cpc_wrote(run, aws, ending):
+    aws.delay = timedelta(minutes=35)
+    aws.run()
+    run(at(9, 50))
+    aws.now = at(10)
+    getattr(aws, ending)()
+    for minute in (10, 20, 30):
+        run(at(10, minute))
+    assert run.cost()[1][SERVER].reasons == (uc.WEAK_SOURCE,)
+    for when in (at(10, 40), at(12)):
+        run(when)
+    result, by_key = run.cost()
+    assert hours(by_key[SERVER], at(12)) == 1 and result.confirmed
+
+
 # ---- 휴지통 ----
 def bin_state(run, key=DISK):
     cost = run.cost()[1][key]
@@ -728,6 +915,37 @@ def test_a_restored_disk_is_costed_once_and_without_a_break(run, aws):
         run(when)
     total_hours, unknown, _, reasons = bin_state(run)
     assert (total_hours, unknown, reasons) == (4, False, (uc.WEAK_SOURCE,)) and run.cost()[1][DISK].uncosted == ()
+
+
+def test_a_disk_restored_after_its_server_took_it_is_not_left_behind(run, aws):
+    """서버와 함께 지워져 휴지통에 있던 것을 되살렸다. 설정을 꺼서 남은 디스크와 달리 앞의 삭제는 그대로 확실하다."""
+    aws.keep_days = 7
+    aws.run()
+    disk = aws.disks["vol-1"]
+    run(at(9, 10))
+    aws.now = at(10)
+    aws.terminate()
+    run(at(10, 30))
+    aws.binned.clear()
+    aws.disks["vol-1"] = disk
+    for when in (at(11), at(11, 30), at(13)):
+        run(when)
+    assert disks_of_the_server(run) == {("vol-1", True)}
+    total_hours, unknown, _, reasons = bin_state(run)
+    assert (total_hours, unknown, reasons) == (4, False, (uc.WEAK_SOURCE,))
+
+
+def test_a_disk_left_behind_is_not_written_as_made_again(run, aws):
+    """서버가 지워진 직후에는 지워지는 중인지 남은 것인지 모른다. 남은 것으로 밝혀지면 다시 생긴 것으로 적지 않는다."""
+    aws.run()
+    run(at(9, 10))
+    keep_the_disk(aws)
+    aws.now = at(10)
+    aws.terminate()
+    for when in (at(10, 4), at(10, 20), at(11)):
+        run(when)
+    assert [e.source for e in run.store.load(ACCT) if e.key == DISK and e.event_type == uc.CREATED] == [uc.RESOURCE_READ]
+    assert run.cost()[1][DISK].reasons == (uc.DISK_END_UNKNOWN,) and hours(run.cost()[1][DISK], at(11)) == 2
 
 
 def test_a_restored_disk_keeps_the_type_read_now(run, aws):

@@ -21,6 +21,7 @@ from .usage_cost import (CREATE_MISSING, CREATED, DELETE_MISSING, DISK_END_UNKNO
                          ResourceKey, UsageEvent, usage_cost)
 from .usage_event_store import UsageEventStore
 
+_ReadAt = Callable[[str, str], datetime | None]
 _FREE = frozenset({"role", "security_group", "instance_profile"})
 NO_RESOURCES, NOT_MEASURED = "no_resources", "not_measured"
 BIN_UNKNOWN, UNVERIFIED_PRICE = "recycle_bin_unknown", "unverified_price"
@@ -67,10 +68,10 @@ class PlanCost:
 
 
 class PlanCosts:
-    def __init__(self, database: Database, collected_until: Callable[[str, str], datetime | None], *, now: Callable[[], datetime]) -> None:
-        """`collected_until`(계정, 위치)은 사용 기록을 빠짐없이 읽은 시각이다(`UsageCollector.collected_until`)."""
+    def __init__(self, database: Database, collected_from: _ReadAt, collected_until: _ReadAt, *, now: Callable[[], datetime]) -> None:
+        """둘 다 (계정, 위치)를 받아, 사용 기록을 읽기 시작한 시각과 빠짐없이 읽은 시각을 준다(`UsageCollector`의 같은 이름)."""
         self._database, self._store = database, UsageEventStore(database)
-        self._collected_until, self._now = collected_until, now
+        self._collected_from, self._collected_until, self._now = collected_from, collected_until, now
 
     def of(self, plan_id: str) -> PlanCost:
         with self._database.transaction() as tx:
@@ -102,12 +103,13 @@ class PlanCosts:
                         sum((c.storage for c in costs if c.key.kind == SNAPSHOT), Decimal(0)),
                         {reason: n for reason, n in sorted(why.items()) if n}, len(costs) + why[NOT_MEASURED])
 
-    @staticmethod
-    def _costs(kept: tuple[UsageEvent, ...], mine: dict[ResourceKey, str], until: dict[tuple[str, str], datetime | None], now: datetime) -> list[ResourceCost]:
+    def _costs(self, kept: tuple[UsageEvent, ...], mine: dict[ResourceKey, str], until: dict[tuple[str, str], datetime | None],
+               now: datetime) -> list[ResourceCost]:
         parents = {server for server, disk in _disks(kept) if disk in mine}           # 디스크만 등록됐어도 서버와 함께 지워진 것을 알아야 한다
         facts = {k: Resource(k.location if p == "aws" else k.location.rpartition("-")[0]) for k, p in mine.items()}
         events = [e for e in kept if e.key in mine or e.key in parents]
-        result = usage_cost(events, facts, as_of=now, collected_until=until, allowed_lag=ALLOWED_LAG)
+        result = usage_cost(events, facts, as_of=now, collected_from={scope: self._collected_from(*scope) for scope in until},
+                            collected_until=until, allowed_lag=ALLOWED_LAG)
         return [c for c in result.resources if c.key in mine]
 
 
