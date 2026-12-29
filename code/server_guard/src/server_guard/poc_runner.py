@@ -67,7 +67,8 @@ _FILE_BEFORE = re.compile(r"(?i)(?<![\w+./-])file:$")                          #
 # `PATH=/bin:"/a b":$(pwd)`처럼 콜론으로 나눈 폴더 목록. 따옴표나 `$( )`로 감싼 조각도 한 값이다
 _LIST_NAME = r"(?:PATH|NODE_PATH|PYTHONPATH|CLASSPATH|LD_LIBRARY_PATH)\+?="
 _IN_DOUBLE, _IN_SINGLE = r'"(?:\\.|[^"\\])*"', r"'[^']*'"
-_COMMAND = r"\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|`[^`]*`"                  # 값을 만들려고 따로 실행하는 명령
+_PLAIN = rf"""\\.|{_IN_DOUBLE}|{_IN_SINGLE}|[^()"'\\]"""                          # 명령 안에서 괄호로 세지 않는 것. 따옴표나 `\` 뒤의 괄호는 글자다
+_COMMAND = rf"\$\((?:{_PLAIN}|\((?:{_PLAIN}|\((?:{_PLAIN})*\))*\))*\)|`(?:\\.|[^`\\])*`"      # 값을 만들려고 따로 실행하는 명령
 _LIST_PART = rf"""\\.|{_COMMAND}|\$\{{[^{{}}]*\}}|[^\s"'`;&|]"""
 _ANY_PART = rf"(?:{_IN_DOUBLE}|{_IN_SINGLE}|{_LIST_PART})*"
 _PATH_LIST = re.compile(rf"""(?<![\w"']){_LIST_NAME}{_ANY_PART}"""
