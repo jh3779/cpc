@@ -215,6 +215,7 @@ _YML = "src/main/resources/application.yml"
     {_PROPERTIES: "server.port=8080\n", "Dockerfile": 'FROM x\nENV JAVA_TOOL_OPTIONS="-Dserver.port=9000"\n'},
     {_PROPERTIES: "spring.profiles.active=prod\nserver.port=8080\n",
      "src/main/resources/application-prod.properties": "server.port=80\n"},
+    {_PROPERTIES: "server.port=8080\n", "Dockerfile": "FROM x\nCOPY in<< <<EOF /tmp/\nENV SERVER_PORT=9000\nEOF\n"},
     {_YML: "spring:\n  profiles:\n    active: prod\nserver:\n  port: 8080\n"},
     {_YML: "spring:\n  application:\n    name: a\n---\nspring:\n  config:\n    activate:\n      on-profile: local\nserver:\n  port: 9090\n"},
     {_PROPERTIES: "spring.config.import=optional:file:./extra.properties\nserver.port=8080\n"},
@@ -223,6 +224,12 @@ def test_spring_override_signs_keep_the_port_a_candidate(tmp_path, files):
     root = _repo(tmp_path, files)
     _, port = _run(root, _start("java", "-jar", "app.jar"))
     assert port["status"] != "confirmed", port
+
+
+def test_a_setting_inside_a_heredoc_body_does_not_override_the_port(tmp_path):
+    root = _repo(tmp_path, {_PROPERTIES: "server.port=8080\n", "Dockerfile": "FROM x\nRUN cat <<EOF > /x\nENV SERVER_PORT=9000\nEOF\n"})
+    _, port = _run(root, _start("java", "-jar", "app.jar"))
+    assert (port["status"], port["value"]) == ("confirmed", 8080)
 
 
 # ---- 확정하면 안 되는 모양: 컨테이너 안의 경로가 저장소 경로와 다름 ----
@@ -234,6 +241,8 @@ _SERVERS = {"server.js": "app.listen(3000);\n", "api/server.js": "app.listen(808
     "FROM node:20\nWORKDIR /app\nCOPY api/ .\nCMD [\"node\", \"server.js\"]\n",
     "FROM node:20\nWORKDIR /app\nCOPY api/server.js server.js\nCMD [\"node\", \"server.js\"]\n",
     "FROM node:20 AS build\nCOPY . /src\nFROM node:20\nWORKDIR /app\nCOPY --from=build /src/api .\nCMD [\"node\", \"server.js\"]\n",
+    "FROM node:20\nWORKDIR /api\nCOPY api/ /api/\nCOPY . /app/\nRUN cat <<EOF > /x\nWORKDIR /app\nEOF\nCMD [\"node\", \"server.js\"]\n",
+    "FROM node:20\nWORKDIR /api\nCOPY api/ /api/\nCOPY . /app/\nCOPY in<< <<EOF /tmp/\nWORKDIR /app\nEOF\nCMD [\"node\", \"server.js\"]\n",
 ])
 def test_a_remapped_container_path_is_not_confirmed(tmp_path, dockerfile):
     root = _repo(tmp_path, {**_SERVERS, "Dockerfile": dockerfile})

@@ -481,6 +481,13 @@ def test_the_same_command_in_both_readings_is_kept(tmp_path, start, line):
     assert field["value"]["argv"] == ["node", "server.js"] and field["evidence"][0]["line_start"] == line
 
 
+def test_every_line_that_makes_up_the_command_is_kept_as_evidence(tmp_path):
+    """명령은 같아도 어느 줄의 CMD인지는 읽는 규칙마다 다르다. 파일 이름이 적힌 줄이 근거에서 빠지면 안 된다."""
+    text = 'FROM node:20\nENTRYPOINT ["node"]\nCMD ["server.js"]\nCOPY in<< <<EOF /tmp/\nCMD ["server.js"]\nEOF\n'
+    field = _field(_repo(tmp_path, Dockerfile=text))
+    assert field["value"]["argv"] == ["node", "server.js"] and [e["line_start"] for e in field["evidence"]] == [2, 3, 5]
+
+
 def test_a_heredoc_with_a_spaced_name_before_the_command_changes_nothing(tmp_path):
     text = 'FROM node:20\nRUN <<  EOF\nCMD ["node", "fake.js"]\nEOF\nCMD ["node", "server.js"]\n'
     assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]

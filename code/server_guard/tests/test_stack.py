@@ -1578,6 +1578,16 @@ def test_node_options_are_checked_in_every_reading_of_the_dockerfile(tmp_path, f
     assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
 
 
+@pytest.mark.parametrize("line", ["RUN cat <<EOF > /x", "COPY in<< <<EOF /tmp/"])
+@pytest.mark.parametrize("folder, status", [("/worker", "candidate"), ("/app", "confirmed")])
+def test_a_folder_written_in_a_heredoc_does_not_move_the_start_command(tmp_path, line, folder, status):
+    """같은 `node server.js`라도 `/worker`에서는 배치 파일이 돈다. 본문의 `WORKDIR /app`은 실행 폴더가 아니다."""
+    docker = (f'FROM node:20\nWORKDIR {folder}\nCOPY worker/ /worker/\nCOPY . /app/\n{line}\nWORKDIR /app\n'
+              'CMD ["node", "server.js"]\nEOF\nCMD ["node", "server.js"]\n')
+    files = {"package.json": '{"dependencies": {"express": "^4"}}\n', "server.js": SERVER_JS, "worker/server.js": "console.log(1)\n", "Dockerfile": docker}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
 def test_an_image_read_differently_is_not_a_settled_version(tmp_path):
     docker = 'FROM python:3.12\nCOPY in<< <<EOF /tmp/\nFROM python:3.11\nEOF\nCMD ["python", "app.py"]\n'
     version = _stack(tmp_path, {"requirements.txt": "flask\n", ".python-version": "3.12\n", "app.py": FLASK, "Dockerfile": docker})["fields"]["version"]

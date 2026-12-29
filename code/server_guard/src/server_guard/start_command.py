@@ -283,9 +283,8 @@ def _docker_start(text: str) -> _Found | None:
     if not found:
         return None
     same = len(found) == len(every) and all(item.argv == found[0].argv for item in found)
-    shared = tuple(line for line in found[0].evidence if all(line in item.evidence for item in found))
     lines = {line["line_start"]: line for item in found for line in item.evidence}
-    return _Found(found[0].argv if same else None, shared if same and shared else tuple(lines[number] for number in sorted(lines)))
+    return _Found(found[0].argv if same else None, tuple(lines[number] for number in sorted(lines)))
 
 
 def _script_line(text: str) -> int:
