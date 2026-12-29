@@ -591,6 +591,16 @@
           ]
         },
         {
+          "value": "JAVA_OPTS",
+          "evidence": [
+            {
+              "path": "decompiler.py",
+              "line_start": 73,
+              "line_end": 73
+            }
+          ]
+        },
+        {
           "value": "OLLAMA_HOST",
           "evidence": [
             {
@@ -876,6 +886,11 @@
           "path": "decompiler.py",
           "line_start": 18,
           "line_end": 18
+        },
+        {
+          "path": "decompiler.py",
+          "line_start": 73,
+          "line_end": 73
         },
         {
           "path": "analyzers/providers/ollama.py",
