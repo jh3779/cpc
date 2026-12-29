@@ -20,7 +20,7 @@ from server_guard.audit import AuditLog
 from server_guard.db import Database, Transaction
 from server_guard.executor import DurableIntentLog, IntentLog, execute_delete, resume
 from server_guard.gate import decide_delete
-from server_guard.permit import PermitCode, PermitState
+from server_guard.permit import DELETE_CAP, PermitCode, PermitState
 from server_guard.permit_db import (
     PermitStoreBusy, RestoreNotFrozen, SharedPermitStore, load_intent_log_id, void_restored_permits,
 )
@@ -122,19 +122,9 @@ def test_only_one_of_two_servers_confirms(db, ids):
     for permit_id in set(ids):
         _store(db).issue_or_get(_permit(permit_id=permit_id, request_id=permit_id))
     start, results = threading.Barrier(2), []
-    both_read = threading.Barrier(2)
 
     def run(permit_id, server):
         store = _store(db, server)
-        if db.mysql:    # 둘 다 「발급됨」을 읽은 뒤에 쓰게 해 조건부 갱신을 시험한다(SQLite는 읽기부터 한 줄로 선다)
-            load, first = store._load, [True]
-
-            def load_then_wait(tx):
-                records = load(tx)
-                if first and first.pop():
-                    both_read.wait(30)
-                return records
-            store._load = load_then_wait
         start.wait(30)
         results.append(store.confirm(permit_id, T0).code)
 
@@ -146,6 +136,52 @@ def test_only_one_of_two_servers_confirms(db, ids):
     late = PermitCode.NOT_ISSUED if len(set(ids)) == 1 else PermitCode.RESOURCE_BUSY
     assert sorted(results) == sorted([PermitCode.OK, late])
     assert sum(held is not None for held in _active(db)) == 1
+
+
+def test_two_servers_confirming_different_resources_never_pass_the_delete_cap(db):
+    """저장은 자기 허가 행만 대조한다. 계정 행을 잠그지 않으면 두 서버가 같은 수를 읽고 함께 상한을 넘는다(D-149 ③)."""
+    total = DELETE_CAP + 6
+    _seed(db, *(f"i-{n}" for n in range(total)))
+    for n in range(total):
+        assert _store(db).issue_or_get(_permit(permit_id=f"p{n}", request_id=f"p{n}", resource_ids=(f"i-{n}",))).ok
+    start, codes = threading.Barrier(total), []
+
+    def run(n):
+        store = _store(_patient(db) if db.mysql else db, f"server-{n}")
+        start.wait(30)
+        codes.append(store.confirm(f"p{n}", T0).code)
+
+    workers = [threading.Thread(target=run, args=(n,)) for n in range(total)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(60)
+    assert codes.count(PermitCode.OK) == DELETE_CAP and codes.count(PermitCode.DELETE_CAP_REACHED) == 6
+
+
+def test_the_delete_cap_is_counted_per_account_and_region(db):
+    """상한의 범위는 저장소의 범위와 같은 계정·리전이다(D-149 ③의 설계). 다른 리전의 삭제는 따로 센다."""
+    _seed(db, "i-1", "i-2")
+    with db.transaction() as tx:
+        tx.insert("resources", cloud_account_id="acc", location="r2", resource_type="instance", resource_id="i-3", response_gen=0)
+    other = SharedPermitStore(db, cloud_account_id="acc", location="r2", intent_log_id="a")
+    for store, name in ((_store(db), "i-1"), (_store(db), "i-2"), (other, "i-3")):
+        assert store.issue_or_get(_permit(permit_id=name, request_id=name, resource_ids=(name,))).ok
+    assert _store(db).confirm("i-1", T0, delete_cap=1).ok
+    assert _store(db).confirm("i-2", T0, delete_cap=1).code is PermitCode.DELETE_CAP_REACHED
+    assert other.confirm("i-3", T0, delete_cap=1).ok
+
+
+def test_a_restored_permit_does_not_hide_a_delete_that_was_sent(db):
+    """삭제 뒤에 백업(그때 `발급됨`)으로 되돌리면 허가는 `만료됨`으로 닫힌다. 나간 삭제는 의도 기록으로 계속 센다."""
+    _seed(db, "i-1")
+    assert _store(db).issue_or_get(_permit()).ok
+    _epoch(db, ready=0)
+    void_restored_permits(db, now=T0)
+    log = IntentLog([{"request_id": "p1", "action": "delete", "resource_id": "i-1", "phase": "done", "dispatching": "1", "dispatched_at": T0.isoformat()}])
+    log.permits = _store(db)
+    assert log.permits.get("p1").state is PermitState.EXPIRED
+    assert log.deletes_without_permit(T0) == 1
 
 
 def _world(db):
