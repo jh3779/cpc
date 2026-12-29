@@ -3,16 +3,20 @@
 code/server_guard 안에서 실행한다. **빈 DB에만** 넣는다. 표가 하나라도 있으면 아무것도 바꾸지 않고 멈추므로 실제 DB에는 들어가지 않는다.
   SERVER_GUARD_DEMO_DB=sqlite:////<절대 경로>/demo.db python scripts/seed_shared_demo.py --github-id <숫자> --login <이름>
       [--at 2027-01-08T14:00] [--approver-channel <채널 ID>] [--team-channel <채널 ID>] [--discord-user <Discord ID>]
-      [--admin <숫자> <이름> <Discord ID>]
+      [--admin <숫자> <이름> <Discord ID>]    # 이 값을 주면 --discord-user와 --team-channel도 준다
 
 - 모든 시각은 `--at`(한국 시각, 없으면 지금)을 기준으로 잡는다. 그날이 지나면 만료 알림이, 그 시각에서 멀어지면 비용이
   달라지므로 시연하는 시각으로 만든다.
 - `--github-id`의 사람이 예시 계획의 주인이고 팀의 승인자다. 그 계정으로 로그인해야 계획이 보인다. `--admin`은 같은 팀의 관리자다.
 - 두 사람은 14일 전에 가입해 Discord를 연결했고, 첫 연결 뒤 24시간 대기(D-145)가 끝났다.
 - `--admin`이 있으면 그 사람이 10분 전에 보낸 삭제 요청 하나가 승인을 기다린다. 알림과 답은 넣지 않는다. 실제로 보내고 눌러서 생긴다.
+  관리자는 자기 요청을 승인할 수 없으므로, 승인할 사람(`--discord-user`)과 요청을 보낼 팀 채널(`--team-channel`)이 없으면 멈춘다.
 - 예시 계정에는 역할이 없다. 서버가 이 연결로 AWS를 부르려 하면 쓸 수 없는 연결로 거절된다.
 - 도중에 멈추면 그 DB를 버리고 빈 DB로 다시 한다.
 - 사용 기록은 `demo-cost-…` 계획에만 넣는다. 만료 알림을 보여 주는 `demo-shop`의 비용은 「미확정」이다.
+- 비용을 보여 주는 쪽은 사용 기록을 읽은 기간을 `PlanCosts`에 직접 넘긴다. 이 DB에는 그 기간이 없고, 넘기지 않으면 네 계획이 모두 「미확정」이다.
+  계정 `demo-account`, 위치 `ap-southeast-2`에만 `--at`의 90일 전부터 비용을 보는 시각까지로 넘긴다. `demo-cost-unconfirmed`만 「미확정」이면
+  맞다(`tests/test_seed_shared_demo.py`의 `_cost`).
 """
 from __future__ import annotations
 
@@ -69,6 +73,8 @@ def seed(database: Database, *, github_id: int, login: str, now: datetime, appro
             raise ValueError("Discord ID는 숫자여야 합니다")
     if admin is not None and (admin[0] == github_id or admin[2] == discord_user):
         raise ValueError("관리자는 계획 주인과 다른 사람이어야 합니다")
+    if admin is not None and (discord_user is None or team_channel is None):
+        raise ValueError("관리자의 삭제 요청에는 승인할 사람의 Discord ID와 팀 채널이 있어야 합니다")
     today, at, joined = now.astimezone(KST).date(), timestamp(now), timestamp(now - JOINED)
     database.initialize_schema()
     with database.transaction() as tx:
@@ -206,6 +212,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     args = parser.parse_args(argv)
     if args.admin and not args.admin[0].isdigit():
         parser.error("--admin의 첫 값은 GitHub 숫자 ID다")
+    if args.admin and not (args.discord_user and args.team_channel):
+        parser.error("--admin을 주면 삭제 요청을 승인할 수 있게 --discord-user와 --team-channel도 준다")
     url = (os.environ if env is None else env).get(ENV_DB, "").strip()
     if not url:
         print(f"{ENV_DB}에 시연용 빈 DB의 주소를 설정한다", file=sys.stderr)

@@ -9,12 +9,13 @@ from server_guard.expiry_day import KST
 from server_guard.org_connection_store import SharedConnectionStore
 from server_guard.plan_cost import PlanCosts
 from server_guard.plan_owner_store import SharedPlanOwners
-from server_guard.usage_cost import WEAK_SOURCE
+from server_guard.usage_cost import NOT_COLLECTED, WEAK_SOURCE
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 
 NOW = datetime(2027, 1, 8, 14, tzinfo=KST)
-CHANNEL, PERSON = "123456789012345678", "423456789012345678"
+CHANNEL, TEAM_CHANNEL, PERSON = "123456789012345678", "223456789012345678", "423456789012345678"
 ADMIN = (8, "leader", "523456789012345678")
+WITH_ADMIN = {"admin": ADMIN, "discord_user": PERSON, "team_channel": TEAM_CHANNEL}
 
 
 @pytest.fixture
@@ -48,15 +49,18 @@ def test_the_resources_cover_each_expiry_case(demo, empty):  # noqa: F811
     assert found.without_plan[0][1] not in {r["resource_id"] for r in rows}
 
 
-def _cost(database, plan, now):
-    return PlanCosts(database, lambda account, region: now - timedelta(days=90), lambda account, region: now, now=lambda: now).of(plan)
+def _cost(demo, database, plan, now):
+    """사용 기록을 읽은 기간은 예시 계정과 위치에만 준다. 시연용 서버도 이렇게 넘긴다."""
+    def read(at):
+        return lambda account, region: at if (account, region) == (demo.ACCOUNT, demo.REGION) else None
+    return PlanCosts(database, read(NOW - timedelta(days=90)), read(now), now=lambda: now).of(plan)
 
 
 def test_each_cost_plan_shows_its_own_case(demo, empty):  # noqa: F811
     demo.seed(empty, github_id=7, login="someone", now=NOW)
     parts, growing = ("server", "public_ipv4", "storage", "snapshot"), {}
     for plan in demo.COSTS:
-        cost, later = (_cost(empty, plan, NOW + timedelta(hours=h)) for h in (0, 1))
+        cost, later = (_cost(demo, empty, plan, NOW + timedelta(hours=h)) for h in (0, 1))
         growing[plan] = {part for part in parts if getattr(later, part) > getattr(cost, part)}
         assert cost.unconfirmed == ({WEAK_SOURCE: 1} if plan == demo.UNCONFIRMED else {})
         assert cost.recycle_bin == 0 and (cost.snapshot > 0) == (plan == demo.BACKUP)
@@ -64,8 +68,14 @@ def test_each_cost_plan_shows_its_own_case(demo, empty):  # noqa: F811
                        demo.BACKUP: {"storage", "snapshot"}}
 
 
+def test_without_the_time_the_records_were_read_every_cost_plan_is_unconfirmed(demo, empty):  # noqa: F811
+    demo.seed(empty, github_id=7, login="someone", now=NOW)
+    costs = PlanCosts(empty, lambda account, region: None, lambda account, region: None, now=lambda: NOW)
+    assert all(NOT_COLLECTED in costs.of(plan).unconfirmed for plan in demo.COSTS)
+
+
 def test_both_people_have_finished_the_wait_after_linking(demo, empty):  # noqa: F811
-    demo.seed(empty, github_id=7, login="someone", now=NOW, discord_user=PERSON, admin=ADMIN)
+    demo.seed(empty, github_id=7, login="someone", now=NOW, **WITH_ADMIN)
     rows = _all(empty, "SELECT e.*, u.github_id, u.link_version, u.first_link_version, l.discord_user_id, l.verified_at, t.admin_enrollment_id "
                        "FROM enrollments e JOIN members m ON m.member_id = e.member_id JOIN users u ON u.github_id = m.github_id "
                        "JOIN account_links l ON l.github_id = u.github_id JOIN teams t ON t.team_id = e.team_id ORDER BY u.github_id")
@@ -87,7 +97,7 @@ def test_the_server_the_approver_stopped_is_due_to_be_asked_again(demo, empty): 
 
 
 def test_the_admins_delete_request_waits_for_an_answer(demo, empty):  # noqa: F811
-    demo.seed(empty, github_id=7, login="someone", now=NOW, admin=ADMIN)
+    demo.seed(empty, github_id=7, login="someone", now=NOW, **WITH_ADMIN)
     (request,) = _all(empty, "SELECT q.*, c.active_resource_no, r.resource_no, r.resource_id, r.plan_id AS plan, r.expires_at AS until "
                              "FROM cleanup_requests q JOIN cleanup_request_resources c ON c.request_id = q.request_id "
                              "JOIN resources r ON r.resource_no = c.resource_no")
@@ -108,8 +118,20 @@ def test_without_an_admin_there_is_no_delete_request(demo, empty):  # noqa: F811
 
 @pytest.mark.parametrize("admin", [(7, "same", "523456789012345678"), (8, "same-discord", PERSON), (8, "bad", "general")])
 def test_an_admin_who_is_the_owner_or_has_a_wrong_id_is_refused(demo, empty, admin):  # noqa: F811
-    with pytest.raises(ValueError):
-        demo.seed(empty, github_id=7, login="someone", now=NOW, discord_user=PERSON, admin=admin)
+    with pytest.raises(ValueError, match="숫자여야|다른 사람이어야"):
+        demo.seed(empty, github_id=7, login="someone", now=NOW, **WITH_ADMIN | {"admin": admin})
+    empty.initialize_schema()                             # 아직 빈 DB다
+
+
+@pytest.mark.parametrize("missing, option", [("discord_user", "--team-channel"), ("team_channel", "--discord-user")])
+def test_an_admin_without_an_approver_or_a_team_channel_is_refused(demo, empty, capsys, monkeypatch, missing, option):  # noqa: F811
+    with pytest.raises(ValueError, match="승인할 사람"):
+        demo.seed(empty, github_id=7, login="someone", now=NOW, **WITH_ADMIN | {missing: None})
+    monkeypatch.setattr(demo, "Database", lambda url: empty)
+    with pytest.raises(SystemExit):
+        demo.main(["--github-id", "7", "--login", "someone", "--admin", *map(str, ADMIN), option, TEAM_CHANNEL],
+                  {demo.ENV_DB: "sqlite:////unused"})
+    assert "--discord-user와 --team-channel도" in capsys.readouterr().err
     empty.initialize_schema()                             # 아직 빈 DB다
 
 
@@ -138,9 +160,10 @@ def test_the_command_uses_the_given_time_and_discord_ids(demo, empty, capsys, mo
     monkeypatch.setattr(demo, "Database", lambda url: empty)
     day = NOW.date() + timedelta(days=30)
     assert demo.main(["--github-id", "7", "--login", "someone", "--at", f"{day}T15:30", "--approver-channel", CHANNEL,
-                      "--discord-user", PERSON, "--admin", *map(str, ADMIN)], {demo.ENV_DB: "sqlite:////unused"}) == 0
+                      "--team-channel", TEAM_CHANNEL, "--discord-user", PERSON, "--admin", *map(str, ADMIN)],
+                     {demo.ENV_DB: "sqlite:////unused"}) == 0
     assert f"{day} 15:30" in capsys.readouterr().out
-    assert [t["approver_channel_id"] for t in _all(empty, "SELECT * FROM teams")] == [CHANNEL]
+    assert [(t["approver_channel_id"], t["team_channel_id"]) for t in _all(empty, "SELECT * FROM teams")] == [(CHANNEL, TEAM_CHANNEL)]
     assert [(link["discord_user_id"], link["github_id"]) for link in _all(empty, "SELECT * FROM account_links ORDER BY github_id")] == [
         (PERSON, 7), (ADMIN[2], 8)]
     assert end_of_day(day) in {datetime.fromisoformat(r["expires_at"]) for r in _all(empty, "SELECT * FROM resources") if r["expires_at"]}
