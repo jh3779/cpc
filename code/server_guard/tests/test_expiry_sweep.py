@@ -15,7 +15,7 @@ NOW = datetime(2027, 1, 8, 11, tzinfo=KST)               # 1월 8일 오전 11�
 @pytest.fixture
 def seeded(db):  # noqa: F811
     with db.transaction() as tx:
-        tx.insert("users", github_id=1, revoke_epoch=0)
+        tx.insert("users", github_id=1, revoke_epoch=0, link_version=0)
         tx.insert("institutions", institution_id="org")
         for account in ("acc", "other"):
             tx.insert("cloud_accounts", cloud_account_id=account, institution_id="org", connection_version=1)
