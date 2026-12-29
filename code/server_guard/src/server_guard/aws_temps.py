@@ -156,9 +156,11 @@ class AwsTemps:
     def _delete_recorded(self, row: dict[str, Any]) -> bool:
         """삭제가 받아들여진 뒤 기록하기 전에 멈췄으면 호출 기록이 근거다. 시간이 지났다는 것은 근거가 아니다."""
         def this_one(body: dict[str, Any]) -> bool:
+            if body.get("errorCode"):
+                return False                                              # 실패 기록에는 요청 정보가 없을 수 있어 먼저 거른다
             asked = body.get("requestParameters") or {}
             ids = [i["instanceId"] for i in asked["instancesSet"]["items"]] if row["kind"] == "instance" else [asked.get(f"{row['kind']}Id")]
-            return not body.get("errorCode") and row["resource_id"] in ids
+            return row["resource_id"] in ids
         with aws_errors():
             return bool(self._trail(_KINDS[row["kind"]].delete_event, datetime.fromisoformat(row["at"]), this_one))
 
