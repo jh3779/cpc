@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from server_guard.db import Database, Duplicate, money
+from server_guard.db import Database, DatabaseConfigError, Duplicate, connector, money
 
 MYSQL = os.environ.get("SERVER_GUARD_TEST_MYSQL_URL", "")
 NOW = "2026-12-26T00:00:00+00:00"
@@ -174,3 +174,28 @@ def test_mysql_rejects_a_value_that_does_not_fit(db):
     with pytest.raises(Exception, match="too long"):
         with db.transaction() as tx:
             tx.insert("plan_owners", plan_id="p" * 256, is_migrated=0)
+
+
+def test_mysql_needs_an_explicit_transport_choice():
+    pytest.importorskip("pymysql")
+    for url in ("mysql://u:p@127.0.0.1:1/d", "mysql://u:p@db.internal:1/d", "mysql://u:p@db.internal:1/d?ssl=disabled"):
+        with pytest.raises(DatabaseConfigError):
+            connector(url, 1)
+    assert connector("mysql://u:p@localhost:1/d?ssl=disabled", 1)[1] == "mysql"
+
+
+@pytest.mark.parametrize("query", ["ssl=off", "ssl_ca=/nonexistent", "ssl=disabled&charset=latin1"])
+def test_unknown_mysql_options_refuse(query):
+    pytest.importorskip("pymysql")
+    with pytest.raises(DatabaseConfigError):
+        connector(f"mysql://u:p@127.0.0.1:1/d?{query}", 1)
+
+
+@pytest.mark.parametrize("address", ["u:secret@[db.internal/d", "u:secret@db.internal:33o6/d", "u:secret@db.internal:99999/d",
+                                     "u:secret@db.internal\uff1a3306/d", "u@db.internal:secret/d"])
+# 닫지 않은 괄호, 숫자가 아닌 포트, 큰 포트, 전각 콜론, 포트 자리에 적은 암호
+def test_an_unreadable_address_is_refused_without_showing_it(address):
+    with pytest.raises(DatabaseConfigError) as refused:
+        connector("mysql://" + address, 1)
+    assert "secret" not in str(refused.value) and "db.internal" not in str(refused.value)
+    assert refused.value.__suppress_context__            # 원래 오류가 기록에 이어서 찍히지 않는다
