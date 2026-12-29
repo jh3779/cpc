@@ -302,6 +302,26 @@ def test_a_terminated_server_that_left_the_listing_is_found_in_the_call_records(
     assert world.port().confirmed_absent("instance", server) is gone
 
 
+@pytest.mark.parametrize("failed_first", [True, False])
+@pytest.mark.parametrize("asked", [{}, {"requestParameters": None}, {"requestParameters": {}}])
+def test_someone_elses_failed_termination_does_not_stop_the_cleanup(world, failed_first, asked):
+    """종료가 받아들여진 직후 멈췄고 서버는 조회에서 사라졌다. 요청 정보가 없는 남의 실패 기록이 섞여 있다."""
+    intents, port = world.intents(), world.port()
+    intents.record(RID, "content_check", world.snapshot, track_creation=True)
+    intents.dispatching(RID)
+    volume = port.restore_volume(world.snapshot, TAGS)
+    server = port.launch_checker(volume, TAGS)
+    world.real.terminate_instances(InstanceIds=[server])
+    world.ec2.fail = {"terminate_instances": _refused("InvalidInstanceID.NotFound", 400)}
+    ours = ("TerminateInstances", {"requestParameters": {"instancesSet": {"items": [{"instanceId": server}]}}})
+    failed = ("TerminateInstances", {"errorCode": "Client.UnauthorizedOperation", **asked})
+    world.ec2.trail = [failed, ours] if failed_first else [ours, failed]
+    find = world.real.describe_instances
+    world.ec2.describe_instances = lambda **kw: (_ for _ in ()).throw(_refused("InvalidInstanceID.NotFound", 400)) if "InstanceIds" in kw else find(**kw)
+    result, = recover_content_checks(world.port(), world.intents())
+    assert result.check.reason == "recovered_cleaned" and world.left() == [] and world.intents().pending() == []
+
+
 @pytest.mark.parametrize("states, closed", [(["refused"], True), (["refused", "requested"], False), ([], False)])
 def test_a_crash_right_after_a_saved_refusal_can_be_closed(world, states, closed):
     intents, journal = world.intents(), CreationJournal(world.path / "journal.json")

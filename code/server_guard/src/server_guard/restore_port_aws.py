@@ -3,7 +3,7 @@
 백업으로 임시 볼륨을 만들고, 네트워크와 역할이 없는 임시 서버에 붙여 `restore_checker.py`를 돌린 뒤 콘솔 출력에서 결과를 읽는다.
 - 만든 것만 지운다. 생성 요청은 부르기 전에 `CreationJournal`에 남기고, 삭제는 그 기록에 있는 ID만 한다.
 - 생성 결과를 모르면 `created_temps`가 None을 돌려준다. 시간이 지났다는 이유로 「만들어지지 않았다」고 하지 않는다.
-- 만든 직후에는 조회가 「없음」을 돌려줄 수 있다. 삭제 요청이 받아들여졌거나 만든 지 오래된 자원만 「없음」을 종료로 읽는다.
+- 만든 직후에는 조회가 「없음」을 돌려줄 수 있다. 삭제가 받아들여진 기록(우리 기록 또는 CloudTrail)이 있는 자원만 「없음」을 종료로 읽는다. 오래 기다린 것은 근거가 아니다.
 """
 from __future__ import annotations
 
@@ -198,9 +198,11 @@ class AwsIsolatedRestore:
     def _delete_recorded(self, row: dict[str, Any]) -> bool:
         """삭제가 받아들여진 뒤 기록하기 전에 멈췄으면 호출 기록이 근거다. 시간이 지났다는 것은 근거가 아니다."""
         def this_one(body: dict[str, Any]) -> bool:
+            if body.get("errorCode"):
+                return False                                              # 실패 기록에는 요청 정보가 없을 수 있어 먼저 거른다
             asked = body.get("requestParameters") or {}
             ids = [i["instanceId"] for i in asked["instancesSet"]["items"]] if row["kind"] == "instance" else [asked.get("volumeId")]
-            return not body.get("errorCode") and row["resource_id"] in ids
+            return row["resource_id"] in ids
         with _aws_errors():
             return bool(self._trail(_DELETE_CALL[row["kind"]], datetime.fromisoformat(row["at"]), this_one))
 
