@@ -49,7 +49,8 @@ _CANDIDATE_LANGUAGES = ("c++", "rust")                               # 후보로
 MAX_SENT_FILES = 12
 MAX_SENT_BYTES = 60_000
 _CONFIG_NAMES = ("Dockerfile", "package.json", "requirements.txt", "pyproject.toml", "pom.xml", "build.gradle",
-                 "build.gradle.kts", "src/main/resources/application.properties", "src/main/resources/application.yml")
+                 "build.gradle.kts", "Cargo.toml", "CMakeLists.txt",
+                 "src/main/resources/application.properties", "src/main/resources/application.yml")
 # 보낼 파일은 모양별로 가리지 않고 줄째 가린다(더 가려도 잃는 것은 LLM의 정보뿐이다).
 _SENSITIVE_LINE = re.compile(r"(?i)secret|token|pass|pwd|key|auth|cred|cookie|session|signature|sig=|bearer|basic\s|://[^/\s\"']*@")
 _OPEN_END = ("=", ":", "(", "{", "[", "|", "\\", ",", "-", "+")              # 줄이 이렇게 끝나면 값이 다음 줄로 이어질 수 있다
@@ -67,13 +68,13 @@ _FILE_BEFORE = re.compile(r"(?i)(?<![\w+./-])file:$")                          #
 # `PATH=/bin:"/a b":$(pwd)`처럼 콜론으로 나눈 폴더 목록. 따옴표나 `$( )`로 감싼 조각도 한 값이다
 _LIST_NAME = r"(?:PATH|NODE_PATH|PYTHONPATH|CLASSPATH|LD_LIBRARY_PATH)\+?="
 _IN_DOUBLE, _IN_SINGLE = r'"(?:\\.|[^"\\])*"', r"'[^']*'"
-_COMMAND = r"\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|`[^`]*`"                  # 값을 만들려고 따로 실행하는 명령
+_PLAIN = rf"""\\.|{_IN_DOUBLE}|{_IN_SINGLE}|[^()"'\\]"""                          # 명령 안에서 괄호로 세지 않는 것. 따옴표나 `\` 뒤의 괄호는 글자다
+_COMMAND = rf"\$\((?:{_PLAIN}|\((?:{_PLAIN}|\((?:{_PLAIN})*\))*\))*\)|`(?:\\.|[^`\\])*`"      # 값을 만들려고 따로 실행하는 명령
 _LIST_PART = rf"""\\.|{_COMMAND}|\$\{{[^{{}}]*\}}|[^\s"'`;&|]"""
 _ANY_PART = rf"(?:{_IN_DOUBLE}|{_IN_SINGLE}|{_LIST_PART})*"
 _PATH_LIST = re.compile(rf"""(?<![\w"']){_LIST_NAME}{_ANY_PART}"""
                         rf"""|(?<="){_LIST_NAME}(?:{_IN_SINGLE}|{_LIST_PART})*(?:"{_ANY_PART})?"""         # `"PATH=…"`: 이름 앞에서 연 따옴표는 값에서 닫힌다
                         rf"""|(?<='){_LIST_NAME}(?:{_IN_DOUBLE}|{_LIST_PART})*(?:'{_ANY_PART})?""")
-_FILE_IN_LIST = re.compile(rf"(?s:{_COMMAND}|\$\(.*|`.*)|(?i:file:)")          # 명령은 통째로 건너뛴다. 끝을 찾지 못하면 나머지를 명령으로 본다
 _ESCAPED = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
 _KEPT_ESCAPED = re.compile(rf"{_PATH_EDGE}|[%/]")                            # 풀면 경로가 거기서 끝나거나 나뉜 것처럼 보이는 글자
 _STEP_BACK = re.compile(rf"/(?:(?!{_PATH_EDGE})[^/])+/\.\.(?=/|$|{_PATH_EDGE})")
@@ -169,7 +170,7 @@ def _collect(root: Path, build: Part | None, inspect_env: Part | None,
     for item in start["errors"] + entry_port["errors"] + stack_errors + build_errors + env_errors:
         if item not in errors:
             errors.append(item)
-    return {name: fields[name] for name in FIELD_NAMES}, errors
+    return {name: without_other_languages(name, fields[name]) for name in FIELD_NAMES}, errors
 
 
 def run_arm0(case_root: str | Path, *, case_id: str, commit: str, service_root: str | Path = ".", build: Part | None = None,
@@ -301,6 +302,14 @@ def lower_to_candidate(name: str, item: Any) -> Any:
     return item
 
 
+def without_other_languages(name: str, item: dict[str, Any]) -> dict[str, Any]:
+    """분석 도구의 결과에서 받지 않는 언어(`go` 등)의 후보를 뺀 것. 도구는 다른 언어와 섞인 저장소에서 그 이름도 후보로 낸다. 0안과 2안·3안이 쓰고, 1안은 0안의 결과에서 시작한다."""
+    if name != "language" or item["status"] != "candidate":
+        return item
+    kept = [option for option in item["candidates"] if valid_value(name, option.get("value"))]
+    return {**item, "candidates": kept} if kept else field("unknown", reason=item.get("reason"))
+
+
 def _carries_local_path(name: str, value: Any) -> bool:
     """모델이 새로 낸 값에 넣을 수 없는 경로가 있는지. `value`는 `valid_value`를 통과한 것이다."""
     if name == "start_command":
@@ -359,14 +368,15 @@ def _unescaped(match: re.Match[str]) -> str:
 def _path_spellings(text: str) -> list[str]:
     """경로를 돌려 쓴 표기(`//`·`/./`·`/x/..`)를 푼 글자. `..`은 풀기 전과 뒤를 모두 본다.
     `file:` 주소는 호스트를 떼고 `%68`처럼 바꿔 적은 글자를 푼다. 리눅스의 Node는 다른 호스트의 `file:` 주소를 열지 않아 호스트 이름은 가리지 않는다.
-    `PATH=file:/tmp/…`의 `file`은 주소가 아니라 목록에 든 폴더 이름이므로 풀지 않는다.
-    목록 안에서 실행되는 명령(`$(node --import=file:/…)`)의 `file:`은 주소이므로 푼다."""
-    text = _PATH_LIST.sub(lambda listed: _FILE_IN_LIST.sub(lambda m: m[0] if m[0][0] in "$`" else "file;", listed[0]), text)
-    text = _FILE_URL.sub(lambda url: _ESCAPED.sub(_unescaped, url[0]), _FILE_HOST.sub("file://", text))
-    text = _URL_HOST.sub("url-", text)                                          # 주소의 `//host`를 경로로 풀지 않는다
-    spellings = [re.sub(r"/(?:\.?/)+", "/", text)]
-    while (shorter := _STEP_BACK.sub("", spellings[-1], count=1)) != spellings[-1]:
-        spellings.append(shorter)
+    `PATH=file:/tmp/…`처럼 목록에 든 `file:`은 폴더 이름일 수도, 목록 안에서 실행하는 명령(`$(node --import=file:/…)`)의 주소일 수도 있다.
+    셸 문법을 해석해 가르지 않고 두 가지로 모두 읽는다. 하나라도 사례 폴더를 가리키면 부르는 쪽이 버린다."""
+    spellings = []
+    for read in dict.fromkeys((text, _PATH_LIST.sub(lambda listed: re.sub("(?i)file:", "file;", listed[0]), text))):
+        read = _FILE_URL.sub(lambda url: _ESCAPED.sub(_unescaped, url[0]), _FILE_HOST.sub("file://", read))
+        read = _URL_HOST.sub("url-", read)                                      # 주소의 `//host`를 경로로 풀지 않는다
+        spellings.append(re.sub(r"/(?:\.?/)+", "/", read))
+        while (shorter := _STEP_BACK.sub("", spellings[-1], count=1)) != spellings[-1]:
+            spellings.append(shorter)
     return spellings
 
 

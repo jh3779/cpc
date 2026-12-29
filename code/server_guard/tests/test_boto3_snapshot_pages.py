@@ -87,3 +87,9 @@ def test_backup_lookup_by_volume_sees_later_pages():
     snaps = _cloud(ec2).list_snapshots("vol-1")
     assert [s.id for s in snaps] == ["snap-backup"]
     assert all(c["Filters"] == [{"Name": "volume-id", "Values": ["vol-1"]}] for c in ec2.snapshot_calls)   # 필터가 모든 페이지에 붙는다
+
+
+def test_a_failed_snapshot_is_not_read_as_still_in_progress():
+    states = ["completed", "pending", "error", "recovering"]
+    ec2 = _PagedEc2([[_snap(f"snap-{s}", "vol-live") | {"State": s} for s in states]], [LIVE_VOL])
+    assert [s.state for s in _cloud(ec2).list_snapshots("vol-live")] == ["completed", "pending", "error", "pending"]

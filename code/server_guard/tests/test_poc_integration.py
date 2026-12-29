@@ -13,9 +13,11 @@ from server_guard import llm_arm
 from server_guard.agent_run import run_agent
 from server_guard.poc_agent_tools import analysis_tools, file_tools
 from server_guard.poc_arm2 import ENV_DB_DUTY, STACK_DUTY, run_arm2
-from server_guard.poc_fields import FIELD_NAMES
+from server_guard.poc_arm3 import run_arm3
+from server_guard.poc_collect import collect
+from server_guard.poc_fields import FIELD_NAMES, evidence, field
 from server_guard.poc_role_prompts import ROLE_INSTRUCTIONS, compose_instructions
-from server_guard.poc_runner import run_arm0, run_arm1
+from server_guard.poc_runner import run_arm0, run_arm1, write_record
 from test_agent_loop import ask
 from test_agent_run import answer, codes, said
 from test_llm_budget import USAGE, _Resp, http_error, lines, server  # noqa: F401
@@ -87,6 +89,44 @@ def test_every_arm_ends_with_the_rule_values_when_the_agent_adds_nothing(setup, 
     assert (one["run_status"], one["stop_reason"], one["errors"]) == ("success", None, zero["errors"])      # 호출이 실패해도 아래 비교는 통과한다
     assert {name: item for name, item in one["fields"].items() if item["status"] in SETTLED} == \
         {name: item for name, item in two["fields"].items() if item["status"] in SETTLED}
+
+
+@pytest.mark.parametrize("item, status, value, names", [
+    (None, "candidate", None, ["python", "rust"]),                                      # 도구가 낸 `go`는 어느 방식에도 남기지 않는다
+    (said("confirmed", "c++", [("requirements.txt", 1)]), "candidate", None, ["c++"]), (said("confirmed", "kotlin", [("requirements.txt", 1)]), "confirmed", "kotlin", []),
+    (said("confirmed", "go", [("requirements.txt", 1)]), "candidate", None, ["python", "rust"])])
+def test_every_arm_takes_the_same_languages(setup, tmp_path, item, status, value, names):
+    """도구가 섞인 언어를 후보로 낸 저장소를 0~3안의 실행기와 취합까지 보낸다."""
+    root = tmp_path / "case"
+    root.mkdir()
+    for name, text in {"requirements.txt": "fastapi==0.115.0\n", "main.py": "app = 1\n", "go.mod": "module a\n", "Cargo.toml": "[package]\n"}.items():
+        (root / name).write_text(text, encoding="utf-8")
+    given = {"language": item} if item else {}
+
+    class Model:
+        model, record, call_ids, audit_path = "m", [], [], None
+
+        def json_call(self, prompt, *, strict=False):
+            return {"fields": given}
+    zero = run_arm0(root, case_id="01", commit="c", **PARTS)
+    assert [option["value"] for option in analyze_stack(root)["fields"]["language"]["candidates"]] == ["go", "python", "rust"]
+    assert [option["value"] for option in zero["fields"]["language"]["candidates"]] == ["python", "rust"]
+    looked = ask(("analyze_stack", {}), ("read_file", {"path": "requirements.txt"}))
+    records = [run_arm1(zero, root, Model(), synthetic_case=True)]
+    setup.replies = [reply(looked), reply(answer(**given))]
+    records.append(run_arm2(root, case_id="01", commit="c", **setup.common, **PARTS))
+    setup.replies = [reply(looked), reply(answer(**given)), *[reply(answer())] * 3]
+    records.append(run_arm3(root, case_id="01", commit="c", **{**setup.common, "budget": new_budget()}, **PARTS))
+    for record in records:
+        got = record["fields"]["language"]
+        assert (record["run_status"], got["status"], got["value"], [option["value"] for option in got["candidates"]]) == ("success", status, value, names)
+        write_record(tmp_path / "out", record)
+    (tmp_path / "answers").mkdir()
+    right = {"language": field("candidate", candidates=[{"value": "c++", "evidence": [evidence("requirements.txt", 1)]}])}
+    (tmp_path / "answers" / "01.json").write_text(json.dumps({"fields": right}), encoding="utf-8")
+    result = collect([tmp_path / "out"], tmp_path / "answers", cases=("01",))
+    want = "correct_abstain" if names == ["c++"] else "wrong_confirmed" if value else "missed"
+    assert not result["problems"] and [row["fields"]["language"]["outcome"] for row in result["rows"]] == [want] * 3
 
 
 # ---- 모의 응답(#517)과 실제 함수 ----
