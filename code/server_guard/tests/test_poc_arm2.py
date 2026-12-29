@@ -147,7 +147,7 @@ def test_the_first_arm_is_told_the_same_field_rules():
 
 def test_only_the_four_supported_languages_may_be_named():
     line = next(line for line in STACK_DUTY.splitlines() if line.startswith("- language:"))
-    assert "python, javascript, typescript, java 중 하나" in line and "이 넷이 아니면 unknown" in line
+    assert "python, javascript, typescript, java, kotlin 중 하나" in line and "c++와 rust는 confirmed로 적지 않고" in line and "이 일곱이 아니면 unknown" in line
 
 
 def test_tools_for_one_role_can_be_picked_by_name(tmp_path):

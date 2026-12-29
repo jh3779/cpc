@@ -22,7 +22,7 @@ from typing import Any
 from .agent_loop import FILE_CALLS_PER_CASE, FILE_CALLS_PER_ROLE, LoopResult, Tool, ToolRun, run_loop
 from .llm_arm import Chat, load_key
 from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES, field
-from .poc_runner import (NOT_APPLICABLE_FIELDS, audit_attempts, audit_end, audit_usage, names_case_folder, option_value, usable,
+from .poc_runner import (NOT_APPLICABLE_FIELDS, audit_attempts, audit_end, audit_usage, lower_to_candidate, names_case_folder, option_value, usable,
                          valid_value)
 from .service_root import service_root_in
 
@@ -200,6 +200,7 @@ def _checked(answer: dict[str, Any], fields: Sequence[str], found: dict[str, dic
 
 def _accept(name: str, item: Any, tooled: dict[str, Any] | None, seen: Lines, locks: set[str], case_paths: set[str]) -> dict[str, Any] | None:
     """받을 수 있는 답이면 결과 모양으로 옮긴다. 아니면 None. 후보는 받을 수 없는 것만 뺀다."""
+    item = lower_to_candidate(name, item)
     status = item.get("status") if isinstance(item, dict) else None
     given = item.get("evidence") if isinstance(item, dict) else None
     if status == "not_applicable":
