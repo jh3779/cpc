@@ -71,13 +71,19 @@ _VALUE_TAG = re.compile(r"(?i)(<value>)[^<]+")
 _VALUE_KEY = re.compile(r"(?i)^(\s*(?:-\s+)?)[\"']?value[\"']?\s*[:=]|<value>")
 _ANY_NAME = re.compile(r"(?i)^\s*(?:-\s+)?[\"']?name[\"']?\s*[:=]|<name>")
 _ITEM = re.compile(r"\s*-\s")
-_ITEM_END = re.compile(r"\s*(?:[}\]]|</|---)")
+# 항목이 끝나는 줄. `[database]`·`[[servers]]` 같은 TOML·INI의 구역 제목도 끝이다
+_ITEM_END = re.compile(r"\s*(?:[}\]]|</|---|\[\[?[\w.-][^\[\],]*\]\]?\s*(?:[#;].*)?$)")
 _OPEN_TAG = re.compile(rf"(?i)<([\w.:-]*{_WORD}[\w.:-]*|value)(?:\s[^<>]*)?(?<!/)>(?![^\n]*</)")
 _XML_TEXT = re.compile(r"(^|>)[^<>]*[^<>\s][^<>]*(?=<|$)")
 _HEREDOC = re.compile(r"<<-?\s*[\"']?(\w+)")
 _WRAPPED = re.compile(rf"(?i)(?:(?<![\w-])--?[\w-]*{_ANY}[\w-]*\s*=?|(?<![\w.$-])[\w.-]*{_ANY}[\w.-]*\s*[=:])\s*\\\s*$")     # `--token \`: 값이 다음 줄에 있다. `$TOKEN \`은 아니다
+_OPTION = re.compile(rf"(?i)(?<![\w-])--?[\w-]*{_ANY}[\w-]*\s*=?\s*\\\s*$")     # 그 가운데 명령줄 옵션. 값은 낱말 하나고 그 뒤는 다른 옵션이다
+_ARGUMENT = re.compile(r"""\s*((?:"(?:\\.|[^"\\])*"|'[^']*'|\\[^\r]|[^\s"'\\])+)(?=\s|\\?\s*$)""")
+_REFERENCE = re.compile(r"""(["']?)\$(?:\w+|\{\w+\})\1""")
 # 여러 줄로 적은 대입: 비밀 이름 뒤의 `=`나 `:`부터가 값이다
 _GIVEN = re.compile(rf"(?i)(?<![\w.-])[\w.-]*{_WORD}[\w.-]*([\"']?)\]?\s*(?:(?::\s*[\w.|\[\] ]+)?(=)(?![=>])|(:)(?!:))")
+_LOOSE_GIVEN = re.compile(rf"(?i)(?<![\w.-])[\w.-]*{_ANY}([\"']?)\]?\s*(?:(?::\s*[\w.|\[\] ]+)?(=)(?![=>])|(:)(?!:))\s*\(?\s*$")     # `cookie = (`. 바로 다음이 문자열일 때만 값으로 본다
+_LITERAL = re.compile(r"\s*[A-Za-z]{0,2}[\"'`]")
 _FUNCTION = re.compile(r"=>|\b(?:function|class|lambda|def)\b")
 _GOES_ON = re.compile(r"(?:[+\\=?:.]|\|\||&&|\bor|\band)\s*$")
 _CHILD = re.compile(r"^(\s*(?:-\s+)?[\"']?[\w.-]+[\"']?\s*:\s+)\S.*$")
@@ -111,6 +117,11 @@ def _masked_config(lines: list[str], xml: bool) -> list[str]:
                 _, mark, rest = line.partition(until)
                 out.append(REDACTED + mark + _line(rest, False, False) if mark else REDACTED)
                 until = "" if mark else until
+            elif until == "--":                                  # 앞줄이 `--token \`로 끝났다. 값 하나만 가리고 뒤의 옵션은 남긴다
+                line, until = _argument(redact_secrets(line)[0])
+                if not until and _WRAPPED.search(line):
+                    until = "--" if _OPTION.search(line) else "\\"
+                out.append(line)
             elif until == "\\":                                  # 앞줄이 `\`로 끝났다
                 out.append(REDACTED)
                 until = until if line.rstrip().endswith("\\") else ""
@@ -147,9 +158,25 @@ def _masked_config(lines: list[str], xml: bool) -> list[str]:
             elif document:
                 until = document.group(1)
         if not until and _WRAPPED.search(source):
-            until = "\\"
+            until = "--" if _OPTION.search(source) else "\\"
+            if line == source:                                   # 줄 끝의 `\`는 값이 아니다. 위에서 이미 가린 줄은 그대로 둔다
+                head = source.rstrip()[:-1]
+                masked = _line(head, False, False) + source[len(head):]
         out.append(masked)
     return out
+
+
+def _argument(line: str) -> tuple[str, str]:
+    """`--token \\` 다음 줄에서 값 하나를 가린 줄과, 값이 아직 끝나지 않았으면 다음 줄에 이어 쓸 표시."""
+    if line.strip() in ("", "\\") or line.lstrip().startswith("#"):       # 값이 더 아래에 있다. 이어진 명령 사이의 주석은 지나간다
+        return line, "--"
+    found = _ARGUMENT.match(line) if len(line) <= _MAX_LINE else None
+    if found is None:                                            # 닫히지 않은 따옴표. 어디서 끝나는지 몰라 이어진 줄을 모두 가린다
+        return REDACTED, "\\" if line.rstrip().endswith("\\") else ""
+    value, rest = found.group(1), line[found.end():]
+    if not _REFERENCE.fullmatch(value):                          # `$API_TOKEN`은 값이 아니라 이름이다
+        value = REDACTED
+    return line[:found.start(1)] + value + _line(rest, False, False), "--" if rest.rstrip() == "\\" and not rest[0].isspace() else ""
 
 
 def _valued(lines: list[str]) -> set[int]:
@@ -211,7 +238,8 @@ def _masked_code(lines: list[str], bare: bool) -> list[str]:
             if quote:
                 masked = line[:line.rfind(quote) + len(quote)] + REDACTED
         if inside is None:
-            stack, start = None if quote else _opened(line, plain, bare), indent
+            following = next((after for after in lines[number + 1:number + 4] if _plain(after[:_MAX_LINE], bare).strip()), "")      # 빈 줄과 주석은 지나간다
+            stack, start = None if quote else _opened(line, plain, bare, following), indent
         elif plain.strip():                                      # 빈 줄과 주석은 지나간다
             stack = _walk(plain, inside)
         out.append(masked)
@@ -224,8 +252,8 @@ def _plain(line: str, bare: bool) -> str:
     return re.split(r"#" if bare else r"//|/\*", blank, maxsplit=1)[0]
 
 
-def _opened(line: str, plain: str, bare: bool) -> list[str] | None:
-    """이 줄에서 비밀 이름에 넣기 시작한 값이 다음 줄로 이어지면 열려 있는 괄호들, 아니면 None."""
+def _opened(line: str, plain: str, bare: bool, following: str) -> list[str] | None:
+    """이 줄에서 비밀 이름에 넣기 시작한 값이 다음 줄로 이어지면 열려 있는 괄호들, 아니면 None. `following`은 그다음 줄이다."""
     for given in _GIVEN.finditer(line):
         at = given.end() - 1
         if plain[at:at + 1] != line[at]:                         # 문자열이나 주석 속의 글자
@@ -237,6 +265,9 @@ def _opened(line: str, plain: str, bare: bool) -> list[str] | None:
         stack = _walk(plain[at + 1:], [], True)
         if stack is not None:
             return stack
+    loose = _LOOSE_GIVEN.search(plain) if _LITERAL.match(following) else None     # `session = (` 다음의 `sessionmaker(…)`는 값이 아니다
+    if loose and not (bare and loose.group(3) and not loose.group(1)):
+        return ["("] if plain.rstrip().endswith("(") else []
     return None
 
 

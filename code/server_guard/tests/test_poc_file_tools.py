@@ -244,6 +244,18 @@ MASKED = [
     ("a.py", 'password = load(1,\n"hunter2")\nhost = "db"', "hunter2", 'host = "db"'), ("a.js", 'const token = // next line\n"hunter2";\nconst host = "db";', "hunter2", 'host = "db"'),
     ("a.js", 'mail({\n  auth: {\n    user: "hunter2",\n  },\n  host: "db" });', "hunter2", 'host: "db"'),
     ("a.py", 'SECRET = (\n  """\nhunter2\n"""\n)\nhost = "db"', "hunter2", 'host = "db"'),
+    # 이어진 명령에서는 옵션의 값 하나만 가린다
+    ("Dockerfile", "RUN tool --token \\\n  hunter2 \\\n  --port 8080", "hunter2", "--port 8080"), ("Dockerfile", 'RUN tool --token \\\n  "hunter2 more" --port 8080', "hunter2", "--port 8080"),
+    ("Dockerfile", "RUN tool --token \\\n  # note\n  hunter2 \\\n  --port 8080", "hunter2", "--port 8080"), ("Dockerfile", "RUN tool --token \\\nabc\\\nhunter2 \\\n  --port 8080", "hunter2", "--port 8080"),
+    ("Dockerfile", "RUN tool --token \\\n  one \\\n  --password \\\n  hunter2 \\\n  --port 8080", "hunter2", "--port 8080"),
+    ("Dockerfile", "RUN tool --token \\\n  one --password=hunter2 \\\n  --port 8080", "hunter2", "--port 8080"), ("Dockerfile", 'RUN tool --token \\\n  "abc \\\nhunter2" \\\n  --port 8080\nEXPOSE 80', "hunter2", "EXPOSE 80"),
+    ("a.yml", "credentials:\n  a: hunter2 --token \\\n    x\nport: 80", "hunter2", "port: 80"),
+    ("a.properties", "password=\\\n  one \\\n  hunter2\nport=80", "hunter2", "port=80"),
+    # 값이 이름보다 먼저 와도 같은 구역이면 가리고, 다른 구역의 값은 남긴다
+    ("a.toml", '[server.port]\nvalue = 8080\n\n[database]\nvalue = "hunter2"\nname = "DB_PASSWORD"', "hunter2", "value = 8080"),
+    ("a.ini", "[database]\nname = DB_PASSWORD\nvalue = hunter2\n[server]\nvalue = 8080", "hunter2", "value = 8080"),
+    ("a.py", 'cookie = (\n    "hunter2"\n)\nhost = "db"', "hunter2", 'host = "db"'), ("a.py", 'signature = (  # note\n\n    b"hunter2"\n    b"hunter2")\nhost = "db"', "hunter2", 'host = "db"'),
+    ("a.js", 'const cookie =\n  "hunter2";\nconst host = "db";', "hunter2", 'host = "db"'),
     ("a.txt", "a\n-----BEGIN " + "PRIVATE KEY-----\nhunter2\n-----END " + "PRIVATE KEY-----\nb", "hunter2", "b"),
 ]
 
@@ -302,6 +314,11 @@ def test_lines_without_a_value_are_left_alone(root, name, line):
     assert search_files(root, line, name)["data"]["matches"] == [{"path": name, "line": 1, "text": line}]
 
 
+def test_a_value_that_goes_on_is_masked_with_windows_line_ends():
+    masked = mask_values("RUN tool --token \\\r\nabc\\\r\nhunter2 \\\r\n  --port 8080\r\n", "Dockerfile")
+    assert masked == "RUN tool --token \\\r\n<redacted>\\\r\n<redacted> \\\r\n  --port 8080\r\n"
+
+
 @pytest.mark.parametrize("name, text", [
     ("package.json", '{\n  "dependencies": {\n    "passport": "^0.7.0",\n    "express-session": "^1.18.0",\n    "pg": "^8.0.0"\n  }\n}'),
     ("a.properties", "spring.session.store-type=redis\nserver.port=80"), ("a.yml", "spring:\n  session:\n    store-type: redis\nserver:\n  port: 80"),
@@ -309,7 +326,9 @@ def test_lines_without_a_value_are_left_alone(root, name, line):
     ("a.py", 'if token:\n    engine = create_engine("sqlite:///app.db")'), ("a.py", 'session = sessionmaker(\n    bind=create_engine("sqlite:///app.db"))'),
     ("a.js", 'const authenticate = async (req, res) => {\n  const client = connect("redis");\n};'), ("a.py", 'SECRET_KEYS = [\n    "A_TOKEN",\n    "B_TOKEN"\n]'),
     ("a.py", 'API_KEY = (\n    os.getenv("API_KEY")\n)'), ("a.yml", "- name: PORT\n  value: 80\n- name: HOST\n  value: db"),
-    ("Dockerfile", "RUN login $API_TOKEN \\\n  && serve --port 80"), ("a.yml", "- key: app\n  operator: In"), ("a.xml", "<name>port</name>\n<value>80</value>")])
+    ("Dockerfile", "RUN login $API_TOKEN \\\n  && serve --port 80"), ("Dockerfile", 'RUN tool --token \\\n  "$API_TOKEN" \\\n  --port 8080'),
+    ("a.toml", '[server.port]\nvalue = 8080\n\n[database]\nname = "DB_PASSWORD"'), ("a.ini", "[server]\nvalue = 8080\n[database] ; main\nname = DB_PASSWORD"),
+    ("a.toml", '[[env]]\nname = "DB_PASSWORD"\n[[env]]\nvalue = 8080'), ("a.py", 'session = (\n    sessionmaker(bind=create_engine("sqlite:///app.db"))\n)'), ("a.yml", "- key: app\n  operator: In"), ("a.xml", "<name>port</name>\n<value>80</value>")])
 def test_nothing_is_lost_around_a_word_that_only_looks_secret(name, text):
     """가리기가 넓어져 2안·3안이 보던 포트와 DB의 근거가 사라지면 안 된다."""
     assert mask_values(text, name) == text
