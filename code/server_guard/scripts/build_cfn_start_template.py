@@ -10,7 +10,7 @@
     python3 code/server_guard/scripts/build_cfn_start_template.py --write   # 정책 JSON이 바뀐 뒤 템플릿을 다시 만든다
     python3 code/server_guard/scripts/build_cfn_start_template.py --check   # 파일이 최신인지 확인(다르면 종료 코드 1)
 
-**기관 설정 템플릿(D-117 ②)**: 같은 도구가 `--target org`로 기관 설정용 템플릿(`CFN템플릿-기관설정-v05.json` — v01~v04는 기록으로 남겨 두고 생성기는 v05만 만든다)도 만든다 — 읽기·삭제·태그 역할 3개와 학생 권한 정책 1개, 선택 항목(기본 꺼짐)으로 배포 역할과 서버용 역할.
+**기관 설정 템플릿(D-117 ②)**: 같은 도구가 `--target org`로 기관 설정용 템플릿(`CFN템플릿-기관설정-v06.json` — v01~v05는 기록으로 남겨 두고 생성기는 v06만 만든다)도 만든다 — 읽기·삭제·태그 역할 3개와 학생 권한 정책 1개, 선택 항목(기본 꺼짐)으로 배포 역할과 서버용 역할.
 `--target`을 쓰지 않으면 지금까지처럼 시작용 템플릿만 만든다(동작·출력 그대로). 기관 설정용 정책 본문도 `policies/`의 정책 JSON이 단일 원본이다.
 정책 JSON 안의 `${TagPrefix}`·`${ExternalId}`·`${BrokerPrincipalArn}`·`${AWS::AccountId}`만 템플릿 매개변수로 바뀌고, `${aws:...}`는 IAM 정책 변수라 그대로 둔다.
     python3 code/server_guard/scripts/build_cfn_start_template.py --target org --write
@@ -140,11 +140,11 @@ def build() -> dict[str, Any]:
 
 
 # ---------- 기관 설정 템플릿 (D-117 ②, 정책 본문은 policies/의 JSON이 단일 원본) ----------
-ORG_OUT_FILE = POLICY_DIR / "CFN템플릿-기관설정-v05.json"
-ORG_TEMPLATE_VERSION = "org-setup-v05"      # 출력 TemplateVersion과 역할 태그의 값 — 템플릿 내용이 바뀌면 새 파일(-v06)로 올린다. v02: 연결 점검용 정책 조회 권한(읽기 역할, 12-22 소유자 지시), v03: 브로커의 소스 신원 허용(세 역할 신뢰 정책, 12-26 소유자 승인), v04: 배포 역할·서버용 역할을 선택 항목으로 추가(12-27 소유자 결정), v05: 보안 그룹의 사용처를 보는 읽기 권한 하나(12-27 소유자 결정)
+ORG_OUT_FILE = POLICY_DIR / "CFN템플릿-기관설정-v06.json"
+ORG_TEMPLATE_VERSION = "org-setup-v06"      # 출력 TemplateVersion과 역할 태그의 값 — 템플릿 내용이 바뀌면 새 파일(-v07)로 올린다. v02: 연결 점검용 정책 조회 권한(읽기 역할, 12-22 소유자 지시), v03: 브로커의 소스 신원 허용(세 역할 신뢰 정책, 12-26 소유자 승인), v04: 배포 역할·서버용 역할을 선택 항목으로 추가(12-27 소유자 결정), v05: 보안 그룹의 사용처를 보는 읽기 권한 하나(12-27 소유자 결정), v06: CloudTrail 기록과 휴지통 규칙을 보는 읽기 권한 셋(12-28 소유자 결정)
 ORG_DOC = "docs/02_technical-design/기관-설정-템플릿-초안-20261219.md"
 ORG_POLICY_FILES = {                         # 자원 → (정책 JSON, 종류). 신뢰 정책은 읽기 역할과 세션 태그를 쓰는 역할(삭제·태그)이 다르다
-    "ReadRole": ("IAM정책-기관설정-읽기-v04.json", "IAM신뢰정책-기관설정-읽기-v02.json"),
+    "ReadRole": ("IAM정책-기관설정-읽기-v05.json", "IAM신뢰정책-기관설정-읽기-v02.json"),
     "DeleteRole": ("IAM정책-기관설정-삭제-v01.json", "IAM신뢰정책-기관설정-세션태그-v02.json"),
     "TagRole": ("IAM정책-기관설정-태그-v01.json", "IAM신뢰정책-기관설정-세션태그-v02.json"),
 }

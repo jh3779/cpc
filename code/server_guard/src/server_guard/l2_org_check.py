@@ -8,7 +8,8 @@
    권한은 `IAM정책-서비스브로커-연결점검-v01.json`의 빈칸 둘만 채워 준다(기관의 읽기 역할만 — `<접두어>*`로 넓히면 배포 역할까지 열린다). 브로커 ARN 한 줄을 **승인 파일**
    (기본 `~/.config/server-guard/approved_broker_role_arn`, 설정 파일과 따로)에 적는다 — 설정 파일의 브로커와 다르면 점검하지 않는다.
 2. External ID: `python -c "from server_guard.org_aws import new_external_id; print(new_external_id())"`
-3. 기관(시험) 계정에서 `docs/02_technical-design/policies/CFN템플릿-기관설정-v05.json`으로 스택을 만든다(ExternalId·TagPrefix·BrokerPrincipalArn, 배포까지 시험하면 EnableDeploy=true).
+3. 1의 브로커 역할이 IAM에 **있는 것을 확인한 뒤** 기관(시험) 계정에서 `docs/02_technical-design/policies/CFN템플릿-기관설정-v06.json`으로 스택을 만든다(ExternalId·TagPrefix·BrokerPrincipalArn, 배포까지 시험하면 EnableDeploy=true).
+   역할이 아직 없으면 `Invalid principal in policy`로 스택이 되돌려진다(2026-12-27 실제 시험).
 4. 브로커 역할을 맡는 AWS 프로파일을 만든다(`role_arn`·`source_profile`, MFA를 요구하면 `mfa_serial` — 코드는 boto3가 실행 때 묻는다).
 5. `org_check.example.json`을 **저장소 밖**(기본 `~/.config/server-guard/org_check.json`)에 복사해 채운다. `issued_owner_ids`는 첫 연결이면 빈 목록이다.
 
@@ -108,13 +109,27 @@ def require_pinned_broker(target: CheckTarget, env: Mapping[str, str]) -> None:
         raise CheckConfigError("서비스 브로커는 점검할 기관 계정과 다른 계정에 있어야 한다(D-118 ②)")
 
 
+def _refusal_hint(exc: ClientError) -> str:
+    """프로파일이 브로커 역할을 맡다 거부됐을 때 어디를 볼지. AWS 문구에는 계정 번호·ARN이 있어 싣지 않고, 아는 문구일 때만 정해 둔 말로 바꾼다.
+    권한 거부 문구만으로는 호출자 정책과 역할 신뢰 정책 중 어느 쪽인지 정하지 못하므로 둘 다 안내한다."""
+    error = exc.response.get("Error", {})
+    message = str(error.get("Message") or "")
+    if exc.operation_name != "AssumeRole" or error.get("Code") != "AccessDenied":
+        return ""
+    if "MultiFactorAuthentication failed" in message:
+        return " — AWS가 MFA를 받지 않았다. 새로 바뀐 코드로 다시 실행하고, 되풀이되면 프로파일의 mfa_serial을 확인한다"
+    if "is not authorized to perform" in message:
+        return " — 이 사용자의 정책이 sts:AssumeRole을 허용하는지, 브로커 역할이 있고 그 신뢰 정책이 이 사용자를 허용하는지 모두 확인한다"
+    return ""
+
+
 def _broker_sts(session_factory: Callable[..., Any], profile: str, region: str, broker_principal_arn: str) -> Any:
     """브로커 프로파일의 STS 클라이언트. 호출자가 설정의 브로커 역할이 아니면(관리자 사용자·다른 역할) 돌려주지 않는다."""
     try:
         sts = session_factory(profile_name=profile, region_name=region).client("sts")
         caller = str(sts.get_caller_identity().get("Arn", ""))
     except ClientError as exc:
-        raise CheckConfigError(f"브로커 신원을 확인하지 못했다: {exc.response.get('Error', {}).get('Code', 'unknown')}") from None
+        raise CheckConfigError(f"브로커 신원을 확인하지 못했다: {exc.response.get('Error', {}).get('Code', 'unknown')}{_refusal_hint(exc)}") from None
     except BotoCoreError as exc:
         raise CheckConfigError(f"브로커 신원을 확인하지 못했다: {type(exc).__name__}") from None
     broker = _BROKER_ROLE.fullmatch(broker_principal_arn)
