@@ -609,11 +609,20 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
         raise ValueError("비밀값이 없는 합성 사례라고 선언한 경우에만 파일을 LLM에 보낸다(D-032)")
     record = copy.deepcopy(record0)
     record.update(arm=1, model_config=getattr(chat, "model", None))
-    targets = [name for name, item in record["fields"].items() if item["status"] not in ("confirmed", "not_applicable")]
     # 0안이 시작을 거절한 기록. 예전 기록에는 `service_root`가 "."로 남아 있고, 분석 하나가 낸 `invalid_root`는 `success`로 온다
     if record["run_status"] == "failure" and any(error["code"] == "invalid_root" for error in record["errors"]):
         record.update(service_root=None, stop_reason="error")
         return record
+    record, spent = measure(_ask_model, record, case_root, chat)     # 2안·3안처럼 파일 고르기부터 답 검사까지 모두 잰다
+    for key in ("elapsed_ms", "cpu_ms"):
+        record["measurements"][key] = record["measurements"][key] + spent[key]
+    record["measurements"]["max_memory_mb"] = spent["max_memory_mb"]
+    return record
+
+
+def _ask_model(record: dict[str, Any], case_root: str | Path, chat: Any) -> dict[str, Any]:
+    """규칙이 정하지 못한 필드를 LLM에 한 번 묻고 답을 검사해 `record`에 채운다."""
+    targets = [name for name, item in record["fields"].items() if item["status"] not in ("confirmed", "not_applicable")]
     root = service_root_in(case_root, record["service_root"])
     if root is None:                                             # 0안이 분석한 뒤에 폴더가 바뀌었다
         return _stopped(record, "error", "invalid_root")
@@ -644,7 +653,7 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
         return None
 
     modules = Modules()
-    reply, measurements = measure(modules.run, "llm", call)
+    reply = modules.run("llm", call)
     entries, bad_lines = _attempts(chat, offset, before, reserved)
     record["llm_calls"] = entries
     # 감사 파일을 읽지 못했거나, 보낸 요청의 줄이 통째로 없어졌다. 깨진 줄이 있어도 그 요청의 것인지는 알 수 없다
@@ -654,9 +663,6 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     record["usage"]["cost_usd"] = _cost(record["usage"], getattr(chat, "budget", None))
     if bad_lines:
         record["errors"].append({"code": "audit_bad_line", "path": None})
-    for key in ("elapsed_ms", "cpu_ms"):
-        record["measurements"][key] = record["measurements"][key] + measurements[key]
-    record["measurements"]["max_memory_mb"] = measurements["max_memory_mb"]
     record["measurements"]["modules"] = [*record["measurements"].get("modules", []), *modules.rows()]      # 예전 0안 기록에는 이 칸이 없다
     if audited and uncounted or any(entry["status"] == "unknown" for entry in entries):   # 요청은 끝났는데 완료 줄이 없다. 답이 있어도 호출 기록이 빠져 비교에 쓸 수 없다
         if failure == "llm_call_cap":                            # 다시 실행하려면 추가 승인이 필요하다는 표시라 가리지 않는다

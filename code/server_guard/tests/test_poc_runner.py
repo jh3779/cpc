@@ -10,10 +10,11 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from server_guard import poc_runner
+from server_guard import poc_measure, poc_runner
 from server_guard.poc_fields import FIELD_NAMES, SKIPPED_DIRS, field
 from server_guard.stack import analyze_stack
 
@@ -801,6 +802,26 @@ def test_arm0_and_arm1_say_where_the_time_went(tmp_path, parts, added):
     assert [row["module"] for row in zero["measurements"]["modules"]] == names
     assert [(row["module"], row["calls"]) for row in one["measurements"]["modules"]] == [(name, 1) for name in [*names, "llm"]]
     assert one["measurements"]["modules"][:-1] == zero["measurements"]["modules"]
+
+
+@pytest.mark.parametrize("nothing_to_send, total, modules", [(False, 1111, [("llm", 1000.0)]), (True, 1, [])])
+def test_the_total_time_of_arm1_covers_everything_around_the_model_call(tmp_path, monkeypatch, nothing_to_send, total, modules):
+    """2안·3안의 전체 시간과 같은 범위다: 파일 고르기, 프롬프트 만들기, 모델 호출, 답 검사. 보낼 파일이 없어 묻지 않아도 쓴 시간은 적는다."""
+    clock, chat = [0.0], FakeChat({"fields": {}})
+
+    def slow(fn, seconds):
+        def run(*args, **kwargs):
+            clock[0] += seconds
+            return fn(*args, **kwargs)
+        return run
+    monkeypatch.setattr(poc_measure, "time", SimpleNamespace(perf_counter=lambda: clock[0], process_time=lambda: 0.0))
+    monkeypatch.setattr(poc_runner, "_select", slow((lambda *_: {}) if nothing_to_send else poc_runner._select, 0.001))
+    monkeypatch.setattr(poc_runner, "_prompt", slow(poc_runner._prompt, 0.01))
+    monkeypatch.setattr(poc_runner, "_shown_lines", slow(poc_runner._shown_lines, 0.1))
+    monkeypatch.setattr(chat, "json_call", slow(chat.json_call, 1.0))
+    zero, one = _arm1(tmp_path, chat)
+    assert (zero["measurements"]["elapsed_ms"], one["measurements"]["elapsed_ms"]) == (0, total)
+    assert [(row["module"], row["elapsed_ms"]) for row in one["measurements"]["modules"][len(zero["measurements"]["modules"]):]] == modules
 
 
 def test_arm1_accepts_an_older_record_without_module_times(tmp_path):
