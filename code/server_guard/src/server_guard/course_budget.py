@@ -23,7 +23,7 @@ from .cost_compare import EXCEEDED, REACHED, UNCONFIRMED, WITHIN, Thresholds, Us
 from .db import Database, Transaction, money
 from .model import ResourceSpec
 from .plan_cost import REASONS as COST_REASONS
-from .plan_cost import RESOURCE_COLUMNS, PlanCost, PlanCosts, ReadAt, snapshot_part
+from .plan_cost import PlanCost, PlanCosts, ReadAt, registered, snapshot_part
 from .pricing import estimate
 
 _log = logging.getLogger(__name__)
@@ -96,11 +96,10 @@ class CourseBudgets:
         now = self._now()
         with self._database.transaction() as tx:
             course = _course(tx, course_id)
-            rows = tx.all(f"SELECT {RESOURCE_COLUMNS} FROM resources r JOIN cloud_accounts c ON c.cloud_account_id = r.cloud_account_id "
-                          "JOIN plan_owners p ON p.plan_id = r.plan_id JOIN teams t ON t.team_id = p.team_id WHERE t.course_id = ?", (course_id,))
+            found = registered(tx, "JOIN plan_owners p ON p.plan_id = r.plan_id JOIN teams t ON t.team_id = p.team_id WHERE t.course_id = ?", (course_id,))
             llm = _llm(tx, course)
-        cloud = self._costs.measure(rows, as_of=min(now, course.end), since=course.start)
-        ahead = self._costs.ahead(rows, since=max(now, course.start), end=course.end)
+        cloud = self._costs.measure(found, as_of=min(now, course.end), since=course.start)
+        ahead = self._costs.ahead(found, since=max(now, course.start), end=course.end)
         planned = sum((c.total for c in ahead), Decimal(0))
         unconfirmed = {**cloud.unconfirmed, **dict.fromkeys(self._not_recorded)}
         report = None if course.limit is None else usage_report(

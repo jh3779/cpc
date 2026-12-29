@@ -5,10 +5,10 @@
 서비스에는 연결하지 않았다.
 """
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from uuid import uuid4
 
-from .db import Database, Duplicate
+from .db import Database, Duplicate, timestamp
 from .discord_notifications import (
     REVIEW_OFFSETS, Claim, DeliveryRecord, DeliveryState, Destination, ExpiryNotice, told_link_version,
 )
@@ -30,11 +30,6 @@ def first_link_alert_key(github_id, link_version, kind, team_id, team_channel_id
 def channel_alert_id(notice_id: str, channel_id: str) -> str:
     """이전한 기록 가운데 채널만 다른 같은 알림 ID를 담는 값. 알림 ID는 한 줄이라 줄바꿈이 겹치지 않는다."""
     return f"{notice_id}\n{channel_id}"
-
-
-def timestamp(value):
-    """저장하는 시각 글자(UTC ISO 8601)."""
-    return value.astimezone(timezone.utc).isoformat()
 
 
 class SharedDeliveryStore:
