@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .boto3_cloud import translate_error
@@ -30,6 +31,7 @@ SETTLED_AFTER = timedelta(minutes=20)              # 이보다 오래된 요청�
 _REQUEST_TAG = "cleanup-request-id"
 _READY_SECONDS, _GONE_SECONDS, _POLL_SECONDS = 180, 300, 5
 _CREATE_CALL = {"volume": "CreateVolume", "instance": "RunInstances"}
+_DELETE_CALL = {"volume": "DeleteVolume", "instance": "TerminateInstances"}
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,8 @@ class AwsIsolatedRestore:
     def __init__(self, cloud: Any, network: CheckerNetwork, journal: CreationJournal, *, now: Callable[[], datetime] | None = None,
                  sleep: Callable[[float], None] = time.sleep) -> None:
         self._ec2, self._trail = cloud.ec2, cloud._trail
+        # 만들기는 자동 재시도 없이 한 번만 보낸다. 재시도는 원장에 예약하지 않은 유료 호출이 된다.
+        self._once = cloud._session.client("ec2", config=Config(retries={"total_max_attempts": 1, "mode": "standard"}))
         self._network, self._journal = network, journal
         self._now, self._sleep = now or (lambda: datetime.now(timezone.utc)), sleep
         self._nonces: dict[str, str] = {}
@@ -91,7 +95,7 @@ class AwsIsolatedRestore:
             if snap["State"] != "completed" or snap["Encrypted"] or snap["VolumeSize"] > MAX_VOLUME_GIB:
                 raise NotSupported("완료된 암호화하지 않은 20GiB 이하 스냅샷만 검사한다")
             zone = self._ec2.describe_subnets(SubnetIds=[self._network.subnet_id])["Subnets"][0]["AvailabilityZone"]
-        return self._create("volume", tags, lambda token, named: self._ec2.create_volume(
+        return self._create("volume", tags, lambda token, named: self._once.create_volume(
             SnapshotId=snapshot_id, AvailabilityZone=zone, VolumeType="gp3", ClientToken=token,
             TagSpecifications=[_tag_spec("volume", named)])["VolumeId"])
 
@@ -103,7 +107,7 @@ class AwsIsolatedRestore:
         self._wait(lambda: self._state("volume", volume_id) == "available", _READY_SECONDS, "volume_not_ready")
         nonce = new_nonce()
         # 루트 디스크에는 요청 태그를 붙이지 않는다. 서버와 함께 지워지며, 붙이면 기록에 없는 임시 볼륨으로 보인다.
-        checker = self._create("instance", tags, lambda token, named: self._ec2.run_instances(
+        checker = self._create("instance", tags, lambda token, named: self._once.run_instances(
             ImageId=self._network.image_id, InstanceType=INSTANCE_TYPE, MinCount=1, MaxCount=1, ClientToken=token,
             UserData=user_data(volume_id, nonce),
             MetadataOptions={"HttpTokens": "required", "HttpPutResponseHopLimit": 1},
@@ -157,6 +161,10 @@ class AwsIsolatedRestore:
                 out.add((row["kind"], row["resource_id"]))
         return frozenset(out)
 
+    def nothing_created(self, request_id: str) -> bool:
+        rows = self._journal.rows(request_id)
+        return bool(rows) and all(r["state"] == "refused" for r in rows)
+
     def _resolve(self, row: dict[str, Any]) -> bool:
         """응답을 잃은 생성 요청의 결과를 찾아 `row`와 기록을 고친다. 아직 모르면 False."""
         kind, token = row["kind"], row["token"]
@@ -185,7 +193,16 @@ class AwsIsolatedRestore:
         if state is not None:
             return state == ("terminated" if kind == "instance" else "deleted")
         row = self._row(kind, resource_id)
-        return row is not None and (row["state"] == "deleted" or self._now() - datetime.fromisoformat(row["at"]) >= SETTLED_AFTER)
+        return row is not None and (row["state"] == "deleted" or self._delete_recorded(row))
+
+    def _delete_recorded(self, row: dict[str, Any]) -> bool:
+        """삭제가 받아들여진 뒤 기록하기 전에 멈췄으면 호출 기록이 근거다. 시간이 지났다는 것은 근거가 아니다."""
+        def this_one(body: dict[str, Any]) -> bool:
+            asked = body.get("requestParameters") or {}
+            ids = [i["instanceId"] for i in asked["instancesSet"]["items"]] if row["kind"] == "instance" else [asked.get("volumeId")]
+            return not body.get("errorCode") and row["resource_id"] in ids
+        with _aws_errors():
+            return bool(self._trail(_DELETE_CALL[row["kind"]], datetime.fromisoformat(row["at"]), this_one))
 
     # ---- 지우기 ----
     def delete_temp(self, kind: str, resource_id: str) -> None:
