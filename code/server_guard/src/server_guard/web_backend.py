@@ -1249,6 +1249,7 @@ class CleanupBackend:
                                 ledger=self.ledger, intents=self._intents(),
                                 proposer=_ScopedProposer(RuleAndExpiryProposer(RuleProposer()), allow=self.allow, extra=extra), approvers=frozenset({WEB_APPROVER}), policy_version=POLICY_VERSION,
                                 backup_poll=self._backup_poll, backup_max_wait=self._backup_max_wait, auto_stop_on_timeout=False,
+                                refresh_stale_backup=False,     # 이 파이프라인은 승인 뒤에만 돈다 — 새 백업은 「백업 만들기」로 만들고 다시 승인받는다
                                 request_prefix=f"web-{tag}{plan_id}")
             s = CleanupSession(plan_id, cloud, pipeline, channel, extra=extra)
             try:
