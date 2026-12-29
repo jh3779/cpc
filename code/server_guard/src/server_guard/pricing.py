@@ -211,6 +211,20 @@ def _size(value: object) -> int | None:
     return value if type(value) is int and value > 0 else None
 
 
+def _unreadable(specs: Iterable[ResourceSpec], region: str, days: int) -> Estimate:
+    missing = tuple(Uncosted(s.kind, "price_table_unreadable") for s in specs if s.kind not in NO_CHARGE_KINDS)
+    return Estimate(region, days, (), missing, ASSUMPTIONS, (), ())
+
+
+def estimate_all(plans: Iterable[Iterable[ResourceSpec]], *, region: str, days: int) -> list[Estimate]:
+    """여러 계획의 견적. 단가표를 한 번만 읽어 모두 같은 단가로 계산한다(읽는 사이 단가표가 바뀌어도 차이에 섞이지 않는다)."""
+    try:
+        prices = load_prices()
+    except PriceTableError:
+        return [_unreadable(specs, region, days) for specs in plans]
+    return [estimate(specs, region=region, days=days, prices=prices) for specs in plans]
+
+
 def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: dict[tuple[str, str], Price] | None = None) -> Estimate:
     """`days`일 동안 계속 켜 두었을 때의 예상 비용. `prices`를 주지 않으면 저장소의 단가표를 읽는다."""
     if type(days) is not int or days < 1:
@@ -228,8 +242,7 @@ def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: d
         try:
             prices = load_prices()
         except PriceTableError:
-            uncosted.extend(Uncosted(s.kind, "price_table_unreadable") for s in specs if s.kind not in NO_CHARGE_KINDS)
-            return result()
+            return _unreadable(specs, region, days)
     cloud = next((p.cloud for p in prices.values() if p.region == region), None)
     hours = Decimal(days * 24)
 
