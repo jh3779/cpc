@@ -260,6 +260,21 @@ MASKED = [
     ("a.js", 'const url = remote ? tokenizedUrl :\n  "postgres://app:hunter2@db/app";', "hunter2", "@db/app"), ("a.js", 'const url = { tokenizedUrl:\n  "hunter2", port: 80 };', "hunter2", "port: 80"),
     ("a.py", 'DB_AUTH = "postgres:hunter2"\nport = 80', "hunter2", "port = 80"), ("a.py", 'DB_PASSWORD = "redis:hunter2"\nport = 80', "hunter2", "port = 80"),
     ("a.js", 'const token = remote ? remoteToken : "hunter2";\nconst port = 80;', "hunter2", "port = 80"), ("a.js", 'const token = "mysql://db/app?password=hunter2";\nconst port = 80;', "hunter2", "port = 80"),
+    # 비밀값의 자리에 넣은 것은 DB 주소 모양이어도 가린다. 접속 옵션은 비밀값만 가린다
+    ('a.js', 'const c = {\n  password: "sqlite:///hunter2",\n  port: 80 };', 'hunter2', 'port: 80'),
+    ('a.js', 'const c = {\n  password:\n    "sqlite:///hunter2",\n  port: 80 };', 'hunter2', 'port: 80'),
+    ('a.js', 'const password = remote ?\n  tokenizedUrl :\n  "sqlite:///hunter2";\nconst port = 80;', 'hunter2', 'port = 80'),
+    ('a.js', 'config["password"] = "sqlite:///hunter2";\nconst port = 80;', 'hunter2', 'port = 80'),
+    ('a.py', 'url = os.getenv("DB_PASSWORD", "sqlite:///hunter2")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'user.set_password("sqlite:///hunter2")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'connect(host, password="sqlite:///hunter2", port=80)', 'hunter2', 'port=80'),
+    ('a.yml', 'password: "sqlite:///hunter2"\nport: 80', 'hunter2', 'port: 80'),
+    ('Dockerfile', 'ENV DB_PASSWORD "sqlite:///hunter2"\nEXPOSE 80', 'hunter2', 'EXPOSE 80'),
+    ('a.js', 'const url = remote ? tokenizedUrl :\n  "mysql://db/app?ssl=true&password=hunter2";', 'hunter2', 'mysql://db/app?ssl=true&password=<redacted>'),
+    # 여러 줄 문자열 속의 구역이나 항목 모양은 경계가 아니다
+    ('a.toml', '[database]\nname = "DB_PASSWORD"\nnote = """\n[ options ]\n"""\nvalue = "hunter2"\n[server]\nvalue = 8080', 'hunter2', 'value = 8080'),
+    ('a.toml', '[server]\nvalue = 8080\n[database]\nvalue = "hunter2"\nnote = \'\'\'\n[ options ]\n- x\n\'\'\'\nname = "DB_PASSWORD"', 'hunter2', 'value = 8080'),
+    ('a.yml', '- name: DB_PASSWORD\n  note: |\n    [ options ]\n    - x\n  value: hunter2\n- name: PORT\n  value: 8080', 'hunter2', 'value: 8080'),
     ("a.yml", "credentials:\n  a: hunter2 --token \\\n    x\nport: 80", "hunter2", "port: 80"),
     ("a.properties", "password=\\\n  one \\\n  hunter2\nport=80", "hunter2", "port=80"),
     # 값이 이름보다 먼저 와도 같은 구역이면 가리고, 다른 구역의 값은 남긴다
@@ -345,6 +360,14 @@ def test_a_value_that_goes_on_is_masked_with_windows_line_ends():
     ("a.js", 'const url = useRemote ? tokenizedUrl :\n  "sqlite:///app.db";'), ("a.js", 'const url = useRemote ? tokenizedUrl : "sqlite:///app.db";'), ("a.js", 'const url = useRemote ?\n  tokenizedUrl :\n  "sqlite:///app.db";'),
     ("a.js", 'const url = useRemote ?\n  remoteSession :\n  "sqlite:///app.db";'), ("a.js", 'const url = useRemote\n  ? remoteSession\n  : "postgres://db/app";'), ("A.java", 'String url = remote ? tokenUrl :\n    "jdbc:mysql://db:3306/app";'),
     ("Dockerfile", "RUN tool --token=\\\n  --port 8080"),
+    # 비밀값의 자리가 아닌 DB 주소는 비밀 이름 옆에서도, 접속 옵션이 있어도 남는다
+    ('a.js', 'const url = useRemote ? tokenizedUrl :\n  "postgresql://db/app?sslmode=require";'),
+    ('a.js', 'const url = useRemote ?\n  remoteSession :\n  "postgresql://db/app?sslmode=require&connect_timeout=3";'),
+    ('a.js', 'const url = a ? token1 : b ? token2 : "mysql://db/app?ssl=true";'),
+    ('a.js', 'const c = {password, url: remote ? tokenizedUrl : "sqlite:///a.db"};'),
+    ('a.py', 'auth_engine = create_engine("postgresql://db/app?sslmode=require")'),
+    ('a.py', 'AUTH_DATABASE_URL = os.getenv("AUTH_DATABASE_URL", "postgresql://db/app?sslmode=require")'),
+    ('a.toml', 'name = "DB_PASSWORD"\nnote = """\n[ options ]\n"""\n[server]\nvalue = 8080'),
     ("a.js", 'const url = useRemote ? remoteSession :\n  "sqlite:///app.db";'), ("a.js", 'const url = useRemote ? remoteSession : (\n  "sqlite:///app.db");'),
     ("Dockerfile", "RUN tool --no-auth \\\n  --port 8080 \\\n  --host db"),
     ("a.toml", '[[env]]\nname = "DB_PASSWORD"\n[[env]]\nvalue = 8080'), ("a.py", 'session = (\n    sessionmaker(bind=create_engine("sqlite:///app.db"))\n)'), ("a.yml", "- key: app\n  operator: In"), ("a.xml", "<name>port</name>\n<value>80</value>")])
