@@ -1,0 +1,378 @@
+{
+  "case_id": "R03",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 43,
+          "line_end": 43
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 17,
+          "line_end": 17
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 3,
+          "line_end": 3
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": ">=3.15,<3.16",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 17,
+          "line_end": 17
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "fastapi",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "app/main.py",
+          "line_start": 3,
+          "line_end": 3
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "app.main:app",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 43,
+          "line_end": 43
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 8000,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 43,
+          "line_end": 43
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "DATABASE__DB",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 47,
+              "line_end": 47
+            }
+          ]
+        },
+        {
+          "value": "DATABASE__HOSTNAME",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 43,
+              "line_end": 43
+            }
+          ]
+        },
+        {
+          "value": "DATABASE__PASSWORD",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 45,
+              "line_end": 45
+            }
+          ]
+        },
+        {
+          "value": "DATABASE__PORT",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 46,
+              "line_end": 46
+            }
+          ]
+        },
+        {
+          "value": "DATABASE__USERNAME",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 44,
+              "line_end": 44
+            }
+          ]
+        },
+        {
+          "value": "PROMETHEUS__ADDR",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 53,
+              "line_end": 53
+            }
+          ]
+        },
+        {
+          "value": "PROMETHEUS__ENABLED",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 51,
+              "line_end": 51
+            }
+          ]
+        },
+        {
+          "value": "PROMETHEUS__PORT",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 52,
+              "line_end": 52
+            }
+          ]
+        },
+        {
+          "value": "PROMETHEUS__STOP_DELAY_SECS",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 54,
+              "line_end": 54
+            }
+          ]
+        },
+        {
+          "value": "SECURITY__ALLOWED_HOSTS",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 38,
+              "line_end": 38
+            }
+          ]
+        },
+        {
+          "value": "SECURITY__BACKEND_CORS_ORIGINS",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 39,
+              "line_end": 39
+            }
+          ]
+        },
+        {
+          "value": "SECURITY__JWT_ACCESS_TOKEN_EXPIRE_SECS",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 33,
+              "line_end": 33
+            }
+          ]
+        },
+        {
+          "value": "SECURITY__JWT_ALGORITHM",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 35,
+              "line_end": 35
+            }
+          ]
+        },
+        {
+          "value": "SECURITY__JWT_ISSUER",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 29,
+              "line_end": 29
+            }
+          ]
+        },
+        {
+          "value": "SECURITY__JWT_REFRESH_TOKEN_EXPIRE_SECS",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 34,
+              "line_end": 34
+            }
+          ]
+        },
+        {
+          "value": "SECURITY__JWT_SECRET_KEY",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 30,
+              "line_end": 30
+            }
+          ]
+        },
+        {
+          "value": "SECURITY__PASSWORD_BCRYPT_ROUNDS",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 37,
+              "line_end": 37
+            }
+          ]
+        },
+        {
+          "value": "LOG_LEVEL",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 62,
+              "line_end": 62
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "pydantic_settings"
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 68,
+              "line_end": 68
+            },
+            {
+              "path": "app/core/database_session.py",
+              "line_start": 24,
+              "line_end": 24
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "uv",
+          "evidence": [
+            {
+              "path": "uv.lock",
+              "line_start": 1,
+              "line_end": 1
+            },
+            {
+              "path": "Dockerfile",
+              "line_start": 10,
+              "line_end": 10
+            }
+          ]
+        },
+        {
+          "value": "pip",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 19,
+              "line_end": 19
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "conflicting_tools"
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "install_only"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 39,
+          "line_end": 39
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 43,
+          "line_end": 43
+        },
+        {
+          "path": "init.sh",
+          "line_start": 8,
+          "line_end": 8
+        }
+      ],
+      "reason": "dynamic_or_multi_step"
+    }
+  }
+}

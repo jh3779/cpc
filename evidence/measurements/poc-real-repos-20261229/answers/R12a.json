@@ -1,0 +1,194 @@
+{
+  "case_id": "R12a",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 8,
+          "line_end": 8
+        },
+        {
+          "path": "server.js",
+          "line_start": 13,
+          "line_end": 13
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "javascript",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 8,
+          "line_end": 8
+        },
+        {
+          "path": "server.js",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_declared"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "express",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "server.js",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "server.js",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "server.js",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 8,
+          "line_end": 8
+        },
+        {
+          "path": "server.js",
+          "line_start": 13,
+          "line_end": 13
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 5050,
+          "evidence": [
+            {
+              "path": "server.js",
+              "line_start": 5,
+              "line_end": 5
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "ATLAS_URI",
+          "evidence": [
+            {
+              "path": "db/connection.js",
+              "line_start": 3,
+              "line_end": 3
+            }
+          ]
+        },
+        {
+          "value": "PORT",
+          "evidence": [
+            {
+              "path": "server.js",
+              "line_start": 5,
+              "line_end": 5
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "dynamic_access"
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "mongodb",
+          "evidence": [
+            {
+              "path": "db/connection.js",
+              "line_start": 4,
+              "line_end": 4
+            },
+            {
+              "path": "db/connection.js",
+              "line_start": 15,
+              "line_end": 15
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "npm",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package-lock.json",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "runs_source_directly"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "node",
+          "--env-file=config.env",
+          "server"
+        ],
+        "condition": "package_script"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 8,
+          "line_end": 8
+        }
+      ],
+      "reason": null
+    }
+  }
+}

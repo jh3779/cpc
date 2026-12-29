@@ -1,0 +1,214 @@
+{
+  "case_id": "R10",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/index.js",
+          "line_start": 12,
+          "line_end": 12
+        },
+        {
+          "path": "package.json",
+          "line_start": 16,
+          "line_end": 16
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "javascript",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 16,
+          "line_end": 16
+        },
+        {
+          "path": "src/config/express.js",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": ">=8",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 10,
+          "line_end": 10
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "express",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/config/express.js",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "src/config/express.js",
+          "line_start": 18,
+          "line_end": 18
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/index.js",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 16,
+          "line_end": 16
+        },
+        {
+          "path": "package.json",
+          "line_start": 32,
+          "line_end": 32
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 3,
+          "line_end": 3
+        },
+        {
+          "path": "src/config/vars.js",
+          "line_start": 11,
+          "line_end": 11
+        }
+      ],
+      "reason": "expose_only"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "EMAIL_HOST",
+        "EMAIL_PASSWORD",
+        "EMAIL_PORT",
+        "EMAIL_USERNAME",
+        "JWT_EXPIRATION_MINUTES",
+        "JWT_SECRET",
+        "MONGO_URI",
+        "MONGO_URI_TESTS",
+        "NODE_ENV",
+        "PORT"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/config/vars.js",
+          "line_start": 10,
+          "line_end": 13
+        },
+        {
+          "path": "src/config/vars.js",
+          "line_start": 15,
+          "line_end": 15
+        },
+        {
+          "path": "src/config/vars.js",
+          "line_start": 19,
+          "line_end": 22
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "mongodb",
+          "evidence": [
+            {
+              "path": "src/config/mongoose.js",
+              "line_start": 27,
+              "line_end": 27
+            },
+            {
+              "path": "src/index.js",
+              "line_start": 9,
+              "line_end": 9
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "yarn",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "yarn.lock",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 11,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "runs_source_directly"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 14,
+          "line_end": 14
+        },
+        {
+          "path": "package.json",
+          "line_start": 32,
+          "line_end": 32
+        },
+        {
+          "path": "package.json",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": "dynamic_or_multi_step"
+    }
+  }
+}

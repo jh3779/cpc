@@ -1,0 +1,217 @@
+{
+  "case_id": "R08",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "bin/www",
+          "line_start": 28,
+          "line_end": 28
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "javascript",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "app.js",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "20",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        },
+        {
+          "value": "~18.9.0",
+          "evidence": [
+            {
+              "path": "render.yaml",
+              "line_start": 14,
+              "line_end": 14
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "conflicting_versions"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "express",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "app.js",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "app.js",
+          "line_start": 9,
+          "line_end": 9
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "bin/www",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 3000,
+          "evidence": [
+            {
+              "path": "bin/www",
+              "line_start": 15,
+              "line_end": 15
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "DB_HOST",
+        "DB_NAME",
+        "DB_PASSWORD",
+        "DB_PORT",
+        "DB_USER",
+        "LIST_PER_PAGE",
+        "PORT"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "config.js",
+          "line_start": 5,
+          "line_end": 9
+        },
+        {
+          "path": "config.js",
+          "line_start": 11,
+          "line_end": 11
+        },
+        {
+          "path": "bin/www",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "services/db.js",
+              "line_start": 1,
+              "line_end": 1
+            },
+            {
+              "path": "services/db.js",
+              "line_start": 3,
+              "line_end": 3
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "npm",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package-lock.json",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "runs_source_directly"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "node",
+          "./bin/www"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 11,
+          "line_end": 11
+        },
+        {
+          "path": "package.json",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    }
+  }
+}

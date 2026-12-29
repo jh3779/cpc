@@ -1,0 +1,186 @@
+{
+  "case_id": "R09",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "server.js",
+          "line_start": 12,
+          "line_end": 12
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "javascript",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "server.js",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "package.json",
+          "line_start": 12,
+          "line_end": 12
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_declared"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "express",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "server.js",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "server.js",
+          "line_start": 2,
+          "line_end": 2
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "server.js",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "server.js",
+          "line_start": 12,
+          "line_end": 12
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 3000,
+          "evidence": [
+            {
+              "path": "server.js",
+              "line_start": 10,
+              "line_end": 10
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "NODE_ENV",
+          "evidence": [
+            {
+              "path": "models/index.js",
+              "line_start": 8,
+              "line_end": 8
+            }
+          ]
+        },
+        {
+          "value": "PORT",
+          "evidence": [
+            {
+              "path": "server.js",
+              "line_start": 10,
+              "line_end": 10
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "dynamic_access"
+    },
+    "db_candidates": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "config/config.json",
+              "line_start": 7,
+              "line_end": 7
+            },
+            {
+              "path": "models/index.js",
+              "line_start": 16,
+              "line_end": 16
+            }
+          ]
+        },
+        {
+          "value": "mysql",
+          "evidence": [
+            {
+              "path": "config/config.json",
+              "line_start": 14,
+              "line_end": 14
+            },
+            {
+              "path": "config/config.json",
+              "line_start": 21,
+              "line_end": 21
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "environment_dependent"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "npm",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package-lock.json",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "runs_source_directly"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_run_command"
+    }
+  }
+}
