@@ -1085,6 +1085,12 @@ class NcpCloud(_ReadOnlyProbe):
     def set_log_retention(self, group: str, days: int) -> None:
         raise NotSupported("log_groups")
 
+    def lock_snapshot(self, snapshot_id: str, days: int) -> None:
+        raise NotSupported("snapshot_lock")
+
+    def snapshot_lock(self, snapshot_id: str) -> Any:
+        raise NotSupported("snapshot_lock")                # 「잠기지 않음」으로 읽히지 않게 None이 아니라 예외다
+
     def create_db_snapshot(self, db_instance_id: str, tags: dict[str, str] | None = None) -> str:
         raise NotSupported("db")
 
