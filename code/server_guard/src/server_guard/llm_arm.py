@@ -335,15 +335,19 @@ class Chat:
         return (self._last_used if used is None else used) >= self.max_calls
 
     def _recount(self) -> int | None:
-        """지금까지의 전체 호출 수. 감사 기록을 읽지 못하거나 앞서 센 호출이 빠져 있으면 None이다. 파일을 만들거나 쓰지 않는다."""
+        """지금까지의 전체 호출 수. 감사 기록이 아니거나 읽지 못하거나 앞서 센 호출이 빠져 있으면 None이다. 파일을 만들거나 쓰지 않는다."""
         with _CALL_LOCK:
             if not self.audit_path:
                 return _PROCESS_CALLS
             file = os.path.realpath(self.audit_path)
+            if not _audit_name(file):
+                return None
             seen = set(self.call_ids).union(*(_SEEN_CALLS.get(path, ()) for path in (os.path.abspath(self.audit_path), file)))
             try:
                 with open(file, encoding="utf-8") as f:
                     fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+                    if not _is_audit(f, known=True):             # 예약할 때 거절한 다른 파일의 줄을 호출로 세지 않는다
+                        return None
                     used, logged = _read_calls(f)
                     return used if _opens(self.audit_path, f) and logged >= seen else None
             except (OSError, ValueError):

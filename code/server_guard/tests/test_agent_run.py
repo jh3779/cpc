@@ -501,6 +501,16 @@ def test_a_place_another_run_gave_back_is_not_counted_as_used(run, monkeypatch, 
     assert (sent, result["stop_reason"], set(codes(result))) == ([1], stop, seen)      # 요청을 보내기 전에 멈춘 것이 아니다
 
 
+@pytest.mark.parametrize("name, row", [("a.jsonl", {"status": "ok"}), ("a.jsonl", {"status": "ok", "call_id": ["x"]}), ("a.json", {"status": "ok"})])
+def test_a_file_that_is_not_an_audit_log_is_not_counted_as_calls(run, name, row):
+    """다른 용도의 파일이라 요청을 보내지 않았다. 그 파일의 줄 때문에 승인받은 호출을 다 쓴 것으로 적지 않는다."""
+    path, text = run.path / name, json.dumps(row) + "\n"
+    path.write_text(text, encoding="utf-8")
+    result = run(answer(), max_calls=1, audit_path=str(path))
+    assert (result["stop_reason"], codes(result), result["usage"]["calls"]) == ("error", ["audit_failed"], 0)
+    assert run.server.sent == [] and path.read_text(encoding="utf-8") == text
+
+
 def test_the_last_approved_call_that_ends_well_is_a_success(run):
     result = run(ask(analyze), answer(), max_calls=2)
     assert (result["run_status"], result["stop_reason"], result["errors"]) == ("success", None, [])
