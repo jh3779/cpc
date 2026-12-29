@@ -10,7 +10,7 @@ from typing import Any, Callable
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .boto3_common import _DENIED
-from .model import ACCESS_EVENTS, ATTACH_EVENTS, Event, Instance, RestoreCheck, Snapshot, Volume
+from .model import ACCESS_EVENTS, ATTACH_EVENTS, Event, Instance, RestoreCheck, Snapshot, SnapshotLock, Volume
 from .port import AccessDenied, CloudUnavailable, NotFound, NotSupported
 
 
@@ -321,6 +321,22 @@ class _ComputeMixin:
 
     def list_snapshots(self, volume_id: str | None = None) -> list[Snapshot]:
         return self._snapshots(volume_id)
+
+    def lock_snapshot(self, snapshot_id: str, days: int) -> None:
+        """거버넌스 모드로 잠근다(D-149 ①) — 기관 관리자만 풀 수 있다. 이미 잠긴 거버넌스 스냅샷은 기간을 지금부터 다시 센다. 실제 AWS ⬜."""
+        self.ec2.lock_snapshot(SnapshotId=snapshot_id, LockMode="governance", LockDuration=days)
+
+    def snapshot_lock(self, snapshot_id: str) -> SnapshotLock | None:
+        """잠금 상태. 응답에 이 스냅샷이 없으면 잠기지 않은 것이다. 응답 모양이 다르거나 다른 스냅샷이 섞여 오면 「잠기지 않음」으로 읽지 않는다."""
+        try:
+            found = self.ec2.describe_locked_snapshots(SnapshotIds=[snapshot_id])["Snapshots"]
+            if not found:
+                return None
+            if len(found) != 1 or found[0]["SnapshotId"] != snapshot_id:
+                raise ValueError("other_snapshot")
+            return SnapshotLock(found[0]["LockState"], found[0].get("LockExpiresOn"))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise CloudUnavailable(f"snapshot_lock_unparseable:{type(exc).__name__}") from exc
 
     # 복원 검사 임시 볼륨에 요청 태그(`cleanup-request-id`)를 실을 수 있다 — 호출자가 「이 요청이 만든 임시 볼륨」을 목록 차이가 아니라 태그로 찾는다(#200 4차).
     # 정리용 정책 v03·r1의 `RestoreCheckCreateTempVolumeFromEnvTestSnapshot`이 이 태그 키를 허용한다.
