@@ -446,9 +446,8 @@ def test_a_heredoc_mark_that_is_never_closed_does_not_hide_the_next_command(tmp_
 @pytest.mark.parametrize("line, end", [
     ("RUN cat <<BUILD-SCRIPT", "BUILD-SCRIPT"), ("RUN cat <<'BUILD-SCRIPT'", "BUILD-SCRIPT"), ('RUN cat <<-"a.b c"', "\ta.b c"), ("RUN cat <<\\EOF", "EOF"),
     ("RUN 3<<EOF", "EOF"), ("RUN <<끝", "끝"), ("RUN <<EOF;", "EOF;"), ("RUN <<eo'f'", "eof"), ("RUN <<eo\\'f", "eo'f"), ("RUN <<'e'o\\'f", "eo'f"),
-    ("RUN <<'one two'", "one two"), ("RUN <<$EOF", "$EOF"), ("RUN <<  EOF  > foo", "EOF"), ("COPY <<file.txt /dest", "file.txt"),
+    ("RUN <<'one two'", "one two"), ("RUN <<$EOF", "$EOF"), ("COPY <<file.txt /dest", "file.txt"),
     ("RUN --mount=type=cache,target=/foo <<MOUNT", "MOUNT"), ("ONBUILD RUN <<EOF", "EOF"), ("COPY <<A <<B /dest", "A\nCMD x\nB"),
-    ("COPY in<< <<EOF /tmp/", "EOF"), ("COPY << <<EOF /tmp/", "EOF"),
 ])
 def test_a_heredoc_name_is_the_whole_word(tmp_path, line, end):
     text = f'FROM node:20\nCMD ["node", "server.js"]\n{line}\nCMD ["node", "fake.js"]\n{end}\n'
@@ -462,6 +461,20 @@ def test_a_heredoc_name_is_the_whole_word(tmp_path, line, end):
 def test_a_mark_that_is_only_text_is_not_closed_by_a_later_line(tmp_path, line):
     """뒤의 진짜 heredoc 본문에 같은 이름의 줄이 있어도 그 사이의 시작 명령을 지나치지 않는다."""
     text = f'FROM node:20\n{line}\nCMD ["node", "server.js"]\nCOPY <<DATA /tmp/payload\nEOF\nDATA\n'
+    assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
+
+
+@pytest.mark.parametrize("line, end", [
+    ("RUN <<  EOF  > foo", "EOF"), ("COPY in<< <<EOF /tmp/", "EOF"), ("COPY << <<EOF /tmp/", "EOF"), ("COPY <<A in<< <<EOF /tmp/", "A\nCMD x\nEOF"),
+])
+def test_a_command_that_docker_versions_read_differently_is_not_settled(tmp_path, line, end):
+    """`<<` 뒤의 공백을 낱말에 잇는지는 BuildKit 버전마다 다르다. 그래서 달라지는 시작 명령은 고르지 않는다."""
+    field = _field(_repo(tmp_path, Dockerfile=f'FROM node:20\nCMD ["node", "server.js"]\n{line}\nCMD ["node", "fake.js"]\n{end}\n'))
+    assert (field["status"], field["reason"]) == ("unknown", "dynamic_or_multi_step") and field["evidence"][0]["line_start"] == 2
+
+
+def test_a_heredoc_with_a_spaced_name_before_the_command_changes_nothing(tmp_path):
+    text = 'FROM node:20\nRUN <<  EOF\nCMD ["node", "fake.js"]\nEOF\nCMD ["node", "server.js"]\n'
     assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
 
 

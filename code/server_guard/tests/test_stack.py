@@ -1561,8 +1561,10 @@ def test_a_heredoc_mark_in_a_build_argument_does_not_hide_the_start_command(tmp_
     _guessed(tmp_path, PYTHON_APP, _cmd('RUN ["echo", "<<EOF"]\nCMD python migrate.py && python worker.py'), "candidate", "server_code_unverified")
 
 
-def test_a_command_inside_a_build_heredoc_is_not_the_start_command(tmp_path):
-    body = 'CMD python migrate.py && python worker.py\nRUN cat <<BUILD-SCRIPT\nCMD ["python", "app.py"]\nBUILD-SCRIPT'
+@pytest.mark.parametrize("line, end", [("RUN cat <<BUILD-SCRIPT", "BUILD-SCRIPT"), ("COPY <<FIRST in<< <<PAYLOAD /tmp/", "PAYLOAD")])
+def test_a_command_inside_a_build_heredoc_is_not_the_start_command(tmp_path, line, end):
+    first = "\nFIRST" if "FIRST" in line else ""
+    body = f'CMD python migrate.py && python worker.py\n{line}{first}\nCMD ["python", "app.py"]\n{end}'
     served = ({"requirements.txt": "flask\n", "app.py": FLASK + "app.run()\n"}, ("app.py", 1))
     _guessed(tmp_path, served, _cmd(body), "candidate", "server_code_unverified")
 
