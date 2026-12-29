@@ -327,7 +327,7 @@ def _copied_in_place(reader: _Reader, instructions: list[tuple[str, str, int, in
         if _INLINE_FILE.match(source):                                  # `COPY <<이름`은 저장소에 없는 파일을 만든다. 실행할 파일을 덮을 수 있다
             return False
         if staged:
-            if posixpath.basename(posixpath.normpath(target)) in _INSTALLED_DIRS:
+            if not _EXPANDED.search(target) and posixpath.basename(target) in _INSTALLED_DIRS:
                 continue
             return False
         relative = posixpath.normpath(source.lstrip("/") or ".")

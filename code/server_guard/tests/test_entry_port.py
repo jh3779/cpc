@@ -272,7 +272,8 @@ def test_a_setting_after_a_literal_backslash_is_still_read(tmp_path, setting, fi
     assert port["status"] == "candidate", port
 
 
-@pytest.mark.parametrize("target, status", [("/$DIR/", "candidate"), ("/etc/$NAME/", "candidate"), ("/etc/nginx/", "confirmed"), ("/$DIR/node_modules/", "confirmed")])
+@pytest.mark.parametrize("target, status", [("/$DIR/", "candidate"), ("/etc/$NAME/", "candidate"), ("/etc/nginx/", "confirmed"), ("/$DIR/node_modules/", "candidate"),
+                                            ("/app/venv/$NAME/../", "candidate"), ("/app/node_modules/", "confirmed")])
 def test_a_copy_to_a_folder_named_by_a_variable(tmp_path, target, status):
     """`COPY --from=`으로 다른 단계의 파일을 덮는 경우도 같다. 설치 폴더는 소스를 바꾸지 않는다."""
     docker = f"FROM node:20\nWORKDIR /app\nCOPY . .\nCOPY --from=build /out {target}\nCMD [\"node\", \"server.js\"]\n"
