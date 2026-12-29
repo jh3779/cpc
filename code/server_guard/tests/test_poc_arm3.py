@@ -15,7 +15,7 @@ from server_guard.poc_runner import run_arm0
 from test_agent_loop import ask
 from test_agent_run import answer
 from test_llm_budget import server  # noqa: F401
-from test_llm_turn import reply
+from test_llm_responses import reply
 
 CASE = Path(__file__).parent / "data" / "poc" / "cases" / "01"
 SETTLED = ("confirmed", "not_applicable")
