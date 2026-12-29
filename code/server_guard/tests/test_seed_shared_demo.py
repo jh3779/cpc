@@ -35,6 +35,7 @@ def test_the_plans_have_an_owner_a_team_and_an_account(demo, empty):  # noqa: F8
     owners = _all(empty, "SELECT * FROM plan_owners")
     assert {(o["plan_id"], o["github_id"], o["team_id"], o["cloud_account_id"]) for o in owners} == {
         (plan, 7, demo.TEAM, demo.ACCOUNT) for plan in (demo.SHOP, *demo.COSTS)}
+    assert [i["mode"] for i in _all(empty, "SELECT mode FROM institutions")] == ["academy"]      # ERD의 값은 academy 또는 personal이다
     assert SharedPlanOwners(empty).owns(7, demo.SHOP) and not SharedPlanOwners(empty).owns(8, demo.SHOP)
 
 

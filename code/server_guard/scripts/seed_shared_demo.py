@@ -78,7 +78,7 @@ def seed(database: Database, *, github_id: int, login: str, now: datetime, appro
     today, at, joined = now.astimezone(KST).date(), timestamp(now), timestamp(now - JOINED)
     database.initialize_schema()
     with database.transaction() as tx:
-        tx.insert("institutions", institution_id=ORG, name="예시 기관", mode="institution", tag_prefix="demo-", member_cap=30,
+        tx.insert("institutions", institution_id=ORG, name="예시 기관", mode="academy", tag_prefix="demo-", member_cap=30,
                   notice_pct=50, warn_pct=70, block_pct=80, stop_pct=90, auto_stop_enabled=0, created_at=at)
         tx.insert("cloud_accounts", cloud_account_id=ACCOUNT, institution_id=ORG, provider="aws", account_ref="000000000000",
                   external_id="demo-external-id", checked_at=at, check_result=PASSED, connection_version=1, region=REGION)
