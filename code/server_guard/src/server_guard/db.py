@@ -29,7 +29,11 @@ class DatabaseConfigError(Exception):
 
 def connector(url, timeout):
     """`mysql://사용자:암호@호스트:포트/DB?ssl_ca=/경로 (같은 컴퓨터의 DB만 ?ssl=disabled)` 또는 `sqlite:////절대/경로`. 오류 문구에 주소를 싣지 않는다."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:                                              # 파이썬의 오류 문구에는 암호가 든 주소가 들어갈 수 있다
+        raise DatabaseConfigError("DB 주소의 호스트나 포트를 읽을 수 없다") from None
     if parts.scheme == "sqlite" and parts.path.startswith("/") and not parts.netloc:
         path = unquote(parts.path[1:]) if parts.path.startswith("//") else unquote(parts.path)
         return (lambda: sqlite3.connect(path, timeout=timeout, isolation_level=None)), "sqlite"
@@ -38,7 +42,7 @@ def connector(url, timeout):
             import pymysql
         except ImportError:
             raise DatabaseConfigError("MySQL에는 PyMySQL이 필요하다") from None
-        options = dict(host=parts.hostname, port=parts.port or 3306, user=unquote(parts.username),
+        options = dict(host=parts.hostname, port=port or 3306, user=unquote(parts.username),
                        password=unquote(parts.password or ""), database=parts.path[1:], autocommit=False,
                        connect_timeout=timeout, read_timeout=timeout, write_timeout=timeout)
         query = parse_qsl(parts.query, keep_blank_values=True)

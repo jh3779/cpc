@@ -189,3 +189,12 @@ def test_unknown_mysql_options_refuse(query):
     pytest.importorskip("pymysql")
     with pytest.raises(DatabaseConfigError):
         connector(f"mysql://u:p@127.0.0.1:1/d?{query}", 1)
+
+
+@pytest.mark.parametrize("address", ["u:secret@[db.internal/d", "u:secret@db.internal:33o6/d", "u:secret@db.internal:99999/d",
+                                     "u:secret@db.internal\uff1a3306/d"])      # 닫지 않은 괄호, 숫자가 아닌 포트, 큰 포트, 전각 콜론
+def test_an_unreadable_address_is_refused_without_showing_it(address):
+    with pytest.raises(DatabaseConfigError) as refused:
+        connector("mysql://" + address, 1)
+    assert "secret" not in str(refused.value) and "db.internal" not in str(refused.value)
+    assert refused.value.__suppress_context__            # 원래 오류가 기록에 이어서 찍히지 않는다
