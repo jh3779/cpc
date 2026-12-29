@@ -8,7 +8,7 @@
 ## 어떻게 적었나
 
 - 분석기를 돌리지 않고 고정한 커밋의 코드만 읽고 적었다. 정답이 분석기의 답에 끌려가지 않게 하려는 것이다.
-- ✅ 근거 389줄은 적은 글자가 그 줄에 실제로 있는지 자동으로 대조했다. ⬜ 값의 판단이 맞는지는 사람이 봐야 한다.
+- ✅ 근거 397줄은 적은 글자가 그 줄에 실제로 있는지 자동으로 대조했다. ⬜ 값의 판단이 맞는지는 사람이 봐야 한다.
 - 환경변수 이름은 코드를 따로 검색해 빠진 것이 없는지 대조했다.
 - `.env`로 시작하는 파일은 근거로 쓰지 않았다.
 
@@ -46,23 +46,44 @@
 
 ## DB가 없을 때의 표기
 
-9개 서비스(R01, R06a, R06b, R07a, R12b, R13, R14, R17b, R20b)는 [#486](https://github.com/jh3779/cpc/issues/486)의 합의대로 `not_applicable`, 이유는 `no_database`로 적었습니다. 분석하는 쪽은 `unknown`을 내기로 했으므로 이 칸은 모든 방식에서 누락으로 셉니다. 결과를 비교할 때 이 점을 함께 적습니다.
+9개 서비스(R01, R06a, R06b, R07a, R12b, R13, R14, R17b, R20b)는 [#486](https://github.com/jh3779/cpc/issues/486)의 합의대로 `not_applicable`, 이유는 `no_database`로 적었습니다. 분석하는 쪽은 `unknown`을 내기로 했고, 채점기(`poc_db_scoring.py`)는 낸 값에 따라 다르게 셉니다.
+
+- `unknown`을 내면 누락(`missed`)으로 셉니다.
+- DB 후보를 내면 사람이 다시 볼 칸(`needs_review`)으로 셉니다.
+- DB를 쓴다고 확정하면 오확정(`wrong_confirmed`)으로 셉니다.
+
+결과를 비교할 때 이 칸을 따로 적습니다.
+
+## 환경변수가 없을 때의 표기
+
+11개 서비스(R01, R04, R06a, R06b, R07a, R12b, R13, R17b, R18, R20a, R20b)는 코드에서 환경변수를 읽는 곳을 찾지 못해 빈 목록으로 확정했습니다. 정답에는 방식이 찾을 수 있는지와 상관없이 실제 상태를 적습니다.
+
+- 0안은 이름을 찾지 못하면 `unknown`을 내므로 이 칸은 누락으로 셉니다.
+- LLM을 쓰는 방식은 근거 줄을 함께 대야 빈 목록 확정이 인정됩니다.
+- 이름을 실제로 놓친 것과 섞이지 않도록, 결과를 비교할 때 이 11칸의 누락을 따로 적습니다.
+
+## 빌드가 필요 없다고 적은 기준
+
+빌드 명령이 없고 소스를 바로 실행하는 줄이 서비스 폴더 안에 있을 때만 `not_applicable`로 적었습니다([빌드 결과 형식](../../../docs/02_technical-design/CPC-417-B-도구인자-빌드결과-초안-20261224.md)의 판정 순서).
+
+- R03, R04, R05, R10은 시작 명령 칸을 미확인으로 뒀지만, 셸 스크립트나 compose 등에 소스를 바로 실행하는 줄이 있어 그 줄을 근거로 적었습니다.
+- R02는 그 줄이 서비스 폴더 밖에만 있고, R09는 시작하는 줄이 없어 `unknown`으로 적었습니다.
 
 ## 팀이 정할 것
 
 초안은 아래 제안대로 적었습니다.
 
-| 정할 것 | 걸리는 저장소 | 제안 |
-|---|---|---|
-| 화면만 있는 폴더의 서버 여부 | R12b, R13, R20b | 「아님」으로 확정 |
-| 화면만 있는 폴더의 프레임워크, 진입점, 포트 | R12b, R13, R20b | `unknown`. 지시문이 이 칸들에 `not_applicable`을 쓰지 않게 함 |
-| Next.js를 서버로 볼지 | R17b | 서버로 봄 |
-| NestJS, Streamlit, Next.js를 프레임워크 값으로 적을지 | R06b, R16, R17 | 이름 그대로 적음 |
-| gRPC 서버를 서버로 볼지 | R07b | 서버로 봄 |
-| 빌드 전 파일(`src/*.ts`)을 진입점으로 볼지 | R14, R15, R16, R17a | 후보로 적음 |
-| API와 작업자가 한 폴더에 있을 때 | R05 | API를 기준으로 적음 |
-| 개발용과 운영용 Dockerfile이 다를 때 | R02 | `Dockerfile`을 기준으로 함 |
-| `yarn build`와 `yarn run build` | yarn을 쓰는 곳 | 같은 명령으로 채점 |
+| 정할 것 | 걸리는 저장소 | 제안 | 의견 |
+|---|---|---|---|
+| 화면만 있는 폴더의 서버 여부 | R12b, R13, R20b | 「아님」으로 확정 | `jeonggyoungkim` 동의([#417](https://github.com/jh3779/cpc/issues/417#issuecomment-8170388723)), `Moreumi` 확인 필요 |
+| 화면만 있는 폴더의 프레임워크, 진입점, 포트 | R12b, R13, R20b | `unknown`. 지시문이 이 칸들에 `not_applicable`을 쓰지 않게 함 | 두 분 의견 필요 |
+| Next.js를 서버로 볼지 | R17b | 서버로 봄 | 두 분 의견 필요 |
+| NestJS, Streamlit, Next.js를 프레임워크 값으로 적을지 | R06b, R16, R17 | 이름 그대로 적음 | 두 분 의견 필요 |
+| gRPC 서버를 서버로 볼지 | R07b | 서버로 봄 | 두 분 의견 필요 |
+| 빌드 전 파일(`src/*.ts`)을 진입점으로 볼지 | R14, R15, R16, R17a | 후보로 적음 | `jeonggyoungkim` 동의([#417](https://github.com/jh3779/cpc/issues/417#issuecomment-8170388723)), `Moreumi` 확인 필요 |
+| API와 작업자가 한 폴더에 있을 때 | R05 | API를 기준으로 적음 | 두 분 의견 필요 |
+| 개발용과 운영용 Dockerfile이 다를 때 | R02 | `Dockerfile`을 기준으로 함 | 두 분 의견 필요 |
+| `yarn build`와 `yarn run build` | yarn을 쓰는 곳 | 같은 명령으로 채점. 채점기는 아직 글자가 같아야 정답으로 세므로, 답을 고정하기 전에 고침 | `jeonggyoungkim` 동의([#417](https://github.com/jh3779/cpc/issues/417#issuecomment-8170388723)), `Moreumi` 확인 필요 |
 
 ## 갈릴 수 있는 칸
 
@@ -144,7 +165,7 @@
 | `env_names` | `DATABASE, DEBUG, DJANGO_ALLOWED_HOSTS, SECRET_KEY, SQL_DATABASE, SQL_ENGINE, SQL_HOST, SQL_PASSWORD, SQL_PORT, SQL_USER` | `entrypoint.sh:3`, `hello_django/settings.py:23`, `hello_django/settings.py:25`, `hello_django/settings.py:29`, `hello_django/settings.py:82-87` |
 | `db_candidates` | 후보 `sqlite`, `postgres` | `hello_django/settings.py:82`, `requirements.txt:3`, `entrypoint.sh:3` |
 | `build_tool` | `pip` | `Dockerfile:17` |
-| `build_command` | 해당 없음 (install_only) | - |
+| `build_command` | 미확인 (no_build_command) | - |
 | `start_command` | 미확인 (dynamic_or_multi_step) | `Dockerfile:28`, `entrypoint.sh:17` |
 
 ### [R03 rafsaf/minimal-fastapi-postgres-template](https://github.com/rafsaf/minimal-fastapi-postgres-template/tree/261109fb4e0b1cb0473d6487818d41b10acb3627)
@@ -160,7 +181,7 @@
 | `env_names` | 후보 `DATABASE__DB`, `DATABASE__HOSTNAME`, `DATABASE__PASSWORD`, `DATABASE__PORT`, `DATABASE__USERNAME`, `PROMETHEUS__ADDR`, `PROMETHEUS__ENABLED`, `PROMETHEUS__PORT`, `PROMETHEUS__STOP_DELAY_SECS`, `SECURITY__ALLOWED_HOSTS`, `SECURITY__BACKEND_CORS_ORIGINS`, `SECURITY__JWT_ACCESS_TOKEN_EXPIRE_SECS`, `SECURITY__JWT_ALGORITHM`, `SECURITY__JWT_ISSUER`, `SECURITY__JWT_REFRESH_TOKEN_EXPIRE_SECS`, `SECURITY__JWT_SECRET_KEY`, `SECURITY__PASSWORD_BCRYPT_ROUNDS`, `LOG_LEVEL` | `app/core/config.py:47`, `app/core/config.py:43`, `app/core/config.py:45`, `app/core/config.py:46`, `app/core/config.py:44`, `app/core/config.py:53`, `app/core/config.py:51`, `app/core/config.py:52`, `app/core/config.py:54`, `app/core/config.py:38`, `app/core/config.py:39`, `app/core/config.py:33`, `app/core/config.py:35`, `app/core/config.py:29`, `app/core/config.py:34`, `app/core/config.py:30`, `app/core/config.py:37`, `app/core/config.py:62` |
 | `db_candidates` | `postgres` | `app/core/config.py:68`, `app/core/database_session.py:24` |
 | `build_tool` | 후보 `uv`, `pip` | `uv.lock:1`, `Dockerfile:10`, `Dockerfile:19` |
-| `build_command` | 해당 없음 (install_only) | - |
+| `build_command` | 해당 없음 (install_only) | `Dockerfile:19`, `Dockerfile:43` |
 | `start_command` | 미확인 (dynamic_or_multi_step) | `Dockerfile:39`, `Dockerfile:43`, `init.sh:8` |
 
 ### [R04 renceInbox/fastapi-todo](https://github.com/renceInbox/fastapi-todo/tree/62a71a9b0383c5d90f595cdd44754af61e4d2634)
@@ -176,7 +197,7 @@
 | `env_names` | `없음` | - |
 | `db_candidates` | `sqlite` | `database.py:5`, `database.py:7` |
 | `build_tool` | `pip` | `Dockerfile:9` |
-| `build_command` | 해당 없음 (install_only) | - |
+| `build_command` | 해당 없음 (install_only) | `Dockerfile:9`, `start:7` |
 | `start_command` | 미확인 (dynamic_or_multi_step) | `docker-compose.yml:12`, `start:7` |
 
 ### [R05 alexOarga/docker-nginx-flask-celery-mysql-redis](https://github.com/alexOarga/docker-nginx-flask-celery-mysql-redis/tree/6193820088bb01a1541ee7354c1769448547e506)
@@ -192,7 +213,7 @@
 | `env_names` | `APP_SETTINGS, CELERY_BROKER_URL, CELERY_IMPORTS, CELERY_RESULT_BACKEND, MYSQL_DATABASE, MYSQL_HOST, MYSQL_PASSWORD, MYSQL_USER, REDIS_BROKER_URL, SECRET_KEY` | `src/app/app.py:16`, `src/app/config.py:8`, `src/app/config.py:25-28`, `src/app/config.py:32-34`, `src/app/celery_app.py:8` |
 | `db_candidates` | `mysql`, `redis` | `src/app/config.py:24`, `src/app/app.py:22`, `src/app/app.py:32`, `src/app/celery_app.py:6` |
 | `build_tool` | `pip` | `docker/backend/Dockerfile:14` |
-| `build_command` | 해당 없음 (install_only) | - |
+| `build_command` | 해당 없음 (install_only) | `docker/backend/Dockerfile:14`, `docker-compose.yml:38` |
 | `start_command` | 미확인 (no_run_command) | `docker-compose.yml:38` |
 
 ### [R06a davidefiocco/streamlit-fastapi-model-serving / fastapi](https://github.com/davidefiocco/streamlit-fastapi-model-serving/tree/311c838ba8a974a43cc4c4ccf1b11e254c71c41e/fastapi)
@@ -288,7 +309,7 @@
 | `env_names` | 후보 `NODE_ENV`, `PORT` | `models/index.js:8`, `server.js:10` |
 | `db_candidates` | 후보 `postgres`, `mysql` | `config/config.json:7`, `models/index.js:16`, `config/config.json:14`, `config/config.json:21` |
 | `build_tool` | `npm` | `package-lock.json:1` |
-| `build_command` | 해당 없음 (runs_source_directly) | - |
+| `build_command` | 미확인 (no_build_command) | - |
 | `start_command` | 미확인 (no_run_command) | - |
 
 ### [R10 danielfsousa/express-rest-boilerplate](https://github.com/danielfsousa/express-rest-boilerplate/tree/b8bed6d7cfce3cf2ef89ec1b5e47b52dfc50e874)
@@ -304,7 +325,7 @@
 | `env_names` | `EMAIL_HOST, EMAIL_PASSWORD, EMAIL_PORT, EMAIL_USERNAME, JWT_EXPIRATION_MINUTES, JWT_SECRET, MONGO_URI, MONGO_URI_TESTS, NODE_ENV, PORT` | `src/config/vars.js:10-13`, `src/config/vars.js:15`, `src/config/vars.js:19-22` |
 | `db_candidates` | `mongodb` | `src/config/mongoose.js:27`, `src/index.js:9` |
 | `build_tool` | `yarn` | `yarn.lock:1`, `Dockerfile:11` |
-| `build_command` | 해당 없음 (runs_source_directly) | - |
+| `build_command` | 해당 없음 (runs_source_directly) | `package.json:16`, `package.json:32` |
 | `start_command` | 미확인 (dynamic_or_multi_step) | `Dockerfile:14`, `package.json:32`, `package.json:15` |
 
 ### [R11 YuLeven/nodejs-graphql-mysql-example](https://github.com/YuLeven/nodejs-graphql-mysql-example/tree/a40cdc193143bb6b3ca8df1eb6d718731ccb2d6f)

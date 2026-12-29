@@ -169,11 +169,11 @@
       "reason": null
     },
     "build_command": {
-      "status": "not_applicable",
+      "status": "unknown",
       "value": null,
       "candidates": [],
       "evidence": [],
-      "reason": "runs_source_directly"
+      "reason": "no_build_command"
     },
     "start_command": {
       "status": "unknown",

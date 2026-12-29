@@ -205,11 +205,11 @@
       "reason": null
     },
     "build_command": {
-      "status": "not_applicable",
+      "status": "unknown",
       "value": null,
       "candidates": [],
       "evidence": [],
-      "reason": "install_only"
+      "reason": "no_build_command"
     },
     "start_command": {
       "status": "unknown",

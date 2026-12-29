@@ -204,7 +204,18 @@
       "status": "not_applicable",
       "value": null,
       "candidates": [],
-      "evidence": [],
+      "evidence": [
+        {
+          "path": "docker/backend/Dockerfile",
+          "line_start": 14,
+          "line_end": 14
+        },
+        {
+          "path": "docker-compose.yml",
+          "line_start": 38,
+          "line_end": 38
+        }
+      ],
       "reason": "install_only"
     },
     "start_command": {

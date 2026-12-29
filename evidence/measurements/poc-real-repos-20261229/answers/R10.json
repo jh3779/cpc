@@ -184,7 +184,18 @@
       "status": "not_applicable",
       "value": null,
       "candidates": [],
-      "evidence": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 16,
+          "line_end": 16
+        },
+        {
+          "path": "package.json",
+          "line_start": 32,
+          "line_end": 32
+        }
+      ],
       "reason": "runs_source_directly"
     },
     "start_command": {

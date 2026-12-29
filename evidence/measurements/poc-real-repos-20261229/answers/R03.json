@@ -348,7 +348,18 @@
       "status": "not_applicable",
       "value": null,
       "candidates": [],
-      "evidence": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 19,
+          "line_end": 19
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 43,
+          "line_end": 43
+        }
+      ],
       "reason": "install_only"
     },
     "start_command": {
