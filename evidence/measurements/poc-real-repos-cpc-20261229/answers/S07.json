@@ -1,0 +1,887 @@
+{
+  "case_id": "S07",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".do/app.yaml",
+          "line_start": 271,
+          "line_end": 275
+        },
+        {
+          "path": "app.py",
+          "line_start": 22,
+          "line_end": 27
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".python-version",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "run_app.sh",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "3.11.15",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".python-version",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "flask",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "web/__init__.py",
+          "line_start": 10,
+          "line_end": 10
+        },
+        {
+          "path": "web/__init__.py",
+          "line_start": 27,
+          "line_end": 27
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 8,
+          "line_end": 8
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "app.py",
+          "evidence": [
+            {
+              "path": "run_app.sh",
+              "line_start": 5,
+              "line_end": 5
+            },
+            {
+              "path": "app.py",
+              "line_start": 19,
+              "line_end": 27
+            }
+          ]
+        },
+        {
+          "value": "wsgi:application",
+          "evidence": [
+            {
+              "path": ".do/app.yaml",
+              "line_start": 275,
+              "line_end": 275
+            },
+            {
+              "path": "wsgi.py",
+              "line_start": 101,
+              "line_end": 101
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "run_app.sh",
+          "line_start": 5,
+          "line_end": 5
+        },
+        {
+          "path": "app.py",
+          "line_start": 19,
+          "line_end": 27
+        },
+        {
+          "path": ".do/app.yaml",
+          "line_start": 275,
+          "line_end": 275
+        },
+        {
+          "path": "wsgi.py",
+          "line_start": 101,
+          "line_end": 101
+        }
+      ],
+      "reason": "conflicting_evidence"
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 5000,
+          "evidence": [
+            {
+              "path": "app.py",
+              "line_start": 25,
+              "line_end": 25
+            }
+          ]
+        },
+        {
+          "value": 8080,
+          "evidence": [
+            {
+              "path": ".do/app.yaml",
+              "line_start": 272,
+              "line_end": 272
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "app.py",
+          "line_start": 25,
+          "line_end": 25
+        },
+        {
+          "path": ".do/app.yaml",
+          "line_start": 272,
+          "line_end": 272
+        }
+      ],
+      "reason": "conflicting_evidence"
+    },
+    "env_names": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "ANTHROPIC_API_KEY",
+          "evidence": [
+            {
+              "path": "dinkydash/runner.py",
+              "line_start": 179,
+              "line_end": 179
+            }
+          ]
+        },
+        {
+          "value": "CHROME",
+          "evidence": [
+            {
+              "path": "website/generate_social_preview.py",
+              "line_start": 78,
+              "line_end": 78
+            }
+          ]
+        },
+        {
+          "value": "CONDUCTOR_PORT",
+          "evidence": [
+            {
+              "path": "dev.py",
+              "line_start": 97,
+              "line_end": 97
+            }
+          ]
+        },
+        {
+          "value": "DATABASE_URL",
+          "evidence": [
+            {
+              "path": "dev.py",
+              "line_start": 82,
+              "line_end": 82
+            }
+          ]
+        },
+        {
+          "value": "DATABASE_URL_DIRECT",
+          "evidence": [
+            {
+              "path": "dinkydash/db.py",
+              "line_start": 213,
+              "line_end": 213
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_ADMIN_EMAILS",
+          "evidence": [
+            {
+              "path": "web/family.py",
+              "line_start": 19,
+              "line_end": 19
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_APP_HOST",
+          "evidence": [
+            {
+              "path": "dinkydash/billing.py",
+              "line_start": 45,
+              "line_end": 45
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_APP_URL",
+          "evidence": [
+            {
+              "path": "website/site.py",
+              "line_start": 188,
+              "line_end": 188
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_CONFIG",
+          "evidence": [
+            {
+              "path": "dinkydash/config.py",
+              "line_start": 99,
+              "line_end": 99
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_DEBUG",
+          "evidence": [
+            {
+              "path": "app.py",
+              "line_start": 26,
+              "line_end": 26
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_DEV_EMAIL",
+          "evidence": [
+            {
+              "path": "dev.py",
+              "line_start": 220,
+              "line_end": 220
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_FAMILY_CALLS_A_DAY",
+          "evidence": [
+            {
+              "path": "dinkydash/budget.py",
+              "line_start": 265,
+              "line_end": 265
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_FEEDBACK_TO",
+          "evidence": [
+            {
+              "path": "web/feedback.py",
+              "line_start": 37,
+              "line_end": 37
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_GLOBAL_CALLS_PER_FAMILY",
+          "evidence": [
+            {
+              "path": "dinkydash/budget.py",
+              "line_start": 245,
+              "line_end": 245
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_GLOBAL_CALL_FLOOR",
+          "evidence": [
+            {
+              "path": "dinkydash/budget.py",
+              "line_start": 244,
+              "line_end": 244
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_HOST",
+          "evidence": [
+            {
+              "path": "app.py",
+              "line_start": 24,
+              "line_end": 24
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_MAIL_FROM",
+          "evidence": [
+            {
+              "path": "dinkydash/mail.py",
+              "line_start": 219,
+              "line_end": 219
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_MAIL_REPLY_TO",
+          "evidence": [
+            {
+              "path": "dinkydash/mail.py",
+              "line_start": 236,
+              "line_end": 236
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_MODE",
+          "evidence": [
+            {
+              "path": "web/__init__.py",
+              "line_start": 18,
+              "line_end": 18
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_PORT",
+          "evidence": [
+            {
+              "path": "app.py",
+              "line_start": 25,
+              "line_end": 25
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_SECRET_KEY",
+          "evidence": [
+            {
+              "path": "dev.py",
+              "line_start": 85,
+              "line_end": 85
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_SITE_URL",
+          "evidence": [
+            {
+              "path": "website/site.py",
+              "line_start": 50,
+              "line_end": 50
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_WEBSITE_PORT",
+          "evidence": [
+            {
+              "path": "dev.py",
+              "line_start": 102,
+              "line_end": 102
+            }
+          ]
+        },
+        {
+          "value": "DINKYDASH_WORKER_INTERVAL",
+          "evidence": [
+            {
+              "path": "worker/__init__.py",
+              "line_start": 229,
+              "line_end": 229
+            }
+          ]
+        },
+        {
+          "value": "FATHOM_SITE_ID",
+          "evidence": [
+            {
+              "path": "web/fathom.py",
+              "line_start": 34,
+              "line_end": 34
+            }
+          ]
+        },
+        {
+          "value": "GIT_SHA",
+          "evidence": [
+            {
+              "path": "dinkydash/sentry.py",
+              "line_start": 133,
+              "line_end": 133
+            }
+          ]
+        },
+        {
+          "value": "GOOGLE_ADS_ID",
+          "evidence": [
+            {
+              "path": "dinkydash/ads.py",
+              "line_start": 27,
+              "line_end": 27
+            }
+          ]
+        },
+        {
+          "value": "GOOGLE_ADS_PAID_LABEL",
+          "evidence": [
+            {
+              "path": "dinkydash/ads.py",
+              "line_start": 62,
+              "line_end": 62
+            }
+          ]
+        },
+        {
+          "value": "GOOGLE_ADS_SIGNUP_LABEL",
+          "evidence": [
+            {
+              "path": "dinkydash/ads.py",
+              "line_start": 41,
+              "line_end": 41
+            }
+          ]
+        },
+        {
+          "value": "PGHOST",
+          "evidence": [
+            {
+              "path": "dinkydash/db.py",
+              "line_start": 176,
+              "line_end": 177
+            }
+          ]
+        },
+        {
+          "value": "PGHOSTADDR",
+          "evidence": [
+            {
+              "path": "dinkydash/db.py",
+              "line_start": 176,
+              "line_end": 177
+            }
+          ]
+        },
+        {
+          "value": "SENDGRID_API_KEY",
+          "evidence": [
+            {
+              "path": "dinkydash/mail.py",
+              "line_start": 108,
+              "line_end": 108
+            }
+          ]
+        },
+        {
+          "value": "SENTRY_DSN",
+          "evidence": [
+            {
+              "path": "dinkydash/sentry.py",
+              "line_start": 125,
+              "line_end": 125
+            }
+          ]
+        },
+        {
+          "value": "SENTRY_ENVIRONMENT",
+          "evidence": [
+            {
+              "path": "dinkydash/sentry.py",
+              "line_start": 132,
+              "line_end": 132
+            }
+          ]
+        },
+        {
+          "value": "STRIPE_AUTOMATIC_TAX",
+          "evidence": [
+            {
+              "path": "dinkydash/billing.py",
+              "line_start": 44,
+              "line_end": 44
+            }
+          ]
+        },
+        {
+          "value": "STRIPE_MONTHLY_PRICE_ID",
+          "evidence": [
+            {
+              "path": "dinkydash/billing.py",
+              "line_start": 49,
+              "line_end": 49
+            }
+          ]
+        },
+        {
+          "value": "STRIPE_PORTAL_CONFIGURATION_ID",
+          "evidence": [
+            {
+              "path": "dinkydash/billing.py",
+              "line_start": 51,
+              "line_end": 51
+            }
+          ]
+        },
+        {
+          "value": "STRIPE_SECRET_KEY",
+          "evidence": [
+            {
+              "path": "dinkydash/billing.py",
+              "line_start": 47,
+              "line_end": 47
+            }
+          ]
+        },
+        {
+          "value": "STRIPE_WEBHOOK_SECRET",
+          "evidence": [
+            {
+              "path": "dinkydash/billing.py",
+              "line_start": 48,
+              "line_end": 48
+            }
+          ]
+        },
+        {
+          "value": "STRIPE_YEARLY_PRICE_ID",
+          "evidence": [
+            {
+              "path": "dinkydash/billing.py",
+              "line_start": 50,
+              "line_end": 50
+            }
+          ]
+        },
+        {
+          "value": "TURNSTILE_SECRET_KEY",
+          "evidence": [
+            {
+              "path": "web/turnstile.py",
+              "line_start": 58,
+              "line_end": 58
+            }
+          ]
+        },
+        {
+          "value": "TURNSTILE_SITE_KEY",
+          "evidence": [
+            {
+              "path": "web/turnstile.py",
+              "line_start": 54,
+              "line_end": 54
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "dinkydash/runner.py",
+          "line_start": 179,
+          "line_end": 179
+        },
+        {
+          "path": "website/generate_social_preview.py",
+          "line_start": 78,
+          "line_end": 78
+        },
+        {
+          "path": "dev.py",
+          "line_start": 97,
+          "line_end": 97
+        },
+        {
+          "path": "dev.py",
+          "line_start": 82,
+          "line_end": 82
+        },
+        {
+          "path": "dinkydash/db.py",
+          "line_start": 213,
+          "line_end": 213
+        },
+        {
+          "path": "web/family.py",
+          "line_start": 19,
+          "line_end": 19
+        },
+        {
+          "path": "dinkydash/billing.py",
+          "line_start": 45,
+          "line_end": 45
+        },
+        {
+          "path": "website/site.py",
+          "line_start": 188,
+          "line_end": 188
+        },
+        {
+          "path": "dinkydash/config.py",
+          "line_start": 99,
+          "line_end": 99
+        },
+        {
+          "path": "app.py",
+          "line_start": 26,
+          "line_end": 26
+        },
+        {
+          "path": "dev.py",
+          "line_start": 220,
+          "line_end": 220
+        },
+        {
+          "path": "dinkydash/budget.py",
+          "line_start": 265,
+          "line_end": 265
+        },
+        {
+          "path": "web/feedback.py",
+          "line_start": 37,
+          "line_end": 37
+        },
+        {
+          "path": "dinkydash/budget.py",
+          "line_start": 245,
+          "line_end": 245
+        },
+        {
+          "path": "dinkydash/budget.py",
+          "line_start": 244,
+          "line_end": 244
+        },
+        {
+          "path": "app.py",
+          "line_start": 24,
+          "line_end": 24
+        },
+        {
+          "path": "dinkydash/mail.py",
+          "line_start": 219,
+          "line_end": 219
+        },
+        {
+          "path": "dinkydash/mail.py",
+          "line_start": 236,
+          "line_end": 236
+        },
+        {
+          "path": "web/__init__.py",
+          "line_start": 18,
+          "line_end": 18
+        },
+        {
+          "path": "app.py",
+          "line_start": 25,
+          "line_end": 25
+        },
+        {
+          "path": "dev.py",
+          "line_start": 85,
+          "line_end": 85
+        },
+        {
+          "path": "website/site.py",
+          "line_start": 50,
+          "line_end": 50
+        },
+        {
+          "path": "dev.py",
+          "line_start": 102,
+          "line_end": 102
+        },
+        {
+          "path": "worker/__init__.py",
+          "line_start": 229,
+          "line_end": 229
+        },
+        {
+          "path": "web/fathom.py",
+          "line_start": 34,
+          "line_end": 34
+        },
+        {
+          "path": "dinkydash/sentry.py",
+          "line_start": 133,
+          "line_end": 133
+        },
+        {
+          "path": "dinkydash/ads.py",
+          "line_start": 27,
+          "line_end": 27
+        },
+        {
+          "path": "dinkydash/ads.py",
+          "line_start": 62,
+          "line_end": 62
+        },
+        {
+          "path": "dinkydash/ads.py",
+          "line_start": 41,
+          "line_end": 41
+        },
+        {
+          "path": "dinkydash/db.py",
+          "line_start": 176,
+          "line_end": 177
+        },
+        {
+          "path": "dinkydash/db.py",
+          "line_start": 176,
+          "line_end": 177
+        },
+        {
+          "path": "dinkydash/mail.py",
+          "line_start": 108,
+          "line_end": 108
+        },
+        {
+          "path": "dinkydash/sentry.py",
+          "line_start": 125,
+          "line_end": 125
+        },
+        {
+          "path": "dinkydash/sentry.py",
+          "line_start": 132,
+          "line_end": 132
+        },
+        {
+          "path": "dinkydash/billing.py",
+          "line_start": 44,
+          "line_end": 44
+        },
+        {
+          "path": "dinkydash/billing.py",
+          "line_start": 49,
+          "line_end": 49
+        },
+        {
+          "path": "dinkydash/billing.py",
+          "line_start": 51,
+          "line_end": 51
+        },
+        {
+          "path": "dinkydash/billing.py",
+          "line_start": 47,
+          "line_end": 47
+        },
+        {
+          "path": "dinkydash/billing.py",
+          "line_start": 48,
+          "line_end": 48
+        },
+        {
+          "path": "dinkydash/billing.py",
+          "line_start": 50,
+          "line_end": 50
+        },
+        {
+          "path": "web/turnstile.py",
+          "line_start": 58,
+          "line_end": 58
+        },
+        {
+          "path": "web/turnstile.py",
+          "line_start": 54,
+          "line_end": 54
+        }
+      ],
+      "reason": "dynamic_env_name"
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "dinkydash/db.py",
+              "line_start": 110,
+              "line_end": 110
+            },
+            {
+              "path": "dinkydash/db.py",
+              "line_start": 213,
+              "line_end": 213
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "dinkydash/db.py",
+          "line_start": 110,
+          "line_end": 110
+        },
+        {
+          "path": "dinkydash/db.py",
+          "line_start": 213,
+          "line_end": 213
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "pip",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".do/app.yaml",
+          "line_start": 254,
+          "line_end": 254
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".do/app.yaml",
+          "line_start": 254,
+          "line_end": 254
+        },
+        {
+          "path": "run_app.sh",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": "install_only"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_run_command"
+    }
+  }
+}

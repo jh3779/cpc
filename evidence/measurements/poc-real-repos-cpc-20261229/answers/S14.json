@@ -1,0 +1,370 @@
+{
+  "case_id": "S14",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 24,
+          "line_end": 24
+        },
+        {
+          "path": "server/server.ts",
+          "line_start": 208,
+          "line_end": 208
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "javascript",
+          "evidence": [
+            {
+              "path": "package.json",
+              "line_start": 24,
+              "line_end": 24
+            }
+          ]
+        },
+        {
+          "value": "typescript",
+          "evidence": [
+            {
+              "path": "tsconfig.json",
+              "line_start": 1,
+              "line_end": 1
+            },
+            {
+              "path": "nodemon.json",
+              "line_start": 3,
+              "line_end": 3
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 24,
+          "line_end": 24
+        },
+        {
+          "path": "tsconfig.json",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "nodemon.json",
+          "line_start": 3,
+          "line_end": 3
+        }
+      ],
+      "reason": "tsconfig_present"
+    },
+    "version": {
+      "status": "confirmed",
+      "value": ">=14.16.0",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "express",
+          "evidence": [
+            {
+              "path": "server/server.ts",
+              "line_start": 4,
+              "line_end": 4
+            },
+            {
+              "path": "server/server.ts",
+              "line_start": 62,
+              "line_end": 62
+            }
+          ]
+        },
+        {
+          "value": "next",
+          "evidence": [
+            {
+              "path": "server/server.ts",
+              "line_start": 8,
+              "line_end": 8
+            },
+            {
+              "path": "server/server.ts",
+              "line_start": 43,
+              "line_end": 43
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "server/server.ts",
+          "line_start": 4,
+          "line_end": 4
+        },
+        {
+          "path": "server/server.ts",
+          "line_start": 62,
+          "line_end": 62
+        },
+        {
+          "path": "server/server.ts",
+          "line_start": 8,
+          "line_end": 8
+        },
+        {
+          "path": "server/server.ts",
+          "line_start": 43,
+          "line_end": 43
+        }
+      ],
+      "reason": "multiple_frameworks"
+    },
+    "entry": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "server/server.ts",
+          "evidence": [
+            {
+              "path": "nodemon.json",
+              "line_start": 3,
+              "line_end": 3
+            },
+            {
+              "path": "package.json",
+              "line_start": 24,
+              "line_end": 24
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "nodemon.json",
+          "line_start": 3,
+          "line_end": 3
+        },
+        {
+          "path": "package.json",
+          "line_start": 24,
+          "line_end": 24
+        }
+      ],
+      "reason": "build_output_entry"
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 3000,
+          "evidence": [
+            {
+              "path": "src/config.ts",
+              "line_start": 13,
+              "line_end": 13
+            },
+            {
+              "path": "server/server.ts",
+              "line_start": 208,
+              "line_end": 208
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/config.ts",
+          "line_start": 13,
+          "line_end": 13
+        },
+        {
+          "path": "server/server.ts",
+          "line_start": 208,
+          "line_end": 208
+        }
+      ],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "APP_PORT",
+        "DB_URI",
+        "HN_API_URL",
+        "HN_API_VERSION",
+        "HOST_NAME",
+        "NODE_ENV"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/config.ts",
+          "line_start": 5,
+          "line_end": 5
+        },
+        {
+          "path": "src/config.ts",
+          "line_start": 8,
+          "line_end": 10
+        },
+        {
+          "path": "src/config.ts",
+          "line_start": 12,
+          "line_end": 13
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "firebase",
+          "evidence": [
+            {
+              "path": "server/server.ts",
+              "line_start": 49,
+              "line_end": 51
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "server/server.ts",
+          "line_start": 49,
+          "line_end": 51
+        }
+      ],
+      "reason": "external_data_source"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "npm",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package-lock.json",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 13,
+          "line_end": 13
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "confirmed",
+      "value": "npm run build",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 10,
+          "line_end": 10
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 17,
+          "line_end": 17
+        },
+        {
+          "path": "package.json",
+          "line_start": 12,
+          "line_end": 12
+        }
+      ],
+      "reason": null
+    },
+    "start_command": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": {
+            "argv": [
+              "cross-env",
+              "NODE_ENV=production",
+              "node",
+              "dist/server/server.js"
+            ],
+            "condition": "docker"
+          },
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 45,
+              "line_end": 45
+            },
+            {
+              "path": "package.json",
+              "line_start": 24,
+              "line_end": 24
+            }
+          ]
+        },
+        {
+          "value": {
+            "argv": [
+              "nodemon"
+            ],
+            "condition": "package_script"
+          },
+          "evidence": [
+            {
+              "path": "package.json",
+              "line_start": 23,
+              "line_end": 23
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 45,
+          "line_end": 45
+        },
+        {
+          "path": "package.json",
+          "line_start": 24,
+          "line_end": 24
+        },
+        {
+          "path": "package.json",
+          "line_start": 23,
+          "line_end": 23
+        }
+      ],
+      "reason": "execution_condition_not_selected"
+    }
+  }
+}
