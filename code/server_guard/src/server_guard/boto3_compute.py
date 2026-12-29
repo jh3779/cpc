@@ -303,7 +303,7 @@ class _ComputeMixin:
             for s in page["Snapshots"]:
                 out.append(Snapshot(id=s["SnapshotId"], tags=self._tags(s.get("Tags")), created_at=s["StartTime"],
                                     volume_id=s.get("VolumeId", ""),
-                                    state="completed" if s["State"] == "completed" else "pending"))
+                                    state=s["State"] if s["State"] in ("completed", "error") else "pending"))   # 실패한 스냅샷을 진행 중으로 읽으면 끝나지 않을 백업을 기다린다
         return out
 
     def stop(self, resource_id: str) -> None:

@@ -56,6 +56,8 @@ def find_leftovers(
 ) -> list[Finding]:
     out: list[Finding] = []
     for r in cloud.list_inventory(["log_group", "role", "volume"]):
+        if r.tags.get("keep") == "true":                                                # 보존 표시 — 게이트가 거부할 것을 후보로 올리지 않는다
+            continue
         if isinstance(r, LogGroup) and any(r.id.startswith(p) for p in log_prefixes):   # 접두어는 클라우드별 묶음이 정한다(D-072)
             fn = function_of_log_group(r.id, log_prefixes)
             if fn is not None and fn not in active_functions:                           # 함수 이름 모양이 아니면 어느 함수의 것인지 모르므로 잔존물로 단정하지 않는다
