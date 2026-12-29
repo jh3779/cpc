@@ -105,10 +105,16 @@ class SharedPermitStore(_MapStore):
         """누가 확정했는지 비어 있어도 내 것으로 보지 않는다."""
         return record.state in HOLDING_STATES and record.confirmed_by != self._intent_log_id
 
-    def _transact(self, fn, *, write):
+    def _transact(self, fn, *, write, counting=False):
         for _ in range(_ATTEMPTS):
             try:
                 with self.database.transaction() as tx:
+                    if counting:
+                        # 삭제 수를 세는 확정은 계정마다 한 줄로 세운다. 저장은 자기 허가 행만 대조하므로, 없으면 서로 다른 자원의
+                        # 두 확정이 같은 수를 읽고 함께 상한을 넘는다. 다른 읽기보다 먼저 잡아야 기다린 뒤의 최신 기록을 센다.
+                        # 세는 범위는 이 저장소의 범위(계정·리전)다. 리전 행은 없어 계정 행을 잠근다.
+                        tx.all("SELECT cloud_account_id FROM cloud_accounts WHERE cloud_account_id = ?" + tx.for_update,
+                               (self._scope[0],))
                     before = self._load(tx)
                     records = dict(before)
                     result, changed = fn(records)

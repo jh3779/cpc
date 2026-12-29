@@ -116,6 +116,26 @@ def test_budget_can_run_out_between_retries(server, tmp_path):
     assert [line["status"] for line in lines(log)] == ["reserved", "error"]
 
 
+@pytest.mark.parametrize("audited", [True, False])
+@pytest.mark.parametrize("max_calls, error", [(1, llm_arm.CallCapReached), (2, Exceeded), (None, Exceeded)])
+def test_the_approved_cap_is_reported_when_the_budget_runs_out_with_it(server, tmp_path, audited, max_calls, error):
+    log = tmp_path / "a.jsonl"
+    server.replies = [http_error(503), answer()]
+    with pytest.raises(error):
+        llm_arm.Chat("k", "m", max_calls=max_calls, audit_path=str(log) if audited else None, budget=FakeBudget(limit=1)).json_call("p")
+    assert len(server.sent) == 1 and (not audited or [line["status"] for line in lines(log)] == ["reserved", "error"])
+
+
+def test_a_refused_request_does_not_count_toward_the_cap_when_the_budget_stops(server, tmp_path):
+    """요금 없이 거절된 요청은 전체 상한의 자리를 돌려받는다. 예산만 다 쓴 것이다."""
+    server.replies = [http_error(400)]
+    chat = llm_arm.Chat("k", "m", max_calls=1, audit_path=str(tmp_path / "a.jsonl"), budget=FakeBudget(limit=1))
+    with pytest.raises(SystemExit):
+        chat.json_call("p")
+    with pytest.raises(Exceeded):
+        chat.json_call("p")
+
+
 @pytest.mark.parametrize("reply, error, recorded", [
     (http_error(400), SystemExit, None),                        # 서버가 거절
     (http_error(302), SystemExit, None),                        # 처리 여부를 모름
