@@ -291,26 +291,23 @@ def _row(backend, session, resource_id):
     return row["status"], row["detail"]
 
 
-def test_the_web_can_approve_the_left_out_volume_after_preparing_its_backup_again():
+def test_a_left_out_volume_never_comes_back_to_the_approval_list():
+    """승인 요청에는 어느 목록을 보았는지가 없다. 뺀 볼륨이 목록에 돌아오면 그 볼륨을 보지 못한 옛 화면의 승인이 삭제에 쓰인다."""
     refuse = [True]
     backend, session, by_kind = _web(lambda: refuse[0])
     volume = by_kind["volume"].resource_id
     backend.backup("p1")
-    backend.submit("p1", "approve", True, "initial")
-    backend.backup("p1")                                                                # 아직 잠글 수 없다 → 보류 그대로
-    backend.submit("p1", "approve", True, "retry")
-    assert volume not in session.targets and session.cloud.get(volume).id == volume
     refuse[0] = False
-    backend.backup("p1")
-    assert session.cloud.get(volume).id == volume and session.results[volume].code == "no_approval"   # 준비만으로는 지우지 않는다
-    backend.submit("p1", "approve", True, "retry")
-    assert session.results[volume].outcome == "EXECUTED"
-    with pytest.raises(WebActionError):                                                 # 보류한 대상이 없으면 승인한 뒤의 백업은 지금처럼 거절한다
+    backend.backup("p1")                                                                # 승인 전에 백업을 다시 눌러도
+    backend.submit("p1", "approve", True, "initial")
+    with pytest.raises(WebActionError):                                                 # 승인한 뒤의 백업은 거절한다
         backend.backup("p1")
+    backend.submit("p1", "approve", True, "retry")
+    assert volume not in session.targets and volume not in session.results and session.cloud.get(volume).id == volume
 
 
-def test_the_web_checks_a_replacement_backup_that_finished_late():
-    """교체 백업이 대기 시간 안에 끝나지 않은 채 다른 조치를 승인해도, 나중에 그 백업의 복원 검사부터 이어 갈 수 있다."""
+def test_the_web_waits_for_a_replacement_backup_before_taking_an_approval():
+    """교체 백업이 대기 시간 안에 끝나지 않으면 다른 백업이 늦을 때처럼 승인을 받지 않고, 다시 누르면 그 백업의 검사부터 이어 간다."""
     backend, session, by_kind = _web(lambda: False)
     fake, volume, clock = session.cloud._inner, by_kind["volume"].resource_id, session.pipeline.clock
     sid = fake.seed_snapshot(volume, age=timedelta(hours=1), tags={"env": "test"})
@@ -318,13 +315,25 @@ def test_the_web_checks_a_replacement_backup_that_finished_late():
     backend._backup_max_wait, delay = timedelta(minutes=25), fake.snapshot_delay
     fake.snapshot_delay = timedelta(minutes=60)
     backend.backup("p1")
-    assert session.backup == "done" and len(fake.list_snapshots(volume)) == 2
-    backend.submit("p1", "approve", True, "initial")
+    assert session.backup == "failed" and session.backup_holds == {} and len(fake.list_snapshots(volume)) == 2
+    with pytest.raises(WebActionError):
+        backend.submit("p1", "approve", True, "initial")
     fake.snapshot_delay = delay
     clock.advance(timedelta(minutes=60))
     backend.backup("p1")
-    backend.submit("p1", "approve", True, "retry")
+    backend.submit("p1", "approve", True, "initial")
     assert session.results[volume].outcome == "EXECUTED" and len(fake.list_snapshots(volume)) == 2
+
+
+def test_the_web_still_reports_the_left_out_volume_and_its_backup():
+    backend, session, by_kind = _web()
+    session.items = [by_kind["instance"], by_kind["volume"]]
+    backend.backup("p1")
+    backend.submit("p1", "approve", True, "initial")
+    [snapshot] = session.cloud._inner.list_snapshots(by_kind["volume"].resource_id)
+    assert backend.snapshot_ids(session) == [snapshot.id]
+    left, kept = backend.remaining_lines(session)
+    assert "1개가 남아" in left and "스냅샷 1개" in kept
 
 
 def test_the_approval_screen_and_history_leave_out_the_held_volume(monkeypatch):
