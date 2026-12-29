@@ -7,16 +7,18 @@
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import StrEnum
 from typing import Any
 
-from .db import Database
+from .db import Database, Transaction
 from .discord_delivery_shared import timestamp
 from .discord_responses_shared import end_of_day
 from .model import Resource
+from .org_connection_store import PASSED
 from .resource_inventory import register_inventory
 from .resource_registry import register_resource
 
@@ -52,6 +54,14 @@ def record_expiry(
     않는다. CPC에서 연장한 값을 옛 태그로 되돌리지 않기 위해서다. 만료일이 적힌 뒤 새로 붙은 `keep` 태그도 적지 않는다.
     이미 등록된 계획이 있으면 태그의 계획이 달라도 그 계획을 그대로 두고 만료일만 적는다.
     """
+    return _record(database, cloud_account_id, location, resource_type, resource_id, tags, now)
+
+
+def _record(
+    database: Any, cloud_account_id: str, location: str, resource_type: str, resource_id: str, tags: Mapping[str, str], now: datetime,
+    before: Mapping[tuple[str, str, str], tuple[int, str | None]] | None = None,
+) -> tuple[int, ExpiryRecord] | None:
+    """`before`는 클라우드를 읽기 전의 DB다((위치, 종류, ID) → (번호, 만료 시각)). 주면 그 뒤에 바뀐 만료일은 덮어쓰지 않는다."""
     found = _read_tags(tags)
     if found is None:
         return None
@@ -75,8 +85,11 @@ def record_expiry(
             tx.execute("UPDATE resources SET kept_at = ? WHERE resource_no = ? "
                        "AND expires_at IS NULL AND kept_at IS NULL AND response_gen = 0", (timestamp(now), number))
         else:
-            tx.execute("UPDATE resources SET expires_at = ? WHERE resource_no = ? AND kept_at IS NULL AND response_gen = 0",
-                       (timestamp(expires_at), number))
+            row = tx.one("SELECT expires_at FROM resources WHERE resource_no = ?" + tx.for_update, (number,))
+            known_at = before.get((location, resource_type, resource_id), (number, None))[1] if before is not None else row["expires_at"]
+            if row["expires_at"] in (None, known_at):    # 아니면 읽는 동안 다른 실행이 더 새 값을 적었다
+                tx.execute("UPDATE resources SET expires_at = ? WHERE resource_no = ? AND kept_at IS NULL AND response_gen = 0",
+                           (timestamp(expires_at), number))
         row = tx.one("SELECT expires_at, kept_at FROM resources WHERE resource_no = ?", (number,))
     same = row["kept_at"] is not None if keep else (
         row["expires_at"] is not None and datetime.fromisoformat(row["expires_at"]) == expires_at)
@@ -91,7 +104,7 @@ class Sweep:
     """
     counts: tuple[tuple[str, int], ...] = ()                # 읽은 종류와 자원 개수
     unchecked: tuple[tuple[str, str], ...] = ()             # 읽지 못한 종류와 오류 클래스 이름. 오류 문구에는 계정 번호가 있을 수 있어 넣지 않는다
-    discarded: bool = False               # 읽은 뒤 `confirm`이 거절해 아무것도 적지 않았다. 아래 목록은 모두 비어 있다
+    discarded: bool = False               # 읽는 동안 기관 연결이 해제되거나 바뀌어 아무것도 적지 않았다. 아래 목록은 모두 비어 있다
     different: tuple[int, ...] = ()       # 태그와 DB의 만료·유지가 다른데 DB를 그대로 둔 자원
     gone: frozenset[int] = field(default_factory=frozenset)     # 읽기 전부터 DB에 있었고 만료일이 있는데 클라우드에 없는 자원
     failed: tuple[str, ...] = ()          # 만료일을 적지 못한 자원(`종류:ID`)
@@ -101,17 +114,37 @@ class Sweep:
     unregistered: tuple[str, ...] = ()    # 자원 등록이 중간에 멈춘 위치. 그 위치의 자원은 위 두 목록에 없다
 
 
+class _Held:
+    """이미 연 트랜잭션을 `Database`처럼 넘긴다. 여러 함수의 저장을 한 번에 끝내거나 모두 되돌리기 위해서다."""
+
+    def __init__(self, tx: Transaction) -> None:
+        self._tx = tx
+
+    @contextmanager
+    def transaction(self):
+        yield self._tx
+
+
+def _still_connected(tx: Transaction, cloud_account_id: str, connection_version: int) -> bool:
+    # 이 행을 잠가, 저장이 끝날 때까지 연결 해제와 같은 계정의 다른 읽기가 기다리게 한다
+    row = tx.one("SELECT account_ref, check_result, checked_at, disconnected_at, connection_version FROM cloud_accounts "
+                 "WHERE cloud_account_id = ?" + tx.for_update, (cloud_account_id,))
+    return (row is not None and row["account_ref"] is not None and row["check_result"] == PASSED and row["checked_at"] is not None
+            and row["disconnected_at"] is None and row["connection_version"] == connection_version)
+
+
 def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, location: str, now: datetime,
-                  confirm: Callable[[], bool]) -> Sweep:
+                  connection_version: int) -> Sweep:
     """계정 하나의 한 위치를 읽어 만료일을 적고, 만료일을 모르는 자원까지 계획과 함께 등록한다. 클라우드는 읽기만 한다.
 
-    모든 종류를 읽은 뒤 DB에 적기 직전에 `confirm`을 한 번 부른다. 읽는 동안 기관 연결이 해제되거나 바뀌었으면 False를 돌려줘야 하고,
-    그때는 아무것도 적지 않는다.
+    `connection_version`은 부르는 쪽이 `cloud`를 열 때 확인한 연결의 버전이다. 모든 종류를 읽은 뒤 연결을 다시 확인하고, 해제됐거나 버전이
+    다르면 아무것도 적지 않는다. 확인과 저장은 한 트랜잭션이다.
     """
-    counts, unchecked, different, failed, seen = [], [], [], [], set()
-    with database.transaction() as tx:                   # 읽는 도중 등록된 자원을 `gone`으로 세지 않으려고 먼저 적어 둔다
-        before = {r["resource_no"] for r in tx.all("SELECT resource_no FROM resources WHERE cloud_account_id = ? "
-                                                   "AND location IN (?, 'global')", (cloud_account_id, location))}
+    counts, unchecked = [], []
+    with database.transaction() as tx:                   # 읽는 도중 등록되거나 바뀐 자원을 가려내려고 먼저 적어 둔다
+        before = {(r["location"], r["resource_type"], r["resource_id"]): (r["resource_no"], r["expires_at"])
+                  for r in tx.all("SELECT resource_no, location, resource_type, resource_id, expires_at FROM resources "
+                                  "WHERE cloud_account_id = ? AND location IN (?, 'global')", (cloud_account_id, location))}
     read: list[tuple[str, list[Resource]]] = []
     for kind in SWEEP_KINDS:
         try:
@@ -121,8 +154,15 @@ def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, loca
             continue
         counts.append((kind, len(resources)))
         read.append((kind, resources))
-    if not confirm():
-        return Sweep(tuple(counts), tuple(unchecked), discarded=True)
+    with database.transaction() as tx:
+        if not _still_connected(tx, cloud_account_id, connection_version):
+            return Sweep(tuple(counts), tuple(unchecked), discarded=True)
+        return _write(tx, read, before, counts, unchecked, cloud_account_id, location, now)
+
+
+def _write(tx: Transaction, read: list[tuple[str, list[Resource]]], before: Mapping[tuple[str, str, str], tuple[int, str | None]],
+           counts: list[tuple[str, int]], unchecked: list[tuple[str, str]], cloud_account_id: str, location: str, now: datetime) -> Sweep:
+    different, failed, seen, held = [], [], set(), _Held(tx)
     found: dict[str, list[Resource]] = {location: [], "global": []}
     for kind, resources in read:
         where = "global" if kind in _GLOBAL_KINDS else location
@@ -130,8 +170,7 @@ def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, loca
         for resource in resources:
             seen.add((where, kind, resource.id))
             try:
-                recorded = record_expiry(database, cloud_account_id=cloud_account_id, location=where,
-                                         resource_type=kind, resource_id=resource.id, tags=resource.tags, now=now)
+                recorded = _record(held, cloud_account_id, where, kind, resource.id, resource.tags, now, before)
             except (ValueError, OverflowError):          # 한 자원의 잘못된 값이 나머지를 막지 않게 한다. 9999-12-31은 다음 날을 계산할 수 없다
                 failed.append(f"{kind}:{resource.id}")
                 continue
@@ -140,20 +179,19 @@ def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, loca
     without_expiry, without_plan, unregistered = [], [], []
     for where, resources in found.items():
         try:
-            registered = register_inventory(database, resources, cloud_account_id=cloud_account_id, location=where, now=now)
+            registered = register_inventory(held, resources, cloud_account_id=cloud_account_id, location=where, now=now)
         except ValueError:                               # 등록이 멈춰도 만료일 기록과 `gone` 계산은 끝까지 한다
             unregistered.append(where)
             continue
         without_expiry += registered.without_expiry
         without_plan += registered.without_plan
-    with database.transaction() as tx:
-        rows = tx.all("SELECT r.resource_no, r.location, r.resource_type, r.resource_id, p.team_id FROM resources r "
-                      "LEFT JOIN plan_owners p ON p.plan_id = r.plan_id "
-                      "WHERE r.cloud_account_id = ? AND r.location IN (?, 'global') AND r.expires_at IS NOT NULL "
-                      "ORDER BY r.resource_no", (cloud_account_id, location))
+    rows = tx.all("SELECT r.resource_no, r.location, r.resource_type, r.resource_id, p.team_id FROM resources r "
+                  "LEFT JOIN plan_owners p ON p.plan_id = r.plan_id "
+                  "WHERE r.cloud_account_id = ? AND r.location IN (?, 'global') AND r.expires_at IS NOT NULL "
+                  "ORDER BY r.resource_no", (cloud_account_id, location))
     checked = [r for r in rows if r["resource_type"] in dict(counts)]
-    gone = frozenset(r["resource_no"] for r in checked if r["resource_no"] in before
-                     and (r["location"], r["resource_type"], r["resource_id"]) not in seen)
+    gone = frozenset(r["resource_no"] for r in checked
+                     if (key := (r["location"], r["resource_type"], r["resource_id"])) in before and key not in seen)
     return Sweep(tuple(counts), tuple(unchecked), False, tuple(different), gone, tuple(failed),
                  tuple(r["resource_no"] for r in rows if r["team_id"] is None and r["resource_no"] not in gone),
                  tuple(without_expiry), tuple(without_plan), tuple(unregistered))

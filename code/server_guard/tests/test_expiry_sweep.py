@@ -18,7 +18,8 @@ def seeded(db):  # noqa: F811
         tx.insert("users", github_id=1, revoke_epoch=0, link_version=0)
         tx.insert("institutions", institution_id="org")
         for account in ("acc", "other"):
-            tx.insert("cloud_accounts", cloud_account_id=account, institution_id="org", connection_version=1)
+            tx.insert("cloud_accounts", cloud_account_id=account, institution_id="org", connection_version=1,
+                      account_ref=account, checked_at=NOW.isoformat(), check_result="passed")
         tx.insert("teams", team_id="t1", institution_id="org", admin_generation=0, approver_set_version=0)
         for plan, account, migrated in (("plan-1", "acc", 0), ("plan-other", "other", 0), ("plan-old", None, 1)):
             tx.insert("plan_owners", plan_id=plan, github_id=1, team_id="t1", cloud_account_id=account, is_migrated=migrated)
@@ -64,8 +65,8 @@ def _sweep(database, *resources, now=NOW, denied=()):
     return _sweep_cloud(database, Cloud(*resources, denied=denied), now=now)
 
 
-def _sweep_cloud(database, cloud, *, now=NOW, confirm=lambda: True):
-    return sweep_account(database, cloud, cloud_account_id="acc", location="ap-northeast-2", now=now, confirm=confirm)
+def _sweep_cloud(database, cloud, *, now=NOW):
+    return sweep_account(database, cloud, cloud_account_id="acc", location="ap-northeast-2", now=now, connection_version=1)
 
 
 # ---------- 만료일 기록 ----------
@@ -194,25 +195,44 @@ def test_an_error_the_adapter_does_not_translate_stops_only_that_kind(seeded):
     assert _rows(seeded)["vol-1"]["expires_at"] == "2027-01-08T15:00:00+00:00"
 
 
-def test_nothing_is_written_when_the_connection_changed_while_reading(seeded):
-    asked = []
-
-    class Watched(Cloud):
+@pytest.mark.parametrize("change", ["connection_version = 2", "disconnected_at = '2027-01-08T01:00:00+00:00'", "check_result = NULL"])
+def test_nothing_is_written_when_the_connection_changed_while_reading(seeded, change):
+    class Changing(Cloud):
         def list_inventory(self, kinds=None):
-            assert not asked                                 # 모두 읽은 뒤에만 연결을 확인한다
+            if SWEEP_KINDS[-1] in kinds:                     # 마지막 종류를 읽는 동안 연결이 바뀐다
+                with seeded.transaction() as tx:
+                    tx.execute(f"UPDATE cloud_accounts SET {change} WHERE cloud_account_id = 'acc'")
             return super().list_inventory(kinds)
-
-    def confirm():
-        asked.append(True)
-        return False
     _sweep(seeded, _resource())
     before = _rows(seeded)
-    changed = Watched(_resource(tags=_tags("2027-01-20")), _resource("i-2"),
-                      _resource("vol-1", "volume", {"provision-id": "plan-1"}), denied=("role",))
-    result = _sweep_cloud(seeded, changed, confirm=confirm)
-    assert _rows(seeded) == before and asked == [True]
+    changed = Changing(_resource(tags=_tags("2027-01-20")), _resource("i-2"),
+                       _resource("vol-1", "volume", {"provision-id": "plan-1"}), denied=("role",))
+    result = _sweep_cloud(seeded, changed)
+    assert _rows(seeded) == before
     assert result == Sweep(counts=result.counts, unchecked=(("role", "AccessDenied"),), discarded=True)
     assert dict(result.counts) == {kind: {"instance": 2, "volume": 1}.get(kind, 0) for kind in SWEEP_KINDS if kind != "role"}
+
+
+def test_the_connection_check_and_every_write_share_one_transaction(seeded, monkeypatch):
+    opened = []
+    real = seeded.transaction
+    monkeypatch.setattr(seeded, "transaction", lambda: opened.append(1) or real())
+    _sweep(seeded, _resource(), _resource("vol-1", "volume", {"provision-id": "plan-1"}), _resource("role-1", "role"))
+    assert len(opened) == 2                                  # 읽기 전 한 번, 확인과 저장 한 번
+
+
+def test_a_slow_sweep_does_not_undo_a_newer_date(seeded):
+    _sweep(seeded, _resource())
+
+    class Slow(Cloud):
+        def list_inventory(self, kinds=None):
+            if "volume" in kinds:                            # 서버를 읽은 뒤 태그가 바뀌고 다른 실행이 먼저 끝난다
+                _sweep(seeded, _resource(tags=_tags("2027-02-01")), _resource("i-new", tags=_tags("2027-02-01")))
+            return super().list_inventory(kinds)
+    result = _sweep_cloud(seeded, Slow(_resource(), _resource("i-new")))
+    rows = _rows(seeded)
+    assert [rows[i]["expires_at"] for i in ("i-1", "i-new")] == ["2027-02-01T15:00:00+00:00"] * 2
+    assert set(result.different) == {rows["i-1"]["resource_no"], rows["i-new"]["resource_no"]}
 
 
 def test_a_date_without_a_next_day_does_not_stop_the_sweep(seeded):
