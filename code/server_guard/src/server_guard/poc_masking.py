@@ -72,7 +72,7 @@ _VALUE_KEY = re.compile(r"(?i)^(\s*(?:-\s+)?)[\"']?value[\"']?\s*[:=]|<value>")
 _ANY_NAME = re.compile(r"(?i)^\s*(?:-\s+)?[\"']?name[\"']?\s*[:=]|<name>")
 _ITEM = re.compile(r"\s*-\s")
 # 항목이 끝나는 줄. `[database]`·`[[servers]]` 같은 TOML·INI의 구역 제목도 끝이다
-_ITEM_END = re.compile(r"\s*(?:[}\]]|</|---|\[\[?[\w.-][^\[\],]*\]\]?\s*(?:[#;].*)?$)")
+_ITEM_END = re.compile(r"\s*(?:[}\]]|</|---|\[\[?[\w.\"'-][^\[\],]*\]\]?\s*(?:[#;].*)?$)")
 _OPEN_TAG = re.compile(rf"(?i)<([\w.:-]*{_WORD}[\w.:-]*|value)(?:\s[^<>]*)?(?<!/)>(?![^\n]*</)")
 _XML_TEXT = re.compile(r"(^|>)[^<>]*[^<>\s][^<>]*(?=<|$)")
 _HEREDOC = re.compile(r"<<-?\s*[\"']?(\w+)")
@@ -119,8 +119,6 @@ def _masked_config(lines: list[str], xml: bool) -> list[str]:
                 until = "" if mark else until
             elif until == "--":                                  # 앞줄이 `--token \`로 끝났다. 값 하나만 가리고 뒤의 옵션은 남긴다
                 line, until = _argument(redact_secrets(line)[0])
-                if not until and _WRAPPED.search(line):
-                    until = "--" if _OPTION.search(line) else "\\"
                 out.append(line)
             elif until == "\\":                                  # 앞줄이 `\`로 끝났다
                 out.append(REDACTED)
@@ -158,10 +156,8 @@ def _masked_config(lines: list[str], xml: bool) -> list[str]:
             elif document:
                 until = document.group(1)
         if not until and _WRAPPED.search(source):
-            until = "--" if _OPTION.search(source) else "\\"
-            if line == source:                                   # 줄 끝의 `\`는 값이 아니다. 위에서 이미 가린 줄은 그대로 둔다
-                head = source.rstrip()[:-1]
-                masked = _line(head, False, False) + source[len(head):]
+            shown, until = _rest(source)
+            masked = shown if line == source else masked             # 위에서 이미 가린 줄은 그대로 둔다
         out.append(masked)
     return out
 
@@ -170,13 +166,26 @@ def _argument(line: str) -> tuple[str, str]:
     """`--token \\` 다음 줄에서 값 하나를 가린 줄과, 값이 아직 끝나지 않았으면 다음 줄에 이어 쓸 표시."""
     if line.strip() in ("", "\\") or line.lstrip().startswith("#"):       # 값이 더 아래에 있다. 이어진 명령 사이의 주석은 지나간다
         return line, "--"
+    if line.lstrip().startswith("--"):                           # 앞의 옵션은 값이 없는 것이었다
+        return _rest(line)
     found = _ARGUMENT.match(line) if len(line) <= _MAX_LINE else None
     if found is None:                                            # 닫히지 않은 따옴표. 어디서 끝나는지 몰라 이어진 줄을 모두 가린다
         return REDACTED, "\\" if line.rstrip().endswith("\\") else ""
     value, rest = found.group(1), line[found.end():]
     if not _REFERENCE.fullmatch(value):                          # `$API_TOKEN`은 값이 아니라 이름이다
         value = REDACTED
-    return line[:found.start(1)] + value + _line(rest, False, False), "--" if rest.rstrip() == "\\" and not rest[0].isspace() else ""
+    if rest.rstrip() == "\\" and not rest[0].isspace():          # `값\`은 다음 줄의 첫 글자와 붙는다
+        return line[:found.start(1)] + value + rest, "--"
+    rest, until = _rest(rest)
+    return line[:found.start(1)] + value + rest, until
+
+
+def _rest(line: str) -> tuple[str, str]:
+    """명령의 나머지를 가린 줄과, 끝에 적은 비밀 옵션의 값이 다음 줄에 있으면 그 표시. 줄 끝의 `\\`는 값이 아니다."""
+    if len(line) > _MAX_LINE or not _WRAPPED.search(line):
+        return REDACTED if _too_long(line) else _line(line, False, False), ""
+    head = line.rstrip()[:-1]
+    return _line(head, False, False) + line[len(head):], "--" if _OPTION.search(line) else "\\"
 
 
 def _valued(lines: list[str]) -> set[int]:
@@ -266,7 +275,8 @@ def _opened(line: str, plain: str, bare: bool, following: str) -> list[str] | No
         if stack is not None:
             return stack
     loose = _LOOSE_GIVEN.search(plain) if _LITERAL.match(following) else None     # `session = (` 다음의 `sessionmaker(…)`는 값이 아니다
-    if loose and not (bare and loose.group(3) and not loose.group(1)):
+    chosen = loose is not None and loose.group(3) is not None and _ternary(plain.rstrip(" \t\r("))      # `원격 ? remoteSession :` 다음의 문자열은 다른 선택지다
+    if loose and not chosen and not (bare and loose.group(3) and not loose.group(1)):
         return ["("] if plain.rstrip().endswith("(") else []
     return None
 

@@ -249,6 +249,9 @@ MASKED = [
     ("Dockerfile", "RUN tool --token \\\n  # note\n  hunter2 \\\n  --port 8080", "hunter2", "--port 8080"), ("Dockerfile", "RUN tool --token \\\nabc\\\nhunter2 \\\n  --port 8080", "hunter2", "--port 8080"),
     ("Dockerfile", "RUN tool --token \\\n  one \\\n  --password \\\n  hunter2 \\\n  --port 8080", "hunter2", "--port 8080"),
     ("Dockerfile", "RUN tool --token \\\n  one --password=hunter2 \\\n  --port 8080", "hunter2", "--port 8080"), ("Dockerfile", 'RUN tool --token \\\n  "abc \\\nhunter2" \\\n  --port 8080\nEXPOSE 80', "hunter2", "EXPOSE 80"),
+    ("Dockerfile", "RUN tool --token \\\n  one --password \\\n  hunter2 \\\n  --port 8080", "hunter2", "--port 8080"),
+    ("Dockerfile", "RUN tool --no-auth \\\n  --password \\\n  hunter2 \\\n  --port 8080", "hunter2", "--port 8080"),
+    ("a.toml", '["database.main"]\nname = "DB_PASSWORD"\nvalue = "hunter2"\n["server.port"]\nvalue = 8080', "hunter2", "value = 8080"),
     ("a.yml", "credentials:\n  a: hunter2 --token \\\n    x\nport: 80", "hunter2", "port: 80"),
     ("a.properties", "password=\\\n  one \\\n  hunter2\nport=80", "hunter2", "port=80"),
     # 값이 이름보다 먼저 와도 같은 구역이면 가리고, 다른 구역의 값은 남긴다
@@ -328,6 +331,9 @@ def test_a_value_that_goes_on_is_masked_with_windows_line_ends():
     ("a.py", 'API_KEY = (\n    os.getenv("API_KEY")\n)'), ("a.yml", "- name: PORT\n  value: 80\n- name: HOST\n  value: db"),
     ("Dockerfile", "RUN login $API_TOKEN \\\n  && serve --port 80"), ("Dockerfile", 'RUN tool --token \\\n  "$API_TOKEN" \\\n  --port 8080'),
     ("a.toml", '[server.port]\nvalue = 8080\n\n[database]\nname = "DB_PASSWORD"'), ("a.ini", "[server]\nvalue = 8080\n[database] ; main\nname = DB_PASSWORD"),
+    ("a.toml", '[server.port]\nvalue = 8080\n["database.main"]\nname = "DB_PASSWORD"'), ("a.toml", '["database.main"]\nname = "DB_PASSWORD"\n[["server.port"]]\nvalue = 8080'),
+    ("a.js", 'const url = useRemote ? remoteSession :\n  "sqlite:///app.db";'), ("a.js", 'const url = useRemote ? remoteSession : (\n  "sqlite:///app.db");'),
+    ("Dockerfile", "RUN tool --no-auth \\\n  --port 8080 \\\n  --host db"),
     ("a.toml", '[[env]]\nname = "DB_PASSWORD"\n[[env]]\nvalue = 8080'), ("a.py", 'session = (\n    sessionmaker(bind=create_engine("sqlite:///app.db"))\n)'), ("a.yml", "- key: app\n  operator: In"), ("a.xml", "<name>port</name>\n<value>80</value>")])
 def test_nothing_is_lost_around_a_word_that_only_looks_secret(name, text):
     """가리기가 넓어져 2안·3안이 보던 포트와 DB의 근거가 사라지면 안 된다."""
