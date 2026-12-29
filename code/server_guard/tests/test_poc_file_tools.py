@@ -225,6 +225,25 @@ MASKED = [
     ("a.java", 'env.getOrDefault("AUTH_TOKEN", "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'),
     ("a.py", 'set_password("HUNTER")', "HUNTER", "set_password"), ("Dockerfile", 'ENV AUTH_TOKEN "SOME_VALUE"', "SOME_VALUE", "AUTH_TOKEN"),
     ("Dockerfile", 'RUN tool --token "SOME_VALUE"', "SOME_VALUE", "--token"), ("a.json", '{"apiKey": "SOME_VALUE"}', "SOME_VALUE", "apiKey"),
+    ("a.yml", "SESSION_SIGNATURE=hunter2", "hunter2", "SESSION_SIGNATURE="), ("a.py", 'cookie = "hunter2"', "hunter2", "cookie"),
+    ("a.py", 'signingKey = "hunter2"', "hunter2", "signingKey"), ("a.sh", "export PGPASS=hunter2", "hunter2", "PGPASS="),
+    ("a.txt", "GIT=https://hunter2@example.test/x", "hunter2", "@example.test/x"),
+    # 값이 이름과 다른 줄에 있다. 이어진 부분만 가리고 뒤의 줄은 남긴다
+    ("a.yml", "api_tokens:\n- hunter2\n- more\nport: 80", "hunter2", "port: 80"), ("a.yml", "password: |  # multi\n  hunter2\nport: 80", "hunter2", "port: 80"),
+    ("a.yml", "password: # list\n- hunter2\nport: 80", "hunter2", "port: 80"), ("a.yml", "password: one\n  hunter2\nport: 80", "hunter2", "port: 80"),
+    ("a.yml", "- password: |\n    hunter2\n  port: 80", "hunter2", "port: 80"), ("a.json", '{\n  "credentials": {\n    "a": "hunter2"\n  },\n  "port": 80\n}', "hunter2", '"port": 80'),
+    ("a.toml", 'tokens = [\n  "hunter2",\n]\nport = 80', "hunter2", "port = 80"), ("a.toml", 'secret = """\nhunter2\n"""\nport = 80', "hunter2", "port = 80"),
+    ("a.yml", "- value: hunter2\n  name: DB_PASSWORD\n- value: 80\n  name: PORT", "hunter2", "value: 80"),
+    ("a.yml", "- name: DB_PASSWORD\n  description: db\n  value: hunter2\n- name: PORT\n  value: 80", "hunter2", "value: 80"),
+    ("a.yml", "name: DB_PASSWORD\nvalue: >-\n  hunter2\nport: 80", "hunter2", "port: 80"),
+    ("a.xml", "<a>\n<name>db.password</name>\n<description>db</description>\n<value>\nhunter2\n</value>\n</a>\n<port>80</port>", "hunter2", "<port>80</port>"),
+    ("a.xml", "<password>\n  hunter2\n</password>\n<port>80</port>", "hunter2", "<port>80</port>"),
+    ("a.xml", '<credentials>\n  <user name="hunter2">hunter2</user>\n</credentials>\n<port>80</port>', "hunter2", "<port>80</port>"),
+    ("Dockerfile", "RUN cat <<EOF > /etc/token\nhunter2\nEOF\nEXPOSE 80", "hunter2", "EXPOSE 80"), ("Dockerfile", "RUN tool --token \\\n  hunter2\nEXPOSE 80", "hunter2", "EXPOSE 80"),
+    ("a.py", 'API_KEY = (\n    "hunter2"\n)\nhost = "db"', "hunter2", 'host = "db"'), ("a.py", 'API_KEY = (\n    "SOME_VALUE"\n)\nhost = "db"', "SOME_VALUE", 'host = "db"'),
+    ("a.py", 'password = load(1,\n"hunter2")\nhost = "db"', "hunter2", 'host = "db"'), ("a.js", 'const token = // next line\n"hunter2";\nconst host = "db";', "hunter2", 'host = "db"'),
+    ("a.js", 'mail({\n  auth: {\n    user: "hunter2",\n  },\n  host: "db" });', "hunter2", 'host: "db"'),
+    ("a.py", 'SECRET = (\n  """\nhunter2\n"""\n)\nhost = "db"', "hunter2", 'host = "db"'),
     ("a.txt", "a\n-----BEGIN " + "PRIVATE KEY-----\nhunter2\n-----END " + "PRIVATE KEY-----\nb", "hunter2", "b"),
 ]
 
@@ -281,6 +300,19 @@ def test_lines_without_a_value_are_left_alone(root, name, line):
     (root / name).write_text(line, encoding="utf-8")
     assert read_file(root, name)["data"]["content"] == "1: " + line
     assert search_files(root, line, name)["data"]["matches"] == [{"path": name, "line": 1, "text": line}]
+
+
+@pytest.mark.parametrize("name, text", [
+    ("package.json", '{\n  "dependencies": {\n    "passport": "^0.7.0",\n    "express-session": "^1.18.0",\n    "pg": "^8.0.0"\n  }\n}'),
+    ("a.properties", "spring.session.store-type=redis\nserver.port=80"), ("a.yml", "spring:\n  session:\n    store-type: redis\nserver:\n  port: 80"),
+    ("a.py", 'def authenticate(user):\n    engine = create_engine("sqlite:///app.db")\n    return engine\nport = 80'),
+    ("a.py", 'if token:\n    engine = create_engine("sqlite:///app.db")'), ("a.py", 'session = sessionmaker(\n    bind=create_engine("sqlite:///app.db"))'),
+    ("a.js", 'const authenticate = async (req, res) => {\n  const client = connect("redis");\n};'), ("a.py", 'SECRET_KEYS = [\n    "A_TOKEN",\n    "B_TOKEN"\n]'),
+    ("a.py", 'API_KEY = (\n    os.getenv("API_KEY")\n)'), ("a.yml", "- name: PORT\n  value: 80\n- name: HOST\n  value: db"),
+    ("Dockerfile", "RUN login $API_TOKEN \\\n  && serve --port 80"), ("a.yml", "- key: app\n  operator: In"), ("a.xml", "<name>port</name>\n<value>80</value>")])
+def test_nothing_is_lost_around_a_word_that_only_looks_secret(name, text):
+    """가리기가 넓어져 2안·3안이 보던 포트와 DB의 근거가 사라지면 안 된다."""
+    assert mask_values(text, name) == text
 
 
 @pytest.mark.parametrize("name, line", [("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").split(",")[0]) in os.environ'),
