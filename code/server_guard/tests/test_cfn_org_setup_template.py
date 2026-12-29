@@ -447,7 +447,7 @@ def test_the_template_holds_no_account_number_secret_or_placeholder_and_fits_clo
 
 
 def test_every_tag_prefix_the_parameter_accepts_keeps_the_student_policy_under_the_limit(template):
-    """접두어는 학생 정책에 여러 번 들어간다 — 받는 접두어 중 가장 긴 것으로도 한도(6,144자) 안이어야 한다(PR #397 자동 리뷰 `688fe453`: 7자부터 6,150자)."""
+    """접두어는 학생 정책에 여러 번 들어간다 — 받는 접두어 중 가장 긴 것으로도 한도(6,144자) 안이어야 한다(PR #397 자동 리뷰 `688fe453`: 당시 학생 정책 v01은 7자부터 6,150자)."""
     pat = template["Parameters"]["TagPrefix"]["AllowedPattern"]
     accepted = [n for n in range(2, 65) if re.fullmatch(pat, "a" + "b" * (n - 2) + "-")]
     assert accepted and max(accepted) == 6 and min(accepted) == 3                        # 3~6자(ConstraintDescription과 같다)
