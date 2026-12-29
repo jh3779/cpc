@@ -291,6 +291,17 @@ def test_databases_are_kept_in_candidates(run, status):
     assert judge(run, "db_candidates", said(status, None, [("a.js", 3)], options)) == field(status, candidates=options, evidence=[evidence("a.js", 3)])
 
 
+@pytest.mark.parametrize("role", [None, "env_db"])
+def test_a_config_file_that_cannot_be_parsed_does_not_lose_the_other_fields(run, role):
+    """DB의 근거로 댄 파일을 해석하지 못해도 DB만 후보로 내려가고, 다른 필드와 호출 기록은 남는다."""
+    (run.path / "case" / "svc" / "a.ini").write_text("[cache]\nurl = redis://cache:6379/0\n[other]\nflag\n    more\n", encoding="utf-8")
+    options = [{"value": "redis", "evidence": [evidence("a.ini", 2)]}]
+    result = run(ask(analyze, ("read_file", {"path": "a.ini"})), answer(db_candidates=said("confirmed", None, [("a.ini", 2)], options)), role=role,
+                 fields=("build_tool", "db_candidates"), files={"read_file": {"path": "a.ini", "line_start": 1, "line_end": 5}})
+    assert result["fields"] == {"build_tool": TOOLED["build_tool"], "db_candidates": field("candidate", candidates=options, evidence=[evidence("a.ini", 2)])}
+    assert (result["run_status"], codes(result), len(result["llm_calls"])) == ("success", ["llm_field_rejected"], 2)
+
+
 def test_confirmed_databases_written_as_a_value_are_moved_to_candidates(run):
     (run.path / "case" / "svc" / "a.js").write_text(CONNECTED, encoding="utf-8")
     proof = [evidence("a.js", 3, 4)]
