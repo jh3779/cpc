@@ -71,6 +71,9 @@ class IsolatedRestorePort(Protocol):
     def created_temps(self, request_id: str) -> frozenset[tuple[str, str]] | None:
         """독립된 생성 이력. 응답 유실 등으로 전체 생성 내역을 알 수 없으면 None."""
         ...
+    def nothing_created(self, request_id: str) -> bool:
+        """보낸 생성 요청이 있고 **모두 거절된 것이 확인됐을 때만** True. 이력이 비었다는 것만으로는 False."""
+        ...
     def confirmed_absent(self, kind: str, resource_id: str) -> bool:
         """목록과 독립적으로 해당 자원의 종료가 확인된 경우만 True."""
         ...
@@ -114,7 +117,7 @@ def _teardown(port: IsolatedRestorePort, request_id: str, require_evidence: bool
     try:
         created = port.created_temps(request_id)
         if (type(created) is not frozenset or (before_create and created)
-                or (require_evidence and not created and not before_create) or not observed <= created
+                or (require_evidence and not created and not before_create and port.nothing_created(request_id) is not True) or not observed <= created
                 or any(k not in ("instance", "volume") or type(rid) is not str or not rid.strip() for k, rid in created)):
             return (), True
         visible = set(port.list_temps(request_id))
