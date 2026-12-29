@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from .course_access import Manages, NotMine, manager_access
 from .course_settings import CourseConflict, CourseNotFound, CourseSettings, InvalidCourse, SavedCourse, checked
 
 _log = logging.getLogger(__name__)
@@ -47,35 +48,28 @@ def _out(saved: SavedCourse) -> CourseOut:
                      budget_limit_usd=None if limit is None else format(limit, "f"), version=saved.version)
 
 
-def router(settings: Callable[[], CourseSettings | None], manages: Callable[[], Callable[[int, str], bool] | None],
+def router(settings: Callable[[], CourseSettings | None], manages: Callable[[], Manages | None],
            user_id: Callable[[Request], int | None], require_current: Callable[[Request], None]) -> APIRouter:
-    """`manages`의 약속은 `course_budget_api.router`와 같다."""
+    """`manages()`가 주는 함수의 약속은 `course_access.Manages`에 있다."""
     r = APIRouter(prefix="/api/org/{org}/courses")
 
     @contextmanager
     def allowed(request: Request, org: str):
-        """그 기관의 담당에게만 저장소를 주고, 저장소의 예외를 HTTP 응답으로 바꾼다."""
+        """그 기관의 담당에게만 저장소를 주고, 저장소가 거절한 이유를 HTTP 응답으로 바꾼다."""
         uid, source, is_manager = user_id(request), settings(), manages()
-        if uid is None:
-            raise HTTPException(401, "로그인이 필요해요.")
-        if source is None or is_manager is None:
-            raise HTTPException(409, "이 서버는 아직 교육 과정을 저장하지 않아요.")
-        try:
-            if is_manager(uid, org) is not True:
-                raise CourseNotFound("institution")
-            require_current(request)
-            yield source
-        except HTTPException:
-            raise
-        except CourseNotFound:
-            raise HTTPException(404, "담당하는 기관의 과정이 아니에요.") from None
-        except InvalidCourse as error:
-            raise HTTPException(422, str(error)) from None
-        except CourseConflict as error:
-            raise HTTPException(409, str(error)) from None
-        except Exception as error:                 # DB 드라이버마다 예외가 다르다. 원문에는 접속 정보가 있을 수 있어 종류만 남긴다
-            _log.error("교육 과정을 읽거나 저장하지 못했다: %s", type(error).__name__)
-            raise HTTPException(503, "교육 과정을 읽거나 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.") from None
+        with manager_access(uid, source, is_manager, not_ready="이 서버는 아직 교육 과정을 저장하지 않아요.",
+                            failed="교육 과정을 읽거나 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.", log=_log,
+                            log_format="교육 과정을 읽거나 저장하지 못했다: %s") as require_manager:
+            try:
+                require_manager(org)
+                require_current(request)
+                yield source
+            except CourseNotFound:
+                raise NotMine from None
+            except InvalidCourse as error:
+                raise HTTPException(422, str(error)) from None
+            except CourseConflict as error:
+                raise HTTPException(409, str(error)) from None
 
     @r.get("", response_model=CoursesOut)
     def courses(org: str, request: Request) -> CoursesOut:
