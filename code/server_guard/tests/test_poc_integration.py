@@ -212,6 +212,39 @@ def test_every_arm_confirms_a_database_by_the_same_rule(setup, tmp_path, declare
         assert status == "confirmed" or got["reason"] == zero["fields"]["db_candidates"]["reason"]
 
 
+def test_a_config_file_that_cannot_be_parsed_does_not_stop_any_arm(setup, tmp_path):
+    """DB의 근거로 댄 INI를 해석하지 못해도 세 방식 모두 DB만 후보로 두고 다른 필드와 호출 기록을 남긴다. 1안은 규칙이 근거로 든 파일만 모델에 보낸다."""
+    root = tmp_path / "case"
+    root.mkdir()
+    (root / "requirements.txt").write_text("fastapi==1.0\n", encoding="utf-8")
+    (root / "Dockerfile").write_text("FROM python:3.12\nCOPY . .\nRUN pip install -r requirements.txt\n", encoding="utf-8")
+    (root / "settings.ini").write_text("[cache]\nurl = redis://cache:6379/0\n[other]\nflag\n    more\n", encoding="utf-8")
+    proof = [evidence("settings.ini", 2)]
+    options = [{"value": "redis", "evidence": proof}]
+    ruled = {"env_names": field("unknown", reason="no_signal"), "db_candidates": field("candidate", candidates=options, evidence=proof, reason="weak")}
+    parts = {**PARTS, "inspect_env": lambda _: {"fields": ruled, "errors": []}}
+    item = said("confirmed", None, [("settings.ini", 2)], options)
+
+    class Model:
+        model, record, call_ids, audit_path = "m", [], [], None
+
+        def json_call(self, prompt, *, strict=False):
+            assert "=== settings.ini ===" in prompt
+            return {"fields": {"db_candidates": item}}
+    zero = run_arm0(root, case_id="01", commit="c", **parts)
+    records = [run_arm1(zero, root, Model(), synthetic_case=True)]
+    looked = reply(ask(("analyze_env_db", {})))
+    setup.replies = [looked, reply(answer(db_candidates=item))]
+    records.append(run_arm2(root, case_id="01", commit="c", **setup.common, **parts))
+    setup.replies = [reply(answer()), reply(answer()), looked, reply(answer(db_candidates=item)), reply(answer())]
+    records.append(run_arm3(root, case_id="01", commit="c", **{**setup.common, "budget": new_budget()}, **parts))
+    for record in records:
+        assert (record["run_status"], record["fields"]["db_candidates"]) == ("success", ruled["db_candidates"])
+        assert [error.get("field") for error in record["errors"] if error["code"] == "llm_field_rejected"] == ["db_candidates"]
+        assert record["fields"]["build_tool"] == zero["fields"]["build_tool"] and zero["fields"]["build_tool"]["status"] == "confirmed"
+    assert [record["usage"]["calls"] for record in records[1:]] == [2, 5]
+
+
 # ---- 모의 응답(#517)과 실제 함수 ----
 FIRST = {role: ask((tool, {})) for role, tool in mock.ROLE_TOOLS.items()}
 SCENES = {
