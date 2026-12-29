@@ -1,6 +1,7 @@
 """에이전트 하나의 도구 실행 반복(#417 PoC, 팀 합의 ⬜). 모델이 답을 내거나 멈춰야 할 때까지 모델 호출과 도구 실행을 번갈아 한다.
 
 run_loop(chat, instructions, tools, root, *, file_limit) -> LoopResult
+run_left_out(tools, root, result) -> list[ToolRun]      모델이 실행하지 않은 분석 도구를 코드가 대신 실행한다(#595)
 
 - `chat`은 `llm_arm.Chat`이고 `turn(messages, tools)`만 쓴다. 전송 재시도·감사 기록·예산은 `Chat`이 맡는다.
 - 서비스 루트(`service_root_in`)와 합성 사례(D-032) 확인, 답 검사, 사용량 집계는 부르는 쪽이 한다. 이 모듈은 받은 도구만 실행한다.
@@ -17,14 +18,16 @@ from pathlib import Path
 from typing import Any
 
 from .llm_arm import AuditFailed, CallCapReached
+from .poc_measure import Modules
 
-__all__ = ["FILE_CALLS_PER_CASE", "FILE_CALLS_PER_ROLE", "LoopResult", "Tool", "ToolRun", "run_loop"]
+__all__ = ["FILE_CALLS_PER_CASE", "FILE_CALLS_PER_ROLE", "LoopResult", "Tool", "ToolRun", "run_left_out", "run_loop"]
 
 FILE_CALLS_PER_CASE = 20                                         # 2안
 FILE_CALLS_PER_ROLE = 5                                          # 3안
 _FILES = "files"                                                 # 파일 도구는 상한을 함께 쓴다
 _REPEATS_TO_STOP = 2                                             # 상한이 찼다는 응답을 받아 본 뒤에 더 부른 횟수
 _RETRYABLE = frozenset({"invalid_root", "invalid_arguments"})
+_NOT_RUN = _RETRYABLE | {"call_limit_reached"}                    # 거절만 받아 도구가 돌지 않은 응답
 _BUDGET_REASONS = ("calls", "tokens", "cost")
 _TYPES: dict[str, type] = {"string": str, "integer": int}
 _START = '서비스 루트는 "."이다. 담당 필드를 판정해 JSON으로 답하라.'
@@ -64,6 +67,7 @@ class LoopResult:
     runs: list[ToolRun] = field(default_factory=list)            # 부른 순서대로
     tool_calls: int = 0                                          # 접수한 파일 도구 호출
     tool_calls_rejected: int = 0                                 # 상한 때문에 거절한 파일 도구 호출
+    modules: Modules = field(default_factory=Modules)            # 실제로 돌린 도구와 모델 호출에 걸린 시간. 거절한 호출은 넣지 않는다
 
     def add_error(self, code: str, path: Any = None) -> None:
         item = {"code": code, **({"path": path} if isinstance(path, str) else {})}
@@ -135,7 +139,7 @@ class _Tools:
                 response = _refused("invalid_root")
             else:
                 arguments = given
-                response = self._call(tool, given)
+                response = self.result.modules.run(tool.name, _call, tool, self.root, given)
             if tool and tool.analysis and group not in self.retried and self._rejected(response):
                 self.retried.add(group)
                 self.left[group] = 1                             # 인자를 고쳐 한 번 더 부를 수 있다
@@ -164,13 +168,30 @@ class _Tools:
     def _rejected(response: dict[str, Any]) -> bool:
         return response.get("run_status") == "failure" and any(item["code"] in _RETRYABLE for item in _errors(response))
 
-    def _call(self, tool: Tool, arguments: dict[str, Any]) -> dict[str, Any]:
-        try:
-            response = tool.call(self.root, **arguments)
-            json.dumps(response, ensure_ascii=False, allow_nan=False)
-        except Exception:                                        # 도구 하나가 깨져도 모은 결과는 남긴다
-            return _refused("tool_failed")
-        return response if isinstance(response, dict) else _refused("tool_failed")
+
+def _call(tool: Tool, root: Path, arguments: dict[str, Any]) -> dict[str, Any]:
+    try:
+        response = tool.call(root, **arguments)
+        json.dumps(response, ensure_ascii=False, allow_nan=False)
+    except Exception:                                            # 도구 하나가 깨져도 모은 결과는 남긴다
+        return _refused("tool_failed")
+    return response if isinstance(response, dict) else _refused("tool_failed")
+
+
+def run_left_out(tools: Sequence[Tool], root: Path, result: LoopResult) -> list[ToolRun]:
+    """모델이 부르지 않았거나 거절만 받은 분석 도구를 실행해 그 응답을 돌려준다. 어느 도구였는지와 도구의 오류는 `errors`에 남긴다.
+
+    모델이 본 결과가 아니므로 `result.runs`에는 넣지 않는다. 넣으면 모델의 근거로 인정된다."""
+    ran = {run.tool for run in result.runs if run.code not in _NOT_RUN}
+    left = []
+    for tool in tools:
+        if not tool.analysis or tool.name in ran:
+            continue
+        result.errors.append({"code": "tool_not_called", "tool": tool.name})
+        left.append(ToolRun(tool.name, {}, result.modules.run(tool.name, _call, tool, root, {})))
+        for item in _errors(left[-1].response):
+            result.add_error(item["code"], item.get("path"))
+    return left
 
 
 def run_loop(chat: Any, instructions: str, tools: Sequence[Tool], root: Path, *, file_limit: int) -> LoopResult:
@@ -181,7 +202,7 @@ def run_loop(chat: Any, instructions: str, tools: Sequence[Tool], root: Path, *,
     messages: list[dict[str, Any]] = [{"role": "system", "content": instructions}, {"role": "user", "content": _START}]
     while True:
         try:
-            reply = chat.turn(messages, shown)
+            reply = result.modules.run("llm", chat.turn, messages, shown)
         except CallCapReached:
             return result.stop("calls", "llm_call_cap")
         except AuditFailed:

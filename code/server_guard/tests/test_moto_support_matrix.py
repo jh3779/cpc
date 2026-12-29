@@ -42,7 +42,7 @@ def test_moto_support_matrix(monkeypatch):
             "oldest_log_event": lambda: c.oldest_log_event("/sg/matrix/app"),
             "set_log_retention": lambda: c.set_log_retention("/sg/matrix/app", 7),
         }
-        assert set(calls) == set(METHODS)
+        assert set(calls) | {"lock_snapshot", "snapshot_lock"} == set(METHODS)      # 잠금은 moto에 없다 — test_backup_lock.py가 응답 대역으로 본다
         status = {}
         for name, fn in calls.items():
             try:

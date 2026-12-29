@@ -76,6 +76,13 @@ class Snapshot(Resource):
         self.kind = "snapshot"
 
 
+@dataclass(frozen=True)
+class SnapshotLock:
+    """스냅샷 잠금. 잠긴 동안은 IAM 권한과 상관없이 지울 수 없다. `state`는 공급자의 값 그대로다(AWS: governance·compliance·compliance-cooloff·expired)."""
+    state: str
+    expires_at: datetime | None = None      # None = 알 수 없음(아직 만드는 중인 스냅샷은 만료 시각이 없을 수 있다)
+
+
 @dataclass
 class DbInstance(Resource):
     """S0 5절: engine·instance_class·allocated_storage_gb는 허용값이 정해져 있다(gate.py에서 검사).
