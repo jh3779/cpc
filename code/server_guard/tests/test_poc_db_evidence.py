@@ -1,7 +1,6 @@
 """모델이 DB를 확정할 때 댄 줄이 그 DB의 연결 코드나 설정인지(`poc_db_evidence.connects`)."""
 from __future__ import annotations
 
-import contextlib
 import time
 import tomllib
 
@@ -547,26 +546,32 @@ _FORMATS = ("a.py", "a.js", "a.yml", "a.properties", "a.json", "a.xml", "a.toml"
 _LONG = 64 * 1024
 
 
-def _cpu(work, *given):
-    start = time.process_time()                                  # 다른 일로 바쁜 컴퓨터에서 기다린 시간은 세지 않는다
-    work(*given)
-    return time.process_time() - start
+def _cpu(path, text):
+    """판정에 든 CPU 시간. 다른 일로 바쁜 컴퓨터에서 기다린 시간은 세지 않는다.
+    표준 라이브러리의 TOML 해석기는 파이썬 판에 따라 `a.a.a…`에 제곱으로 느리다. 파일 전체를 한 번 읽는 데 든 시간은 우리 코드의 것이 아니라 뺀다."""
+    parse, parsing = tomllib.loads, []
+
+    def loads(written):
+        start = time.process_time()
+        try:
+            return parse(written)
+        finally:
+            if len(written) > len(text) // 2:                    # 한 줄의 값만 읽을 때도 부른다
+                parsing.append(time.process_time() - start)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(tomllib, "loads", loads)
+        start = time.process_time()
+        _shows("redis", path, text)
+        return time.process_time() - start - sum(parsing[:1])
 
 
-def _parse_toml(text):
-    with contextlib.suppress(ValueError, RecursionError):
-        tomllib.loads(text)
-
-
-def _too_slow(spent, parsing):
+def _too_slow(spent):
     """길이보다 훨씬 빠르게 시간이 느는 파일 형식. 느린 컴퓨터에서는 정상인 코드도 오래 걸리므로, 합계가 5초를 넘을 때만 4분의 1 길이와 형식마다 견준다.
-    길이에 비례하면 4배, 제곱으로 늘면 16배쯤이다. 0.5초가 안 되는 형식은 재는 오차가 커서 보지 않는다.
-    표준 라이브러리의 TOML 해석기는 파이썬 판에 따라 `a.a.a…`에 제곱으로 느리다. 시간이 대부분 거기에 들었으면(`parsing`) 넘어간다."""
+    길이에 비례하면 4배, 제곱으로 늘면 16배쯤이다. 0.5초가 안 되는 형식은 재는 오차가 커서 보지 않는다."""
     took = {path: spent(path, _LONG) for path in _FORMATS}
     if sum(took.values()) < 5:
         return []
-    return [path for path, seconds in took.items() if seconds >= 0.5 and seconds >= 8 * spent(path, _LONG // 4)
-            and not (path == "a.toml" and seconds < 2 * parsing())]
+    return [path for path, seconds in took.items() if seconds >= 0.5 and seconds >= 8 * spent(path, _LONG // 4)]
 
 
 @pytest.mark.parametrize("piece", ["redis", "import ", "import\n", "{", "from x import (", "a.", "a = ", "\"\"\"", "/*", "'", "redis url", "a (", " ", "(", "{", "f({", "redis_url=", ',"a', "['redis_url']",
@@ -574,22 +579,35 @@ def _too_slow(spent, parsing):
 @pytest.mark.parametrize("before", ["", "x = 'redis://", "x = f'redis://", "x = `redis://", "url: ${REDIS_URL:-", "- url: |\n"],
                          ids=["file", "address", "f_string", "template", "default", "block"])
 def test_a_long_file_is_judged_quickly(piece, before):
-    def text(size):
-        return before + piece * (size // len(piece))
-    assert _too_slow(lambda path, size: _cpu(_shows, "redis", path, text(size)), lambda: _cpu(_parse_toml, text(_LONG))) == []
+    assert _too_slow(lambda path, size: _cpu(path, before + piece * (size // len(piece)))) == []
 
 
 @pytest.mark.parametrize("speed", [1, 7, 30])
 def test_a_slow_computer_is_not_mistaken_for_slow_code(speed):
-    """모든 시간이 같은 비율로 늘어난다. TOML은 표준 해석기만 제곱으로 느린 파이썬이다."""
-    def spent(path, size):
-        return speed * (0.8 if path == "a.toml" else 0.1) * (size / _LONG) ** (2 if path == "a.toml" else 1)
-    assert _too_slow(spent, lambda: speed * 0.75) == []
+    assert _too_slow(lambda path, size: speed * 0.2 * size / _LONG) == []
 
 
 @pytest.mark.parametrize("slow", ["a.json", "a.toml", "Dockerfile"])
 def test_one_slow_format_is_not_hidden_by_the_others(slow):
     """합계는 1초에서 7초로 7배만 늘지만, 한 형식은 16배 늘었다."""
-    def spent(path, size):
-        return 4 * (size / _LONG) ** 2 if path == slow else 3 / 8 * size / _LONG
-    assert _too_slow(spent, lambda: 0.1) == [slow]
+    assert _too_slow(lambda path, size: 4 * (size / _LONG) ** 2 if path == slow else 3 / 8 * size / _LONG) == [slow]
+
+
+@pytest.mark.parametrize("ours, times, found", [(lambda part: 0.5 * part, 1, []), (lambda part: 4 * part ** 2, 1, ["a.toml"]), (lambda part: 0, 2, ["a.toml"])],
+                         ids=["normal", "slow_code", "parsed_twice"])
+def test_a_slow_toml_parser_does_not_hide_our_slow_code(monkeypatch, ours, times, found):
+    """표준 해석기가 제곱으로 느린 파이썬에서, 우리 코드가 정상일 때와 함께 느릴 때와 파일을 거듭 읽을 때."""
+    now = [0.0]
+
+    def pass_by(seconds):
+        now[0] += seconds
+
+    def judge(engine, path, text):
+        part = len(text) / _LONG
+        pass_by(ours(part) if path == "a.toml" else 0.5 * part)
+        for _ in range(times if path == "a.toml" else 0):
+            tomllib.loads(text)
+    monkeypatch.setattr(time, "process_time", lambda: now[0])
+    monkeypatch.setattr(tomllib, "loads", lambda text: pass_by(7 * (len(text) / _LONG) ** 2))
+    monkeypatch.setitem(globals(), "_shows", judge)
+    assert _too_slow(lambda path, size: _cpu(path, "a" * size)) == found
