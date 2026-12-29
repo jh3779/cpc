@@ -16,8 +16,9 @@
 ## 어떻게 적었나
 
 - Claude가 고정한 커밋의 파일을 GitHub에서 읽고 적었다. 저장소 코드는 실행하지 않았고, 분석기나 PoC 방식의 답은 보지 않았다.
+- ⬜ **이 작업에 대한 D-032 예외 승인은 받지 않았다.** Claude에 전달된 것은 위 공개 저장소 20개의 고정한 커밋에 있는 파일 내용이다. 예외 승인이 필요한 작업이었는지, 이 초안을 그대로 쓸 수 있는지는 소유자(`jh3779`)의 확인이 필요하다.
 - 기준은 `poc_field_rules.py`와 `poc_role_prompts.py`의 필드 기준(`main` `a6c39022`)이다.
-- ✅ 근거 677곳이 고정한 커밋에 실제로 있는지 자동으로 대조했다. ⬜ 값의 판단이 맞는지는 사람이 봐야 한다.
+- ✅ 근거 675곳이 고정한 커밋에 실제로 있는지 자동으로 대조했다. ⬜ 값의 판단이 맞는지는 사람이 봐야 한다.
 - 환경변수 이름은 코드를 따로 검색해 빠진 것이 없는지 대조했다. 이름이 많은 서비스는 이름마다 처음 읽는 줄 하나만 근거로 적었다.
 - `.env`로 시작하는 파일은 근거로 쓰지 않았다.
 
@@ -57,7 +58,7 @@
 
 ## DB가 없을 때의 표기
 
-5개 서비스(S01, S03, S05, S18, S19)는 [#486](https://github.com/jh3779/cpc/issues/486)의 합의대로 `not_applicable`, 이유는 `no_database`로 적었다. 이 칸에 `unknown`으로 답하면 누락, 후보를 내면 사람 확인으로 채점된다. 결과를 비교할 때 이 점을 함께 적는다.
+5개 서비스(S01, S03, S05, S18, S19)는 [#486](https://github.com/jh3779/cpc/issues/486)의 합의대로 `not_applicable`, 이유는 `no_database`로 적었다. 이 칸에 `unknown`으로 답하면 누락, 후보를 내면 사람 확인으로 채점된다. 지금 실행 코드는 이 칸에 `not_applicable`을 받지 않아 0안~3안 모두 정답을 낼 수 없다. 그래서 방식을 비교하는 표에서는 이 5칸을 합계에서 빼고 따로 집계한다.
 
 ## 환경변수 이름이 없을 때의 표기
 
@@ -78,7 +79,7 @@ S20은 읽는 환경변수 이름을 찾지 못해 `unknown`(`no_signal`)으로 
 | Dockerfile이 서비스 폴더 바로 아래에 없을 때 | S08, S09 | 근거로 씀 |
 | `Procfile`과 compose의 명령을 어디까지 근거로 쓸지 | S06, S07, S08, S11 | 서버 여부·진입점·포트에는 쓰고 `start_command`에는 쓰지 않음 |
 | 빌드 전 파일(`src/app.js`, `server/server.ts`)을 진입점으로 볼지 | S14, S15 | 후보 |
-| `cross-env`, `pm2-runtime`처럼 다른 명령을 감싸는 도구를 시작 명령에 남길지 | S14, S16 | 남김 |
+| `cross-env`, `pm2-runtime`처럼 다른 명령을 감싸는 도구를 시작 명령에 남길지 | S16 | 남김 |
 | 설치 외의 단계(번역 파일 만들기)를 빌드 명령으로 볼지 | S12 | 미확인 |
 
 ## 갈릴 수 있는 칸
@@ -93,7 +94,7 @@ S20은 읽는 환경변수 이름을 찾지 못해 `unknown`(`no_signal`)으로 
 | S01 | `build_command` | 해당 없음 (설치 명령만 있음) | `uv build`가 `.github/workflows/python-publish.yml:27`에 있지만 패키지를 올릴 때 쓰는 명령이라 넣지 않았습니다. |
 | S02 | `env_names` | 후보 이름 52개 | `os.environ.get(name)`처럼 이름을 인자로 받는 함수가 있습니다. 부르는 곳을 따라가 이름을 모두 적었지만 규칙대로 후보로 뒀습니다. |
 | S03 | `version` | `3.12` | `.python-version`은 `3.12`, `pyproject.toml`은 `>=3.12`입니다. 서로 어긋나지 않아 앞의 값으로 확정했습니다. |
-| S04 | `db_candidates` | `mysql`, `redis` | DB 주소는 환경변수로 바꿀 수 있습니다. 설치하는 드라이버가 MySQL용 하나라 `mysql`로 확정했습니다. |
+| S04 | `db_candidates` | `mysql`, `redis` | DB 주소는 환경변수로 바꿀 수 있습니다. 설치하는 드라이버가 MySQL용 하나라 `mysql`로 확정했습니다. `redis`는 설정에 접속 주소가 있고(`app/config.py:19`) 코드가 접속해서(`app/core/circuit_breaker.py:31`) 함께 확정했습니다. |
 | S04 | `env_names` | 이름 61개 | `Settings` 클래스의 필드 이름을 환경변수 이름으로 적었습니다. 생성된 시험 스크립트 안에서 읽는 이름은 넣지 않았습니다. |
 | S06 | `port` | 미확인 (명령에 포트 없음) | `Procfile`의 명령에 포트가 없습니다. `app.py:9`의 8000은 개발용 실행에서만 씁니다. |
 | S06 | `db_candidates` | `sqlite` | DB 주소는 환경변수로 바꿀 수 있습니다. 다른 DB 드라이버가 없어 `sqlite`로 확정했습니다. |
@@ -120,7 +121,7 @@ S20은 읽는 환경변수 이름을 찾지 못해 `unknown`(`no_signal`)으로 
 | S14 | `entry` | 후보 `server/server.ts` (실행하는 것은 빌드 결과물) | 운영에서 실행하는 것은 `dist/`의 빌드 결과물이라 빌드 전 파일을 후보로 뒀습니다. |
 | S14 | `db_candidates` | 후보 `firebase` | 이 서비스의 DB가 아니라 Hacker News가 공개한 Firebase DB를 읽습니다. |
 | S14 | `build_command` | `npm run build` | Dockerfile은 `npm run build:prod`를 쓰지만 이 명령이 다시 `npm run build`를 부릅니다. `package.json`의 `build`를 답으로 적었습니다. |
-| S14 | `start_command` | 후보 `cross-env NODE_ENV=production node dist/server/server.js` (docker), `nodemon` (script) (두 근거가 다름) | Docker의 `npm run start:prod`는 따라간 명령을 적었습니다. |
+| S14 | `start_command` | 후보 `nodemon` (script) (한쪽에서만 명령을 얻음) | Dockerfile은 `npm run start:prod`로 시작합니다. 지시문이 따라가라고 한 것은 `npm start`뿐이라 Docker 쪽은 넣지 않고 `scripts.start`의 명령만 후보로 뒀습니다. |
 | S15 | `entry` | 후보 `src/app.js` (실행하는 것은 빌드 결과물) | 실행하는 것은 `dist/app.js`라 빌드 전 파일을 후보로 뒀습니다. |
 | S15 | `build_tool` | 후보 `npm` (잠금 파일이 서비스 폴더 밖에 있음) | `yarn.lock`이 저장소 최상위에만 있습니다. 서비스 폴더 안에는 `npm run build`만 보여 `npm`을 후보로 뒀습니다. |
 | S16 | `build_tool` | 후보 `yarn`, `npm` (근거끼리 다름) | 잠금 파일은 yarn인데 Dockerfile은 npm으로 설치합니다. |
@@ -359,7 +360,7 @@ S20은 읽는 환경변수 이름을 찾지 못해 `unknown`(`no_signal`)으로 
 | DB `db_candidates` | 후보 `firebase` | [server/server.ts:49-51](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/server/server.ts#L49-L51) |
 | 빌드 도구 `build_tool` | `npm` | [package-lock.json:1](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package-lock.json#L1), [Dockerfile:13](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/Dockerfile#L13) |
 | 빌드 명령 `build_command` | `npm run build` | [package.json:10](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L10), [Dockerfile:17](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/Dockerfile#L17), [package.json:12](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L12) |
-| 시작 명령 `start_command` | 후보 `cross-env NODE_ENV=production node dist/server/server.js` (docker), `nodemon` (script) (두 근거가 다름) | [Dockerfile:45](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/Dockerfile#L45), [package.json:24](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L24), [package.json:23](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L23) |
+| 시작 명령 `start_command` | 후보 `nodemon` (script) (한쪽에서만 명령을 얻음) | [package.json:23](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L23) |
 
 ### [S15 alexvcasillas/react-forum-system](https://github.com/alexvcasillas/react-forum-system/tree/4ed750736651afe7524f8c331fee0bbe932349be/backend)
 

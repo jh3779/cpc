@@ -311,29 +311,6 @@
         {
           "value": {
             "argv": [
-              "cross-env",
-              "NODE_ENV=production",
-              "node",
-              "dist/server/server.js"
-            ],
-            "condition": "docker"
-          },
-          "evidence": [
-            {
-              "path": "Dockerfile",
-              "line_start": 45,
-              "line_end": 45
-            },
-            {
-              "path": "package.json",
-              "line_start": 24,
-              "line_end": 24
-            }
-          ]
-        },
-        {
-          "value": {
-            "argv": [
               "nodemon"
             ],
             "condition": "package_script"
@@ -349,22 +326,12 @@
       ],
       "evidence": [
         {
-          "path": "Dockerfile",
-          "line_start": 45,
-          "line_end": 45
-        },
-        {
-          "path": "package.json",
-          "line_start": 24,
-          "line_end": 24
-        },
-        {
           "path": "package.json",
           "line_start": 23,
           "line_end": 23
         }
       ],
-      "reason": "execution_condition_not_selected"
+      "reason": "dynamic_or_multi_step"
     }
   }
 }
