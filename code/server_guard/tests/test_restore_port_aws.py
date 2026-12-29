@@ -8,10 +8,12 @@ from functools import cache
 
 import boto3
 import pytest
+from botocore.awsrequest import AWSResponse
 from botocore.exceptions import ClientError, ReadTimeoutError
 from moto import mock_aws
 
 from server_guard.aws_temps import SETTLED_AFTER
+from server_guard.boto3_cloud import Boto3Cloud
 from server_guard.content_check import InMemoryContentLedger, check_content, recover_content_checks
 from server_guard.executor import DurableIntentLog
 from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotPermitted, NotSupported
@@ -96,7 +98,8 @@ class World:
         """부를 때마다 새 프로세스다. 디스크의 기록만 이어진다."""
         def trail(name, since, wanted):
             return [{"CloudTrailEvent": json.dumps(b)} for n, b in self.ec2.trail if n == name and wanted(b)]
-        cloud = type("Cloud", (), {"ec2": self.ec2, "_trail": staticmethod(trail)})()
+        session = type("Session", (), {"client": staticmethod(lambda name, config: self.ec2)})()
+        cloud = type("Cloud", (), {"ec2": self.ec2, "_trail": staticmethod(trail), "_session": session})()
         return AwsIsolatedRestore(cloud, self.network, CreationJournal(self.path / "journal.json"), now=lambda: self.now, sleep=lambda s: None)
 
     def sleep(self, seconds: float) -> None:
@@ -189,7 +192,7 @@ def test_the_request_is_saved_before_the_call(world):
     def crash(**kw):
         raise KeyboardInterrupt
     port = world.port()
-    port._ec2 = type("E", (), {"__getattr__": lambda self, n: crash if n == "create_volume" else getattr(world.ec2, n)})()
+    port._once = type("E", (), {"__getattr__": lambda self, n: crash if n == "create_volume" else getattr(world.ec2, n)})()
     with pytest.raises(KeyboardInterrupt):
         port.restore_volume(world.snapshot, TAGS)
     row, = world.port()._journal.rows(RID)
@@ -264,8 +267,68 @@ def test_not_visible_yet_is_not_gone(world):
     world.ec2.hidden = True
     assert not port.confirmed_absent("volume", volume) and port.list_temps(RID) == [("volume", volume)]
     assert not port.confirmed_absent("volume", "vol-unknown")
-    world.now += SETTLED_AFTER
-    assert port.confirmed_absent("volume", volume)
+    world.now += SETTLED_AFTER * 9
+    assert not port.confirmed_absent("volume", volume)
+
+
+def test_a_created_volume_that_stays_hidden_keeps_the_check_open(world):
+    """ID를 받은 직후 멈췄다. 오래 지났어도 지웠다는 근거가 없으면 닫지 않고, 보이면 지운 뒤에 닫는다."""
+    intents = world.intents()
+    intents.record(RID, "content_check", world.snapshot, track_creation=True)
+    intents.dispatching(RID)
+    world.port().restore_volume(world.snapshot, TAGS)
+    world.ec2.hidden, world.ec2.fail = True, {"delete_volume": _refused("InvalidVolume.NotFound", 400)}
+    world.now += SETTLED_AFTER * 9
+    result, = recover_content_checks(world.port(), world.intents())
+    assert result.check.reason != "recovered_cleaned" and len(world.intents().pending()) == 1
+    world.ec2.hidden, world.ec2.fail = False, {}
+    result, = recover_content_checks(world.port(), world.intents())
+    assert result.check.reason == "recovered_cleaned" and world.left() == [] and world.intents().pending() == []
+
+
+@pytest.mark.parametrize("change, gone", [({}, True), ({"errorCode": "Client.InvalidVolume.NotFound"}, False), ({"requestParameters": {"volumeId": "vol-other"}}, False)])
+def test_a_delete_that_was_accepted_but_not_saved_is_found_in_the_call_records(world, change, gone):
+    volume = world.port().restore_volume(world.snapshot, TAGS)
+    world.ec2.hidden = True
+    world.ec2.trail = [("DeleteVolume", {"requestParameters": {"volumeId": volume}, **change})]
+    assert world.port().confirmed_absent("volume", volume) is gone
+
+
+@pytest.mark.parametrize("listed, gone", [(True, True), (False, False)])
+def test_a_terminated_server_that_left_the_listing_is_found_in_the_call_records(world, listed, gone):
+    port = world.port()
+    server = port.launch_checker(port.restore_volume(world.snapshot, TAGS), TAGS)
+    world.ec2.hidden = True
+    world.ec2.trail = [("TerminateInstances", {"requestParameters": {"instancesSet": {"items": [{"instanceId": server if listed else "i-other"}]}}})]
+    assert world.port().confirmed_absent("instance", server) is gone
+
+
+@pytest.mark.parametrize("states, closed", [(["refused"], True), (["refused", "requested"], False), ([], False)])
+def test_a_crash_right_after_a_saved_refusal_can_be_closed(world, states, closed):
+    intents, journal = world.intents(), CreationJournal(world.path / "journal.json")
+    intents.record(RID, "content_check", world.snapshot, track_creation=True)
+    intents.dispatching(RID)
+    for state in states:
+        journal.update(journal.request(RID, "volume", world.now), state)
+    result, = recover_content_checks(world.port(), world.intents())
+    assert (result.check.reason == "recovered_cleaned") is closed and (world.intents().pending() == []) is closed
+
+
+@pytest.mark.parametrize("call", ["CreateVolume", "RunInstances"])
+def test_a_creation_is_sent_once_even_when_the_service_fails(world, call):
+    """SDK의 자동 재시도는 원장에 없는 유료 호출이 된다."""
+    cloud, sent = Boto3Cloud("ap-northeast-2", session=boto3.Session(region_name="ap-northeast-2")), []
+
+    def busy(request, **_):
+        sent.append(request)
+        return AWSResponse(request.url, 503, {}, type("Raw", (), {"stream": staticmethod(lambda: iter([b"<Response/>"]))})())
+    port = AwsIsolatedRestore(cloud, world.network, CreationJournal(world.path / "journal.json"), sleep=lambda s: None)
+    volume = port.restore_volume(world.snapshot, TAGS) if call == "RunInstances" else None
+    for client in (port._ec2, port._once):
+        client.meta.events.register_first(f"before-send.ec2.{call}", busy)
+    with pytest.raises(CloudUnavailable):
+        port.launch_checker(volume, TAGS) if volume else port.restore_volume(world.snapshot, TAGS)
+    assert len(sent) == 1
 
 
 def test_only_resources_in_the_journal_are_deleted(world):
@@ -322,13 +385,14 @@ def test_a_crash_at_any_step_is_cleaned_by_the_next_process(world, step, after):
                     real(**kw)
                 raise KeyboardInterrupt
             return crash
-    port._ec2 = Crashing()
+    port._ec2 = port._once = Crashing()
     with pytest.raises(KeyboardInterrupt):
         world.check(port)
     results = recover_content_checks(world.port(), world.intents())
-    if step == "delete_volume" and after:                                     # 막 사라진 것과 아직 안 보이는 것을 구분하지 못한다 — 시간이 지난 뒤 다시 확인하고 닫는다
+    if step == "delete_volume" and after:                                     # 막 사라진 것과 아직 안 보이는 것을 구분하지 못한다 — 삭제 기록이 보인 뒤에 닫는다
         assert results[0].check.reason == "temp_resources_left" and len(world.intents().pending()) == 1
-        world.now += SETTLED_AFTER
+        volume, = [r["resource_id"] for r in world.port()._journal.rows() if r["kind"] == "volume"]
+        world.ec2.trail = [("DeleteVolume", {"requestParameters": {"volumeId": volume}})]
         results = recover_content_checks(world.port(), world.intents())
     if step in ("create_volume", "run_instances") and not after:              # 요청이 나갔는지 알 수 없다 — 만들지 않았다고 말하지 않는다
         assert results[0].check.reason == "temp_resources_unverified" and len(world.intents().pending()) == 1

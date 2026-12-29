@@ -49,7 +49,7 @@ class AwsIsolatedRestore(AwsTemps):
             if snap["State"] != "completed" or snap["Encrypted"] or snap["VolumeSize"] > MAX_VOLUME_GIB:
                 raise NotSupported("완료된 암호화하지 않은 20GiB 이하 스냅샷만 검사한다")
             zone = self._ec2.describe_subnets(SubnetIds=[self._network.subnet_id])["Subnets"][0]["AvailabilityZone"]
-        return self._create("volume", tags, lambda token, named: self._ec2.create_volume(
+        return self._create("volume", tags, lambda token, named: self._once.create_volume(
             SnapshotId=snapshot_id, AvailabilityZone=zone, VolumeType="gp3", ClientToken=token,
             TagSpecifications=[tag_spec("volume", named)])["VolumeId"])
 
@@ -61,7 +61,7 @@ class AwsIsolatedRestore(AwsTemps):
         self._wait(lambda: self._state("volume", volume_id) == "available", _READY_SECONDS, "volume_not_ready")
         nonce = new_nonce()
         # 루트 디스크에는 요청 태그를 붙이지 않는다. 서버와 함께 지워지며, 붙이면 기록에 없는 임시 볼륨으로 보인다.
-        checker = self._create("instance", tags, lambda token, named: self._ec2.run_instances(
+        checker = self._create("instance", tags, lambda token, named: self._once.run_instances(
             ImageId=self._network.image_id, InstanceType=INSTANCE_TYPE, MinCount=1, MaxCount=1, ClientToken=token,
             UserData=user_data(volume_id, nonce),
             MetadataOptions={"HttpTokens": "required", "HttpPutResponseHopLimit": 1},

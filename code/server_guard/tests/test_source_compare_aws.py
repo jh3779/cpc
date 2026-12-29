@@ -57,9 +57,13 @@ class World:
         self.now, self.ec2, self.ebs, self.trail = datetime.now(timezone.utc), _Ec2(self.real), _Ebs([{"ChangedBlocks": []}]), []
 
     def port(self):
-        cloud = SimpleNamespace(ec2=self.ec2, _trail=lambda name, since, wanted: [
+        cloud = SimpleNamespace(ec2=self.ec2, _session=SimpleNamespace(client=self.client), _trail=lambda name, since, wanted: [
             {"CloudTrailEvent": json.dumps(b)} for n, b in self.trail if n == name and wanted(b)])
         return AwsSourceCompare(cloud, self.ebs, CreationJournal(self.path / "j.json"), now=lambda: self.now, sleep=lambda s: None)
+
+    def client(self, name, config):
+        assert config.retries["total_max_attempts"] == 1
+        return self.ec2
 
     def intents(self):
         return DurableIntentLog(self.path / "i.json")
@@ -158,6 +162,23 @@ def test_time_alone_never_closes_a_lost_creation(world):
     world.hold()
     world.now += SETTLED_AFTER + timedelta(days=30)
     assert len(recover_comparisons(world.port(), world.intents())) == 1
+
+
+@pytest.mark.parametrize("change, gone", [({}, True), ({"errorCode": "Client.UnauthorizedOperation"}, False), ({"requestParameters": {"snapshotId": "snap-other"}}, False)])
+def test_a_snapshot_that_left_the_listing_is_gone_only_with_a_delete_record(world, change, gone):
+    port = world.port()
+    made = port.snapshot_source(world.volume, {"cleanup-request-id": "w"})
+    world.real.delete_snapshot(SnapshotId=made)
+    world.now += SETTLED_AFTER * 9
+    assert not port.confirmed_absent("snapshot", made)
+    world.trail = [("DeleteSnapshot", {"requestParameters": {"snapshotId": made}, **change})]
+    assert port.confirmed_absent("snapshot", made) is gone
+
+
+def test_the_snapshot_request_goes_through_the_client_that_never_retries(world):
+    port = world.port()
+    port._ec2 = SimpleNamespace(create_snapshot=lambda **kw: pytest.fail("재시도하는 클라이언트로 보냈다"))
+    assert port.snapshot_source(world.volume, {"cleanup-request-id": "w"})
 
 
 def test_a_failed_snapshot_is_not_waited_for(world):
