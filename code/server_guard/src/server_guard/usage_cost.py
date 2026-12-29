@@ -293,6 +293,8 @@ def rebuild(kind: str, events: Iterable[UsageEvent], *, as_of: datetime,
     `server_ends`는 디스크에만 준다: 그 디스크와 함께 생긴 서버들이 지워진 일. 이 디스크도 함께 지워진 것이 확실하면 서버가 지워진
     시각에 끝내고, 그 뒤 `SAME_EVENT_WINDOW` 안의 디스크 삭제 기록은 같은 일로 본다. 함께 지워졌는지 모르면 구간을 닫지 않고
     「미확정」으로 두되, 디스크 자체의 삭제 기록이 있으면 그 시각에 끝낸다.
+    디스크 자체의 삭제 기록이 있은 뒤 같은 출처의 삭제 기록이 또 오면, 5분 안이어도 되살린 뒤 다시 지운 것으로 보고 둘째 삭제까지의
+    요금을 넣는다. 서버와 함께 지워진 디스크면 첫 기록만 서버 삭제와 같은 일이다.
     """
     as_of = _utc(as_of, "as_of")
     ends = [e for e in server_ends if e.at <= as_of]
@@ -353,9 +355,10 @@ def _walk(kind: str, events: list[UsageEvent], ends: list[DiskEnd], as_of: datet
             intervals.append(Interval(open_at, at, tuple(sorted(notes | weak | set(reasons))), **opened))
             open_at = None
 
-    def settle_bin(until: datetime | None = None) -> None:
-        """지운 자원이 휴지통에 있던 구간. 다시 나타났으면(되살림) 그때까지다."""
+    def settle_bin(until: datetime | None = None, *, there: bool = False) -> None:
+        """지운 자원이 휴지통에 있던 구간. 다시 나타났으면(되살림) 그때까지다. `there`면 휴지통을 못 봤어도 그때까지 있었던 것이 확실하다."""
         nonlocal ended, kept_until, bin_unknown
+        kept_until = until if there else kept_until
         if ended is not None and kept_until is None:
             bin_unknown = True
         elif ended is not None:
@@ -379,7 +382,7 @@ def _walk(kind: str, events: list[UsageEvent], ends: list[DiskEnd], as_of: datet
         order = _tie_order(types, alive=alive, running=open_at is not None)
         for event_type, source, event in sorted(group, key=lambda g: (order.index(g[0]), SOURCE_RANK[g[1]])):
             if event_type == CREATED:
-                settle_bin(at)
+                settle_bin(at, there=source == CPC_RECORD)   # 새로 만든 시각 없이 다시 보인 것만 CPC가 적는다. 같은 자원이다
                 if alive:                                # 삭제 기록 없이 또 생겼다. 앞 자원은 이때까지로 본다
                     close(at, source, DELETE_MISSING)
                     missing.add(DELETE_MISSING)
@@ -419,9 +422,9 @@ def _walk(kind: str, events: list[UsageEvent], ends: list[DiskEnd], as_of: datet
                     ended = (at, dict(opened))
                 elif ended is not None and (deleted_itself or at - ended[0] > SAME_EVENT_WINDOW):
                     # 되살린 기록 없이 또 지웠다. 휴지통에 있었든 되살려 썼든 요금은 같으므로 여기까지 잇고, 다시 지운 뒤는 따로 본다.
-                    # 휴지통에 남지 않았다고 적어 둔 것도 둘째 삭제가 있으면 틀린 것이다
-                    before, kept_until = ended[1], kept_until and max(kept_until, at)
-                    settle_bin(at)
+                    # 휴지통에 남았는지 몰랐거나 남지 않았다고 적어 뒀어도, 또 지울 수 있었으면 그때까지 있었다
+                    before = ended[1]
+                    settle_bin(at, there=True)
                     ended = (at, before)
                 deleted_itself = True
                 kept_until = event.kept_until or kept_until

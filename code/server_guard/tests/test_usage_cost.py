@@ -736,9 +736,14 @@ def test_a_deletion_that_may_be_another_disks_does_not_split_the_creation_record
     assert [(i.start, i.end, i.size_gb, i.reasons) for i in line.intervals] == [(at(9), at(9, 1), None, ()), (at(9, 2), at(12), 8, ())]
 
 
-@pytest.mark.parametrize("own,end,reasons", [(at(11, 59), at(11, 59), ()), (at(12, 5), at(12), ()), (at(12, 6), at(12), (uc.CREATE_MISSING,))])
+@pytest.mark.parametrize("own,end,reasons", [(at(11, 59), at(11, 59), ()), (at(12, 5), at(12), ())])
 def test_when_the_server_surely_took_the_disk_the_earlier_time_ends_it(own, end, reasons):
     assert disk_of([with_disk(at(9)), *HOLD[:1], ev("deleted", at(12)), ev("deleted", own, DISK)])[:2] == ([(at(9), end)], reasons)
+
+
+def test_a_deletion_well_after_the_server_took_the_disk_is_costed_up_to_it():
+    assert disk_of([with_disk(at(9)), *HOLD[:1], ev("deleted", at(12)), ev("deleted", at(12, 6), DISK)])[:2] == (
+        [(at(9), at(12)), (at(12), at(12, 6))], (uc.CREATE_MISSING,))
 
 
 @pytest.mark.parametrize("sources", [(uc.RESOURCE_READ, uc.CLOUD_AUDIT, uc.CPC_RECORD), (uc.CLOUD_AUDIT, uc.CPC_RECORD, uc.RESOURCE_READ)])
@@ -748,8 +753,10 @@ def test_a_deletion_found_on_the_second_look_still_starts_a_new_disk(sources):
     second = [with_disk(at(9), key=RESTORED), ev("deleted", at(9, 3), RESTORED)]
     disks = [made(at(9, m), source=s) for m, s in zip((0, 2, 4), sources)]
     start = at(9, 2) if sources[1] == uc.CLOUD_AUDIT else at(9)
-    assert disk_of([*first, *second, *disks], at(10))[:2] == ([(at(8), at(8, 50)), (start, at(9, 3)), (at(9, 4), None)], (
-        (uc.WEAK_SOURCE,) if sources[2] == uc.CPC_RECORD else ()))
+    seen_again = sources[2] == uc.CPC_RECORD                       # 같은 디스크가 다시 보인 것이라 그 사이에도 있었다
+    assert disk_of([*first, *second, *disks], at(10))[:2] == (
+        [(at(8), at(8, 50)), (start, at(9, 3)), *([(at(9, 3), at(9, 4))] if seen_again else []), (at(9, 4), None)],
+        (uc.WEAK_SOURCE,) if seen_again else ())
 
 
 def test_a_judgement_that_keeps_flipping_is_unconfirmed_and_drops_no_time():
@@ -895,13 +902,32 @@ def test_the_same_deletion_seen_twice_does_not_cut_the_bin(again):
     assert (spans(line), line.missing, line.bin_unknown) == ([(9, 10), (10, 14)], (), False)
 
 
-@pytest.mark.parametrize("kept, unknown", [(at(10), False), (None, True)])
-def test_two_records_from_one_source_are_two_deletions_however_close(kept, unknown):
-    """한 출처의 두 삭제 사이에는 되살린 일이 있었다. 앞 삭제를 「휴지통에 남지 않음」으로 적어 뒀어도 둘째 삭제까지는 있었다."""
+@pytest.mark.parametrize("kept", [at(10), None])
+def test_two_records_from_one_source_are_two_deletions_however_close(kept):
+    """한 출처의 두 삭제 사이에는 되살린 일이 있었다. 앞 삭제의 휴지통을 못 봤거나 「남지 않음」으로 적어 뒀어도 둘째 삭제까지는 있었다."""
     first = replace(ev("deleted", at(10), DISK), kept_until=kept)
     line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), first, binned(at(10, 3), at(10, 3), source=uc.CLOUD_AUDIT)], as_of=at(15))
-    assert [(i.start, i.end) for i in line.intervals] == [(at(9), at(10)), *([] if unknown else [(at(10), at(10, 3))])]
-    assert line.bin_unknown == unknown
+    assert [(i.start, i.end) for i in line.intervals] == [(at(9), at(10)), (at(10), at(10, 3))]
+    assert (line.bin_unknown, line.missing) == (False, (uc.CREATE_MISSING,))
+
+
+@pytest.mark.parametrize("second", [at(10, 3), at(11, 30)])
+def test_the_time_between_two_deletions_is_costed_even_if_the_first_bin_was_never_read(second):
+    line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), ev("deleted", at(10), DISK), binned(second, at(14), source=uc.CLOUD_AUDIT)], as_of=at(15))
+    assert [(i.start, i.end, i.in_bin) for i in line.intervals] == [(at(9), at(10), False), (at(10), second, True), (second, at(14), True)]
+    assert (line.bin_unknown, line.missing) == (False, (uc.CREATE_MISSING,))
+
+
+@pytest.mark.parametrize("source, there", [(uc.CPC_RECORD, True), (uc.RESOURCE_READ, False)])
+def test_a_disk_cpc_saw_again_was_kept_until_then(source, there):
+    """CPC가 적은 생성은 같은 디스크가 다시 보인 것이다. 만든 시각이 새로 있는 생성은 같은 이름의 다른 디스크일 수 있어 그 사이를 모른다."""
+    line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), ev("deleted", at(10), DISK), ev("created", at(12), DISK, source)], as_of=at(15))
+    assert (spans(line), line.bin_unknown) == ([(9, 10), *([(10, 12)] if there else []), (12, None)], not there)
+
+
+def test_the_bin_after_the_last_deletion_stays_unknown_when_it_was_never_read():
+    line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), ev("deleted", at(10), DISK), ev("deleted", at(12), DISK)], as_of=at(15))
+    assert (spans(line), line.bin_unknown) == ([(9, 10), (10, 12)], True)
 
 
 def test_a_disk_that_went_with_its_server_is_split_only_by_its_own_second_deletion():
@@ -912,10 +938,10 @@ def test_a_disk_that_went_with_its_server_is_split_only_by_its_own_second_deleti
 
 
 def test_a_deletion_long_after_its_server_took_the_disk_is_another_one():
-    """서버와 함께 지워진 뒤 두 시간이 지나 또 지운 기록이 왔다. 그 사이는 휴지통에 있었는지 모른다."""
+    """서버와 함께 지워진 뒤 두 시간이 지나 또 지운 기록이 왔다. 그때까지는 휴지통에 있었든 되살려 썼든 있었던 것이다."""
     line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), binned(at(12), at(14))], as_of=at(15),
                    server_ends=[uc.DiskEnd(at(10), uc.CLOUD_AUDIT, at(9), True)])
-    assert (spans(line), line.bin_unknown) == ([(9, 10), (12, 14)], True)
+    assert (spans(line), line.bin_unknown, line.missing) == ([(9, 10), (10, 12), (12, 14)], False, (uc.CREATE_MISSING,))
 
 
 def test_a_restored_disk_that_went_with_a_server_was_deleted_once():
