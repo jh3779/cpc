@@ -580,8 +580,8 @@ def test_the_real_shape_of_the_resource_answers_is_understood(monkeypatch):
 def connection(**changes):
     role = f"arn:aws:iam::{NUMBER}:role/cpc-"
     acct = OrgCloudAccount(org_ref="org_alpha01", account_id=NUMBER, tag_prefix="cpc-", external_id="link-value-alpha-0001",
-                           read_role_arn=role + "read", delete_role_arn=role + "delete", tag_role_arn=role + "tag", template_version="org-setup-v05")
-    return Connection(**{"connection_id": ACCT, "org_ref": "org_alpha01", "tag_prefix": "cpc-", "template_version": "org-setup-v05",
+                           read_role_arn=role + "read", delete_role_arn=role + "delete", tag_role_arn=role + "tag", template_version="org-setup-v06")
+    return Connection(**{"connection_id": ACCT, "org_ref": "org_alpha01", "tag_prefix": "cpc-", "template_version": "org-setup-v06",
                          "external_id": "link-value-alpha-0001", "version": 1, "account_id": NUMBER, "account": acct, "region": REGION,
                          "checked_at": at(8), "disconnected_at": None, **changes})
 

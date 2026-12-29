@@ -40,10 +40,10 @@ FAR = datetime(2099, 1, 1, tzinfo=timezone.utc)
 def account(org="org_alpha01", acct=ACCT, ext="link-value-alpha-0001"):
     role = f"arn:aws:iam::{acct}:role/cpc-"
     return OrgCloudAccount(org_ref=org, account_id=acct, tag_prefix="cpc-", external_id=ext, read_role_arn=role + "read",
-                           delete_role_arn=role + "delete", tag_role_arn=role + "tag", template_version="org-setup-v05")
+                           delete_role_arn=role + "delete", tag_role_arn=role + "tag", template_version="org-setup-v06")
 
 
-MINE = ReadBinding("member-1", "org_alpha01", 1, 1, account(), frozenset({REGION}), "org-setup-v05")
+MINE = ReadBinding("member-1", "org_alpha01", 1, 1, account(), frozenset({REGION}), "org-setup-v06")
 THEIRS = replace(MINE, org="org_beta002", account=account("org_beta002", OTHER_ACCT, "link-value-beta-00002"))
 
 
