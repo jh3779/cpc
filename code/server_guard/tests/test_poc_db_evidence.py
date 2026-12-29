@@ -546,8 +546,12 @@ def test_only_the_cited_lines_are_judged():
 @pytest.mark.parametrize("before", ["", "x = 'redis://", "x = f'redis://", "x = `redis://", "url: ${REDIS_URL:-", "- url: |\n"],
                          ids=["file", "address", "f_string", "template", "default", "block"])
 def test_a_long_file_is_judged_quickly(piece, before):
-    text = before + piece * (64 * 1024 // len(piece))
-    start = time.process_time()                                  # 다른 일로 바쁜 컴퓨터에서 기다린 시간은 세지 않는다
-    for path in ("a.py", "a.js", "a.yml", "a.properties", "a.json", "a.xml", "a.toml", "a.ini", "Dockerfile"):
-        _shows("redis", path, text)
-    assert time.process_time() - start < 5
+    """느린 컴퓨터에서는 정상인 코드도 5초를 넘는다. 그때는 4분의 1 길이와 견준다 — 길이에 비례하면 4배, 제곱으로 늘면 16배쯤이다."""
+    def spent(size):
+        text = before + piece * (size // len(piece))
+        start = time.process_time()                              # 다른 일로 바쁜 컴퓨터에서 기다린 시간은 세지 않는다
+        for path in ("a.py", "a.js", "a.yml", "a.properties", "a.json", "a.xml", "a.toml", "a.ini", "Dockerfile"):
+            _shows("redis", path, text)
+        return time.process_time() - start
+    took = spent(64 * 1024)
+    assert took < 5 or took < 8 * spent(16 * 1024)
