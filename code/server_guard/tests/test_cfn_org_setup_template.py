@@ -1,4 +1,4 @@
-"""기관 설정 CloudFormation 템플릿(`CFN템플릿-기관설정-v06.json`, D-117 ②) 정적 시험 — AWS를 호출하지 않는다.
+"""기관 설정 CloudFormation 템플릿(`CFN템플릿-기관설정-v07.json`, D-117 ②) 정적 시험 — AWS를 호출하지 않는다.
 
 이 시험이 보장하는 것: 템플릿이 정책 JSON(단일 원본)과 같고, 역할 4종의 정책이 D-117 ①이 정한 조건·Deny를 **문자 그대로** 담고 있다
 (삭제 역할의 env·계획 태그·owner 태그 일치, owner 태그 변경 Deny, 태그 역할의 허용 키 제한, 읽기 역할의 태그 쓰기 없음, 신뢰 정책의 External ID, 학생 가드레일).
@@ -38,7 +38,9 @@ TAG_WRITE_ACTIONS = {                                   # 태그를 쓰거나 �
     "ec2:CreateTags", "ec2:DeleteTags", "rds:AddTagsToResource", "rds:RemoveTagsFromResource", "lambda:TagResource", "lambda:UntagResource",
     "logs:TagResource", "logs:UntagResource", "logs:TagLogGroup", "logs:UntagLogGroup", "tag:TagResources", "tag:UntagResources", "iam:TagRole", "iam:UntagRole",
 }
-DELETE_ACTIONS = {"ec2:TerminateInstances", "ec2:DeleteVolume", "ec2:DeleteSnapshot", "ec2:DeleteSecurityGroup", "lambda:DeleteFunction", "logs:DeleteLogGroup", "rds:DeleteDBInstance"}
+DELETE_ACTIONS = {"ec2:TerminateInstances", "ec2:DeleteVolume", "ec2:DeleteSecurityGroup", "lambda:DeleteFunction", "logs:DeleteLogGroup", "rds:DeleteDBInstance"}
+BACKUP_LOCK_ACTIONS = {"ec2:LockSnapshot", "ec2:UnlockSnapshot"}   # 거버넌스 잠금은 `LockSnapshot`을 다시 불러 기간을 줄일 수 있어 둘을 함께 막는다
+BACKUP_REMOVE_ACTIONS = BACKUP_LOCK_ACTIONS | {"ec2:DeleteSnapshot", "rds:DeleteDBSnapshot"}
 TAG_ROLE_ACTIONS = {"ec2:CreateTags", "ec2:DeleteTags", "rds:AddTagsToResource", "rds:RemoveTagsFromResource", "lambda:TagResource", "lambda:UntagResource", "logs:TagResource", "logs:UntagResource"}
 TAG_ROLE_KEYS = {"expires", "keep", "delete-lock"}      # 연장·유지·삭제 잠금 키. `keep`·`expires`는 코드가 쓰는 키, `delete-lock`은 이 PR이 가정한 이름이다 🟡
 CREATE_ACTIONS = {"ec2:RunInstances", "ec2:CreateVolume", "ec2:CreateSnapshot", "ec2:CreateSecurityGroup", "lambda:CreateFunction", "logs:CreateLogGroup", "rds:CreateDBInstance"}
@@ -149,6 +151,11 @@ def _deny_union_covers(doc, actions, op, key, value) -> bool:
     return actions <= got
 
 
+def _denied_always(doc, actions) -> bool:
+    """`actions`를 모두 덮는, 조건 없고 모든 자원에 거는 Deny 문장이 있다."""
+    return any(actions <= _acts(s) and "Condition" not in s and s["Resource"] == "*" for s in _stmts(doc, "Deny"))
+
+
 def _created_types_missing(doc, op, key, value) -> list[str]:
     """같은 조건의 Deny 문장들 가운데 생성 동작 `act`를 가진 문장의 대상 종류를 합쳐, `CREATED_RESOURCE_TYPES[act]`에서 빠진 것을 돌려준다."""
     missing = []
@@ -187,8 +194,8 @@ def _star_problems(who: str, doc) -> list[str]:
             out.append(f"{who}: 동작에 와일드카드가 있다 {st['Sid']}")
         if st["Effect"] == "Allow" and "*" in _l(st.get("Resource", [])) and (who, st["Sid"]) not in STAR_ALLOWED:
             out.append(f"{who}: 허용 목록 밖의 Resource * 허용 {st['Sid']}")
-        if st["Effect"] == "Deny" and "*" in _l(st.get("Resource", [])) and "Condition" not in st and not (_acts(st) <= TAG_WRITE_ACTIONS):
-            out.append(f"{who}: 조건 없는 Deny(Resource *)는 태그 쓰기 금지 말고는 두지 않는다 {st['Sid']}")
+        if st["Effect"] == "Deny" and "*" in _l(st.get("Resource", [])) and "Condition" not in st and not (_acts(st) <= TAG_WRITE_ACTIONS or _acts(st) <= BACKUP_REMOVE_ACTIONS):
+            out.append(f"{who}: 조건 없는 Deny(Resource *)는 태그 쓰기·백업 제거 금지 말고는 두지 않는다 {st['Sid']}")
     return out
 
 
@@ -261,6 +268,9 @@ def violations(r: dict) -> list[str]:
         if not _deny_covers(dele, DELETE_ACTIONS, "StringNotEquals", key, value):
             v.append(f"DEL-MISMATCHDENY: 자원 {label} 태그가 다르면 막는 Deny가 없다")
 
+    if not _denied_always(dele, BACKUP_REMOVE_ACTIONS):
+        v.append("DEL-BACKUP: 삭제 역할이 백업을 지우거나 잠금을 바꾸는 것을 조건 없이 막는 Deny가 없다")
+
     # 태그 역할 — 허용 키 제한, env·계획·owner 일치, owner·env·계획 태그 쓰기 금지
     tag = r["tag"]["policy"]
     tag_allows = _stmts(tag, "Allow")
@@ -284,6 +294,11 @@ def violations(r: dict) -> list[str]:
 
     # 학생 권한 정책 — 생성 때 소유 태그 필수, 태그는 자기 자원만, 소유 태그 삭제 금지
     stu = r["student"]
+    if not _denied_always(stu, BACKUP_LOCK_ACTIONS):
+        v.append("STU-BACKUPLOCK: 학생이 백업 잠금을 풀거나 줄이는 것을 조건 없이 막는 Deny가 없다")
+    if not any("ec2:AttachVolume" in _acts(s) and {_resource_type(a) for a in _l(s["Resource"])} & {"ec2:volume", "*"}
+               and s.get("Condition") == {"Null": {"aws:ResourceTag/delete-lock": "false"}} for s in _stmts(stu, "Deny")):
+        v.append("STU-ATTACH: 삭제 잠금이 붙은 볼륨을 학생이 다시 붙이는 것을 막는 Deny가 없다")
     own = "${aws:PrincipalTag/cpc-owner}"
     if not _deny_union_covers(stu, CREATE_ACTIONS, "Null", "aws:RequestTag/cpc-owner", "true"):
         v.append("STU-CREATE: 소유 태그 없이 만들면 막는 Deny가 없다")
@@ -402,7 +417,7 @@ def test_outputs_are_the_role_arns_and_the_template_version(template, gen):
     out = template["Outputs"]
     assert set(out) == {"ReadRoleArn", "DeleteRoleArn", "TagRoleArn", "DeployRoleArn", "TemplateVersion"}
     assert [out[k]["Value"] for k in ("ReadRoleArn", "DeleteRoleArn", "TagRoleArn")] == [{"Fn::GetAtt": [rid, "Arn"]} for rid in ("ReadRole", "DeleteRole", "TagRole")]
-    assert out["TemplateVersion"]["Value"] == gen.ORG_TEMPLATE_VERSION == "org-setup-v06"
+    assert out["TemplateVersion"]["Value"] == gen.ORG_TEMPLATE_VERSION == "org-setup-v07"
     for rid in ("ReadRole", "DeleteRole", "TagRole", "DeployRole", "ServerRole"):
         assert template["Resources"][rid]["Properties"]["Tags"] == [{"Key": {"Fn::Sub": "${TagPrefix}template-version"}, "Value": gen.ORG_TEMPLATE_VERSION}]
 
@@ -432,7 +447,7 @@ def test_the_template_holds_no_account_number_secret_or_placeholder_and_fits_clo
 
 
 def test_every_tag_prefix_the_parameter_accepts_keeps_the_student_policy_under_the_limit(template):
-    """접두어는 학생 정책에 20번 들어간다 — 받는 접두어 중 가장 긴 것으로도 한도(6,144자) 안이어야 한다(PR #397 자동 리뷰 `688fe453`: 7자부터 6,150자)."""
+    """접두어는 학생 정책에 여러 번 들어간다 — 받는 접두어 중 가장 긴 것으로도 한도(6,144자) 안이어야 한다(PR #397 자동 리뷰 `688fe453`: 7자부터 6,150자)."""
     pat = template["Parameters"]["TagPrefix"]["AllowedPattern"]
     accepted = [n for n in range(2, 65) if re.fullmatch(pat, "a" + "b" * (n - 2) + "-")]
     assert accepted and max(accepted) == 6 and min(accepted) == 3                        # 3~6자(ConstraintDescription과 같다)
@@ -507,7 +522,7 @@ def test_the_design_document_names_every_statement_that_allows_resource_star(tem
             for st in _stmts(_doc(body), "Allow"):
                 if "*" in _l(st.get("Resource", [])):
                     star[st["Sid"]] = (rid, res.get("Condition"), len(_acts(st)))
-    assert star == {"ReadInventoryWithoutResourceLevel": ("ReadRole", None, 17), "ReadDeletionEvidenceWithoutResourceLevel": ("ReadRole", None, 3),
+    assert star == {"ReadInventoryWithoutResourceLevel": ("ReadRole", None, 18), "ReadDeletionEvidenceWithoutResourceLevel": ("ReadRole", None, 3),
                     "ReadForDeployAndRecheck": ("DeployRole", "DeployEnabled", 11), "RegisterWithSystemsManager": ("ServerRole", "DeployEnabled", 5)}
     text = (REPO / "docs/02_technical-design/기관-설정-템플릿-초안-20261219.md").read_text(encoding="utf-8")
     (line,) = [l for l in text.splitlines() if l.startswith("- 보장: ")]
@@ -585,7 +600,7 @@ def _m_wildcard_action(r): r["delete"]["policy"]["Statement"][0]["Action"] = ["*
 def _m_wildcard_service_action(r): r["tag"]["policy"]["Statement"][0]["Action"] = ["ec2:*"]
 def _m_wildcard_resource(r): r["delete"]["policy"]["Statement"][0]["Resource"] = "*"
 def _m_student_create_deny(r): _remove_statement(r["student"], "DenyCreateWithoutOwnerTag")
-def _m_student_remove_deny(r): _remove_statement(r["student"], "DenyRemovingOwnerTag")
+def _m_student_remove_deny(r): _remove_statement(r["student"], "DenyOwnerTagRemovalOrUserTagging")
 def _m_student_others_deny(r): _remove_statement(r["student"], "DenyTaggingResourcesOwnedBySomeoneElse")
 def _stu(r, sid): return next(st for st in r["student"]["Statement"] if st["Sid"] == sid)
 def _m_student_own_condition(r): _stu(r, "ChangeTagsOnlyOfOwnResources")["Condition"] = {"StringEquals": {}}
@@ -621,12 +636,31 @@ def _m_student_create_star(r): _stu(r, "DenyCreateWithoutOwnerTag")["Resource"] 
 def _m_student_create_merged_back(r):                                   # 고치기 전 모양: 두 문장을 하나로 합침
     a, b = _stu(r, "DenyCreateWithoutOwnerTag"), _stu(r, "DenyCreateWithoutOwnerTagSnapshotOrSg")
     a["Action"] = _l(a["Action"]) + _l(b["Action"]); a["Resource"] = _l(a["Resource"]) + _l(b["Resource"])
-def _m_student_iam_user_deny(r): _remove_statement(r["student"], "DenyChangingOwnerTagOnIamUsers")
-def _m_student_iam_user_deny_narrowed(r): _stu(r, "DenyChangingOwnerTagOnIamUsers")["Action"] = ["iam:TagUser"]
+def _drop_action(who, sid, *actions):
+    def mutate(r):
+        doc = r[who]["policy"] if who != "student" else r["student"]
+        st = next(x for x in doc["Statement"] if x["Sid"] == sid)
+        st["Action"] = [a for a in _l(st["Action"]) if a not in actions]
+    return mutate
+_m_student_iam_user_deny = _drop_action("student", "DenyOwnerTagRemovalOrUserTagging", "iam:TagUser", "iam:UntagUser")
+def _m_backup_deny_conditional(r): next(x for x in r["delete"]["policy"]["Statement"] if x["Sid"] == "DenyRemovingBackupsOrTheirLock")["Condition"] = {"StringEquals": {"aws:ResourceTag/env": "test"}}
+def _m_delete_snapshot_allowed_again(r): r["delete"]["policy"]["Statement"][1]["Action"].append("ec2:DeleteSnapshot")
+def _m_student_attach_condition_flipped(r): _stu(r, "DenyAttachingLockedVolume")["Condition"]["Null"]["aws:ResourceTag/delete-lock"] = "true"
+_m_student_iam_user_deny_narrowed = _drop_action("student", "DenyOwnerTagRemovalOrUserTagging", "iam:UntagUser")
 def _m_student_allow_create(r): r["student"]["Statement"].append({"Sid": "X", "Effect": "Allow", "Action": ["ec2:RunInstances"], "Resource": ["arn:aws:ec2:*:ACCOUNT:instance/*"]})
 
 
 MUTATIONS = [
+    ("삭제 역할: 백업 제거 Deny에서 스냅샷 삭제 빼기", _drop_action("delete", "DenyRemovingBackupsOrTheirLock", "ec2:DeleteSnapshot"), "DEL-BACKUP"),
+    ("삭제 역할: 백업 제거 Deny에서 잠금 해제 빼기", _drop_action("delete", "DenyRemovingBackupsOrTheirLock", "ec2:UnlockSnapshot"), "DEL-BACKUP"),
+    ("삭제 역할: 백업 제거 Deny에서 잠금 변경 빼기", _drop_action("delete", "DenyRemovingBackupsOrTheirLock", "ec2:LockSnapshot"), "DEL-BACKUP"),
+    ("삭제 역할: 백업 제거 Deny에서 DB 스냅샷 빼기", _drop_action("delete", "DenyRemovingBackupsOrTheirLock", "rds:DeleteDBSnapshot"), "DEL-BACKUP"),
+    ("삭제 역할: 백업 제거 Deny에 조건 추가", _m_backup_deny_conditional, "DEL-BACKUP"),
+    ("삭제 역할: 스냅샷 삭제를 다시 허용", _m_delete_snapshot_allowed_again, "DEL-ACTIONS"),
+    ("학생: 백업 잠금 Deny에서 잠금 변경 빼기", _drop_action("student", "DenyChangingBackupLock", "ec2:LockSnapshot"), "STU-BACKUPLOCK"),
+    ("학생: 백업 잠금 Deny에서 잠금 해제 빼기", _drop_action("student", "DenyChangingBackupLock", "ec2:UnlockSnapshot"), "STU-BACKUPLOCK"),
+    ("학생: 잠긴 볼륨 붙이기 Deny 제거", lambda r: _remove_statement(r["student"], "DenyAttachingLockedVolume"), "STU-ATTACH"),
+    ("학생: 잠긴 볼륨 붙이기 조건을 반대로", _m_student_attach_condition_flipped, "STU-ATTACH"),
     ("삭제 역할: env=test 조건 제거", _m_delete_env, "DEL-ENV"),
     ("삭제 역할: 계획 태그 조건 제거", _m_delete_plan, "DEL-PLAN"),
     ("삭제 역할: owner 태그 조건 제거", _m_delete_owner, "DEL-OWNER"),
@@ -669,7 +703,7 @@ MUTATIONS = [
     ("학생: delete-lock을 Deny에서 빼기", _m_student_without("delete-lock"), "STU-LIFECYCLE: 학생이 delete-lock"),
     ("학생: env·계획 키 Deny를 대소문자 구분 비교로", _case_sensitive("student", "DenyWritingServiceOnlyTags"), "STU-ENVPLAN"),
     ("학생: 수명 키 Deny를 대소문자 구분 비교로", _case_sensitive("student", "DenyWritingServiceOnlyTags"), "STU-LIFECYCLE"),
-    ("학생: owner 삭제 Deny를 대소문자 구분 비교로", _case_sensitive("student", "DenyRemovingOwnerTag"), "STU-REMOVE"),
+    ("학생: owner 삭제 Deny를 대소문자 구분 비교로", _case_sensitive("student", "DenyOwnerTagRemovalOrUserTagging"), "STU-REMOVE"),
     ("학생: owner 값 Deny를 대소문자 구분 비교로", _case_sensitive("student", "DenyWritingOwnerTagValueOtherThanOwn"), "STU-OVERWRITE"),
     ("삭제 역할: owner Deny를 대소문자 구분 비교로", _case_sensitive("delete", "DenyChangingOrRemovingOwnerTag"), "DEL-OWNERDENY"),
     ("태그 역할: owner·env·계획 Deny를 대소문자 구분 비교로", _case_sensitive("tag", "DenyWritingOwnerEnvOrPlanTag"), "TAG-KEYDENY"),
