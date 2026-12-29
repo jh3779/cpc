@@ -1,10 +1,12 @@
 """#417 PoC 0안·1안 실행기. LLM은 가짜 객체로 대신한다(실제 호출 없음)."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import fcntl
 import io
 import json
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -12,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from server_guard import poc_runner
-from server_guard.poc_fields import FIELD_NAMES, field
+from server_guard.poc_fields import FIELD_NAMES, SKIPPED_DIRS, field
 
 
 class FakeChat:
@@ -22,7 +24,7 @@ class FakeChat:
         self.prompts: list[str] = []
         self.reply, self.error, self.record = reply or {"fields": {}}, error, []
 
-    def json_call(self, prompt: str):
+    def json_call(self, prompt: str, *, strict: bool = False):
         self.prompts.append(prompt)
         if self.error:
             raise self.error
@@ -325,12 +327,113 @@ def test_a_manifest_in_a_test_folder_is_not_another_runtime(tmp_path, folder):
     assert (fields["language"]["status"], fields["language"]["value"]) == ("confirmed", "python"), fields["language"]
 
 
+@pytest.mark.parametrize("folder", sorted(SKIPPED_DIRS))
+def test_the_built_in_rules_skip_the_same_folders_as_the_other_analyses(tmp_path, folder):
+    root = tmp_path / "case"
+    (root / folder).mkdir(parents=True)
+    (root / folder / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
+    (root / folder / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
+    fields = poc_runner.run_arm0(root, case_id="01", commit="0000000")["fields"]
+    assert {fields[name]["status"] for name in ("is_server", "language", "framework")} == {"unknown"}, fields
+
+
 def test_arm0_on_a_linked_root_records_every_field(tmp_path):
     link = tmp_path / "service"
     link.symlink_to(_case(tmp_path), target_is_directory=True)
     record = poc_runner.run_arm0(link, case_id="01", commit="0000000")
     assert {record["fields"][name]["reason"] for name in ("entry", "port")} == {"invalid_root"}
     assert record["run_status"] != "success"
+
+
+# ---- 서비스 루트(#487 3번, `service_root_in`) ----
+def _nested_case(tmp_path):
+    """사례 폴더 안의 하위 폴더 서비스. 사례 폴더 바로 아래에는 다른 런타임의 파일이 있다."""
+    case = tmp_path / "outer"
+    (case / "services").mkdir(parents=True)
+    _case(tmp_path).rename(case / "services" / "api")
+    (case / "package.json").write_text('{"scripts": {"start": "node s.js"}, "dependencies": {"express": "4"}}\n', encoding="utf-8")
+    return case
+
+
+def test_both_arms_read_only_the_service_folder(tmp_path):
+    case, chat = _nested_case(tmp_path), FakeChat(_reply("version", {"status": "confirmed", "value": "3.12"}))
+    base = poc_runner.run_arm0(case, case_id="01", commit="0000000", service_root="services/api")
+    record = poc_runner.run_arm1(base, case, chat, synthetic_case=True)
+    assert (base["service_root"], record["service_root"]) == ("services/api", "services/api")
+    assert (base["fields"]["language"]["value"], base["fields"]["framework"]["value"]) == ("python", "fastapi")
+    assert record["fields"]["version"]["evidence"] == [{"path": "requirements.txt", "line_start": 1, "line_end": 1}]   # 서비스 루트 기준
+    assert "fastapi" in chat.prompts[0] and "express" not in chat.prompts[0]
+
+
+def test_the_record_never_keeps_the_absolute_path_of_the_service(tmp_path):
+    case = _nested_case(tmp_path)
+    for wanted, kept in ((case / "services" / "api", "services/api"), ("./services//api/", "services/api"), (case, "."), (".", ".")):
+        record = poc_runner.run_arm0(case, case_id="01", commit="0000000", service_root=wanted)
+        assert (record["service_root"], record["run_status"]) == (kept, "success")
+
+
+@pytest.mark.parametrize("wanted", ["..", "../outer", "services/../services/api", "link/api", "none", "package.json", "/"])
+def test_a_service_root_outside_the_case_or_behind_a_link_is_not_analyzed(tmp_path, wanted):
+    case, chat = _nested_case(tmp_path), FakeChat()
+    (case / "link").symlink_to(case / "services", target_is_directory=True)
+    base = poc_runner.run_arm0(case, case_id="01", commit="0000000", service_root=wanted)
+    record = poc_runner.run_arm1(base, case, chat, synthetic_case=True)
+    for got in (base, record):
+        assert (got["run_status"], got["stop_reason"], got["errors"]) == ("failure", "error", [{"code": "invalid_root", "path": None}])
+        assert got["service_root"] is None                       # 받은 글자는 사례 밖의 경로일 수 있어 남기지 않는다
+        assert {item["reason"] for item in got["fields"].values()} == {"invalid_root"}
+    assert chat.prompts == []
+
+
+def test_arm1_sends_nothing_when_the_service_folder_was_replaced_by_a_link(tmp_path):
+    case, chat = _nested_case(tmp_path), FakeChat()
+    base = poc_runner.run_arm0(case, case_id="01", commit="0000000", service_root="services/api")
+    (case / "services" / "api").rename(tmp_path / "moved")
+    (case / "services" / "api").symlink_to(tmp_path / "moved", target_is_directory=True)
+    record = poc_runner.run_arm1(base, case, chat, synthetic_case=True)
+    assert chat.prompts == [] and record["fields"] == base["fields"]
+    assert (record["run_status"], record["stop_reason"], record["errors"][-1]["code"]) == ("partial_failure", "error", "invalid_root")
+
+
+def test_a_case_path_that_goes_up_from_a_link_means_the_folder_the_system_opens(tmp_path):
+    """`링크/../case`는 링크가 가리키는 폴더의 부모에서 찾는다. 글자만 줄이면 같은 이름의 다른 폴더를 분석한다."""
+    (tmp_path / "far" / "inner").mkdir(parents=True)
+    _case(tmp_path).rename(tmp_path / "far" / "case")
+    (tmp_path / "case").mkdir()                                  # 글자만 줄였을 때 고르게 되는 폴더
+    (tmp_path / "case" / "package.json").write_text('{"dependencies": {"express": "4"}}\n', encoding="utf-8")
+    (tmp_path / "link").symlink_to(tmp_path / "far" / "inner", target_is_directory=True)
+    given, chat = tmp_path / "link" / ".." / "case", FakeChat()
+    base = poc_runner.run_arm0(given, case_id="01", commit="0000000")
+    poc_runner.run_arm1(base, given, chat, synthetic_case=True)
+    assert (base["run_status"], base["service_root"], base["fields"]["framework"]["value"]) == ("success", ".", "fastapi")
+    assert "fastapi" in chat.prompts[0] and "express" not in chat.prompts[0]
+
+
+def test_arm1_keeps_the_refusal_of_a_record_made_before_the_service_root(tmp_path):
+    """예전 0안은 거절한 기록에도 `service_root: "."`, `stop_reason: null`을 남겼다. 그 뒤 폴더가 생겨도 LLM을 부르지 않는다."""
+    base, chat = poc_runner.run_arm0(tmp_path / "case", case_id="01", commit="0000000"), FakeChat()
+    base.update(service_root=".", stop_reason=None)
+    record = poc_runner.run_arm1(base, _case(tmp_path), chat, synthetic_case=True)
+    assert chat.prompts == [] and record["errors"] == [{"code": "invalid_root", "path": None}]
+    assert (record["run_status"], record["stop_reason"], record["service_root"]) == ("failure", "error", None)
+
+
+def test_one_analysis_refusing_its_input_does_not_stop_arm1(tmp_path):
+    """분석 하나가 낸 `invalid_root`는 0안이 시작을 거절한 것이 아니다. 나머지 필드는 LLM에 묻는다."""
+    root = _case(tmp_path)
+    refused = {"run_status": "failure", "fields": {}, "errors": [{"code": "invalid_root", "path": None}]}
+    base, chat = poc_runner.run_arm0(root, case_id="01", commit="0000000", inspect_env=lambda _: refused), FakeChat()
+    assert base["run_status"] == "success" and "invalid_root" in [error["code"] for error in base["errors"]]
+    record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert len(chat.prompts) == 1 and (record["run_status"], record["service_root"], record["stop_reason"]) == ("success", ".", None)
+
+
+def test_the_command_line_takes_the_service_folder(tmp_path):
+    case, out = _nested_case(tmp_path), tmp_path / "out"
+    poc_runner.main(["--case", "01", "--case-root", str(case), "--service-root", "services/api", "--commit", "c", "--out", str(out)])
+    poc_runner.main(["--case", "02", "--case-root", str(case), "--commit", "c", "--out", str(out)])
+    records = [json.loads((out / f"{case_id}_arm0.json").read_text(encoding="utf-8")) for case_id in ("01", "02")]
+    assert [record["service_root"] for record in records] == ["services/api", "."]
 
 
 def test_arm1_does_not_count_another_runs_requests_in_a_shared_audit_file(tmp_path, monkeypatch):
@@ -682,16 +785,26 @@ def test_a_finished_request_whose_last_line_was_not_written_is_an_audit_failure(
 
 
 @pytest.mark.parametrize("cut", [False, True], ids=["not_written", "cut_off"])
+def test_a_retryable_error_is_not_retried_when_its_line_cannot_be_written(tmp_path, monkeypatch, cut):
+    chat = _real_chat(tmp_path, monkeypatch, 429)
+    _tamper(monkeypatch, _lose({"error"}, cut=cut))
+    _, record = _arm1(tmp_path, chat)
+    assert len(chat.call_ids) == 1 and [call["status"] for call in record["llm_calls"]] == ["unknown"]
+    assert [e["code"] for e in record["errors"]] == ["audit_bad_line"] * cut + ["audit_failed"]
+    assert (record["run_status"], record["stop_reason"]) == ("partial_failure", "error")
+
+
 @pytest.mark.parametrize("max_calls,stop,codes,sent", [
     (10, "error", ["audit_failed"], ["unknown", "ok"]),             # 재시도의 답이 앞 요청의 빠진 기록을 가리지 않는다
     (1, "calls", ["audit_failed", "llm_call_cap"], ["unknown"]),    # 상한에 닿은 사실도 남긴다 — 소유자 승인 뒤에만 다시 실행한다
 ], ids=["retry_succeeds", "cap_reached"])
-def test_a_lost_audit_line_is_reported_next_to_what_else_happened(tmp_path, monkeypatch, cut, max_calls, stop, codes, sent):
+def test_a_broken_audit_line_is_reported_next_to_what_else_happened(tmp_path, monkeypatch, max_calls, stop, codes, sent):
+    """오류 줄이 오류 없이 깨진 채 남았다. 예약 줄은 있으므로 재시도하고 상한도 맞게 센다."""
     chat = _real_chat(tmp_path, monkeypatch, 429, max_calls=max_calls)
-    _tamper(monkeypatch, _lose({"error"}, cut=cut))
+    _tamper(monkeypatch, lambda f, entry, write: _raw(f, b"{broken\n") if entry["status"] == "error" else write(f, entry))
     _, record = _arm1(tmp_path, chat)
     assert [call["status"] for call in record["llm_calls"]] == sent
-    assert [e["code"] for e in record["errors"]] == ["audit_bad_line"] * cut + codes
+    assert [e["code"] for e in record["errors"]] == ["audit_bad_line", *codes]
     assert (record["run_status"], record["stop_reason"]) == ("partial_failure", stop)
 
 
@@ -723,12 +836,12 @@ def test_a_start_position_that_could_not_be_read_does_not_blame_this_run(tmp_pat
     assert not {"audit_bad_line", "audit_failed"} & {e["code"] for e in record["errors"]}
 
 
-def test_a_request_whose_lines_are_all_lost_is_still_counted_when_the_start_is_unknown(tmp_path, monkeypatch):
+def test_a_request_whose_lines_are_all_lost_makes_the_count_unknown_even_without_a_start(tmp_path, monkeypatch):
     chat = _real_chat(tmp_path, monkeypatch)
     monkeypatch.setattr(poc_runner, "_audit_end", lambda chat: None)
     _tamper(monkeypatch, lambda f, entry, write: _raw(f, b"{broken\n"))
     _, record = _arm1(tmp_path, chat)
-    assert (record["usage"]["calls"], record["usage"]["unmeasured_calls"]) == (1, 1)
+    assert record["usage"] == _UNCOUNTED and [call["status"] for call in record["llm_calls"]] == ["unknown"]
     assert record["errors"][-1]["code"] == "audit_failed"
 
 
@@ -814,6 +927,22 @@ def test_not_applicable_is_taken_only_for_the_build_command(tmp_path, name):
         assert {"code": "llm_field_rejected", "path": None, "field": name} in record["errors"]
 
 
+def test_a_record_that_utf8_cannot_hold_is_still_saved(tmp_path):
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000") | {"commit": "끝\ud800"}
+    assert json.loads(poc_runner.write_record(tmp_path / "out", record).read_text(encoding="utf-8")) == record
+
+
+def test_the_prompt_explains_only_the_asked_fields(tmp_path):
+    (tmp_path / "Dockerfile").write_text("FROM python:3.12\nEXPOSE 8000\n", encoding="utf-8")
+    base = poc_runner.run_arm0(tmp_path, case_id="x", commit="c")
+    base["fields"]["port"] = {"status": "confirmed", "value": 8000, "candidates": [], "evidence": [], "reason": None}
+    chat = FakeChat({"fields": {}})
+    poc_runner.run_arm1(base, tmp_path, chat, synthetic_case=True)
+    rules = chat.prompts[0].split("\n필드 기준\n")[1].split("\n\n=== ")[0]
+    assert "- db_candidates: " in rules and "PostgreSQL은 postgres로 적는다" in rules
+    assert "- port: " not in rules                                       # 규칙이 확정한 필드는 묻지 않는다
+
+
 def test_the_prompt_allows_not_applicable_only_for_the_build_command(tmp_path):
     chat = FakeChat()
     _arm1(tmp_path, chat)
@@ -890,3 +1019,394 @@ def test_a_start_command_candidate_of_the_tool_keeps_its_home_path(tmp_path):
     base["fields"]["start_command"] = field("candidate", candidates=[{**command, "evidence": []}], reason="execution_condition_not_selected")
     record = poc_runner.run_arm1(base, root, FakeChat(_reply("start_command", {"status": "confirmed", "value": command})), synthetic_case=True)
     assert (record["fields"]["start_command"]["status"], record["fields"]["start_command"]["value"]) == ("confirmed", command)
+
+
+# ---- 1안의 답 검사를 공통 실행 함수 명세(#517) 4절과 맞추기 ----
+_BAD_PROOF = [{"path": "requirements.txt", "line_start": 1, "line_end": 99}, {"path": "none.txt", "line_start": 1, "line_end": 1}, 5, {}]
+
+
+@pytest.mark.parametrize("name,item", [
+    ("version", {"status": "confirmed", "value": "3.12"}), ("env_names", {"status": "confirmed", "value": ["PORT"]}),
+    ("db_candidates", {"status": "confirmed", "value": ["redis"]}), ("entry", {"status": "candidate", "candidates": [{"value": "main:app"}]}),
+    ("build_command", {"status": "not_applicable"}),
+])
+def test_only_the_wrong_evidence_is_dropped(tmp_path, name, item):
+    root = _case(tmp_path)
+    base, record = _arm1(tmp_path, FakeChat({"fields": {name: {**item, "evidence": [*_BAD_PROOF, *_PROOF]}}}), root)
+    assert (record["fields"][name]["status"], record["fields"][name]["evidence"]) == (item["status"], _PROOF)
+    assert all(option["evidence"] == _PROOF for option in record["fields"][name]["candidates"])
+    _, record = _arm1(tmp_path, FakeChat({"fields": {name: {**item, "evidence": _BAD_PROOF}}}), root)
+    assert record["fields"][name] == base["fields"][name]                    # 맞는 근거가 하나도 없으면 받지 않는다
+    assert {"code": "llm_field_rejected", "path": None, "field": name} in record["errors"]
+
+
+def _values(record, name):
+    return [option.get("value", option.get("argv")) for option in record["fields"][name]["candidates"]]
+
+
+@pytest.mark.parametrize("name,candidates,kept", [
+    ("port", [{"value": 8000}, {"value": "8000"}, {"value": 0}, 5, {}], [8000]),
+    ("entry", [{"value": "/app/main.py"}, {"value": "app.main:app"}], ["app.main:app"]),
+    ("env_names", [{"value": "PORT"}, {"value": ["PORT"]}, {"value": ""}], ["PORT"]),
+    ("start_command", [{"argv": ["node", "/Users/dev/s.js"], "condition": "docker"}, {"argv": ["node", "s.js"], "condition": "docker"}], [["node", "s.js"]]),
+])
+def test_only_the_wrong_candidates_are_dropped(tmp_path, name, candidates, kept):
+    _, record = _arm1(tmp_path, FakeChat(_reply(name, {"status": "candidate", "candidates": candidates})))
+    assert (record["fields"][name]["status"], _values(record, name)) == ("candidate", kept)
+
+
+def test_a_confirmed_db_list_loses_only_the_wrong_names(tmp_path):
+    _, record = _arm1(tmp_path, FakeChat(_reply("db_candidates", {"status": "confirmed", "value": ["redis", "/var/lib/app.db", 5]})))
+    assert (record["fields"]["db_candidates"]["status"], _values(record, "db_candidates")) == ("confirmed", ["redis"])
+
+
+def test_a_confirmed_db_answer_may_list_candidates_like_the_other_arms(tmp_path):
+    """2안·3안의 지시문은 확정한 DB도 `candidates`에 담게 한다. 1안도 그 모양으로 묻고, `value` 목록도 받는다."""
+    options = [{"value": "redis", "evidence": _PROOF}, {"value": "mysql", "evidence": _BAD_PROOF}]
+    chat = FakeChat({"fields": {"db_candidates": {"status": "confirmed", "value": None, "candidates": options}}})
+    _, record = _arm1(tmp_path, chat)
+    assert record["fields"]["db_candidates"] == field("confirmed", candidates=[{"value": "redis", "evidence": _PROOF}], evidence=_PROOF, reason="llm")
+    assert "db_candidates는 confirmed여도 value를 비우고 candidates에 하나씩" in chat.prompts[0]
+    chat.reply["fields"]["db_candidates"]["value"] = ["postgres"]             # 둘 다 있으면 근거를 따로 적을 수 있는 `candidates`를 쓴다
+    record = poc_runner.run_arm1(poc_runner.run_arm0(tmp_path / "case", case_id="01", commit="0000000"), tmp_path / "case", chat, synthetic_case=True)
+    assert _values(record, "db_candidates") == ["redis"]
+
+
+def test_a_candidate_with_its_own_evidence_is_judged_by_it(tmp_path):
+    """후보마다 근거를 적어 답하면 그 근거로 본다. 답 전체의 근거가 없어도 받고, 후보의 근거가 틀렸으면 그 후보만 뺀다."""
+    options = [{"value": "3.12", "evidence": _PROOF}, {"value": "3.11", "evidence": _BAD_PROOF}]
+    _, record = _arm1(tmp_path, FakeChat({"fields": {"version": {"status": "candidate", "candidates": options}}}))
+    assert record["fields"]["version"]["candidates"] == [{"value": "3.12", "evidence": _PROOF}]
+    assert record["fields"]["version"]["evidence"] == _PROOF
+
+
+@pytest.mark.parametrize("link", [False, True], ids=["given_path", "real_path"])
+def test_a_new_value_may_not_name_the_case_folder(tmp_path, link):
+    """사례 폴더는 `/app`과 같은 모양의 경로일 수 있다. 실행한 컴퓨터의 자리라 저장소의 근거로 나올 수 없다."""
+    root = _case(tmp_path)
+    given = root
+    if link:                                                     # macOS의 `/tmp`처럼 위쪽 폴더가 링크다
+        (tmp_path / "above").symlink_to(tmp_path, target_is_directory=True)
+        given = tmp_path / "above" / "case"
+    base = poc_runner.run_arm0(given, case_id="01", commit="0000000")
+    options = [{"argv": ["node", f"{path}/boot.js"], "condition": "docker"} for path in {str(given), str(root.resolve())}]
+    reply = _reply("start_command", {"status": "candidate", "candidates": [*options, _COMMAND]})
+    record = poc_runner.run_arm1(base, given, FakeChat(reply), synthetic_case=True)
+    assert _values(record, "start_command") == [_COMMAND["argv"]]
+    base["fields"]["start_command"] = field("candidate", candidates=[{**options[0], "evidence": []}], reason="x")
+    record = poc_runner.run_arm1(base, given, FakeChat(_reply("start_command", {"status": "confirmed", "value": options[0]})), synthetic_case=True)
+    assert record["fields"]["start_command"]["value"] == options[0]          # 규칙이 낸 후보는 경로를 보지 않는다
+
+
+@pytest.mark.parametrize("argument,taken", [
+    ("{case}-data/boot.js", True), ("{case}.old/boot.js", True), ("{case}+data/boot.js", True), ("{case}@2/boot.js", True),
+    ("/srv{case}/boot.js", True), ("--dir=/srv{case}", True), ("-C/srv{case}", True), ("$HOME{case}/boot.js", True),
+    ("{case}", False), ("{case}/boot.js", False), ("--dir={case}", False), ("-C{case}", False), ("{case}:/app", False),
+    ("//{case}/boot.js", False), ("{above}//case/boot.js", False), ("{above}/./case", False), ("{above}/x/../case/boot.js", False),
+    ("{case}/../case-data", False), ("//srv{case}/boot.js", True), ("{above}//case+data", True),
+    ("https:/{case}/boot.js", True), ("--from=https:/{case}", True), ("https://host{case}/boot.js", True), ("https://[::1]{case}", True),
+    ("${{ROOT}}{case}/boot.js", True), ("$(pwd){case}/boot.js", True), ("file://{case}/boot.js", False), ("PATH=/bin:/{case}/bin", False),
+    ("case $M in dev){case}/boot.sh;; esac", False), ("case $M in (dev){case}/boot.sh;; esac", False), ("/srv/release(blue){case}/boot.js", True),
+    ("case $M in a|b) x;; @(c|d)){case}/boot.sh;; esac", False), ("case $M in\n(dev){case}/boot.sh;; esac", False),
+    ("case $M in # a;b\n dev){case}/boot.sh;; esac", False), ("case $M in 'a;b'){case}/boot.sh;; esac", False), ("case $M in \"a)b\"){case}/boot.sh;; esac", False),
+    ("sh -c 'case $M in dev){case}/boot.sh;; esac'", False),
+    ("case $M in dev) node /srv/release(blue){case}/boot.js;; esac", False), ("$(case $M in dev) echo a;; esac){case}/boot.js", False),   # 셸을 해석하지 않아, 앞에 공백이 있으면 함께 버린다
+    ("/srv/in/case(blue){case}/boot.js", True), ("case(in){case}/boot.js", True),
+    ("case $M in\n a) x;;\ndev){case}/boot.sh;; esac", False), ("case $M i\\\nn a) x;; dev){case}/boot.sh;; esac", False), ("ca\\\nse $M in dev){case}/boot.sh;; esac", False),
+    ("case\t$M\tin\tdev){case}/boot.sh;;esac", False), ("node $(dirname x){case}/boot.js", False), ("-C$(root){case}", True), ("$(-a){case}/boot.js", True),
+    ("$((1)){case}/boot.js", True), ("$(case $M in dev){case}/boot.sh;; esac)", False),
+    ("cd {case} && node boot.js", False), ("cd '{case}'; node boot.js", False), ("node {case}/*.js", False), ("ls {case}*", False),
+])
+def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, argument, taken):
+    """이름의 앞이나 뒤가 이어진 경로는 컨테이너 안의 다른 폴더다."""
+    root = _case(tmp_path)
+    option = {"argv": ["run", argument.format(case=root.resolve(), above=root.resolve().parent)], "condition": "docker"}
+    reply = _reply("start_command", {"status": "candidate", "candidates": [option]})
+    record = poc_runner.run_arm1(poc_runner.run_arm0(root, case_id="01", commit="0000000"), root, FakeChat(reply), synthetic_case=True)
+    assert (option["argv"] in _values(record, "start_command")) is taken
+
+
+# ---- 보낸 요청의 감사 기록이 사라졌을 때 ----
+_UNCOUNTED = {"calls": None, "input_tokens": None, "output_tokens": None, "cost_usd": None, "unmeasured_calls": None,
+              "tool_calls": 0, "tool_calls_rejected": 0}
+
+
+def _lose_first_request(monkeypatch):
+    """첫 요청의 줄은 예약 줄까지 모두 사라진다."""
+    first = []
+
+    def change(f, entry, write):
+        first.append(entry["call_id"])
+        if entry["call_id"] != first[0]:
+            write(f, entry)
+    _tamper(monkeypatch, change)
+
+
+@pytest.mark.parametrize("codes,max_calls", [((), 10), ((429,), 10), ((429,), 1), ((429,), None)],
+                         ids=["answered", "retryable", "retryable_at_the_cap", "without_a_cap"])
+def test_a_request_that_left_no_audit_line_stops_the_run_with_an_unknown_count(tmp_path, monkeypatch, codes, max_calls):
+    """재시도할 수 있는 오류여도 앞 요청의 예약 줄이 없으면 더 보내지 않는다. 파일로 세는 승인 상한을 넘길 수 있다."""
+    chat = _real_chat(tmp_path, monkeypatch, *codes, max_calls=max_calls)
+    _lose_first_request(monkeypatch)
+    base, record = _arm1(tmp_path, chat)
+    assert len(chat.call_ids) == 1 and record["usage"] == _UNCOUNTED and record["llm_calls"] == []
+    assert ([e["code"] for e in record["errors"]], record["stop_reason"], record["run_status"]) == (["audit_failed"], "error", "partial_failure")
+    assert record["fields"] == base["fields"]
+
+
+def test_broken_lines_do_not_stand_in_for_the_lost_request(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch)
+    _tamper(monkeypatch, lambda f, entry, write: _raw(f, b"{broken\n"))
+    _, record = _arm1(tmp_path, chat)
+    assert record["usage"] == _UNCOUNTED and [e["code"] for e in record["errors"]] == ["audit_bad_line", "audit_failed"]
+
+
+def test_an_audit_file_that_cannot_be_read_afterwards_is_an_audit_failure(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch)
+    send = chat.json_call
+
+    def then_remove(prompt, **options):
+        reply = send(prompt, **options)
+        Path(chat.audit_path).unlink()
+        return reply
+    monkeypatch.setattr(chat, "json_call", then_remove)
+    _, record = _arm1(tmp_path, chat)
+    assert record["usage"] == _UNCOUNTED and [e["code"] for e in record["errors"]] == ["audit_failed"]
+
+
+def test_a_chat_without_an_audit_file_is_not_an_audit_failure(tmp_path, monkeypatch):
+    monkeypatch.delenv("SG_LLM_AUDIT_LOG", raising=False)
+    chat = _real_chat(tmp_path, monkeypatch)
+    chat.audit_path = chat.max_calls = None                      # 감사 기록이 없으면 상한은 프로세스 전체의 수로 센다
+    _, record = _arm1(tmp_path, chat)
+    assert record["usage"] == _UNCOUNTED and (record["errors"], record["run_status"]) == ([], "success")
+
+
+def test_requests_of_an_earlier_run_are_not_counted_as_lost(tmp_path, monkeypatch):
+    """`Chat` 하나를 여러 사례에 쓴다. 앞 사례의 요청은 이번 기록에 없는 것이 맞다."""
+    chat, root = _real_chat(tmp_path, monkeypatch), _case(tmp_path)
+    _arm1(tmp_path, chat, root)
+    _, record = _arm1(tmp_path, chat, root)
+    assert len(chat.call_ids) == 2 and record["usage"]["calls"] == 1
+    assert (record["errors"], record["run_status"]) == ([], "success")
+
+
+def test_a_reservation_that_cannot_be_written_sends_nothing_and_is_an_audit_failure(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch)
+    _tamper(monkeypatch, _lose({"reserved"}))
+    _, record = _arm1(tmp_path, chat)
+    assert (chat.call_ids, record["llm_calls"], record["usage"]["calls"]) == ([], [], 0)
+    assert ([e["code"] for e in record["errors"]], record["stop_reason"]) == (["audit_failed"], "error")
+
+
+@pytest.mark.parametrize("status", ["reserved", "error"])
+def test_no_request_is_sent_past_the_cap_when_the_file_is_emptied_during_a_retry(tmp_path, monkeypatch, status):
+    """승인 2회. 둘째 요청 중에 파일이 비워지면 남은 줄이 하나라 1회로 보인다. 앞 요청이 하나라도 빠졌으면 보내지 않는다."""
+    chat = _real_chat(tmp_path, monkeypatch, 429, 429, max_calls=2)
+
+    def change(f, entry, write):
+        if len(chat.call_ids) == (1 if status == "reserved" else 2) and entry["status"] == status:
+            os.truncate(f.name, 0)
+        write(f, entry)
+    _tamper(monkeypatch, change)
+    _, record = _arm1(tmp_path, chat)
+    assert len(chat.call_ids) == 2 and "audit_failed" in [e["code"] for e in record["errors"]]
+    assert record["usage"]["calls"] is None
+
+
+EARLIER = '{"status": "reserved", "call_id": "earlier", "ts": "2026-01-01T00:00:00+00:00", "prompt_sha256": "' + "a" * 64 + '"}\n'     # 이전 실행의 예약 줄
+
+
+@pytest.mark.parametrize("earlier", [EARLIER, EARLIER.replace('"reserved", "call_id": "earlier"', '"ok"'), "{broken\n"], ids=["reserved", "old_format", "broken"])
+def test_calls_of_earlier_runs_may_not_vanish_from_the_file_either(tmp_path, monkeypatch, earlier):
+    """승인 2회 중 1회는 이전 실행이 썼다. 그 줄이 이번 첫 요청 중에 사라져도 셋째 요청을 보내지 않는다."""
+    chat = _real_chat(tmp_path, monkeypatch, 429, max_calls=2)
+    Path(chat.audit_path).write_text(earlier, encoding="utf-8")
+
+    def change(f, entry, write):
+        if entry["status"] == "error":
+            os.truncate(f.name, 0)
+        write(f, entry)
+    _tamper(monkeypatch, change)
+    _, record = _arm1(tmp_path, chat)
+    assert len(chat.call_ids) == 1 and record["errors"][-1]["code"] == "audit_failed"
+
+
+def test_a_request_known_only_by_its_error_line_still_counts_and_may_be_retried(tmp_path, monkeypatch):
+    """예약 줄만 사라졌다. 오류 줄로 그 요청을 셀 수 있으므로 상한 안에서 재시도한다."""
+    chat = _real_chat(tmp_path, monkeypatch, 429, max_calls=2)
+    _tamper(monkeypatch, lambda f, entry, write: None if entry["status"] == "reserved" and not chat.call_ids else write(f, entry))
+    _, record = _arm1(tmp_path, chat)
+    assert len(chat.call_ids) == 2 and [call["status"] for call in record["llm_calls"]] == ["error", "ok"]
+    assert record["errors"] == []
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["same_path", "through_a_link"])
+def test_a_new_chat_on_the_same_audit_file_remembers_what_was_sent(tmp_path, monkeypatch, linked):
+    """실행기는 반복마다 `Chat`을 새로 만든다. 그 사이에 파일이 비워져도 승인 1회를 다시 쓰지 않는다."""
+    from server_guard import llm_arm
+    first = _real_chat(tmp_path, monkeypatch, max_calls=1)
+    first.json_call("a")
+    os.truncate(first.audit_path, 0)
+    path = tmp_path / "link.jsonl" if linked else Path(first.audit_path)
+    if linked:
+        path.symlink_to(first.audit_path)
+    second = llm_arm.Chat("not-a-key", "m", audit_path=str(path), max_calls=1)
+    with pytest.raises(llm_arm.AuditFailed):
+        second.json_call("b")
+    assert second.call_ids == [] and path.read_text(encoding="utf-8") == ""
+
+
+def test_another_audit_file_starts_its_own_count(tmp_path, monkeypatch):
+    from server_guard import llm_arm
+    _real_chat(tmp_path, monkeypatch, max_calls=1).json_call("a")
+    other = llm_arm.Chat("not-a-key", "m", audit_path=str(tmp_path / "other.jsonl"), max_calls=1)
+    other.json_call("b")
+    assert len(other.call_ids) == 1
+
+
+@pytest.mark.parametrize("fresh", [False, True], ids=["same_chat", "new_chat"])
+def test_an_audit_link_that_moves_to_another_file_stops_the_next_request(tmp_path, monkeypatch, fresh):
+    """감사 파일을 가리키는 링크가 빈 파일로 바뀌어도 승인 1회를 다시 쓰지 않는다."""
+    from server_guard import llm_arm
+    link = tmp_path / "audit.jsonl"
+    link.symlink_to(tmp_path / "first.jsonl")
+    chat = _real_chat(tmp_path, monkeypatch, max_calls=1)
+    chat.json_call("a")
+    link.unlink()
+    link.symlink_to(tmp_path / "second.jsonl")
+    if fresh:
+        chat = llm_arm.Chat("not-a-key", "m", audit_path=str(link), max_calls=1)
+    with pytest.raises(llm_arm.AuditFailed):
+        chat.json_call("b")
+    assert len(chat.call_ids) == (0 if fresh else 1)
+
+
+def test_calls_read_when_the_cap_was_reached_are_remembered_too(tmp_path, monkeypatch):
+    """상한에 닿아 멈춘 뒤 이전 실행의 줄이 사라져도 그 자리를 다시 쓰지 않는다."""
+    from server_guard import llm_arm
+    chat = _real_chat(tmp_path, monkeypatch, max_calls=1)
+    Path(chat.audit_path).write_text(EARLIER, encoding="utf-8")
+    with pytest.raises(llm_arm.CallCapReached):
+        chat.json_call("a")
+    os.truncate(chat.audit_path, 0)
+    with pytest.raises(llm_arm.AuditFailed):
+        chat.json_call("b")
+
+
+def test_a_relative_audit_path_in_another_folder_is_not_a_fresh_start(tmp_path, monkeypatch):
+    """같은 `Chat`이 보낸 요청은 감사 경로가 다른 파일을 가리키게 돼도 잊지 않는다."""
+    chat = _real_chat(tmp_path, monkeypatch, max_calls=1)
+    chat.audit_path = "audit.jsonl"
+    monkeypatch.chdir(tmp_path)
+    chat.json_call("a")
+    (tmp_path / "other").mkdir()
+    monkeypatch.chdir(tmp_path / "other")
+    with pytest.raises(SystemExit):
+        chat.json_call("b")
+    assert len(chat.call_ids) == 1
+
+
+@pytest.mark.parametrize("how", ["link", "replaced"])
+def test_an_audit_file_swapped_between_opening_and_locking_sends_nothing(tmp_path, monkeypatch, how):
+    """승인 1회는 이전 실행이 썼다. 파일을 연 직후 같은 경로가 빈 파일을 가리켜도 0회로 세지 않는다."""
+    from server_guard import llm_arm
+    path, old, new = tmp_path / "audit.jsonl", tmp_path / "old.jsonl", tmp_path / "new.jsonl"
+    earlier = EARLIER
+    (old if how == "link" else path).write_text(earlier, encoding="utf-8")
+    new.touch()
+    if how == "link":
+        path.symlink_to(old)
+    lock = fcntl.flock
+
+    def swap(fd, flag):
+        monkeypatch.setattr(llm_arm.fcntl, "flock", lock)
+        path.unlink() if how == "link" else path.rename(old)
+        path.symlink_to(new) if how == "link" else new.rename(path)
+        return lock(fd, flag)
+
+    chat = _real_chat(tmp_path, monkeypatch, max_calls=1)
+    monkeypatch.setattr(llm_arm.fcntl, "flock", swap)
+    with pytest.raises(llm_arm.AuditFailed):
+        chat.json_call("a", strict=True)
+    assert (chat.call_ids, old.read_text(encoding="utf-8"), path.read_text(encoding="utf-8")) == ([], earlier, "")
+
+
+@pytest.mark.parametrize("code,status", [(None, "ok"), (400, "error")], ids=["answered", "refused"])
+def test_the_result_is_written_where_the_request_was_reserved(tmp_path, monkeypatch, code, status):
+    """요청을 보내는 동안 링크가 다른 파일로 바뀌어도 예약 줄과 결과 줄이 갈라지지 않는다."""
+    from server_guard import llm_arm
+    link, first, second = tmp_path / "audit.jsonl", tmp_path / "first.jsonl", tmp_path / "second.jsonl"
+    link.symlink_to(first)
+    chat = _real_chat(tmp_path, monkeypatch, *([code] if code else []))
+    send = llm_arm._open
+
+    def move_then_send(request, timeout):
+        link.unlink()
+        link.symlink_to(second)
+        return send(request, timeout)
+
+    monkeypatch.setattr(llm_arm, "_open", move_then_send)
+    with pytest.raises(SystemExit) if code else contextlib.nullcontext():
+        chat.json_call("a")
+    assert [json.loads(line)["status"] for line in first.read_text(encoding="utf-8").splitlines()] == ["reserved", status]
+    assert not second.exists()
+
+
+def test_a_link_moved_between_resolving_and_opening_sends_nothing(tmp_path, monkeypatch):
+    from server_guard import llm_arm
+    link, first, second = tmp_path / "audit.jsonl", tmp_path / "first.jsonl", tmp_path / "second.jsonl"
+    link.symlink_to(first)
+    chat, make = _real_chat(tmp_path, monkeypatch), llm_arm.os.makedirs
+
+    def move(*args, **kwargs):
+        monkeypatch.setattr(llm_arm.os, "makedirs", make)
+        link.unlink()
+        link.symlink_to(second)
+        second.touch()
+
+    monkeypatch.setattr(llm_arm.os, "makedirs", move)
+    with pytest.raises(llm_arm.AuditFailed):
+        chat.json_call("a", strict=True)
+    assert (chat.call_ids, second.read_text(encoding="utf-8")) == ([], "")
+
+
+@pytest.mark.parametrize("left", ["empty", "gone"])
+def test_a_file_replaced_during_the_request_stops_and_gets_no_result(tmp_path, monkeypatch, left):
+    """요청을 보내는 동안 감사 파일이 치워졌으면 결과를 남의 파일에 쓰지 않고 멈춘다."""
+    from server_guard import llm_arm
+    path, moved = tmp_path / "audit.jsonl", tmp_path / "moved.jsonl"
+    chat, send = _real_chat(tmp_path, monkeypatch), llm_arm._open
+
+    def replace_then_send(request, timeout):
+        path.rename(moved)
+        if left == "empty":
+            path.touch()
+        return send(request, timeout)
+
+    monkeypatch.setattr(llm_arm, "_open", replace_then_send)
+    with pytest.raises(llm_arm.AuditFailed):
+        chat.json_call("a", strict=True)
+    assert [json.loads(line)["status"] for line in moved.read_text(encoding="utf-8").splitlines()] == ["reserved"]
+    assert not path.exists() or path.read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.parametrize("left", ["empty", "gone"])
+def test_a_file_replaced_just_before_the_result_is_written_stops(tmp_path, monkeypatch, left):
+    """같은 파일인지 확인하는 일과 쓰는 일 사이에 틈이 있으면 결과가 새 파일에 남고 답은 정상으로 돌아간다."""
+    from server_guard import llm_arm
+    path, moved = tmp_path / "audit.jsonl", tmp_path / "moved.jsonl"
+    chat, append = _real_chat(tmp_path, monkeypatch), llm_arm._append_audit
+
+    def replace_then_append(*args):
+        if not moved.exists():
+            path.rename(moved)
+            if left == "empty":
+                path.touch()
+        append(*args)
+
+    monkeypatch.setattr(llm_arm, "_append_audit", replace_then_append)
+    with pytest.raises(llm_arm.AuditFailed):
+        chat.json_call("a", strict=True)
+    assert [json.loads(line)["status"] for line in moved.read_text(encoding="utf-8").splitlines()] == ["reserved"]
+    assert path.read_text(encoding="utf-8") == "" if left == "empty" else not path.exists()

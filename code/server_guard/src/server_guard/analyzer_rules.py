@@ -13,6 +13,7 @@ import re
 import stat
 import tomllib
 from collections import deque
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -119,17 +120,20 @@ class ProjectProfile:
     evidence: list[Evidence] = field(default_factory=list)
 
 
-def analyze_rules(project_dir: str | Path, *, read_pep621: bool = False) -> ProjectProfile:
+def analyze_rules(project_dir: str | Path, *, read_pep621: bool = False, skip_dirs: Collection[str] = ()) -> ProjectProfile:
     """project_dir을 분석해 ProjectProfile을 돌려준다.
 
     `read_pep621`: pyproject.toml의 `[project].dependencies`도 프레임워크·DB의 근거로 읽는다(웹 API가 켠다). 기본은 끔 —
     ①-A 평가의 기준선과, 규칙이 비운 값을 ①-B가 채우는 구도를 바꾸지 않는다.
 
+    `skip_dirs`: 늘 건너뛰는 폴더(`IGNORED_DIR_NAMES`)에 **더해서** 건너뛸 폴더 이름. 기본은 비어 있어 서비스의 판정은 그대로다.
+    #417 PoC의 0안이 `poc_fields.SKIPPED_DIRS`를 넘겨 다른 방식과 같은 폴더를 읽는 데 쓴다(#487). 건너뛴 폴더의 진입 파일은 찾지 못한다.
+
     프로젝트 파일 속 문장(README·주석 등)은 데이터로만 읽는다(명령으로 실행하지 않음, S0 2절 규칙 ④).
     """
     root = Path(project_dir)
     profile = ProjectProfile(project=slug(root.name))
-    paths = _list_files(root)
+    paths = _list_files(root, skip_dirs)
     by_name = _index_by_basename(root, paths)
     _record_secret_files(root, by_name, profile)
 
@@ -144,7 +148,7 @@ def analyze_rules(project_dir: str | Path, *, read_pep621: bool = False) -> Proj
     return profile
 
 
-def _list_files(root: Path) -> list[Path]:
+def _list_files(root: Path, skip_dirs: Collection[str] = ()) -> list[Path]:
     """상한(파일 200개·폴더 2000개)까지, 얕은 경로부터 넓이 우선으로 모은다(S0 2절 규칙 ⑤).
 
     `.git`·`node_modules` 같은 폴더는 순회에서 건너뛰고, 상한에 닿으면 바로 멈춘다.
@@ -167,7 +171,7 @@ def _list_files(root: Path) -> list[Path]:
         for entry in entries:
             try:
                 if entry.is_dir():
-                    if entry.is_symlink() or entry.name in IGNORED_DIR_NAMES:
+                    if entry.is_symlink() or entry.name in IGNORED_DIR_NAMES or entry.name in skip_dirs:
                         continue                                   # 링크로 된 폴더는 따라가지 않는다
                     real = entry.resolve()
                     if real in visited:
@@ -785,3 +789,24 @@ def _package_name(line: str) -> str | None:
     boundary = _PACKAGE_NAME_BOUNDARY.search(stripped)
     name = stripped[: boundary.start()] if boundary else stripped
     return name.lower() or None
+
+
+# ---- 다른 모듈(`db_env`·`stack`)이 같은 규칙(상한·비밀 파일 차단·주석 가리기)을 쓰기 위한 공개 이름. 동작은 위와 같다. ----
+C_BLOCK_COMMENT = _C_BLOCK_COMMENT
+DB_ENGINE_MARKERS = _DB_ENGINE_MARKERS
+JAVA_DB_ENGINE_MARKERS = _JAVA_DB_ENGINE_MARKERS
+JAVA_DEP_FILES = _JAVA_DEP_FILES
+JAVA_NOSQL_MARKERS = _JAVA_NOSQL_MARKERS
+MAVEN_NON_PROJECT_BLOCKS = _MAVEN_NON_PROJECT_BLOCKS
+NODE_ONLY_DB_MARKERS = _NODE_ONLY_DB_MARKERS
+NODE_WEB_ENTRY_CODE = _NODE_WEB_ENTRY_CODE
+PY_WEB_MODULES = _PY_WEB_MODULES
+PY_WEB_SUBMODULES = _PY_WEB_SUBMODULES
+SPRING_WEB_SERVER_COORDS = _SPRING_WEB_SERVER_COORDS
+XML_COMMENT = _XML_COMMENT
+blank_matches = _blank_matches
+java_runtime_dependencies = _java_runtime_dependencies
+mask_js_noncode = _mask_js_noncode
+package_name = _package_name
+pep621_dependencies = _pep621_dependencies
+rel = _rel
