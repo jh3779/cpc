@@ -1,6 +1,6 @@
 """과금 원본 사건을 공용 DB `usage_events`에 저장하고 `usage_cost`가 받는 모양으로 읽는다(D-141). 클라우드를 부르지 않는다.
 
-- 사건은 `created_server`·`created_storage`·`changed`로만 만든다. 생성 사건의 사양은 모두 적어야 하고, 읽지 못한 값은 `None`으로 적는다.
+- 사건은 `created_server`·`created_volume`·`created_snapshot`·`changed`로만 만든다. 생성 사건의 사양은 모두 적어야 하고, 읽지 못한 값은 `None`으로 적는다.
   그래야 「모름」과 「빠뜨림」이 갈린다. `None`은 계산에서 「계산 못 함」이 된다.
 - 표는 계정·위치·종류·ID·사건·시각이 같으면 한 행만 받는다. 같은 사건을 다시 받으면 비어 있던 사양을 채우고, 값이 서로 다르면
   `disputed`에 이름을 남긴다. 함께 생긴 디스크 목록은 디스크마다 견줘, 다른 디스크만 `deleted_with_server`를 비운다.
@@ -9,8 +9,8 @@
   빠진 중지 기록을 알아채지 못한다.
 - 점검을 통과했고 끊기지 않은 연결의 계정만 저장한다. 이미 저장한 기록은 연결을 끊은 뒤에도 읽는다.
 
-`details`는 JSON 글자다: `v`(형식 번호), 서버 생성은 `instance_type`·`public_ip`·`volumes`, 디스크·스냅샷 생성은 `size_gb`,
-필요할 때만 `disputed`·`other_sources`. 부르는 쪽의 책임: 요청한 사람이 그 계정의 기록을 볼 수 있는지는 여기서 확인하지 않는다.
+`details`는 JSON 글자다: `v`(형식 번호), 서버 생성은 `instance_type`·`public_ip`·`volumes`, 디스크 생성은 `size_gb`·`volume_type`,
+스냅샷 생성은 `size_gb`, 필요할 때만 `disputed`·`other_sources`. 부르는 쪽의 책임: 요청한 사람이 그 계정의 기록을 볼 수 있는지는 여기서 확인하지 않는다.
 """
 
 from __future__ import annotations
@@ -25,11 +25,11 @@ from uuid import uuid4
 from .db import Database, Transaction
 from .discord_delivery_shared import timestamp
 from .org_connection_store import PASSED
-from .usage_cost import CREATED, INSTANCE, SOURCE_RANK, VOLUME, AttachedVolume, ResourceKey, UsageEvent, combine
+from .usage_cost import CREATED, INSTANCE, SNAPSHOT, SOURCE_RANK, VOLUME, AttachedVolume, ResourceKey, UsageEvent, combine
 
 _VERSION = 1
 _TIME = "%Y-%m-%dT%H:%M:%S.%fZ"                          # D-141 ①: 소수 여섯 자리까지 늘 적는다
-_SERVER_SPEC, _STORAGE_SPEC = ("instance_type", "public_ip"), ("size_gb",)
+_SPECS = {INSTANCE: ("instance_type", "public_ip"), VOLUME: ("size_gb", "volume_type"), SNAPSHOT: ("size_gb",)}      # 자원 종류 → 생성 사건의 사양
 _VOLUMES = "volumes"
 _ROW = ("cloud_account_id = ? AND location = ? AND resource_kind = ? AND resource_id = ? AND event_type = ? AND occurred_at = ?")
 
@@ -44,7 +44,7 @@ class UnreadableRecord(Exception):
 
 @dataclass(frozen=True)
 class Record:
-    """저장할 사건 하나. 아래 세 함수로 만든다."""
+    """저장할 사건 하나. 아래 함수로만 만든다."""
     event: UsageEvent
     other_sources: frozenset[str] = frozenset()
 
@@ -60,9 +60,16 @@ def created_server(key: ResourceKey, at: datetime, source: str, *, instance_type
     return _valid(Record(UsageEvent(_checked(key), CREATED, at, source, instance_type=instance_type, public_ip=public_ip, volumes=found)))
 
 
-def created_storage(key: ResourceKey, at: datetime, source: str, *, size_gb: int | None) -> Record:
-    if key.kind == INSTANCE:
-        raise ValueError("디스크나 스냅샷이 아닙니다")
+def created_volume(key: ResourceKey, at: datetime, source: str, *, size_gb: int | None, volume_type: str | None) -> Record:
+    """`volume_type`은 클라우드가 적은 이름 그대로다(`gp3`·`gp2` 등). 종류마다 단가가 다르다."""
+    if key.kind != VOLUME:
+        raise ValueError("디스크가 아닙니다")
+    return _valid(Record(UsageEvent(_checked(key), CREATED, at, source, size_gb=size_gb, volume_type=volume_type)))
+
+
+def created_snapshot(key: ResourceKey, at: datetime, source: str, *, size_gb: int | None) -> Record:
+    if key.kind != SNAPSHOT:
+        raise ValueError("스냅샷이 아닙니다")
     return _valid(Record(UsageEvent(_checked(key), CREATED, at, source, size_gb=size_gb)))
 
 
@@ -86,6 +93,11 @@ class UsageEventStore:
             for account in sorted({r.event.key.account for r in batch}):
                 _require_connected(tx, account)
             return sum(_put(tx, r, timestamp(collected_at)) for r in batch)
+
+    def require_connected(self, cloud_account_id: str) -> None:
+        """기록을 저장할 수 있는 계정이 아니면 `AccountNotConnected`. 클라우드를 부르기 전에 본다."""
+        with self._database.transaction() as tx:
+            _require_connected(tx, cloud_account_id)
 
     def load(self, cloud_account_id: str) -> tuple[UsageEvent, ...]:
         with self._database.transaction() as tx:
@@ -130,9 +142,7 @@ def _merged(a: Record, b: Record) -> Record:
 
 
 def _spec_names(event: UsageEvent) -> tuple[str, ...]:
-    if event.event_type != CREATED:
-        return ()
-    return _SERVER_SPEC if event.key.kind == INSTANCE else _STORAGE_SPEC
+    return _SPECS[event.key.kind] if event.event_type == CREATED else ()
 
 
 def _encode(record: Record) -> str | None:
@@ -179,16 +189,18 @@ def _checked(key: ResourceKey) -> ResourceKey:
 def _valid(record: Record) -> Record:
     event, names = record.event, _spec_names(record.event)
     _checked(event.key)
-    size, kind, public = event.size_gb, event.instance_type, event.public_ip
-    given = {n for n in (*_SERVER_SPEC, *_STORAGE_SPEC) if getattr(event, n) is not None}
-    if (given | event.disputed) - set(names) or (event.volumes is not None and names != _SERVER_SPEC):
+    size, public = event.size_gb, event.public_ip
+    given = {n for spec in _SPECS.values() for n in spec if getattr(event, n) is not None}
+    if (given | event.disputed) - set(names) or (event.volumes is not None and names != _SPECS[INSTANCE]):
         raise ValueError("이 사건에 적을 수 없는 사양입니다")
     if given & event.disputed:
         raise ValueError("출처끼리 달랐던 사양에는 값을 적지 않습니다")
     if size is not None and (type(size) is not int or size < 1):
         raise ValueError("size_gb: 1 이상의 정수여야 합니다")
-    if kind is not None and (not isinstance(kind, str) or not kind or kind != kind.strip()):
-        raise ValueError("instance_type")
+    for name in ("instance_type", "volume_type"):
+        kind = getattr(event, name)
+        if kind is not None and (not isinstance(kind, str) or not kind or kind != kind.strip()):
+            raise ValueError(name)
     if public is not None and type(public) is not bool:
         raise ValueError("public_ip")
     for volume in event.volumes or ():

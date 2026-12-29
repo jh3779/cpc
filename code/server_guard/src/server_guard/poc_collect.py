@@ -1,6 +1,6 @@
 """#417 PoC 결과 취합(C-10): 결과 파일을 모아 검사·채점하고 비교표와 변화표를 만든다.
 
-collect(run_dirs, answers_dir, cases=CASES) -> {"rows", "excluded", "notes", "changes", "missing", "problems"}
+collect(run_dirs, answers_dir, cases=CASES) -> {"rows", "excluded", "notes", "modules", "changes", "missing", "problems"}
 write_report(out_dir, result) -> (scores.json 경로, report.md 경로)
 
 - 결과 파일 이름은 `<사례>_arm<0~3>.json`이다(`poc_runner.write_record`). 다른 이름의 JSON은 읽지 않고 문제로 알린다.
@@ -19,6 +19,8 @@ write_report(out_dir, result) -> (scores.json 경로, report.md 경로)
 - 모델이 부르지 않아 코드가 대신 실행한 분석 도구, 그 결과로 바뀐 필드, 상한으로 멈춘 결과를 따로 센다(`notes`, #595).
   채점하지 않은 결과도 읽을 수 있으면 센다. 사례별 예산과 전체 호출 상한은 칸을 나눈다.
   도구·필드 이름이 정해진 것이 아니면 세지 않고 `invalid_error_name`으로 알린다. 비밀값일 수 있어 그 글자는 옮기지 않는다.
+- 「모듈별 시간」은 분석 도구, 파일 도구, 모델 호출(`llm`)에 걸린 시간을 방식별로 더한 것이다. 채점하지 않은 결과도 센다.
+  이 칸이 없는 예전 기록은 빼고, 정해진 모듈이 아니거나 숫자가 어긋난 줄은 원문 없이 `invalid_module`로 알린다.
 - `version`은 따로 진단하므로 방식별 합계에 넣지 않고 칸을 나눈다. 필드별 표와 변화표에는 다른 필드와 같이 들어간다.
 - 「DB 이름 대조」는 확정이든 후보든 찾은 이름을 센다(`poc_db_scoring`). 판정이 누락이어도 이름을 다 찾은 것과 못 찾은 것이 구분된다.
   방식별 정밀도·재현율·F1은 사례의 건수를 더해 계산하고, 나눌 수가 0이면 `-`로 적는다. DB 칸이 없는 기록은 세지 않는다.
@@ -49,10 +51,13 @@ OUTCOMES = ("correct", "wrong_confirmed", "missed", "correct_abstain", "needs_re
 NOT_COMPARED = ("llm_call_cap", "audit_failed", "audit_bad_line")
 BUDGET_STOPS = ("calls", "tokens", "cost")
 ANALYSIS_TOOLS = ("analyze_stack", "analyze_entry_port", "analyze_env_db", "analyze_build_run")
+MODULES = (*ANALYSIS_TOOLS, "analyze_start_command", "list_files", "search_files", "read_file", "llm")
 HIDDEN = "(가림: 비밀값일 수 있음)"
 _NAME = re.compile(r"^(?P<case>[A-Za-z0-9][A-Za-z0-9_-]*?)_arm(?P<arm>[0-3])\.json$")
 _USAGE = ("calls", "input_tokens", "output_tokens", "cost_usd", "unmeasured_calls")
 _MEASURES = ("elapsed_ms", "cpu_ms", "max_memory_mb")
+_SPENT = ("calls", "elapsed_ms", "cpu_ms")
+_MOST = 10 ** 12                                          # 모듈 하나의 횟수나 시간(ms)으로 볼 수 없는 수(약 31년). 더하다가 넘치는 값도 거른다
 
 
 def _problem(code: str, **where: Any) -> dict[str, Any]:
@@ -238,6 +243,27 @@ def _budget_stop(record: dict[str, Any], errors: list[dict[str, Any]]) -> str | 
     return next((stop for stop in stops if stop in BUDGET_STOPS), None)
 
 
+def _modules(case: str, arm: int, record: dict[str, Any], problems: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """모듈별 시간. 3안은 역할마다 적혀 있어 같은 모듈을 사례 안에서 더한다."""
+    given = (record.get("measurements") or {}).get("modules")
+    if given is None:
+        return []
+
+    def number(value: Any) -> bool:
+        return type(value) in (int, float) and 0 <= value < _MOST        # NaN과 무한대도 거짓이다
+
+    rows = [row for row in given if isinstance(row, dict) and row.get("module") in MODULES and type(row.get("calls")) is int
+            and all(number(row.get(key)) for key in _SPENT)] if isinstance(given, list) else []
+    if not isinstance(given, list) or len(rows) < len(given):
+        problems.append(_problem("invalid_module", case=case, arm=arm))
+    spent: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        total = spent.setdefault(row["module"], {"case": case, "arm": arm, "module": row["module"], **dict.fromkeys(_SPENT, 0)})
+        for key in _SPENT:
+            total[key] = round(total[key] + row[key], 1)
+    return list(spent.values())
+
+
 def _row(case: str, arm: int, record: dict[str, Any], scored: dict[str, Any]) -> dict[str, Any]:
     totals = dict.fromkeys(OUTCOMES, 0)
     for name, result in scored["fields"].items():
@@ -279,12 +305,13 @@ def collect(run_dirs: Iterable[str | Path], answers_dir: str | Path,
     problems: list[dict[str, Any]] = []
     records, broken, seen = _load(run_dirs, problems)
     answers: dict[str, dict[str, Any] | None] = {}
-    rows, excluded, notes = [], [], []
+    rows, excluded, notes, modules = [], [], [], []
     for (case, arm), record in sorted(records.items()):
         if case not in cases:
             problems.append(_problem("unexpected_case", case=case, arm=arm))
             continue
         notes.append(_note(case, arm, record, problems))
+        modules.extend(_modules(case, arm, record, problems))
         if reasons := _not_compared(record):
             problems.extend(_problem(code, case=case, arm=arm) for code in reasons)
             excluded.append({"case": case, "arm": arm, "reasons": reasons, **_resources(record)})
@@ -308,7 +335,8 @@ def collect(run_dirs: Iterable[str | Path], answers_dir: str | Path,
             problems.append(_problem("invalid_record", case=case, arm=arm))
     _check_conditions({(row["case"], row["arm"]): records[row["case"], row["arm"]] for row in rows}, problems)
     missing = [{"case": case, "arm": arm} for case in cases for arm in ARMS if (case, arm) not in seen]
-    return {"rows": rows, "excluded": excluded, "notes": notes, "changes": _changes(rows, records), "missing": missing, "problems": problems}
+    return {"rows": rows, "excluded": excluded, "notes": notes, "modules": modules, "changes": _changes(rows, records),
+            "missing": missing, "problems": problems}
 
 
 def _cell(value: Any) -> str:
@@ -320,7 +348,7 @@ def _table(head: Sequence[str], body: Iterable[Sequence[Any]]) -> list[str]:
             *("| " + " | ".join(map(_cell, line)) + " |" for line in body), ""]
 
 
-def _ratio(part: int, whole: int) -> str | None:
+def _ratio(part: float, whole: float) -> str | None:
     return f"{part / whole:.2f}" if whole else None
 
 
@@ -368,6 +396,28 @@ def _filled_and_stopped(notes: list[dict[str, Any]], scored: set[tuple[str, int]
               else ["해당하는 사례 없음", ""])]
 
 
+def _module_times(modules: list[dict[str, Any]]) -> list[str]:
+    """방식마다 오래 걸린 모듈부터 적는다."""
+    grouped: dict[tuple[int, str], list[dict[str, Any]]] = {}
+    for row in modules:
+        grouped.setdefault((row["arm"], row["module"]), []).append(row)
+    whole: dict[int, float] = {}
+    for row in modules:
+        whole[row["arm"]] = whole.get(row["arm"], 0) + row["elapsed_ms"]
+    body = []
+    for (arm, module), own in sorted(grouped.items(), key=lambda item: (item[0][0], -sum(row["elapsed_ms"] for row in item[1]))):
+        elapsed, slowest = sum(row["elapsed_ms"] for row in own), max(own, key=lambda row: row["elapsed_ms"])
+        body.append([arm, module, len(own), sum(row["calls"] for row in own), round(elapsed, 1), _ratio(elapsed, whole[arm]),
+                     round(elapsed / len(own), 1), f"{slowest['elapsed_ms']} ({slowest['case']})", round(sum(row["cpu_ms"] for row in own), 1)])
+    return ["## 모듈별 시간", "",
+            "방식마다 오래 걸린 모듈부터 적는다. 「비율」은 잰 모듈의 시간을 모두 더한 것에서 차지하는 몫이다. 모델의 응답을 기다린 시간은 CPU 시간에 들어가지 않는다.",
+            "`llm`에는 재시도를 기다린 시간도 들어간다. 요청 하나하나의 응답 시간은 원본의 `llm_calls`에 있다.",
+            "「부른 횟수」는 함수를 부른 횟수다. `llm`은 재시도를 따로 세지 않고, 예산에 막혀 요청을 보내지 못한 것도 1회다.",
+            "재시도까지 센 요청 수는 「시간·자원·비용」의 `calls`를 본다. 감사 기록으로 센 수라, 깨진 줄이 있으면 실제보다 클 수 있고 기록을 확인할 수 없으면 `-`로 나온다.", "",
+            *(_table(("안", "모듈", "사례 수", "부른 횟수", "시간 합계(ms)", "비율", "사례당 평균(ms)", "가장 오래 걸린 사례(ms)", "CPU 합계(ms)"), body)
+              if body else ["모듈별 시간이 적힌 결과 없음", ""])]
+
+
 def _markdown(result: dict[str, Any]) -> str:
     rows = result["rows"]
     lines = ["# #417 PoC 결과 취합", "", "## 문제와 빠진 결과", ""]
@@ -382,6 +432,7 @@ def _markdown(result: dict[str, Any]) -> str:
     lines += _table(("사례", "안", *_MEASURES, *_USAGE),
                     ([r["case"], r["arm"], *(r[key] for key in (*_MEASURES, *_USAGE))]
                      for r in sorted([*rows, *result["excluded"]], key=lambda r: (r["case"], r["arm"]))))
+    lines += _module_times(result["modules"])
     lines += ["## 필드별", ""]
     by_field = []
     for name in FIELD_NAMES:

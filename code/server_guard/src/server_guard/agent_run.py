@@ -1,7 +1,7 @@
 """2안·3안이 함께 쓰는 공통 실행 함수(#417 PoC, 팀 합의 ⬜). 에이전트 하나를 끝까지 돌리고 답을 검사한다. 2안은 한 번, 3안은 역할마다 부른다.
 
 run_agent(role, *, instructions, fields, tools, service_root, case_dir, budget, model, synthetic_confirmed, max_calls, audit_path)
-    -> {"role", "run_status", "stop_reason", "errors", "fields", "usage", "llm_calls", "tool_log", "elapsed_ms"}
+    -> {"role", "run_status", "stop_reason", "errors", "fields", "usage", "llm_calls", "tool_log", "modules", "elapsed_ms"}
 
 - 모양과 규칙은 `docs/02_technical-design/PoC-실행함수-명세-20261225.md`(#517)를 따른다. 모의 응답(`agent_run_mock`)과 같은 모양이다.
 - 사례가 비밀값 없는 합성 사례인지는 부르는 쪽이 확인하고 `synthetic_confirmed=True`로 알린다(D-032). 이 함수는 내용을 검사해 확인하지 않는다.
@@ -83,6 +83,7 @@ def run_agent(role: str | None, *, instructions: str, fields: Sequence[str], too
             "errors": [{**item, "role": role} if role else item for item in result.errors], "fields": checked,
             "usage": _usage(calls, bad_lines, uncounted, role, budget, result), "llm_calls": calls,
             "tool_log": [{"tool": run.tool, "code": run.code} for run in result.runs],
+            "modules": [{**({"role": role} if role else {}), **row} for row in result.modules.rows()],
             "elapsed_ms": round((time.perf_counter() - started) * 1000)}
 
 
