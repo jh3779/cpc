@@ -212,7 +212,8 @@ def test_a_rejected_ledger_leaves_no_claim_and_stays_closed(env):
     assert state["claims"] == 0 and state["epoch"]["ready"] == 0
 
 
-@pytest.mark.parametrize("address", ["postgres://u:secret@db.internal/d", "mysql://u:secret@db.internal\uff1a3306/d"])
+@pytest.mark.parametrize("address", ["postgres://u:secret@db.internal/d", "mysql://u:secret@db.internal\uff1a3306/d",
+                                     "mysql://u@db.internal:secret/d"])
 def test_a_wrong_database_address_names_this_setting_and_hides_the_address(tmp_path, address):
     values = {sc.ENV_DB: address, sc.ENV_SCOPE: "s", sc.ENV_HEAD: str(tmp_path / "h")}
     with pytest.raises(sc.ClaimConfigError) as refused:
