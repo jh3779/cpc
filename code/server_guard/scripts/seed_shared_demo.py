@@ -2,10 +2,12 @@
 
 code/server_guard 안에서 실행한다. **빈 DB에만** 넣는다. 표가 하나라도 있으면 아무것도 바꾸지 않고 멈추므로 실제 DB에는 들어가지 않는다.
   SERVER_GUARD_DEMO_DB=sqlite:////<절대 경로>/demo.db python scripts/seed_shared_demo.py --github-id <숫자> --login <이름>
-      [--today 2027-01-08] [--approver-channel <채널 ID>] [--team-channel <채널 ID>] [--discord-user <사용자 ID>]
+      [--at 2027-01-08T14:00] [--approver-channel <채널 ID>] [--team-channel <채널 ID>] [--discord-user <Discord ID>]
+      [--admin <숫자> <이름> <Discord ID>]
 
-- 만료일은 `--today`(없으면 오늘, 한국 날짜)를 기준으로 잡는다. 알림은 그날에만 맞으므로 시연하는 날짜로 만든다.
-- `--github-id`의 사람이 예시 계획의 주인이다. 그 계정으로 로그인해야 계획이 보인다.
+- 모든 시각은 `--at`(한국 시각, 없으면 지금)을 기준으로 잡는다. 만료 알림은 그날에만 맞으므로 시연하는 시각으로 만든다.
+- `--github-id`의 사람이 예시 계획의 주인이고 팀의 승인자다. 그 계정으로 로그인해야 계획이 보인다. `--admin`은 같은 팀의 관리자다.
+- 두 사람은 14일 전에 가입해 Discord를 연결했고, 첫 연결 뒤 24시간 대기(D-145)가 끝났다.
 - 예시 계정에는 역할이 없다. 서버가 이 연결로 AWS를 부르려 하면 쓸 수 없는 연결로 거절된다.
 - 도중에 멈추면 그 DB를 버리고 빈 DB로 다시 한다.
 - 비용 계산에 쓰는 사용 기록(`usage_events`)은 아직 넣지 않는다.
@@ -17,7 +19,7 @@ import os
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,25 +38,30 @@ from server_guard.resource_inventory import Registered, register_inventory  # no
 from server_guard.resource_registry import register_resource  # noqa: E402
 
 ENV_DB = "SERVER_GUARD_DEMO_DB"                           # 서비스가 쓰는 `SERVER_GUARD_DB`를 읽지 않는다
-ORG, ACCOUNT, COURSE, TEAM, MEMBER = "demo-org", "demo-account", "demo-course", "demo-team", "demo-member"
+ORG, ACCOUNT, COURSE, TEAM = "demo-org", "demo-account", "demo-course", "demo-team"
+MEMBER, ADMIN = "demo-member", "demo-admin"
 REGION = "ap-northeast-2"
+JOINED = timedelta(days=14)
+STOPPED = timedelta(days=7, hours=1)                      # 다시 묻는 때(7일 뒤)가 막 지났다(D-146 ②)
 SHOP, BLOG = "demo-shop", "demo-blog"                     # 계획
+STOPPED_SERVER = "i-0de30000000000009"
 
 
 @dataclass(frozen=True)
 class Demo:
-    today: date
     plans: tuple[str, ...]
     registered: Registered
 
 
 def seed(database: Database, *, github_id: int, login: str, now: datetime, approver_channel: str | None = None,
-         team_channel: str | None = None, discord_user: str | None = None) -> Demo:
+         team_channel: str | None = None, discord_user: str | None = None, admin: tuple[int, str, str] | None = None) -> Demo:
     """빈 DB에 표를 만들고 예시를 넣는다. 계획과 자원은 서비스가 쓰는 함수로 적는다."""
-    for value in (approver_channel, team_channel, discord_user):
+    for value in (approver_channel, team_channel, discord_user, admin and admin[2]):
         if value is not None and not SNOWFLAKE.fullmatch(value):
             raise ValueError("Discord ID는 숫자여야 합니다")
-    today, at = now.astimezone(KST).date(), timestamp(now)
+    if admin is not None and (admin[0] == github_id or admin[2] == discord_user):
+        raise ValueError("관리자는 계획 주인과 다른 사람이어야 합니다")
+    today, at, joined = now.astimezone(KST).date(), timestamp(now), timestamp(now - JOINED)
     database.initialize_schema()
     with database.transaction() as tx:
         tx.insert("institutions", institution_id=ORG, name="예시 기관", mode="institution", tag_prefix="demo-", member_cap=30,
@@ -63,16 +70,24 @@ def seed(database: Database, *, github_id: int, login: str, now: datetime, appro
                   external_id="demo-external-id", checked_at=at, check_result=PASSED, connection_version=1, region=REGION)
         tx.insert("courses", course_id=COURSE, institution_id=ORG, name="예시 과정", starts_on=(today - timedelta(days=14)).isoformat(),
                   ends_on=(today + timedelta(days=14)).isoformat())
-        tx.insert("users", github_id=github_id, login=login, first_seen=at, last_seen=at, revoke_epoch=0,
-                  link_version=0 if discord_user is None else 1)
-        if discord_user is not None:
-            tx.insert("account_links", discord_user_id=discord_user, github_id=github_id, verified_at=at)
-        tx.insert("members", member_id=MEMBER, institution_id=ORG, github_id=github_id, role="student", status="active", joined_at=at,
-                  membership_version=1)
         tx.insert("teams", team_id=TEAM, institution_id=ORG, course_id=COURSE, name="예시 팀", admin_generation=0,
                   approver_channel_id=approver_channel, team_channel_id=team_channel, approver_set_version=0)
-        tx.insert("enrollments", enrollment_id="demo-enrollment", member_id=MEMBER, team_id=TEAM, team_role="approver", enrolled_at=at,
-                  active_member_id=MEMBER)
+        people = [(MEMBER, github_id, login, discord_user, "approver")]
+        if admin is not None:
+            people.append((ADMIN, *admin, None))          # 관리자인지는 팀이 적는다. 승인자는 아니다
+        for member, number, name, discord, role in people:
+            linked = None if discord is None else 1
+            tx.insert("users", github_id=number, login=name, first_seen=joined, last_seen=at, revoke_epoch=0, link_version=linked or 0,
+                      first_link_version=linked)
+            if linked:
+                tx.insert("account_links", discord_user_id=discord, github_id=number, verified_at=joined)
+            tx.insert("members", member_id=member, institution_id=ORG, github_id=number, role="student", status="active",
+                      joined_at=joined, membership_version=1)
+            tx.insert("enrollments", enrollment_id=f"{member}-enrollment", member_id=member, team_id=TEAM, team_role=role,
+                      enrolled_at=joined, active_member_id=member, link_notice_confirmed_at=joined if linked else None,
+                      link_notice_version=linked)
+        if admin is not None:
+            tx.execute("UPDATE teams SET admin_enrollment_id = ?, admin_generation = 1 WHERE team_id = ?", (f"{ADMIN}-enrollment", TEAM))
     owners = SharedPlanOwners(database)
     for plan in (SHOP, BLOG):
         owners.set_owner(plan, github_id, login, now, member_id=MEMBER, cloud_account_id=ACCOUNT)
@@ -83,12 +98,24 @@ def seed(database: Database, *, github_id: int, login: str, now: datetime, appro
             register_resource(database, cloud_account_id=ACCOUNT, location=REGION, resource_type=resource.kind, resource_id=resource.id,
                               now=now, plan_id=resource.tags["provision-id"], kept_at=now if kept else None,
                               expires_at=None if kept else end_of_day(date.fromisoformat(day)))
-    return Demo(today, (SHOP, BLOG), register_inventory(database, found, cloud_account_id=ACCOUNT, location=REGION, now=now))
+    registered = register_inventory(database, found, cloud_account_id=ACCOUNT, location=REGION, now=now)
+    _stopped_by_approver(database, github_id, now - STOPPED)
+    return Demo((SHOP, BLOG), registered)
+
+
+def _stopped_by_approver(database: Database, github_id: int, at: datetime) -> None:
+    """승인자가 대시보드에서 중지한 기록. 자동 삭제를 막고, 7일 뒤 계속 중지할지 다시 묻는다."""
+    with database.transaction() as tx:
+        row = tx.one("SELECT resource_no, responsibility_seq FROM resources WHERE resource_id = ?", (STOPPED_SERVER,))
+        tx.insert("responses", channel="dashboard", choice="stop", applied=1, responded_at=timestamp(at), resource_no=row["resource_no"],
+                  github_id=github_id, blocks_auto_delete=1, responsibility_seq=row["responsibility_seq"])
+        tx.execute("UPDATE resources SET ask_again_at = ? WHERE resource_no = ?",
+                   (timestamp(at + timedelta(days=7)), row["resource_no"]))
 
 
 def _resources(today: date, now: datetime) -> list[Resource]:
     """클라우드에서 읽은 것처럼 만든 예시 자원."""
-    made = now - timedelta(days=5)
+    made = now - timedelta(days=10)
 
     def server(number: int, plan: str | None, **tags: str) -> Instance:
         owned = {} if plan is None else {"env": "test", "provision-id": plan}
@@ -102,36 +129,46 @@ def _resources(today: date, now: datetime) -> list[Resource]:
         server(1, SHOP, expires=until(2)),                # 만료 2일 전 알림
         server(2, SHOP, expires=until(0)),                # 만료 당일 알림
         server(3, SHOP, expires=until(-1)),               # 만료가 하루 지난 알림
-        server(4, SHOP, keep="true"),                     # 「유지」를 골라 알림이 없다
+        server(4, SHOP, keep="true"),                     # `keep=true` 태그가 있어 지금 코드가 만료를 보지 않는다
         server(5, BLOG, expires=until(20)),               # 만료가 멀어 알림이 없다
+        server(9, SHOP, expires=until(5)),                # 승인자가 중지했다. 만료 알림은 아직 없다
         disk,                                             # 만료일 미설정
         Snapshot("snap-0de30000000000007", {"env": "test", BACKUP_TAG: "demo-backup"}, made, volume_id=disk.id, state="completed"),
         server(8, None, name="made-outside-cpc"),         # CPC 밖에서 만들어 계획을 모른다. 등록되지 않는다
     ]
 
 
+def _korean_time(text: str) -> datetime:
+    at = datetime.fromisoformat(text)
+    return at.replace(tzinfo=KST) if at.tzinfo is None else at.astimezone(KST)
+
+
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="시연용 빈 DB에 예시 데이터를 넣는다")
     parser.add_argument("--github-id", type=int, required=True)
     parser.add_argument("--login", required=True)
-    parser.add_argument("--today", type=date.fromisoformat)
+    parser.add_argument("--at", type=_korean_time)
     parser.add_argument("--approver-channel")
     parser.add_argument("--team-channel")
     parser.add_argument("--discord-user")
+    parser.add_argument("--admin", nargs=3, metavar=("GITHUB_ID", "LOGIN", "DISCORD_ID"))
     args = parser.parse_args(argv)
+    if args.admin and not args.admin[0].isdigit():
+        parser.error("--admin의 첫 값은 GitHub 숫자 ID다")
     url = (os.environ if env is None else env).get(ENV_DB, "").strip()
     if not url:
         print(f"{ENV_DB}에 시연용 빈 DB의 주소를 설정한다", file=sys.stderr)
         return 2
-    now = datetime.now(KST) if args.today is None else datetime.combine(args.today, time(9), KST)
+    now = args.at or datetime.now(KST)
+    admin = (int(args.admin[0]), args.admin[1], args.admin[2]) if args.admin else None
     try:
         demo = seed(Database(url), github_id=args.github_id, login=args.login, now=now, approver_channel=args.approver_channel,
-                    team_channel=args.team_channel, discord_user=args.discord_user)
+                    team_channel=args.team_channel, discord_user=args.discord_user, admin=admin)
     except Exception as error:                            # DB 오류의 원문에는 접속 정보가 있을 수 있어 종류만 남긴다
         used = isinstance(error, RuntimeError)
         print("표가 이미 있는 DB다. 아무것도 바꾸지 않았다" if used else f"예시 데이터를 넣지 못했다({type(error).__name__})", file=sys.stderr)
         return 1
-    print(f"예시 데이터를 넣었다: 기준일 {demo.today}, 계획 {', '.join(demo.plans)}")
+    print(f"예시 데이터를 넣었다: 기준 시각 {now:%Y-%m-%d %H:%M}, 계획 {', '.join(demo.plans)}")
     print("만료일 미설정:", ", ".join(i for _, i in demo.registered.without_expiry))
     print("계획을 모르는 자원:", ", ".join(i for _, i in demo.registered.without_plan))
     if args.approver_channel is None:

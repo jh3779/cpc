@@ -12,8 +12,9 @@ from server_guard.usage_event_store import UsageEventStore, created_server
 from server_guard.usage_cost import CLOUD_AUDIT, INSTANCE, ResourceKey
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 
-NOW = datetime(2027, 1, 8, 9, tzinfo=KST)
+NOW = datetime(2027, 1, 8, 14, tzinfo=KST)
 CHANNEL, PERSON = "123456789012345678", "423456789012345678"
+ADMIN = (8, "leader", "523456789012345678")
 
 
 @pytest.fixture
@@ -40,11 +41,40 @@ def test_the_resources_cover_each_expiry_case(demo, empty):  # noqa: F811
     found = demo.seed(empty, github_id=7, login="someone", now=NOW).registered
     rows = _all(empty, "SELECT * FROM resources")
     days = sorted((datetime.fromisoformat(r["expires_at"]) - end_of_day(NOW.date())).days for r in rows if r["expires_at"])
-    assert days == [-1, 0, 2, 20] and sum(r["kept_at"] is not None for r in rows) == 1
+    assert days == [-1, 0, 2, 5, 20] and sum(r["kept_at"] is not None for r in rows) == 1
     assert {r["resource_type"]: r["plan_id"] for r in rows if not (r["expires_at"] or r["kept_at"])} == {
         "volume": demo.SHOP, "snapshot": demo.SHOP}
     assert len(found.without_expiry) == 2 and len(found.without_plan) == 1
     assert found.without_plan[0][1] not in {r["resource_id"] for r in rows}
+
+
+def test_both_people_have_finished_the_wait_after_linking(demo, empty):  # noqa: F811
+    demo.seed(empty, github_id=7, login="someone", now=NOW, discord_user=PERSON, admin=ADMIN)
+    rows = _all(empty, "SELECT e.*, u.github_id, u.link_version, u.first_link_version, l.discord_user_id, l.verified_at, t.admin_enrollment_id "
+                       "FROM enrollments e JOIN members m ON m.member_id = e.member_id JOIN users u ON u.github_id = m.github_id "
+                       "JOIN account_links l ON l.github_id = u.github_id JOIN teams t ON t.team_id = e.team_id ORDER BY u.github_id")
+    assert [(r["github_id"], r["discord_user_id"], r["team_role"], r["admin_enrollment_id"] == r["enrollment_id"]) for r in rows] == [
+        (7, PERSON, "approver", False), (8, ADMIN[2], None, True)]
+    for r in rows:
+        assert r["link_notice_version"] == r["first_link_version"] == r["link_version"] == 1
+        assert all(NOW - datetime.fromisoformat(r[name]) > timedelta(hours=24) for name in ("verified_at", "link_notice_confirmed_at"))
+
+
+def test_the_server_the_approver_stopped_is_due_to_be_asked_again(demo, empty):  # noqa: F811
+    demo.seed(empty, github_id=7, login="someone", now=NOW)
+    (stop,) = _all(empty, "SELECT s.*, r.resource_id, r.ask_again_at, r.expires_at, r.responsibility_seq AS seq FROM responses s "
+                          "JOIN resources r ON r.resource_no = s.resource_no")
+    assert (stop["choice"], stop["github_id"], stop["blocks_auto_delete"], stop["applied"]) == ("stop", 7, 1, 1)
+    assert (stop["resource_id"], stop["responsibility_seq"]) == (demo.STOPPED_SERVER, stop["seq"])
+    asked, stopped = (datetime.fromisoformat(stop[name]) for name in ("ask_again_at", "responded_at"))
+    assert asked - stopped == timedelta(days=7) and asked < NOW < datetime.fromisoformat(stop["expires_at"])
+
+
+@pytest.mark.parametrize("admin", [(7, "same", "523456789012345678"), (8, "same-discord", PERSON), (8, "bad", "general")])
+def test_an_admin_who_is_the_owner_or_has_a_wrong_id_is_refused(demo, empty, admin):  # noqa: F811
+    with pytest.raises(ValueError):
+        demo.seed(empty, github_id=7, login="someone", now=NOW, discord_user=PERSON, admin=admin)
+    empty.initialize_schema()                             # 아직 빈 DB다
 
 
 def test_the_demo_account_takes_usage_records_but_cannot_be_used_to_call_aws(demo, empty):  # noqa: F811
@@ -71,14 +101,15 @@ def test_the_command_ignores_the_service_database(demo, tmp_path, capsys):
     assert not (tmp_path / "service.db").exists() and demo.ENV_DB in capsys.readouterr().err
 
 
-def test_the_command_uses_the_given_day_and_discord_ids(demo, empty, capsys, monkeypatch):  # noqa: F811
+def test_the_command_uses_the_given_time_and_discord_ids(demo, empty, capsys, monkeypatch):  # noqa: F811
     monkeypatch.setattr(demo, "Database", lambda url: empty)
     day = NOW.date() + timedelta(days=30)
-    assert demo.main(["--github-id", "7", "--login", "someone", "--today", day.isoformat(), "--approver-channel", CHANNEL,
-                      "--discord-user", PERSON], {demo.ENV_DB: "sqlite:////unused"}) == 0
-    assert str(day) in capsys.readouterr().out
+    assert demo.main(["--github-id", "7", "--login", "someone", "--at", f"{day}T15:30", "--approver-channel", CHANNEL,
+                      "--discord-user", PERSON, "--admin", *map(str, ADMIN)], {demo.ENV_DB: "sqlite:////unused"}) == 0
+    assert f"{day} 15:30" in capsys.readouterr().out
     assert [t["approver_channel_id"] for t in _all(empty, "SELECT * FROM teams")] == [CHANNEL]
-    assert [(link["discord_user_id"], link["github_id"]) for link in _all(empty, "SELECT * FROM account_links")] == [(PERSON, 7)]
+    assert [(link["discord_user_id"], link["github_id"]) for link in _all(empty, "SELECT * FROM account_links ORDER BY github_id")] == [
+        (PERSON, 7), (ADMIN[2], 8)]
     assert end_of_day(day) in {datetime.fromisoformat(r["expires_at"]) for r in _all(empty, "SELECT * FROM resources") if r["expires_at"]}
 
 
