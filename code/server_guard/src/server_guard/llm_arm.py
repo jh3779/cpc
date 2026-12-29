@@ -305,6 +305,7 @@ class Chat:
     감사 기록이 없으면 상한은 이 프로세스 안에서만 센다.
     budget은 사례별 예산이다(#417 PoC). `reserve()`와 `record(usage)`가 있는 객체면 되고, 요청마다(재시도 포함) 감사 기록 예약보다 먼저 `reserve()`를,
     보낸 요청이 끝나면 `record()`를 한 번 부른다(사용량을 모르면 None). `reserve()`가 올린 예외는 바꾸지 않고 올린다 — 요청도 예약 줄도 없다.
+    다만 앞서 센 호출이 감사 기록에서 사라졌으면 그 대신 `AuditFailed`를 올린다.
     role은 감사 기록의 예약 줄에 남길 역할 이름이다. max_output_tokens는 요청 한 번의 출력 토큰 상한이다. 셋 다 없으면 요청과 기록이 예전과 같다."""
 
     def __init__(self, key: str, model: str, max_calls: int | None = None, audit_path: str | None = None, *,
@@ -354,12 +355,10 @@ class Chat:
                     ours = False
                 if not ours:
                     raise AuditFailed(f"{self.audit_path}은 감사 기록이 아니어서 덧붙이지 않고, 요청도 보내지 않고 멈춥니다")
-                known = [_SEEN_CALLS.setdefault(path, set()) for path in {os.path.abspath(self.audit_path), file}]
+                known = self._seen_calls(self.audit_path, file)
                 seen = set(self.call_ids).union(*known)          # 링크의 대상이 바뀌어도, 다른 링크로 넘겨도 알아챈다
                 if self.max_calls is not None or seen:
-                    used, logged = _read_calls(f)               # 매번 파일에서 다시 센다(다른 프로세스의 예약 포함)
-                    if not logged >= seen:
-                        raise AuditFailed(f"감사 기록 {self.audit_path}에 있던 호출이 사라져 더 보내지 않고 멈춥니다")
+                    used, logged = self._read_all(f, seen)      # 매번 파일에서 다시 센다(다른 프로세스의 예약 포함)
                     for calls in known:
                         calls |= logged
                     if self.max_calls is not None and used >= self.max_calls:
@@ -379,6 +378,34 @@ class Chat:
             self.call_ids.append(cid)
             self._audit_files[cid] = reserved_in
         return cid
+
+    @staticmethod
+    def _seen_calls(path: str, file: str) -> list[set[str]]:
+        return [_SEEN_CALLS.setdefault(name, set()) for name in {os.path.abspath(path), file}]
+
+    def _read_all(self, f: Any, seen: set[str]) -> tuple[int, set[str]]:
+        used, logged = _read_calls(f)
+        if not logged >= seen:
+            raise AuditFailed(f"감사 기록 {self.audit_path}에 있던 호출이 사라져 더 보내지 않고 멈춥니다")
+        return used, logged
+
+    def _check_audit(self) -> None:
+        """예산이 요청을 막아 `_reserve`까지 가지 않을 때, 앞서 센 호출이 감사 기록에 모두 남아 있는지 읽기만 해서 확인한다."""
+        if not self.audit_path:
+            return
+        file = os.path.realpath(self.audit_path)
+        with _CALL_LOCK:
+            seen = set(self.call_ids).union(*self._seen_calls(self.audit_path, file))
+            if not seen:                                         # 아직 보낸 요청이 없으면 파일도 없을 수 있다
+                return
+            try:
+                with open(file, encoding="utf-8") as f:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+                    if not _opens(self.audit_path, f):
+                        raise AuditFailed(f"감사 기록 {self.audit_path}이 여는 동안 다른 파일로 바뀌어 이전 호출이 남아 있는지 알 수 없습니다")
+                    self._read_all(f, seen)
+            except (OSError, ValueError) as e:
+                raise AuditFailed(f"감사 기록 {self.audit_path}을 읽지 못해 이전 호출이 남아 있는지 알 수 없습니다: {e}") from e
 
     def _append_result(self, cid: str, line: dict[str, Any]) -> None:
         """결과 줄을 그 요청을 예약한 파일에 쓴다."""
@@ -447,7 +474,11 @@ class Chat:
         """strict면 감사 기록 실패를 모두 `AuditFailed`로 올린다. 사용자의 중단(KeyboardInterrupt)은 가리지 않는다."""
         for attempt in range(4):                                 # 재시도도 요청마다 새로 예약하고 상한을 확인한다
             if self.budget is not None:
-                self.budget.reserve()                            # 예산이 거절하면 예약 줄을 쓰지 않아 승인받은 전체 호출 수가 줄지 않는다
+                try:
+                    self.budget.reserve()                        # 예산이 거절하면 예약 줄을 쓰지 않아 승인받은 전체 호출 수가 줄지 않는다
+                except Exception:
+                    self._check_audit()                          # 앞선 호출의 기록이 사라졌으면 예산이 아니라 감사 실패로 멈춘다
+                    raise
             try:
                 cid = self._reserve(sha)                         # 여기서 멈추면 보내지 않은 요청이라 record()를 부르지 않는다
             except (OSError, ValueError) as e:                   # 읽는 도중의 오류·깨진 글자
