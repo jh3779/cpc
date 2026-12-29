@@ -27,9 +27,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from server_guard.db import Database  # noqa: E402
+from server_guard.db import Database, timestamp  # noqa: E402
 from server_guard.detectors import BACKUP_TAG  # noqa: E402
-from server_guard.discord_delivery_shared import timestamp  # noqa: E402
 from server_guard.discord_notifications import SNOWFLAKE  # noqa: E402
 from server_guard.discord_responses_shared import end_of_day  # noqa: E402
 from server_guard.expiry_day import KST  # noqa: E402
