@@ -1,6 +1,6 @@
 """#417 PoC 결과 취합(C-10): 결과 파일을 모아 검사·채점하고 비교표와 변화표를 만든다.
 
-collect(run_dirs, answers_dir, cases=CASES) -> {"rows", "excluded", "changes", "missing", "problems"}
+collect(run_dirs, answers_dir, cases=CASES) -> {"rows", "excluded", "notes", "changes", "missing", "problems"}
 write_report(out_dir, result) -> (scores.json 경로, report.md 경로)
 
 - 결과 파일 이름은 `<사례>_arm<0~3>.json`이다(`poc_runner.write_record`). 다른 이름의 JSON은 읽지 않고 문제로 알린다.
@@ -16,6 +16,9 @@ write_report(out_dir, result) -> (scores.json 경로, report.md 경로)
 - 전체 호출 상한(`llm_call_cap`)으로 멈췄거나 감사 기록이 빠지거나 깨진(`audit_failed`·`audit_bad_line`) 결과는 채점·변화표에서 빼고,
   시간·자원·비용에는 남긴다(`excluded`). 값의 모양이 어긋나도 이 표시와 사용량은 남긴다. 사례별 예산을 다 쓴 결과는 비교에 넣는다.
 - 원본 결과 파일은 읽기만 한다. 채점 결과는 결과 폴더가 아닌 곳에 새로 쓰고, 있는 파일은 덮어쓰지 않는다.
+- 모델이 부르지 않아 코드가 대신 실행한 분석 도구, 그 결과로 바뀐 필드, 상한으로 멈춘 결과를 따로 센다(`notes`, #595).
+  채점하지 않은 결과도 읽을 수 있으면 센다. 사례별 예산과 전체 호출 상한은 칸을 나눈다.
+  도구·필드 이름이 정해진 것이 아니면 세지 않고 `invalid_error_name`으로 알린다. 비밀값일 수 있어 그 글자는 옮기지 않는다.
 - `version`은 따로 진단하므로 방식별 합계에 넣지 않고 칸을 나눈다. 필드별 표와 변화표에는 다른 필드와 같이 들어간다.
 - 「DB 이름 대조」는 확정이든 후보든 찾은 이름을 센다(`poc_db_scoring`). 판정이 누락이어도 이름을 다 찾은 것과 못 찾은 것이 구분된다.
   방식별 정밀도·재현율·F1은 사례의 건수를 더해 계산하고, 나눌 수가 0이면 `-`로 적는다. DB 칸이 없는 기록은 세지 않는다.
@@ -32,6 +35,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
+from .poc_budget import ROLES
 from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES
 from .poc_scoring import score_record
 from .secret_values import SECRET_VALUE
@@ -43,6 +47,8 @@ ARMS = (0, 1, 2, 3)
 PAIRS = ((0, 1), (1, 2), (2, 3))
 OUTCOMES = ("correct", "wrong_confirmed", "missed", "correct_abstain", "needs_review", "execution_error")
 NOT_COMPARED = ("llm_call_cap", "audit_failed", "audit_bad_line")
+BUDGET_STOPS = ("calls", "tokens", "cost")
+ANALYSIS_TOOLS = ("analyze_stack", "analyze_entry_port", "analyze_env_db", "analyze_build_run")
 HIDDEN = "(가림: 비밀값일 수 있음)"
 _NAME = re.compile(r"^(?P<case>[A-Za-z0-9][A-Za-z0-9_-]*?)_arm(?P<arm>[0-3])\.json$")
 _USAGE = ("calls", "input_tokens", "output_tokens", "cost_usd", "unmeasured_calls")
@@ -203,6 +209,35 @@ def _resources(record: dict[str, Any]) -> dict[str, Any]:
     return {**{key: usage.get(key) for key in _USAGE}, **{key: measured.get(key) for key in _MEASURES}}
 
 
+def _note(case: str, arm: int, record: dict[str, Any], problems: list[dict[str, Any]]) -> dict[str, Any]:
+    """코드가 채운 것과 상한으로 멈춘 것. 채점 여부와 상관없이 읽을 수 있는 결과마다 하나다."""
+    errors = record.get("errors") or []
+
+    def names(code: str, key: str, allowed: Sequence[str]) -> list[str]:
+        given = [error.get(key) for error in errors if error.get("code") == code]
+        if any(name not in allowed for name in given):
+            problems.append(_problem("invalid_error_name", case=case, arm=arm, error=code, key=key))
+        return [name for name in given if name in allowed]
+
+    return {"case": case, "arm": arm, "tools_not_called": names("tool_not_called", "tool", ANALYSIS_TOOLS),
+            "fields_replaced": names("llm_field_replaced", "field", FIELD_NAMES),
+            "budget_stop": _budget_stop(record, errors), "call_cap": any(error.get("code") == "llm_call_cap" for error in errors)}
+
+
+def _budget_stop(record: dict[str, Any], errors: list[dict[str, Any]]) -> str | None:
+    """사례별 예산 상한으로 멈춘 이유. 3안은 뒤 역할이 실행을 끝내면 사례의 `stop_reason`이 바뀌므로 역할에서 읽는다.
+    실행을 끝낸 역할부터는 보지 않는다. 그 역할의 `calls`는 전체 호출 상한이고, 시작하지 않은 역할에는 같은 이유가 복사돼 있다.
+    역할은 실행 순서(`ROLES`)로 읽는다. 결과 파일에 적힌 순서는 다를 수 있다."""
+    halts = [error.get("role") for error in errors if error.get("code") in ("llm_call_cap", "audit_failed")]
+    roles = record.get("roles")
+    if not isinstance(roles, dict):
+        stops = [] if any(error.get("code") == "llm_call_cap" for error in errors) else [record.get("stop_reason")]
+    else:
+        ended = next((i for i, name in enumerate(ROLES) if name in halts), len(ROLES))
+        stops = [roles[name].get("stop_reason") for name in ROLES[:ended] if isinstance(roles.get(name), dict)]
+    return next((stop for stop in stops if stop in BUDGET_STOPS), None)
+
+
 def _row(case: str, arm: int, record: dict[str, Any], scored: dict[str, Any]) -> dict[str, Any]:
     totals = dict.fromkeys(OUTCOMES, 0)
     for name, result in scored["fields"].items():
@@ -244,11 +279,12 @@ def collect(run_dirs: Iterable[str | Path], answers_dir: str | Path,
     problems: list[dict[str, Any]] = []
     records, broken, seen = _load(run_dirs, problems)
     answers: dict[str, dict[str, Any] | None] = {}
-    rows, excluded = [], []
+    rows, excluded, notes = [], [], []
     for (case, arm), record in sorted(records.items()):
         if case not in cases:
             problems.append(_problem("unexpected_case", case=case, arm=arm))
             continue
+        notes.append(_note(case, arm, record, problems))
         if reasons := _not_compared(record):
             problems.extend(_problem(code, case=case, arm=arm) for code in reasons)
             excluded.append({"case": case, "arm": arm, "reasons": reasons, **_resources(record)})
@@ -272,7 +308,7 @@ def collect(run_dirs: Iterable[str | Path], answers_dir: str | Path,
             problems.append(_problem("invalid_record", case=case, arm=arm))
     _check_conditions({(row["case"], row["arm"]): records[row["case"], row["arm"]] for row in rows}, problems)
     missing = [{"case": case, "arm": arm} for case in cases for arm in ARMS if (case, arm) not in seen]
-    return {"rows": rows, "excluded": excluded, "changes": _changes(rows, records), "missing": missing, "problems": problems}
+    return {"rows": rows, "excluded": excluded, "notes": notes, "changes": _changes(rows, records), "missing": missing, "problems": problems}
 
 
 def _cell(value: Any) -> str:
@@ -311,6 +347,27 @@ def _database_names(rows: list[dict[str, Any]]) -> list[str]:
             *_table(("안", "사례", "사례 수", "맞음", "더 냄", "빠짐", "정밀도", "재현율", "F1"), sums)]
 
 
+def _filled_and_stopped(notes: list[dict[str, Any]], scored: set[tuple[str, int]]) -> list[str]:
+    """코드가 채운 것과 상한으로 멈춘 것. 점수만 보면 모델이 맞힌 것과 구분되지 않는다."""
+    each = [[note["case"], note["arm"], "함" if (note["case"], note["arm"]) in scored else "안 함",
+             ", ".join(note["tools_not_called"]) or "없음", ", ".join(note["fields_replaced"]) or "없음",
+             note["budget_stop"] or "아님", "닿음" if note["call_cap"] else "아님"] for note in notes
+            if note["tools_not_called"] or note["fields_replaced"] or note["budget_stop"] or note["call_cap"]]
+    sums = []
+    for arm in sorted({note["arm"] for note in notes}):
+        own = [note for note in notes if note["arm"] == arm]
+        sums.append([arm, len(own), sum((note["case"], arm) in scored for note in own),
+                     sum(len(note["tools_not_called"]) for note in own), sum(len(note["fields_replaced"]) for note in own),
+                     sum(note["budget_stop"] is not None for note in own), sum(note["call_cap"] for note in own)])
+    return ["## 코드가 채운 값과 예산 상한", "",
+            "채점하지 않은 결과도 읽을 수 있으면 센다. 「전체 호출 상한」은 승인받은 호출을 다 써서 실험이 멈춘 것이고, 사례별 예산과 다르다.",
+            "모델이 답을 마쳤지만 부르지 않은 분석 도구는 코드가 대신 실행해 채운다. 「바꾼 필드」는 모델의 답이 도구의 확정값과 달라 바꾼 것이다.",
+            "예산 상한으로 멈춘 2안·3안은 채우지 않으므로, 부르지 않은 도구의 필드가 비어 있을 수 있다.", "",
+            *_table(("안", "읽은 결과", "채점한 결과", "부르지 않은 도구", "바꾼 필드", "사례별 예산 상한", "전체 호출 상한"), sums),
+            *(_table(("사례", "안", "채점", "부르지 않은 도구", "바꾼 필드", "사례별 예산 상한", "전체 호출 상한"), each) if each
+              else ["해당하는 사례 없음", ""])]
+
+
 def _markdown(result: dict[str, Any]) -> str:
     rows = result["rows"]
     lines = ["# #417 PoC 결과 취합", "", "## 문제와 빠진 결과", ""]
@@ -320,6 +377,7 @@ def _markdown(result: dict[str, Any]) -> str:
     lines += _table(("사례", "안", "run_status", "stop_reason", *OUTCOMES, "version"),
                     ([r["case"], r["arm"], r["run_status"], r["stop_reason"],
                       *(r["totals"][name] for name in OUTCOMES), r["version"]] for r in rows))
+    lines += _filled_and_stopped(result["notes"], {(r["case"], r["arm"]) for r in rows})
     lines += ["## 시간·자원·비용", ""]
     lines += _table(("사례", "안", *_MEASURES, *_USAGE),
                     ([r["case"], r["arm"], *(r[key] for key in (*_MEASURES, *_USAGE))]

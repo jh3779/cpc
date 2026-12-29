@@ -78,6 +78,18 @@ def test_success_reserves_once_and_records_the_usage(server):
     assert (budget.reserved, budget.recorded) == (1, [USAGE])
 
 
+@pytest.mark.parametrize("audited", [True, False])
+def test_the_approved_cap_is_reached_only_by_calls_that_count(server, tmp_path, audited):
+    chat = llm_arm.Chat("k", "m", max_calls=1, audit_path=str(tmp_path / "a.jsonl") if audited else None)
+    assert chat.at_cap is False
+    server.replies = [http_error(400), answer()]
+    with pytest.raises(SystemExit):
+        chat.json_call("p")
+    assert chat.at_cap is False                                  # 과금 없이 거절돼 자리를 돌려받았다
+    chat.json_call("p")
+    assert chat.at_cap is True
+
+
 def test_budget_is_checked_before_the_audit_reservation_and_the_request(server, monkeypatch, tmp_path):
     events, real = [], llm_arm._append_line
 
