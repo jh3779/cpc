@@ -42,8 +42,10 @@ _NOT_A_PROGRAM = frozenset({"exec", "!", "time", "command", "builtin", "eval", "
                             "then", "else", "elif", "fi", "do", "done", "esac", "select", "function", "coproc", "in"})
 _SHELL_OPERATORS = re.compile(r"&|\||;|<|>|\$|`|\*|\n|(?:^|\s)#")
 # heredoc은 Docker(BuildKit의 `parser.go`·`lex.go`)와 같게 읽는다: 명령을 낱말로 나눠 `<<`로 **시작하는** 낱말만 본다. 따옴표 안이나 낱말 중간의 `<<`는 글자다
-_WORD = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.?|<<\s+|[^\s"'\\])+|["']""")
-_HEREDOC = re.compile(r"\d*<<(-?)\s*([^<]+)")
+# `<<` 바로 뒤의 공백은 지금 BuildKit이 낱말에 잇고(`<<  EOF`) 전에는 잇지 않았다(`COPY in<< <<EOF /tmp`가 두 낱말이었다)
+_PLAIN = r""""(?:\\.|[^"\\])*"|'[^']*'|\\.?|[^\s"'\\]"""
+_WORDS = tuple(re.compile(rf"""(?:{piece})+|["']""") for piece in (r"<<\s*|" + _PLAIN, _PLAIN))
+_HEREDOC = re.compile(r"\d*<<(?:(-)|(?!-))\s*([^<]+)")
 _QUOTED = re.compile(r""""((?:\\.|[^"\\])*)"|'([^']*)'|\\(.)""")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
 _JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]:,]')
@@ -87,11 +89,16 @@ def _unquoted(match: re.Match[str]) -> str:
 
 
 def _heredocs(args: str) -> list[tuple[bool, str]]:
-    """명령이 연 heredoc의 (탭 제거 여부, 끝 표시). 따옴표가 닫히지 않으면 없다."""
-    words = _WORD.findall(args) if "<<" in args else []
-    if any(word in ("'", '"') for word in words):
-        return []
-    return [(match.group(1) == "-", _QUOTED.sub(_unquoted, match.group(2))) for word in words if (match := _HEREDOC.fullmatch(word))]
+    """명령이 연 heredoc의 (탭 제거 여부, 끝 표시). 지금 규칙으로 읽고, 없으면 전의 규칙으로 읽는다. 따옴표가 닫히지 않으면 없다."""
+    for pattern in _WORDS if "<<" in args else ():
+        words = pattern.findall(args)
+        if "'" in words or '"' in words:
+            return []
+        marks = [(match.group(1) == "-", name) for word in words
+                 if (match := _HEREDOC.fullmatch(word)) and (name := _QUOTED.sub(_unquoted, match.group(2)))]
+        if marks:
+            return marks
+    return []
 
 
 def _close(out: list[tuple[str, str, int, int]], buffer: str, start: int, end: int) -> list[tuple[bool, str]]:
