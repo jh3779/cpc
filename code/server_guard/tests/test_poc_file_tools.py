@@ -280,6 +280,11 @@ MASKED = [
     ('a.py', 'password = quote("sqlite:///hunter2?mode=ro")\nport = 80', 'hunter2', 'port = 80'),
     ('a.js', 'const token = "mysql://db/app?hunter2";\nconst port = 80;', 'hunter2', 'port = 80'),
     ('a.toml', '[database]\nname = "DB_PASSWORD"\nnote = """a \\""" b\n[ options ]\n"""\nvalue = "hunter2"\n[server]\nvalue = 8080', 'hunter2', 'value = 8080'),
+    # 조회가 찾는 이름의 기본값이다. 옵션 값 속의 `?` 뒤에 적은 비밀번호도 가린다
+    ('a.py', 'url = os.getenv("DB_PASSWORD") or "sqlite:///hunter2"\nport = 80', 'hunter2', 'port = 80'),
+    ('a.js', 'const url = process.env.DB_PASSWORD || "sqlite:///hunter2";\nconst port = 80;', 'hunter2', 'port = 80'),
+    ('a.py', 'url: str = Field(validation_alias=AliasChoices("DB_PASSWORD", "PW"), default="sqlite:///hunter2")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'auth_engine = create_engine("mysql://db/app?a=b?password=x?hunter2&ssl=true")', 'hunter2', 'mysql://db/app?a=b?password=<redacted>&ssl=true'),
     # 여러 줄 문자열 속의 구역이나 항목 모양은 경계가 아니다
     ('a.toml', '[database]\nname = "DB_PASSWORD"\nnote = """\n[ options ]\n"""\nvalue = "hunter2"\n[server]\nvalue = 8080', 'hunter2', 'value = 8080'),
     ('a.toml', '[server]\nvalue = 8080\n[database]\nvalue = "hunter2"\nnote = \'\'\'\n[ options ]\n- x\n\'\'\'\nname = "DB_PASSWORD"', 'hunter2', 'value = 8080'),
@@ -384,6 +389,13 @@ def test_a_value_that_goes_on_is_masked_with_windows_line_ends():
     ('a.py', 'url = os.getenv("AUTH_DATABASE_URL", default="sqlite:///app.db?mode=ro")'),
     ('a.toml', '[database]\nname = "DB_PASSWORD" # """\n[server] # """\nvalue = 8080'),
     ('a.toml', '[database]\nname = "DB_PASSWORD"\nnote = \'a """ b\'\n[server]\nvalue = 8080 # """'),
+    # 안쪽 호출이나 뒤의 다른 호출이 읽는 이름은 이 주소와 상관없다. TOML에서는 주석을 값에 붙여 써도 된다
+    ('a.py', 'engine = create_engine(remote_url(os.getenv("DB_PASSWORD")) or "sqlite:///app.db")'),
+    ('a.py', 'engine = create_engine(\n    remote_url(os.getenv("DB_PASSWORD"))\n    or "sqlite:///app.db")'),
+    ('a.js', 'connect(remoteUrl(process.env.DB_PASSWORD) || "sqlite:///app.db");'),
+    ('a.py', 'auth = create_engine("sqlite:///app.db"), read(key="AUTH_TOKEN")'),
+    ('a.toml', '[database]\nname = "DB_PASSWORD"\nretry = 3# """\n[server]\nvalue = 8080 # """'),
+    ('a.py', 'AUTH_DATABASE_URL = os.getenv("AUTH_DATABASE_URL", "postgresql://db/app?application_name=report?stage&sslmode=require")'),
     ("a.js", 'const url = useRemote ? remoteSession :\n  "sqlite:///app.db";'), ("a.js", 'const url = useRemote ? remoteSession : (\n  "sqlite:///app.db");'),
     ("Dockerfile", "RUN tool --no-auth \\\n  --port 8080 \\\n  --host db"),
     ("a.toml", '[[env]]\nname = "DB_PASSWORD"\n[[env]]\nvalue = 8080'), ("a.py", 'session = (\n    sessionmaker(bind=create_engine("sqlite:///app.db"))\n)'), ("a.yml", "- key: app\n  operator: In"), ("a.xml", "<name>port</name>\n<value>80</value>")])

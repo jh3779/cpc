@@ -38,13 +38,14 @@ _ASSIGN = re.compile(rf"(?i)^(\s*(?:-\s+)?(?:(?:export|ENV|ARG)\s+)?[\w.-]*{_ANY
 _PLAIN = re.compile(r"(?i)(?:true|false|null|none|[|>][+-]?|[\^~<>=v]*\d+(?:\.[\dx*]+)+[\w.-]*|\$\{[^{}:]+\}|\$\w+|<redacted>|\$\{[^{}]*<redacted>\})")
 # 계정이 없거나 이미 가린 DB 주소와 그 접속 옵션. 비밀 이름 옆에 있어도 넣는 자리가 비밀값의 자리가 아니면 DB의 근거다(`_address`)
 _DB_ADDRESS = re.compile(rf"(?i)((?:jdbc:sqlite:|(?:jdbc:)?(?:postgres(?:ql)?|mysql|mariadb|sqlite|mongodb|rediss?)(?:\+\w+)*://)(?:[^@/\s]*{REDACTED}@)?[^@?;\s]*)"
-                         r"((?:[?&;][\w.-]+=[^?&;\s]*)*)")
-_DB_OPTION = re.compile(r"([?&;]([\w.-]+)=)[^?&;]+")
+                         r"((?:[?;][\w.-]+=[^&;\s]*(?:[&;][\w.-]+=[^&;\s]*)*)?)")       # 옵션 값 속의 `?`는 값의 일부다
+_DB_OPTION = re.compile(rf"(?i)([?&;][\w.-]*{_ANY}[\w.-]*=)[^&;]+")
 _TARGET = re.compile(r"([\w.$-]+)[\"'\])\s]*(?::\s*[\w.|\[\]<>? ]*)?$")       # `const url: string` 다음에 `=`가 오면 `url`
 _ADDRESS_NAME = re.compile(r"(?i)(?:ur[il]|dsn|database|db|connection(?:_?string)?)$")
 _RESULT_NAME = re.compile(r"(?i)(?:pass(?:word|wd|phrase|code)|pwd|secret|token|credential|(?:api|access|private|signing|encryption)[_.-]?key)s?$")      # 함수가 돌려준 값도 비밀값인 이름
 _QUOTED_NAME = re.compile(r"[\"']([\w.-]+)[\"']")
 _KEY_ARGUMENT = re.compile(r"\bkey\s*=\s*[\"']([\w.-]+)[\"']")
+_NAMES_CALL = re.compile(r"(?i)alias\w*\s*$")                    # `AliasChoices("DB_PASSWORD")`는 바깥 호출이 읽을 이름을 적은 것이다
 # 줄이 바뀌어도 같은 문장인 경우: 앞줄이 이렇게 끝나거나 뒷줄이 이렇게 시작한다
 _OPEN_END = re.compile(r"(?:[+\\=?:.,(\[{|&]|\bor|\band|\bnot|\bin|\bif|\belse|\bawait)\s*$")
 _NEXT_PART = re.compile(r"\s*(?:[?:.,+|&)\]}]|(?:or|and|else)\b|if\b[^\n{]*\belse\b)")
@@ -57,6 +58,8 @@ _VALUE = re.compile(rf"""(?ix)(?:
   | (?:\bENV\s+[\w.-]*|--?[\w-]*) {_ANY}[\w-]* \s+ )$""")
 _FALLBACK = re.compile(r"(?:\|\||\?\?|\bor)\s*$")              # `조회 or "값"`. 조회의 첫 인자 안이면 값이 아니라 이름을 고르는 것이다
 _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
+# `조회 or "값"`의 조회가 찾는 이름. 이 값은 그 이름의 기본값이다
+_LOOKED_UP = re.compile(r"(?:(?:getenv|getProperty|\benv(?:iron)?(?:\.get)?)\s*[(\[]\s*[\"']([\w.-]+)[\"']\s*[)\]]|\bprocess\.env\.(\w+))\s*(?:\|\||\?\?|\bor)\s*$")
 # 결과에 이름이 그대로 남는 가공. 그 밖의 것은 가리는 쪽으로 둔다: `"_".join(…)`의 문자열은 구분자이고, `.map(…)`은 다른 이름을 만든다
 _SAME = (r"(?:[lr]?strip|upper|lower|casefold|title|capitalize|swapcase|[lr]just|center|zfill|expandtabs|translate|format(?:_map)?|remove(?:prefix|suffix)"
          r"|trim(?:Start|End|Left|Right)?|to(?:Locale)?(?:Upper|Lower)Case|toString|toWellFormed|valueOf|normalize|concat|pad(?:Start|End)|slice"
@@ -88,6 +91,8 @@ _ITEM = re.compile(r"\s*-\s")
 _ITEM_END = re.compile(r"""\s*(?:[}\]]|</|---|\[\[?(?:[\w."'-][^\[\],]*|(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\[\],"'])+)\]\]?\s*(?:[#;].*)?$)""")
 _TEXT_BLOCK = re.compile(r":\s*[|>][+\-\d]*\s*$")          # YAML의 `note: |`
 _TOKEN = re.compile(r"""(\"{3}|'{3})|"(?:\\.|[^"\\])*"|'[^']*'|(?<![^\s"'\]}])#.*""")       # 여러 줄 문자열의 시작, 한 줄 문자열, 주석
+_TIGHT_TOKEN = re.compile(_TOKEN.pattern.replace(r"""(?<![^\s"'\]}])#""", "#"))       # TOML과 Python에서는 `3# 설명`처럼 붙여 써도 주석이다
+_TIGHT = (".toml", ".py")
 _OPEN_TAG = re.compile(rf"(?i)<([\w.:-]*{_WORD}[\w.:-]*|value)(?:\s[^<>]*)?(?<!/)>(?![^\n]*</)")
 _XML_TEXT = re.compile(r"(^|>)[^<>]*[^<>\s][^<>]*(?=<|$)")
 _HEREDOC = re.compile(r"<<-?\s*[\"']?(\w+)")
@@ -110,18 +115,18 @@ def mask_values(text: str, name: str) -> str:
     code, bare = kind.endswith(_CODE), kind.endswith(_BARE_LIST)
     lines = text.split("\n")
     if code:
-        return "\n".join(_masked_code(lines, bare))
-    return "\n".join(_masked_config(lines, kind.endswith(_XML)))
+        return "\n".join(_masked_code(lines, bare, kind.endswith(_TIGHT)))
+    return "\n".join(_masked_config(lines, kind.endswith(_XML), kind.endswith(_TIGHT)))
 
 
 def _too_long(line: str) -> bool:
     return len(line) > _MAX_LINE and (_HINT.search(line) is not None or "://" in line)
 
 
-def _masked_config(lines: list[str], xml: bool) -> list[str]:
+def _masked_config(lines: list[str], xml: bool, tight: bool) -> list[str]:
     """설정·선언 파일. 값이 이어진 부분이 어디까지인지는 들여쓰기, 닫는 태그, 끝 표시로 안다."""
     out: list[str] = []
-    valued = _valued(lines)
+    valued = _valued(lines, tight)
     block, listed, until = None, False, ""                       # 값이 들어 있는 블록의 들여쓰기, 같은 깊이의 목록도 값인지, 이 글자가 나올 때까지 값
     for number, line in enumerate(lines):
         if until:                                                # 여러 줄 문자열·태그·여기 문서의 안쪽
@@ -162,7 +167,7 @@ def _masked_config(lines: list[str], xml: bool) -> list[str]:
         if _SECRET.search(source) or number in valued:
             opened = _OPEN_TAG.search(source) if xml else None
             document = _HEREDOC.search(source)
-            quote = _left_open(source, 0)
+            quote = _left_open(source, 0, tight)
             if opened and (opened.group(1).lower() != "value" or number in valued):
                 until = f"</{opened.group(1).lower()}"
                 masked = source[:opened.end()] + (REDACTED if source[opened.end():].strip() else "")
@@ -205,10 +210,10 @@ def _rest(line: str) -> tuple[str, str]:
     return _line(head, False, False) + line[len(head):], ("--=" if head.endswith("=") else "--") if _OPTION.search(line) else "\\"
 
 
-def _valued(lines: list[str]) -> set[int]:
+def _valued(lines: list[str], tight: bool) -> set[int]:
     """이름과 값을 따로 적은 설정에서 비밀 이름의 짝인 `value` 줄. 이름이 뒤에 오거나 사이에 다른 줄이 있어도 같은 항목이면 짝이다."""
     found: set[int] = set()
-    texts = _texts(lines)
+    texts = _texts(lines, tight)
     for at, line in enumerate(lines):
         if len(line) > _MAX_LINE or not _NAME_ROW.search(line):
             continue
@@ -234,7 +239,7 @@ def _valued(lines: list[str]) -> set[int]:
     return found
 
 
-def _texts(lines: list[str]) -> set[int]:
+def _texts(lines: list[str], tight: bool) -> set[int]:
     """여러 줄 문자열의 안쪽 줄. `[ options ]`나 `- 항목`처럼 생겼어도 설명일 뿐 항목의 경계가 아니다. 닫히지 않은 따옴표는 세지 않는다."""
     found: set[int] = set()
     mark, since, block = "", 0, None                             # 열린 따옴표와 그 줄, YAML 블록을 연 줄의 들여쓰기
@@ -244,7 +249,7 @@ def _texts(lines: list[str]) -> set[int]:
             if end is None:
                 continue
             found.update(range(since + 1, number + 1))
-            mark, since = _left_open(line, end), number
+            mark, since = _left_open(line, end, tight), number
             continue
         indent = len(line) - len(line.lstrip())
         if block is not None and (not line.strip() or indent > block):
@@ -253,17 +258,18 @@ def _texts(lines: list[str]) -> set[int]:
         block = None
         if len(line) > _MAX_LINE:
             continue
-        mark, since = _left_open(line, 0), number
+        mark, since = _left_open(line, 0, tight), number
         if not mark and _TEXT_BLOCK.search(re.sub(r"(?:^|\s)#.*", "", line)):
             block = indent + (2 if _ITEM.match(line) else 0)
     return found
 
 
-def _left_open(line: str, at: int) -> str:
-    """`at`부터 읽어 이 줄에서 열리고 닫히지 않은 여러 줄 문자열의 따옴표. 주석과 한 줄 문자열 속의 따옴표는 세지 않는다."""
+def _left_open(line: str, at: int, tight: bool) -> str:
+    """`at`부터 읽어 이 줄에서 열리고 닫히지 않은 여러 줄 문자열의 따옴표. 주석과 한 줄 문자열 속의 따옴표는 세지 않는다.
+    `tight`면 `#`의 앞이 붙어 있어도 주석이다(YAML의 `a#b`는 아니다)."""
     if '"""' not in line and "'''" not in line:
         return ""
-    while token := _TOKEN.search(line, at):
+    while token := (_TIGHT_TOKEN if tight else _TOKEN).search(line, at):
         at = token.end()
         if mark := token.group(1):
             end = _closed(line, mark, at)
@@ -283,10 +289,10 @@ def _closed(line: str, mark: str, at: int) -> int | None:
     return None
 
 
-def _masked_code(lines: list[str], bare: bool) -> list[str]:
+def _masked_code(lines: list[str], bare: bool, tight: bool) -> list[str]:
     """코드. 비밀 이름에 넣는 값이 여러 줄이면 괄호가 닫히거나 식이 끝날 때까지 문자열을 값으로 본다."""
     out: list[str] = []
-    valued = _valued(lines)
+    valued = _valued(lines, tight)
     quote, stack, start = "", None, 0                            # 닫히지 않은 따옴표, 값을 감싼 괄호들(None이면 값의 안쪽이 아니다), 값이 시작한 줄의 들여쓰기
     for number, line in enumerate(lines):
         if len(line) > _MAX_LINE and (quote or stack is not None or _too_long(line)):
@@ -504,7 +510,7 @@ def _address(text: str, raw: str, shape: str, after: str) -> str | None:
     found = _DB_ADDRESS.fullmatch(text)
     if found is None or _secret_target(raw, shape, after):
         return None
-    return found.group(1) + _DB_OPTION.sub(lambda option: option.group(1) + REDACTED if _HINT.search(option.group(2)) else option.group(), found.group(2))
+    return found.group(1) + _DB_OPTION.sub(rf"\1{REDACTED}", found.group(2))
 
 
 def _secret_target(raw: str, shape: str, after: str) -> bool:
@@ -512,6 +518,8 @@ def _secret_target(raw: str, shape: str, after: str) -> bool:
 
     같은 문장 안에서 뒤에서부터 대입, 객체의 키, 함수 호출을 찾는다. 조건식의 `:`는 `?`와 짝을 맞춰 지나간다.
     이름이 `default`면 그것을 품은 호출이나 객체의 이름을 본다: `getenv("DB_PASSWORD", default="값")`."""
+    if (found := _LOOKED_UP.search(raw[-200:])) and _secret_name(found.group(1) or found.group(2)):
+        return True
     depth, colons, choices = 0, [], 0
     listed = default = called = False                            # 쉼표를 지나 앞의 항목을 보는 중, `default`를 지나 바깥 괄호를 찾는 중, 함수의 인자
     at = start = len(shape)
@@ -537,8 +545,8 @@ def _secret_target(raw: str, shape: str, after: str) -> bool:
         if char in "([{":
             if char == "(" and _CALLED.search(shape, max(0, at - 40), at):
                 given = raw[at + 1:]
-                names = [*_QUOTED_NAME.findall(given), *_KEY_ARGUMENT.findall(after[:200])]
                 lookup = _LOOKUP.search(shape[max(0, at - 40):at]) is not None
+                names = [*_own_names(given, shape[at + 1:]), *(_KEY_ARGUMENT.findall(after[:200]) if lookup or default else ())]
                 if lookup and (first := re.match(r"\s*(?:key\s*=\s*)?([\w.-]+)", given)):       # `getenv(DB_PASSWORD, "값")`
                     names.append(first.group(1))
                 if _VALUE.search(raw[max(0, at - 200):at + 1]) or any(_secret_name(name) for name in names):
@@ -567,6 +575,25 @@ def _secret_target(raw: str, shape: str, after: str) -> bool:
     if len(colons) > choices:
         return _secret_name(raw[max(0, colons[-1] - 200):colons[-1]], called)
     return not colons and not called and _secret_name(raw[max(at + 1, start - 200):])       # `ENV DB_PASSWORD "값"`, `--token "값"`
+
+
+def _own_names(raw: str, shape: str) -> list[str]:
+    """호출의 인자에 바로 적은 이름. `create_engine(원격(getenv("DB_PASSWORD")) or "주소")`처럼 안쪽 호출이 읽는 이름은 그 주소와 상관없다."""
+    names, inner, at = [], [], 0                                 # inner: 열린 괄호마다 그 안의 이름을 세지 않는지
+    while at < len(shape):
+        char = shape[at]
+        if char in "([{":
+            before = shape[max(0, at - 40):at]
+            inner.append(bool(inner and inner[-1]) or _CALLED.search(before) is not None and not _NAMES_CALL.search(before))
+        elif char in ")]}" and inner:
+            inner.pop()
+        elif char == "x" and raw[at] in "\"'`" and (text := _STRING.match(raw, at)):       # `shape`에서 문자열은 따옴표까지 `x`다
+            if not (inner and inner[-1]) and (name := _QUOTED_NAME.fullmatch(text.group())):
+                names.append(name.group(1))
+            at = text.end()
+            continue
+        at += 1
+    return names
 
 
 def _is_default(text: str) -> bool:
