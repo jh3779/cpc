@@ -163,6 +163,11 @@ def _rule_fields(root: Path, start: dict[str, Any]) -> dict[str, dict[str, Any]]
     return fields
 
 
+def _timed_part(modules: Modules, name: str, part: Part | None, *args: Any) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """연결하지 않은 분석은 돌지 않으므로 시간을 적지 않는다."""
+    return run_part(None, *args) if part is None else modules.run(name, run_part, part, *args)
+
+
 def _collect(root: Path, build: Part | None, inspect_env: Part | None,
              inspect_stack: Part | None, modules: Modules) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     start = modules.run("analyze_start_command", analyze_start_command, root)
@@ -172,8 +177,8 @@ def _collect(root: Path, build: Part | None, inspect_env: Part | None,
         stack_errors: list[dict[str, Any]] = []
     else:
         stack, stack_errors = modules.run("analyze_stack", run_part, inspect_stack, root, STACK_FIELDS, "stack_analysis_failed")
-    built, build_errors = modules.run("analyze_build_run", run_part, build, root, BUILD_FIELDS, "build_analysis_failed")
-    environment, env_errors = modules.run("analyze_env_db", run_part, inspect_env, root, ENV_FIELDS, "env_analysis_failed")
+    built, build_errors = _timed_part(modules, "analyze_build_run", build, root, BUILD_FIELDS, "build_analysis_failed")
+    environment, env_errors = _timed_part(modules, "analyze_env_db", inspect_env, root, ENV_FIELDS, "env_analysis_failed")
     fields = {**stack, **entry_port["fields"], **environment, **built, "start_command": start["field"]}
     errors: list[dict[str, Any]] = []
     for item in start["errors"] + entry_port["errors"] + stack_errors + build_errors + env_errors:

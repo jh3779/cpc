@@ -792,9 +792,12 @@ def test_the_waiting_time_is_kept_when_there_is_no_audit_file(tmp_path, monkeypa
     assert [type(call["elapsed_ms"]) for call in record["llm_calls"]] == [int]
 
 
-def test_arm0_and_arm1_say_where_the_time_went(tmp_path):
-    zero, one = _arm1(tmp_path, FakeChat({"fields": {}}))
-    names = ["analyze_start_command", "analyze_entry_port", "analyze_stack", "analyze_build_run", "analyze_env_db"]
+@pytest.mark.parametrize("parts, added", [({}, []), ({"build": lambda root: {"fields": {}}}, ["analyze_build_run"]),
+                                          ({"inspect_env": lambda root: 1 / 0}, ["analyze_env_db"])])
+def test_arm0_and_arm1_say_where_the_time_went(tmp_path, parts, added):
+    """연결하지 않은 분석은 돌지 않아 적지 않는다. 연결한 분석은 실패해도 적는다."""
+    zero, one = _arm1(tmp_path, FakeChat({"fields": {}}), **parts)
+    names = ["analyze_start_command", "analyze_entry_port", "analyze_stack", *added]
     assert [row["module"] for row in zero["measurements"]["modules"]] == names
     assert [(row["module"], row["calls"]) for row in one["measurements"]["modules"]] == [(name, 1) for name in [*names, "llm"]]
     assert one["measurements"]["modules"][:-1] == zero["measurements"]["modules"]
