@@ -1859,9 +1859,9 @@ PLAN_COSTS: plan_cost_api.PlanCosts | None = None
 app.include_router(plan_cost_api.router(lambda: PLAN_COSTS, lambda r, p: _own(r, p)))
 
 
-# ---- 교육 과정의 예산(`course_budget_api`). 공용 DB도, 기관 담당을 확인하는 역할 API도 아직 연결하지 않아 409로 답한다 ----
+# ---- 교육 과정의 예산(`course_budget_api`). 공용 DB를 아직 연결하지 않아 409로 답한다 ----
+# 기관 담당 확인은 기관 회원 부분(3.1·3.3, #603)이 만드는 `MANAGES_ORG`를 그대로 쓴다. 여기서 다시 정하면 그 값을 덮어쓴다.
 COURSE_BUDGETS: course_budget_api.CourseBudgets | None = None
-MANAGES_ORG: Callable[[int, str], bool] | None = None                      # (GitHub 숫자 ID, 기관 ID) → 지금 그 기관의 담당인가
 app.include_router(course_budget_api.router(lambda: COURSE_BUDGETS, lambda: MANAGES_ORG, _uid, _require_current))
 
 
