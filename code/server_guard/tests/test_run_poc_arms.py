@@ -136,17 +136,31 @@ def test_every_case_gets_its_own_budget_and_the_cost_is_kept(arms, ran, sent, tm
     assert "01 1안: success · 호출 1 · 토큰 10+5 · 비용 0.000060 USD" in capsys.readouterr().out
 
 
-def test_a_case_that_used_its_budget_does_not_stop_the_next_case(arms, ran, sent, tmp_path, monkeypatch, capsys):
-    """첫 사례의 요청이 실패하면 다시 보내려다 사례의 상한에 닿는다. 다음 사례는 새 예산으로 시작한다."""
+@pytest.fixture
+def busy_once(sent, monkeypatch):
+    """첫 요청만 503으로 실패한다. 요금이 나왔는지 알 수 없어 두 상한에 모두 센다."""
     answer = llm_arm._open
 
-    def busy_once(request, timeout):
+    def send(request, timeout):
         reply = answer(request, timeout)
         if len(sent) == 1:
             raise urllib.error.HTTPError(request.full_url, 503, "busy", {}, io.BytesIO(b""))
         return reply
-    monkeypatch.setattr(llm_arm, "_open", busy_once)
+    monkeypatch.setattr(llm_arm, "_open", send)
     monkeypatch.setattr(llm_arm.time, "sleep", lambda _: None)
+
+
+@pytest.mark.parametrize("cases", [["01"], ["01", "02"]])
+def test_the_approved_total_wins_when_both_limits_are_reached(arms, ran, sent, busy_once, tmp_path, cases):
+    """승인받은 전체 수도 다 썼으면 그 사례를 비교에서 빼고 실행을 끝낸다. 다음 사례에서야 알리지 않는다."""
+    assert arms.main([*_once(tmp_path, **{"max-calls": 1, "case-max-calls": 1}), "--cases", *cases]) == 1
+    record = _read(tmp_path / "once", "01_arm1.json")
+    assert (record["stop_reason"], [error["code"] for error in record["errors"]]) == ("calls", ["llm_call_cap"])
+    assert len(sent) == 1 and not (tmp_path / "once" / "02_arm1.json").exists()
+
+
+def test_a_case_that_used_its_budget_does_not_stop_the_next_case(arms, ran, sent, busy_once, tmp_path, capsys):
+    """첫 사례의 요청이 실패하면 다시 보내려다 사례의 상한에 닿는다. 다음 사례는 새 예산으로 시작한다."""
     assert arms.main(_once(tmp_path, **{"case-max-calls": 1})) == 0 and len(sent) == 3
     first, second = (_read(tmp_path / "once", f"{case}_arm1.json") for case in ("01", "02"))
     assert (first["stop_reason"], first["usage"]["calls"], first["usage"]["cost_usd"], first["errors"]) == ("calls", 1, None, [])
