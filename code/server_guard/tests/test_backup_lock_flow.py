@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from conftest import MANIFEST, World
@@ -211,6 +212,24 @@ def test_mcp_does_not_open_a_request_before_the_backup_is_ready():
     assert w.cloud.calls["lock_snapshot"] == 1
 
 
+def test_mcp_keeps_the_request_open_when_the_hold_cannot_be_recorded(monkeypatch):
+    ms, w, vid, session = _mcp()
+    ms._tool_prepare_backup(session, vid)
+    first = ms._tool_request_approval(session, vid)["request_id"]
+    w.fake._locks.clear()
+    w.cloud.inject("lock_snapshot", "fail_before", times=1)
+    append = session.audit.append
+
+    def disk_full(event, *args, **kwargs):
+        if event == "held" and kwargs.get("request_id") == first:
+            raise OSError("disk full")
+        return append(event, *args, **kwargs)
+    monkeypatch.setattr(session.audit, "append", disk_full)
+    with pytest.raises(OSError):
+        ms._tool_request_approval(session, vid)
+    assert session.requests[first].status == "pending"
+
+
 def test_mcp_puts_an_open_request_on_hold_when_its_backup_is_no_longer_ready():
     ms, w, vid, session = _mcp()
     ms._tool_prepare_backup(session, vid)
@@ -260,25 +279,76 @@ def test_the_web_leaves_out_only_the_volume_whose_backup_is_not_locked():
     assert session.backup == "done" and "backup_not_locked" in {e["code"] for e in session.pipeline.audit.entries}
     backend.submit("p1", "approve", True, "initial")
     volume = by_kind["volume"].resource_id
-    got = {k: (session.results[it.resource_id].outcome, session.results[it.resource_id].code) for k, it in by_kind.items()}
-    assert got == {"instance": ("EXECUTED", "EXECUTED"), "volume": ("HELD", "backup_not_locked"),
-                   "log_group": ("HELD", "log_data_needs_decision")}                    # 로그 그룹은 자기 게이트까지 가서 자기 이유로 판정된다
-    assert volume not in session.targets
+    got = {k: (r.outcome, r.code) for k, it in by_kind.items() if (r := session.results.get(it.resource_id))}
+    assert got == {"instance": ("EXECUTED", "EXECUTED"), "log_group": ("HELD", "log_data_needs_decision")}   # 로그 그룹은 자기 게이트까지 가서 자기 이유로 판정된다
+    assert volume not in session.targets and _row(backend, session, volume) == ("보류 · 실행 안 함", "사유 코드 backup_not_locked")
     assert session.cloud.get(volume).id == volume
     assert not [e for e in session.pipeline.audit.entries if e["resource_id"] == volume and e["event"] in ("owner_asked", "approval_issued")]
 
 
-def test_the_web_can_retry_the_left_out_volume_once_its_backup_is_locked():
+def _row(backend, session, resource_id):
+    [row] = [r for r in backend.result_rows(session) if resource_id in r["resource"]]
+    return row["status"], row["detail"]
+
+
+def test_the_web_can_approve_the_left_out_volume_after_preparing_its_backup_again():
     refuse = [True]
     backend, session, by_kind = _web(lambda: refuse[0])
+    volume = by_kind["volume"].resource_id
     backend.backup("p1")
     backend.submit("p1", "approve", True, "initial")
-    volume = by_kind["volume"].resource_id
+    backend.backup("p1")                                                                # 아직 잠글 수 없다 → 보류 그대로
     backend.submit("p1", "approve", True, "retry")
-    assert session.results[volume].code == "backup_not_locked"
+    assert volume not in session.targets and session.cloud.get(volume).id == volume
     refuse[0] = False
+    backend.backup("p1")
+    assert session.cloud.get(volume).id == volume and session.results[volume].code == "no_approval"   # 준비만으로는 지우지 않는다
     backend.submit("p1", "approve", True, "retry")
     assert session.results[volume].outcome == "EXECUTED"
+    with pytest.raises(WebActionError):                                                 # 보류한 대상이 없으면 승인한 뒤의 백업은 지금처럼 거절한다
+        backend.backup("p1")
+
+
+def test_the_web_checks_a_replacement_backup_that_finished_late():
+    """교체 백업이 대기 시간 안에 끝나지 않은 채 다른 조치를 승인해도, 나중에 그 백업의 복원 검사부터 이어 갈 수 있다."""
+    backend, session, by_kind = _web(lambda: False)
+    fake, volume, clock = session.cloud._inner, by_kind["volume"].resource_id, session.pipeline.clock
+    sid = fake.seed_snapshot(volume, age=timedelta(hours=1), tags={"env": "test"})
+    fake._locks[sid] = SnapshotLock("governance", clock.now() + timedelta(days=3))
+    backend._backup_max_wait, delay = timedelta(minutes=25), fake.snapshot_delay
+    fake.snapshot_delay = timedelta(minutes=60)
+    backend.backup("p1")
+    assert session.backup == "done" and len(fake.list_snapshots(volume)) == 2
+    backend.submit("p1", "approve", True, "initial")
+    fake.snapshot_delay = delay
+    clock.advance(timedelta(minutes=60))
+    backend.backup("p1")
+    backend.submit("p1", "approve", True, "retry")
+    assert session.results[volume].outcome == "EXECUTED" and len(fake.list_snapshots(volume)) == 2
+
+
+def test_the_approval_screen_and_history_leave_out_the_held_volume(monkeypatch):
+    from server_guard import api
+    backend, session, by_kind = _web()
+    volume = by_kind["volume"].resource_id
+    monkeypatch.setattr(api, "BACKEND", SimpleNamespace(cleanup=backend, mode="engine"))
+    monkeypatch.setattr(api, "_cleanup_session", lambda _: session)
+    backend.backup("p1")
+    for approve in (False, True):
+        if approve:
+            backend.submit("p1", "approve", True, "initial")
+        section = {line.label: line.value for line in api._engine_approval_out("p1", "initial").deleteSection}
+        assert volume not in str(section["삭제"])
+        [held] = [name for name in section["실행하지 않음(사람 확인·유지)"] if volume in name]
+        assert "잠그지 못" in held
+
+
+def test_reading_extra_resources_again_does_not_bring_a_held_volume_back(monkeypatch):
+    backend, session, by_kind = _web()
+    backend.backup("p1")
+    monkeypatch.setattr(backend, "_assess_raw", lambda _: SimpleNamespace(items=()))
+    backend._refresh_extras(session)
+    assert by_kind["volume"].resource_id not in {it.resource_id for it in backend.deletes(session)} and session.backup == "done"
 
 
 def test_the_web_takes_no_approval_when_only_unlocked_volumes_are_left():
@@ -288,18 +358,6 @@ def test_the_web_takes_no_approval_when_only_unlocked_volumes_are_left():
     with pytest.raises(WebActionError) as refused:
         backend.submit("p1", "approve", True, "initial")
     assert refused.value.status == 409 and session.approval == "pending" and session.results == {}
-
-
-def test_the_web_takes_no_approval_when_the_lock_record_cannot_be_saved(monkeypatch):
-    backend, session, _ = _web()
-    backend.backup("p1")
-
-    def disk_full(*_, **__):
-        raise OSError("disk full")
-    monkeypatch.setattr(session.pipeline.audit, "append", disk_full)
-    with pytest.raises(WebActionError) as refused:
-        backend.submit("p1", "approve", True, "initial")
-    assert refused.value.status == 503 and session.approval == "pending"
 
 
 def test_the_web_holds_only_the_volume_whose_replacement_backup_is_corrupted():
@@ -317,18 +375,40 @@ def test_the_web_holds_only_the_volume_whose_replacement_backup_is_corrupted():
     backend.backup("p1")
     assert session.backup == "done"
     backend.submit("p1", "approve", True, "initial")
-    assert (session.results[volume].outcome, session.results[volume].code) == ("HELD", "restore_failed")
+    assert volume not in session.results and _row(backend, session, volume) == ("보류 · 실행 안 함", "사유 코드 restore_failed")
     assert session.results[by_kind["instance"].resource_id].outcome == "EXECUTED" and session.cloud.get(volume).id == volume
 
 
 def test_the_web_still_blocks_everything_when_a_backup_itself_fails():
     """잠금이 아니라 백업·복원 검사가 실패하면 지금까지처럼 승인하지 않는다."""
-    backend, session, _ = _web(lambda: False)
+    backend, session, by_kind = _web(lambda: False)
+    session.items = [by_kind["instance"], by_kind["volume"]]                            # 삭제 대상이 그 볼륨 하나뿐이어도 서버 중지만 승인되지 않는다
     session.cloud._inner.create_snapshot = lambda *_: (_ for _ in ()).throw(AccessDenied("ec2:CreateSnapshot"))
     backend.backup("p1")
     assert session.backup == "failed"
     with pytest.raises(WebActionError):
         backend.submit("p1", "approve", True, "initial")
+
+
+def test_only_the_snapshot_that_was_checked_is_locked():
+    """검사 결과를 읽은 직후 새 백업이 완료돼도, 검사하지 않은 그 백업을 잠그지 않는다."""
+    w = World()
+    vid = _volume(w)
+    checked = w.fake.seed_snapshot(vid, age=timedelta(hours=1), tags={"env": "test"})
+    w.verifier.request(vid)
+    w.clock.advance(timedelta(minutes=21))                                              # 복원 검사 지연보다 길게
+    pipeline = Pipeline(cloud=w.cloud, clock=w.clock, channel=ScriptedChannel(w.clock, {}), audit=AuditLog(w.clock.now), verifier=w.verifier,
+                        ledger=w.ledger, intents=IntentLog())
+    status, newer = w.verifier.status, []
+
+    def then_another_finishes(volume_id):
+        st = status(volume_id)
+        if not newer:
+            newer.append(w.fake.seed_snapshot(vid, age=timedelta(0), tags={"env": "test"}))
+        return st
+    w.verifier.status = then_another_finishes
+    assert pipeline._lock_backups(Item(vid, "volume", "cleanup", "delete", "")) is None
+    assert set(w.fake._locks) == {checked} and newer[0] != checked
 
 
 # ---- 잠금 범위: 삭제로 사라지는 볼륨만 ----

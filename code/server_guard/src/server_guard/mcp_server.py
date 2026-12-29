@@ -201,8 +201,8 @@ def _tool_request_approval(session: GuardSession, resource_id: str) -> dict[str,
     if pending is None or it.action == "delete":                                     # 삭제는 재사용하기 전에도 준비가 그대로인지 다시 본다
         if (refused := _not_ready(session, it)) is not None:
             if pending is not None:                                                  # 승인해도 실행되지 않을 요청이다 — 보류로 돌리고, 준비가 끝나면 새로 묻는다
+                session.audit.append("held", request_id=pending.req.request_id, resource_id=resource_id, code=refused["code"])   # 기록을 먼저 저장한다 — 실패하면 요청은 대기로 남는다
                 pending.status = "hold"
-                session.audit.append("held", request_id=pending.req.request_id, resource_id=resource_id, code=refused["code"])
             return refused
     if pending is not None:
         return {"status": "PENDING_HUMAN_APPROVAL", "request_id": pending.req.request_id, "message": format_request(pending.req)}

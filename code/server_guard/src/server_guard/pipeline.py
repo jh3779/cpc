@@ -410,35 +410,38 @@ class Pipeline:
         복원 검사를 통과한 백업이 볼륨마다 있어야 한다. 하나라도 없으면 그 이유를 돌려주고 아무것도 잠그지 않는다(쓸모없는 스냅샷을 14일 동안 지울 수 없게 된다)."""
         if not self._needs_lock(item):
             return None
-        if (code := self._unprepared(item)) is not None:
+        code, checked = self._checked_backups(item)
+        if code is not None:
             return code
         try:
-            targets = self._lock_targets(item)
-        except Exception:                                          # noqa: BLE001 — 어느 볼륨이 사라지는지 모르면 보류다
+            targets = self._lock_targets(item, checked)
+        except Exception:                                          # noqa: BLE001 — 어느 볼륨이 사라지는지 모르거나 확인한 백업이 없으면 보류다
             return "backup_lock_unknown"
         return next((code for vid, sid in targets if (code := self._lock_one(vid, sid)) is not None), None)
 
     def _needs_lock(self, item: Item) -> bool:
         return (item.action, item.kind) in (("delete", "instance"), ("delete", "volume")) and self.profile.backup_lock
 
-    def _unprepared(self, item: Item) -> str | None:
-        """복원 검사를 통과한 백업이 볼륨마다 있는가(없으면 게이트와 같은 이유 코드). 서버를 지워도 남는 볼륨도 본다 — 게이트의 복원 검사 범위와 같다."""
+    def _checked_backups(self, item: Item) -> tuple[str | None, dict[str, str]]:
+        """(이유 코드, 볼륨 ID → **복원 검사를 통과한 그** 스냅샷 ID). 한 볼륨이라도 통과한 백업이 없으면 게이트와 같은 이유 코드를 돌려준다.
+        검증기는 부를 때마다 가장 새 백업을 다시 고르므로, 잠글 때는 다시 고르지 않고 여기서 확인한 ID를 쓴다. 서버를 지워도 남는 볼륨도 본다(게이트의 복원 검사 범위와 같다)."""
+        checked: dict[str, str] = {}
         for vid in self._volumes_of(item.resource_id, item.kind):
             st = self.verifier.status(vid)
             if st is None:
-                return "no_backup"
+                return "no_backup", {}
             if st.check is not None and st.check.status == "FAILED":
-                return "restore_failed"
+                return "restore_failed", {}
             if st.check is None or st.check.status != "SUCCEEDED":
-                return "restore_pending"
+                return "restore_pending", {}
             if not restore_depth_ok(st.check.level, self.required_restore_depth):
-                return "restore_depth_insufficient"
-        return None
+                return "restore_depth_insufficient", {}
+            checked[vid] = st.snapshot_id
+        return None, checked
 
-    def _lock_targets(self, item: Item) -> list[tuple[str, str]]:
-        """(볼륨 ID, 백업 스냅샷 ID) — 이 삭제로 **사라지는** 볼륨만. 서버를 지워도 남는 볼륨의 백업은 잠그지 않는다."""
-        volumes = destroyed_volumes(self.cloud, self.cloud.get(item.resource_id))
-        return [(v.id, st.snapshot_id) for v in volumes if (st := self.verifier.status(v.id)) is not None]
+    def _lock_targets(self, item: Item, checked: dict[str, str]) -> list[tuple[str, str]]:
+        """(볼륨 ID, 백업 스냅샷 ID) — 이 삭제로 **사라지는** 볼륨만. 확인한 백업이 없는 볼륨이 사라지면 `KeyError`다(호출한 쪽이 보류한다)."""
+        return [(v.id, checked[v.id]) for v in destroyed_volumes(self.cloud, self.cloud.get(item.resource_id))]
 
     def _lock_one(self, vid: str, sid: str) -> str | None:
         record = partial(self.audit.append, INTENT_EVENT, request_id=f"lk-{sid}", resource_id=sid,
@@ -448,10 +451,11 @@ class Pipeline:
     def _unlockable_backups(self, item: Item) -> list[str]:
         """새로 떠야 잠글 수 있는 백업의 볼륨 ID: 이미 걸린 잠금이 모자라거나(늘리지 않는다), 다른 사람이 만든 스냅샷이라 잠그지 못했다.
         CPC가 만든 스냅샷을 잠그지 못한 것은 넣지 않는다 — 새로 떠도 같은 이유로 막혀 실행할 때마다 스냅샷만 는다. 검사를 통과하지 못했거나 읽지 못한 백업도 넣지 않는다."""
-        if not self._needs_lock(item) or self._unprepared(item) is not None:
+        code, checked = self._checked_backups(item) if self._needs_lock(item) else ("", {})
+        if code is not None:
             return []
         try:
-            targets = self._lock_targets(item)
+            targets = self._lock_targets(item, checked)
             ours = {s.id for vid, _ in targets for s in self.cloud.list_snapshots(vid) if "cleanup-request-id" in s.tags}   # `ensure_snapshot`이 다는 태그
         except Exception:                                          # noqa: BLE001 — 이유는 뒤의 `_lock_backups`가 다시 읽어 보류로 남긴다
             return []
