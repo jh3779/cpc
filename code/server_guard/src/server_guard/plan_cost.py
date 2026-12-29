@@ -53,7 +53,7 @@ REASONS = {                                               # 화면에 보일 문
 @dataclass(frozen=True)
 class PlanCost:
     calculated_at: datetime
-    collected_until: datetime | None                      # 이 계획의 자원이 있는 곳 가운데 가장 늦게 읽은 시각. 한 곳이라도 못 읽었으면 None
+    collected_until: datetime | None                      # 이 계획의 자원이 있는 곳 가운데 가장 덜 읽은 곳의 시각. 한 곳이라도 못 읽었으면 None
     server: Decimal
     public_ipv4: Decimal
     storage: Decimal
