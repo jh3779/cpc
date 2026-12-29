@@ -15,6 +15,7 @@ import pytest
 
 from server_guard import poc_runner
 from server_guard.poc_fields import FIELD_NAMES, SKIPPED_DIRS, field
+from server_guard.stack import analyze_stack
 
 
 class FakeChat:
@@ -1189,6 +1190,18 @@ def test_a_candidate_only_language_is_never_confirmed(tmp_path, value):
         record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", item)), synthetic_case=True)
         assert record["fields"]["language"]["status"] == "candidate" and _values(record, "language") == [value]
         assert "llm_field_rejected" not in [error["code"] for error in record["errors"]]
+
+
+@pytest.mark.parametrize("value, manifest, text", [("rust", "Cargo.toml", "[package]\nname = 'a'\n"), ("c++", "CMakeLists.txt", "project(a CXX)\n")])
+def test_the_model_can_prove_a_candidate_only_language(tmp_path, value, manifest, text):
+    """0안이 근거를 내지 못하는 저장소에서도 그 언어의 설정 파일을 보내, 모델이 근거 줄을 댈 수 있게 한다."""
+    (tmp_path / manifest).write_text(text, encoding="utf-8")
+    base = poc_runner.run_arm0(tmp_path, case_id="01", commit="0000000", inspect_stack=analyze_stack)
+    assert base["fields"]["language"]["status"] == "unknown"
+    chat = FakeChat(_reply("language", {"status": "candidate", "candidates": [{"value": value}],
+                                        "evidence": [{"path": manifest, "line_start": 1, "line_end": 1}]}))
+    record = poc_runner.run_arm1(base, tmp_path, chat, synthetic_case=True)
+    assert f"=== {manifest} ===" in chat.prompts[0] and _values(record, "language") == [value]
 
 
 def test_other_languages_the_tool_offered_are_dropped(tmp_path):

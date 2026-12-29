@@ -49,7 +49,8 @@ _CANDIDATE_LANGUAGES = ("c++", "rust")                               # 후보로
 MAX_SENT_FILES = 12
 MAX_SENT_BYTES = 60_000
 _CONFIG_NAMES = ("Dockerfile", "package.json", "requirements.txt", "pyproject.toml", "pom.xml", "build.gradle",
-                 "build.gradle.kts", "src/main/resources/application.properties", "src/main/resources/application.yml")
+                 "build.gradle.kts", "Cargo.toml", "CMakeLists.txt",
+                 "src/main/resources/application.properties", "src/main/resources/application.yml")
 # 보낼 파일은 모양별로 가리지 않고 줄째 가린다(더 가려도 잃는 것은 LLM의 정보뿐이다).
 _SENSITIVE_LINE = re.compile(r"(?i)secret|token|pass|pwd|key|auth|cred|cookie|session|signature|sig=|bearer|basic\s|://[^/\s\"']*@")
 _OPEN_END = ("=", ":", "(", "{", "[", "|", "\\", ",", "-", "+")              # 줄이 이렇게 끝나면 값이 다음 줄로 이어질 수 있다
