@@ -108,7 +108,7 @@ def _close(out: list[tuple[str, str, int, int]], buffer: str, start: int, end: i
     return _heredocs(args, split) if inner and inner[0].upper() in ("RUN", "COPY", "ADD") else []
 
 
-def _instructions(text: str, split: re.Pattern[str] = _WORDS[0]) -> list[tuple[str, str, int, int]]:
+def _instructions(text: str, split: re.Pattern[str]) -> list[tuple[str, str, int, int]]:
     """Dockerfile의 (명령, 인자, 시작 줄, 끝 줄). 주석·heredoc 본문은 명령으로 읽지 않는다.
 
     이어 쓴 줄(`\\`)은 Docker가 읽는 대로 읽는다: 앞뒤를 그대로 붙이고, 사이의 빈 줄·주석은 건너뛰고, 이어 쓴 채 파일이 끝난 명령은 닫는다.
@@ -139,12 +139,18 @@ def _instructions(text: str, split: re.Pattern[str] = _WORDS[0]) -> list[tuple[s
     return out
 
 
-def _final_stage(text: str, split: re.Pattern[str]) -> tuple[tuple[str, int, int] | None, tuple[str, int, int] | None]:
+def dockerfile_readings(text: str) -> list[list[tuple[str, str, int, int]]]:
+    """Dockerfile의 명령 목록. heredoc의 범위가 BuildKit 버전에 따라 다르면 둘이다(지금 규칙이 앞). 어느 쪽인지는 알 수 없으니 쓰는 쪽이 모두 본다."""
+    now, before = (_instructions(text, split) for split in _WORDS)
+    return [now] if now == before else [now, before]
+
+
+def _final_stage(instructions: list[tuple[str, str, int, int]]) -> tuple[tuple[str, int, int] | None, tuple[str, int, int] | None]:
     """마지막 단계에서 실제로 쓰이는 (ENTRYPOINT, CMD)."""
     stages: dict[str, tuple[Any, Any]] = {}
     entrypoint = command = None
     alias, own_command = None, False
-    for name, args, start, end in _instructions(text, split):
+    for name, args, start, end in instructions:
         if name == "FROM":
             if alias:
                 stages[alias] = (entrypoint, command)
@@ -271,12 +277,15 @@ def _docker_argv(entrypoint: tuple[str, int, int] | None, command: tuple[str, in
 
 
 def _docker_start(text: str) -> _Found | None:
-    """Dockerfile의 시작 명령. BuildKit 버전에 따라 heredoc의 범위가 달라 시작 명령이 달라지면 해석하지 못한 것으로 둔다."""
-    now, before = (_final_stage(text, split) for split in _WORDS)
-    if now == before:
-        return _docker_argv(*now)
-    lines = sorted({item[1:] for item in (*now, *before) if item is not None})
-    return _Found(None, tuple(evidence("Dockerfile", start, end) for start, end in lines))
+    """Dockerfile의 시작 명령. 읽는 규칙에 따라 실행할 명령이 달라지면 해석하지 못한 것으로 둔다."""
+    every = [_docker_argv(*_final_stage(instructions)) for instructions in dockerfile_readings(text)]
+    found = [item for item in every if item is not None]
+    if not found:
+        return None
+    same = len(found) == len(every) and all(item.argv == found[0].argv for item in found)
+    shared = tuple(line for line in found[0].evidence if all(line in item.evidence for item in found))
+    lines = {line["line_start"]: line for item in found for line in item.evidence}
+    return _Found(found[0].argv if same else None, shared if same and shared else tuple(lines[number] for number in sorted(lines)))
 
 
 def _script_line(text: str) -> int:
@@ -396,4 +405,3 @@ def analyze_start_command(service_root: str | Path) -> dict[str, Any]:
 
 # ---- 다른 모듈(`stack`)이 같은 규칙을 쓰기 위한 공개 이름. 동작은 위와 같다. ----
 JSON_TOKEN = _JSON_TOKEN
-dockerfile_instructions = _instructions

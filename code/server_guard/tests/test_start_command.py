@@ -473,6 +473,14 @@ def test_a_command_that_docker_versions_read_differently_is_not_settled(tmp_path
     assert (field["status"], field["reason"]) == ("unknown", "dynamic_or_multi_step") and field["evidence"][0]["line_start"] == 2
 
 
+@pytest.mark.parametrize("start, line", [("ENTRYPOINT node server.js", 2), ('CMD ["node", "server.js"]', 2)])
+def test_the_same_command_in_both_readings_is_kept(tmp_path, start, line):
+    """본문에서 달라지는 것이 실행할 명령을 바꾸지 않으면 그대로 확정한다. 셸 형식 ENTRYPOINT는 CMD를 쓰지 않는다."""
+    body = 'CMD ["node", "worker.js"]' if start.startswith("ENTRYPOINT") else 'CMD ["node", "server.js"]'
+    field = _field(_repo(tmp_path, Dockerfile=f"FROM node:20\n{start}\nCOPY in<< <<EOF /tmp/\n{body}\nEOF\n"))
+    assert field["value"]["argv"] == ["node", "server.js"] and field["evidence"][0]["line_start"] == line
+
+
 def test_a_heredoc_with_a_spaced_name_before_the_command_changes_nothing(tmp_path):
     text = 'FROM node:20\nRUN <<  EOF\nCMD ["node", "fake.js"]\nEOF\nCMD ["node", "server.js"]\n'
     assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]

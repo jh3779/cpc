@@ -1569,6 +1569,21 @@ def test_a_command_inside_a_build_heredoc_is_not_the_start_command(tmp_path, lin
     _guessed(tmp_path, served, _cmd(body), "candidate", "server_code_unverified")
 
 
+@pytest.mark.parametrize("first, copied, status", [
+    ("--require=./setup.js", "--no-warnings", "candidate"), ("--no-warnings", "--require=./setup.js", "candidate"), ("--no-warnings", "--trace-warnings", "confirmed"),
+])
+def test_node_options_are_checked_in_every_reading_of_the_dockerfile(tmp_path, first, copied, status):
+    docker = f'FROM node:20\nWORKDIR /app\nCOPY . .\nENV NODE_OPTIONS={first}\nCOPY in<< <<EOF /tmp/\nENV NODE_OPTIONS={copied}\nEOF\nCMD ["node", "server.js"]\n'
+    files = {"package.json": '{"dependencies": {"express": "^4"}}\n', "server.js": SERVER_JS, "Dockerfile": docker}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+def test_an_image_read_differently_is_not_a_settled_version(tmp_path):
+    docker = 'FROM python:3.12\nCOPY in<< <<EOF /tmp/\nFROM python:3.11\nEOF\nCMD ["python", "app.py"]\n'
+    version = _stack(tmp_path, {"requirements.txt": "flask\n", ".python-version": "3.12\n", "app.py": FLASK, "Dockerfile": docker})["fields"]["version"]
+    _check(version, "candidate", ["3.11", "3.12"], "conflicting_evidence")
+
+
 def test_a_package_script_with_two_steps_leaves_the_server_a_candidate(tmp_path):
     _guessed(tmp_path, NODE_APP, {"package.json": _package("node migrate.js && node worker.js")}, "candidate", "server_code_unverified")
 

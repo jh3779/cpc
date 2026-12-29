@@ -14,7 +14,7 @@ from .build_run import valid_version
 from .poc_fields import evidence, field
 from .stack_base import Found, Proof, _Files, _Language, _Way, _add, _candidates, _pick
 from .stack_runtime import LANGUAGES, _Runtime
-from .start_command import dockerfile_instructions, program_argv
+from .start_command import dockerfile_readings, program_argv
 
 # ---- is_server ----
 _SERVER_COMMANDS = {command: framework for language in LANGUAGES.values() for command, framework in language.server_commands.items()}
@@ -119,10 +119,15 @@ def _runs_on(language: _Language, declared: str, image: str) -> bool | None:
 
 
 def _image_version(files: _Files, language: _Language) -> Found:
+    readings = dockerfile_readings(files.text("Dockerfile") or "")
+    return {version: proof for instructions in readings for version, proof in _stage_image(instructions, language).items()}
+
+
+def _stage_image(instructions: list[tuple[str, str, int, int]], language: _Language) -> Found:
     """Dockerfile 마지막 단계의 베이스 이미지 태그. 앞 단계를 `FROM <이름>`으로 이으면 그 단계의 이미지다."""
     stages: dict[str, tuple[str, int, int]] = {}
     last: tuple[str, int, int] | None = None
-    for name, args, start, end in dockerfile_instructions(files.text("Dockerfile") or ""):
+    for name, args, start, end in instructions:
         if name != "FROM":
             continue
         tokens = [token for token in args.split() if not token.startswith("--")]
