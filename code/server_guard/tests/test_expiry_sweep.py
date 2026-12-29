@@ -4,7 +4,7 @@ from datetime import datetime
 import pytest
 
 from server_guard.expiry_day import KST
-from server_guard.expiry_sweep import SWEEP_KINDS, ExpiryRecord, record_expiry, sweep_account
+from server_guard.expiry_sweep import SWEEP_KINDS, ExpiryRecord, Sweep, record_expiry, sweep_account
 from server_guard.model import Resource, Snapshot, Volume
 from server_guard.port import AccessDenied
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
@@ -61,7 +61,11 @@ def _resource(resource_id="i-1", kind="instance", tags=None):
 
 
 def _sweep(database, *resources, now=NOW, denied=()):
-    return sweep_account(database, Cloud(*resources, denied=denied), cloud_account_id="acc", location="ap-northeast-2", now=now)
+    return _sweep_cloud(database, Cloud(*resources, denied=denied), now=now)
+
+
+def _sweep_cloud(database, cloud, *, now=NOW, confirm=lambda: True):
+    return sweep_account(database, cloud, cloud_account_id="acc", location="ap-northeast-2", now=now, confirm=confirm)
 
 
 # ---------- 만료일 기록 ----------
@@ -93,14 +97,22 @@ def test_a_plan_the_service_does_not_know_for_that_account_is_not_used(seeded, p
     assert _row(seeded, number)["plan_id"] is None
 
 
-def test_an_unknown_expiry_is_filled_but_a_known_one_is_not_overwritten(seeded):
+def test_a_date_changed_in_aws_is_followed_until_someone_answers(seeded):
     number, _ = _record(seeded)
-    assert _record(seeded, _tags("2027-02-01")) == (number, ExpiryRecord.DIFFERENT)
+    assert _record(seeded, _tags("2027-01-20")) == (number, ExpiryRecord.SAME)
+    assert _row(seeded, number)["expires_at"] == "2027-01-20T15:00:00+00:00"
+    with seeded.transaction() as tx:                     # 사람이 CPC에서 연장했다
+        tx.execute("UPDATE resources SET expires_at = ?, response_gen = 1 WHERE resource_no = ?",
+                   ("2027-01-27T15:00:00+00:00", number))
+    assert _record(seeded, _tags("2027-01-20")) == (number, ExpiryRecord.DIFFERENT)
+    assert _row(seeded, number)["expires_at"] == "2027-01-27T15:00:00+00:00"
+
+
+def test_a_keep_tag_added_later_is_reported_and_not_recorded(seeded):
+    number, _ = _record(seeded)
     assert _record(seeded, _tags(keep="true")) == (number, ExpiryRecord.DIFFERENT)
-    assert _row(seeded, number)["expires_at"] == "2027-01-08T15:00:00+00:00"
-    with seeded.transaction() as tx:
-        tx.execute("UPDATE resources SET expires_at = NULL WHERE resource_no = ?", (number,))
-    assert _record(seeded, _tags("2027-02-01")) == (number, ExpiryRecord.SAME)
+    row = _row(seeded, number)
+    assert (row["expires_at"], row["kept_at"]) == ("2027-01-08T15:00:00+00:00", None)
 
 
 def test_an_old_tag_does_not_undo_an_answer(seeded):
@@ -126,7 +138,7 @@ def test_a_kind_that_cannot_be_read_is_reported_and_not_called_gone(seeded):
     result = _sweep(seeded, denied=("db_instance",))
     with seeded.transaction() as tx:
         server = tx.one("SELECT resource_no FROM resources WHERE resource_id = 'i-1'")["resource_no"]
-    assert result.unchecked == ("db_instance",) and result.gone == {server}
+    assert result.unchecked == (("db_instance", "AccessDenied"),) and result.gone == {server}
 
 
 def test_a_resource_whose_tag_was_removed_is_still_there(seeded):
@@ -134,9 +146,9 @@ def test_a_resource_whose_tag_was_removed_is_still_there(seeded):
     assert _sweep(seeded, _resource(tags={"env": "test"})).gone == frozenset()
 
 
-def test_the_sweep_reports_a_changed_tag_and_a_resource_without_a_team(seeded):
+def test_the_sweep_reports_a_different_tag_and_a_resource_without_a_team(seeded):
     _sweep(seeded, _resource())
-    result = _sweep(seeded, _resource(tags=_tags("2027-02-01")), _resource("i-2", tags=_tags(plan="plan-unknown")))
+    result = _sweep(seeded, _resource(tags=_tags(keep="true")), _resource("i-2", tags=_tags(plan="plan-unknown")))
     assert len(result.different) == 1 and len(result.without_team) == 1
     assert result.different != result.without_team
 
@@ -164,7 +176,7 @@ def test_a_resource_registered_during_the_sweep_is_not_gone(seeded):
                 _record(seeded, _tags(plan="plan-unknown"), resource_id="i-new")
             return super().list_inventory(kinds)
     _sweep(seeded, _resource("i-old"))
-    result = sweep_account(seeded, Busy(), cloud_account_id="acc", location="ap-northeast-2", now=NOW)
+    result = _sweep_cloud(seeded, Busy())
     rows = _rows(seeded)
     assert result.gone == {rows["i-old"]["resource_no"]}
     assert result.without_team == (rows["i-new"]["resource_no"],)
@@ -177,9 +189,30 @@ def test_an_error_the_adapter_does_not_translate_stops_only_that_kind(seeded):
                 raise RuntimeError("ExpiredToken")           # `Boto3Cloud`는 변환표에 없는 `ClientError`를 그대로 낸다
             return super().list_inventory(kinds)
     _sweep(seeded, _resource())
-    result = sweep_account(seeded, Expired(_resource("vol-1", "volume")), cloud_account_id="acc", location="ap-northeast-2", now=NOW)
-    assert result.unchecked == ("instance",) and result.gone == frozenset()
+    result = _sweep_cloud(seeded, Expired(_resource("vol-1", "volume")))
+    assert result.unchecked == (("instance", "RuntimeError"),) and result.gone == frozenset()
     assert _rows(seeded)["vol-1"]["expires_at"] == "2027-01-08T15:00:00+00:00"
+
+
+def test_nothing_is_written_when_the_connection_changed_while_reading(seeded):
+    asked = []
+
+    class Watched(Cloud):
+        def list_inventory(self, kinds=None):
+            assert not asked                                 # 모두 읽은 뒤에만 연결을 확인한다
+            return super().list_inventory(kinds)
+
+    def confirm():
+        asked.append(True)
+        return False
+    _sweep(seeded, _resource())
+    before = _rows(seeded)
+    changed = Watched(_resource(tags=_tags("2027-01-20")), _resource("i-2"),
+                      _resource("vol-1", "volume", {"provision-id": "plan-1"}), denied=("role",))
+    result = _sweep_cloud(seeded, changed, confirm=confirm)
+    assert _rows(seeded) == before and asked == [True]
+    assert result == Sweep(counts=result.counts, unchecked=(("role", "AccessDenied"),), discarded=True)
+    assert dict(result.counts) == {kind: {"instance": 2, "volume": 1}.get(kind, 0) for kind in SWEEP_KINDS if kind != "role"}
 
 
 def test_a_date_without_a_next_day_does_not_stop_the_sweep(seeded):
@@ -211,7 +244,7 @@ def test_the_sweep_registers_what_has_no_expiry_with_its_plan(seeded):
 
 def test_a_kind_that_cannot_be_read_does_not_stop_the_registration(seeded):
     result = _sweep(seeded, _resource("vol-1", "volume", {"provision-id": "plan-1"}), denied=("instance", "role"))
-    assert result.unchecked == ("instance", "role") and result.unregistered == ()
+    assert [kind for kind, _ in result.unchecked] == ["instance", "role"] and result.unregistered == ()
     assert _rows(seeded)["vol-1"]["plan_id"] == "plan-1"
 
 
