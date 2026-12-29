@@ -252,6 +252,14 @@ MASKED = [
     ("Dockerfile", "RUN tool --token \\\n  one --password \\\n  hunter2 \\\n  --port 8080", "hunter2", "--port 8080"),
     ("Dockerfile", "RUN tool --no-auth \\\n  --password \\\n  hunter2 \\\n  --port 8080", "hunter2", "--port 8080"),
     ("a.toml", '["database.main"]\nname = "DB_PASSWORD"\nvalue = "hunter2"\n["server.port"]\nvalue = 8080', "hunter2", "value = 8080"),
+    ("a.toml", '["database,primary"]\nname = "DB_PASSWORD"\nvalue = "hunter2"\n[["server[port]"]]\nvalue = 8080', "hunter2", "value = 8080"),
+    # `=\\`나 `값\\` 다음 줄의 들여쓰지 않은 첫 글자는 앞의 값에 붙는다. 들여썼으면 다른 옵션이다
+    ("Dockerfile", "RUN tool --token=\\\n--hunter2 \\\n  --port 8080", "hunter2", "--port 8080"), ("Dockerfile", "RUN tool --token=\\\n\\\n--hunter2 --port 8080", "hunter2", "--port 8080"),
+    ("Dockerfile", "RUN tool --token \\\n  abc\\\n--hunter2 \\\n  --port 8080", "hunter2", "--port 8080"),
+    # DB 주소라도 계정이 들어 있으면 가린다. 주소가 아닌 값도 그대로 가린다
+    ("a.js", 'const url = remote ? tokenizedUrl :\n  "postgres://app:hunter2@db/app";', "hunter2", "@db/app"), ("a.js", 'const url = { tokenizedUrl:\n  "hunter2", port: 80 };', "hunter2", "port: 80"),
+    ("a.py", 'DB_AUTH = "postgres:hunter2"\nport = 80', "hunter2", "port = 80"), ("a.py", 'DB_PASSWORD = "redis:hunter2"\nport = 80', "hunter2", "port = 80"),
+    ("a.js", 'const token = remote ? remoteToken : "hunter2";\nconst port = 80;', "hunter2", "port = 80"), ("a.js", 'const token = "mysql://db/app?password=hunter2";\nconst port = 80;', "hunter2", "port = 80"),
     ("a.yml", "credentials:\n  a: hunter2 --token \\\n    x\nport: 80", "hunter2", "port: 80"),
     ("a.properties", "password=\\\n  one \\\n  hunter2\nport=80", "hunter2", "port=80"),
     # 값이 이름보다 먼저 와도 같은 구역이면 가리고, 다른 구역의 값은 남긴다
@@ -332,6 +340,11 @@ def test_a_value_that_goes_on_is_masked_with_windows_line_ends():
     ("Dockerfile", "RUN login $API_TOKEN \\\n  && serve --port 80"), ("Dockerfile", 'RUN tool --token \\\n  "$API_TOKEN" \\\n  --port 8080'),
     ("a.toml", '[server.port]\nvalue = 8080\n\n[database]\nname = "DB_PASSWORD"'), ("a.ini", "[server]\nvalue = 8080\n[database] ; main\nname = DB_PASSWORD"),
     ("a.toml", '[server.port]\nvalue = 8080\n["database.main"]\nname = "DB_PASSWORD"'), ("a.toml", '["database.main"]\nname = "DB_PASSWORD"\n[["server.port"]]\nvalue = 8080'),
+    ("a.toml", '[server.port]\nvalue = 8080\n["database,primary"]\nname = "DB_PASSWORD"'), ("a.toml", "[server.port]\nvalue = 8080\n[ 'database[main]' . \"a\\\"b\" ] # main\nname = \"DB_PASSWORD\""),
+    ("a.toml", '["database,primary"]\nname = "DB_PASSWORD"\n[["server[port]"]]\nvalue = 8080'),
+    ("a.js", 'const url = useRemote ? tokenizedUrl :\n  "sqlite:///app.db";'), ("a.js", 'const url = useRemote ? tokenizedUrl : "sqlite:///app.db";'), ("a.js", 'const url = useRemote ?\n  tokenizedUrl :\n  "sqlite:///app.db";'),
+    ("a.js", 'const url = useRemote ?\n  remoteSession :\n  "sqlite:///app.db";'), ("a.js", 'const url = useRemote\n  ? remoteSession\n  : "postgres://db/app";'), ("A.java", 'String url = remote ? tokenUrl :\n    "jdbc:mysql://db:3306/app";'),
+    ("Dockerfile", "RUN tool --token=\\\n  --port 8080"),
     ("a.js", 'const url = useRemote ? remoteSession :\n  "sqlite:///app.db";'), ("a.js", 'const url = useRemote ? remoteSession : (\n  "sqlite:///app.db");'),
     ("Dockerfile", "RUN tool --no-auth \\\n  --port 8080 \\\n  --host db"),
     ("a.toml", '[[env]]\nname = "DB_PASSWORD"\n[[env]]\nvalue = 8080'), ("a.py", 'session = (\n    sessionmaker(bind=create_engine("sqlite:///app.db"))\n)'), ("a.yml", "- key: app\n  operator: In"), ("a.xml", "<name>port</name>\n<value>80</value>")])

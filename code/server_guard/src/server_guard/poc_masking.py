@@ -35,6 +35,8 @@ _STRING = re.compile(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`"
 _PAIR = re.compile(rf"(?i)((?<![\w.-])[\w.-]*{_ANY}[\w.-]*[\"']?(?:\s*=\s*|:\s*)|(?<![\w-])--?[\w-]*{_ANY}[\w-]*\s+)([^\s\"'`,;)}}\]]+)")
 _ASSIGN = re.compile(rf"(?i)^(\s*(?:-\s+)?(?:(?:export|ENV|ARG)\s+)?[\w.-]*{_ANY}[\w.-]*\s*[=:]\s*|\s*ENV\s+[\w.-]*{_ANY}[\w.-]*\s+)([^\s\"'`].*)$")
 _PLAIN = re.compile(r"(?i)(?:true|false|null|none|[|>][+-]?|[\^~<>=v]*\d+(?:\.[\dx*]+)+[\w.-]*|\$\{[^{}:]+\}|\$\w+|<redacted>|\$\{[^{}]*<redacted>\})")
+# 계정과 비밀번호가 없거나 이미 가린 DB 주소. 비밀 이름 옆에 있어도 값이 아니라 DB의 근거다: `원격 ? tokenizedUrl : "sqlite:///app.db"`
+_DB_ADDRESS = re.compile(rf"(?i)(?:jdbc:sqlite:|(?:jdbc:)?(?:postgres(?:ql)?|mysql|mariadb|sqlite|mongodb|rediss?)(?:\+\w+)*://)(?:[^@/\s]*{REDACTED}@)?[^@?;\s]*")
 _NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
 _WORD_NAME = re.compile(r"[A-Z]{2,}")                            # `PORT`처럼 밑줄이 없는 이름
 # 문자열 앞이 이렇게 끝나면 그 자리는 값이다: 비밀 이름에 대입, `set_password(…)`의 인자, 명령의 옵션
@@ -71,8 +73,8 @@ _VALUE_TAG = re.compile(r"(?i)(<value>)[^<]+")
 _VALUE_KEY = re.compile(r"(?i)^(\s*(?:-\s+)?)[\"']?value[\"']?\s*[:=]|<value>")
 _ANY_NAME = re.compile(r"(?i)^\s*(?:-\s+)?[\"']?name[\"']?\s*[:=]|<name>")
 _ITEM = re.compile(r"\s*-\s")
-# 항목이 끝나는 줄. `[database]`·`[[servers]]` 같은 TOML·INI의 구역 제목도 끝이다
-_ITEM_END = re.compile(r"\s*(?:[}\]]|</|---|\[\[?[\w.\"'-][^\[\],]*\]\]?\s*(?:[#;].*)?$)")
+# 항목이 끝나는 줄. `[database]`·`[[servers]]` 같은 TOML·INI의 구역 제목도 끝이다. 따옴표 안의 쉼표와 대괄호는 이름의 일부다
+_ITEM_END = re.compile(r"""\s*(?:[}\]]|</|---|\[\[?(?:[\w."'-][^\[\],]*|(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\[\],"'])+)\]\]?\s*(?:[#;].*)?$)""")
 _OPEN_TAG = re.compile(rf"(?i)<([\w.:-]*{_WORD}[\w.:-]*|value)(?:\s[^<>]*)?(?<!/)>(?![^\n]*</)")
 _XML_TEXT = re.compile(r"(^|>)[^<>]*[^<>\s][^<>]*(?=<|$)")
 _HEREDOC = re.compile(r"<<-?\s*[\"']?(\w+)")
@@ -117,8 +119,8 @@ def _masked_config(lines: list[str], xml: bool) -> list[str]:
                 _, mark, rest = line.partition(until)
                 out.append(REDACTED + mark + _line(rest, False, False) if mark else REDACTED)
                 until = "" if mark else until
-            elif until == "--":                                  # 앞줄이 `--token \`로 끝났다. 값 하나만 가리고 뒤의 옵션은 남긴다
-                line, until = _argument(redact_secrets(line)[0])
+            elif until in ("--", "--="):                         # 앞줄이 `--token \`이나 `--token=\`로 끝났다. 값 하나만 가리고 뒤의 옵션은 남긴다
+                line, until = _argument(redact_secrets(line)[0], until)
                 out.append(line)
             elif until == "\\":                                  # 앞줄이 `\`로 끝났다
                 out.append(REDACTED)
@@ -162,11 +164,13 @@ def _masked_config(lines: list[str], xml: bool) -> list[str]:
     return out
 
 
-def _argument(line: str) -> tuple[str, str]:
-    """`--token \\` 다음 줄에서 값 하나를 가린 줄과, 값이 아직 끝나지 않았으면 다음 줄에 이어 쓸 표시."""
+def _argument(line: str, until: str) -> tuple[str, str]:
+    """`--token \\` 다음 줄에서 값 하나를 가린 줄과, 값이 아직 끝나지 않았으면 다음 줄에 이어 쓸 표시.
+
+    `until`이 `--=`이면 `--token=\\`이나 `값\\`의 다음 줄이라, 들여쓰지 않은 첫 글자가 앞의 값에 바로 붙는다."""
     if line.strip() in ("", "\\") or line.lstrip().startswith("#"):       # 값이 더 아래에 있다. 이어진 명령 사이의 주석은 지나간다
-        return line, "--"
-    if line.lstrip().startswith("--"):                           # 앞의 옵션은 값이 없는 것이었다
+        return line, "--" if line.strip() == "\\" and line[0].isspace() else until
+    if line.lstrip().startswith("--") and (until == "--" or line[0].isspace()):      # 앞의 옵션은 값이 없는 것이었다
         return _rest(line)
     found = _ARGUMENT.match(line) if len(line) <= _MAX_LINE else None
     if found is None:                                            # 닫히지 않은 따옴표. 어디서 끝나는지 몰라 이어진 줄을 모두 가린다
@@ -175,7 +179,7 @@ def _argument(line: str) -> tuple[str, str]:
     if not _REFERENCE.fullmatch(value):                          # `$API_TOKEN`은 값이 아니라 이름이다
         value = REDACTED
     if rest.rstrip() == "\\" and not rest[0].isspace():          # `값\`은 다음 줄의 첫 글자와 붙는다
-        return line[:found.start(1)] + value + rest, "--"
+        return line[:found.start(1)] + value + rest, "--="
     rest, until = _rest(rest)
     return line[:found.start(1)] + value + rest, until
 
@@ -185,7 +189,7 @@ def _rest(line: str) -> tuple[str, str]:
     if len(line) > _MAX_LINE or not _WRAPPED.search(line):
         return REDACTED if _too_long(line) else _line(line, False, False), ""
     head = line.rstrip()[:-1]
-    return _line(head, False, False) + line[len(head):], "--" if _OPTION.search(line) else "\\"
+    return _line(head, False, False) + line[len(head):], ("--=" if head.endswith("=") else "--") if _OPTION.search(line) else "\\"
 
 
 def _valued(lines: list[str]) -> set[int]:
@@ -457,7 +461,7 @@ def _line(line: str, code: bool, bare: bool, inside: str = "") -> str:
                  and not (bare and match.start() <= 200 and _listed(shape[:end], rest, after)))
         alone = inside == "value" and not shape.strip() and not rest.lstrip().startswith(",")       # `API_KEY = (` 다음 줄에 홀로 적힌 값
         value = not _checked(shape, rest) and (given or alone or lookup == "default" or lookup is None and _FALLBACK.search(near[:end]))
-        keep = (not text or _PLAIN.fullmatch(text) or name and not value or not secret and not value or _KEY.match(after)
+        keep = (not text or _PLAIN.fullmatch(text) or _DB_ADDRESS.fullmatch(text) or name and not value or not secret and not value or _KEY.match(after)
                 or _NAMED.search(before) or re.fullmatch(r"\.{0,2}/[\w/.:-]{0,60}", text) and before.rstrip().endswith("("))
         return match.group() if keep else match.group()[0] + REDACTED + match.group()[-1]
 
