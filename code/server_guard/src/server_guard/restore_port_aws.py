@@ -27,7 +27,7 @@ from .restore_journal import CreationJournal
 MAX_VOLUME_GIB = 20                                # D-149 ⑤
 INSTANCE_TYPE = "t3.micro"
 DEVICE = "/dev/sdf"
-SETTLED_AFTER = timedelta(minutes=20)              # 이보다 오래된 요청만 「조회에 없음」·「실패 기록만 있음」을 결론으로 쓴다 🟡
+SETTLED_AFTER = timedelta(minutes=20)              # 이보다 오래된 요청만 「실패 기록만 있음」을 결론으로 쓴다 🟡
 _REQUEST_TAG = "cleanup-request-id"
 _READY_SECONDS, _GONE_SECONDS, _POLL_SECONDS = 180, 300, 5
 _CREATE_CALL = {"volume": "CreateVolume", "instance": "RunInstances"}
