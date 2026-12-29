@@ -1192,17 +1192,17 @@ def test_a_candidate_only_language_is_never_confirmed(tmp_path, value):
 
 
 def test_other_languages_the_tool_offered_are_dropped(tmp_path):
-    """도구가 `go`를 후보로 내도 1안의 결과에는 남기지 않는다. 모델이 답하지 않거나 호출이 실패해도 같다."""
+    """도구가 `go`를 후보로 내도 0안과 1안의 결과에는 남기지 않는다. 모델이 답하지 않거나 호출이 실패해도 같다."""
     root = _case(tmp_path)
     options = [{"value": name, "evidence": _PROOF} for name in ("go", "python", "rust")]
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000",
                                inspect_stack=_stack(language=field("candidate", candidates=options, reason="mixed_runtimes")))
+    assert base["fields"]["language"] == field("candidate", candidates=options[1:], reason="mixed_runtimes")
     chats = [FakeChat(), FakeChat(_reply("language", {"status": "unknown"})), FakeChat(_reply("language", {"status": "candidate", "candidates": options})),
              FakeChat(error=SystemExit("x"))]
     for chat in chats:
         record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
         assert record["fields"]["language"]["status"] == "candidate" and _values(record, "language") == ["python", "rust"]
-    assert _values(base, "language") == ["go", "python", "rust"]                 # 0안은 그대로다
     alone = poc_runner.without_other_languages("language", field("candidate", candidates=options[:1], reason="mixed_runtimes"))
     assert alone == field("unknown", reason="mixed_runtimes")
 

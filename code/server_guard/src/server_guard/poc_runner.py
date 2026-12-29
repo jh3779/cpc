@@ -170,7 +170,7 @@ def _collect(root: Path, build: Part | None, inspect_env: Part | None,
     for item in start["errors"] + entry_port["errors"] + stack_errors + build_errors + env_errors:
         if item not in errors:
             errors.append(item)
-    return {name: fields[name] for name in FIELD_NAMES}, errors
+    return {name: without_other_languages(name, fields[name]) for name in FIELD_NAMES}, errors
 
 
 def run_arm0(case_root: str | Path, *, case_id: str, commit: str, service_root: str | Path = ".", build: Part | None = None,
@@ -303,7 +303,7 @@ def lower_to_candidate(name: str, item: Any) -> Any:
 
 
 def without_other_languages(name: str, item: dict[str, Any]) -> dict[str, Any]:
-    """분석 도구의 결과에서 받지 않는 언어(`go` 등)의 후보를 뺀 것. 도구는 다른 언어와 섞인 저장소에서 그 이름도 후보로 낸다. 1~3안이 함께 쓴다."""
+    """분석 도구의 결과에서 받지 않는 언어(`go` 등)의 후보를 뺀 것. 도구는 다른 언어와 섞인 저장소에서 그 이름도 후보로 낸다. 0안과 2안·3안이 쓰고, 1안은 0안의 결과에서 시작한다."""
     if name != "language" or item["status"] != "candidate":
         return item
     kept = [option for option in item["candidates"] if valid_value(name, option.get("value"))]
@@ -532,7 +532,6 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
         raise ValueError("비밀값이 없는 합성 사례라고 선언한 경우에만 파일을 LLM에 보낸다(D-032)")
     record = copy.deepcopy(record0)
     record.update(arm=1, model_config=getattr(chat, "model", None))
-    record["fields"] = {name: without_other_languages(name, item) for name, item in record["fields"].items()}
     targets = [name for name, item in record["fields"].items() if item["status"] not in ("confirmed", "not_applicable")]
     # 0안이 시작을 거절한 기록. 예전 기록에는 `service_root`가 "."로 남아 있고, 분석 하나가 낸 `invalid_root`는 `success`로 온다
     if record["run_status"] == "failure" and any(error["code"] == "invalid_root" for error in record["errors"]):

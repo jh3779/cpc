@@ -92,11 +92,11 @@ def test_every_arm_ends_with_the_rule_values_when_the_agent_adds_nothing(setup, 
 
 
 @pytest.mark.parametrize("item, status, value, names", [
-    (None, "candidate", None, ["python", "rust"]),                                      # 도구가 낸 `go`는 1~3안에 남기지 않는다
+    (None, "candidate", None, ["python", "rust"]),                                      # 도구가 낸 `go`는 어느 방식에도 남기지 않는다
     (said("confirmed", "c++", [("requirements.txt", 1)]), "candidate", None, ["c++"]), (said("confirmed", "kotlin", [("requirements.txt", 1)]), "confirmed", "kotlin", []),
     (said("confirmed", "go", [("requirements.txt", 1)]), "candidate", None, ["python", "rust"])])
 def test_every_arm_takes_the_same_languages(setup, tmp_path, item, status, value, names):
-    """0안이 섞인 언어를 후보로 낸 저장소를 1~3안의 실행기와 취합까지 보낸다."""
+    """도구가 섞인 언어를 후보로 낸 저장소를 0~3안의 실행기와 취합까지 보낸다."""
     root = tmp_path / "case"
     root.mkdir()
     for name, text in {"requirements.txt": "fastapi==0.115.0\n", "main.py": "app = 1\n", "go.mod": "module a\n", "Cargo.toml": "[package]\n"}.items():
@@ -109,7 +109,8 @@ def test_every_arm_takes_the_same_languages(setup, tmp_path, item, status, value
         def json_call(self, prompt, *, strict=False):
             return {"fields": given}
     zero = run_arm0(root, case_id="01", commit="c", **PARTS)
-    assert [option["value"] for option in zero["fields"]["language"]["candidates"]] == ["go", "python", "rust"]
+    assert [option["value"] for option in analyze_stack(root)["fields"]["language"]["candidates"]] == ["go", "python", "rust"]
+    assert [option["value"] for option in zero["fields"]["language"]["candidates"]] == ["python", "rust"]
     looked = ask(("analyze_stack", {}), ("read_file", {"path": "requirements.txt"}))
     records = [run_arm1(zero, root, Model(), synthetic_case=True)]
     setup.replies = [reply(looked), reply(answer(**given))]
