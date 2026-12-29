@@ -78,7 +78,14 @@ def test_a_failed_process_stops_the_run(arms, tmp_path, monkeypatch, capsys):
 def test_every_case_runs_and_plain_leaves_the_new_tools_out(arms, ran, tmp_path):
     assert arms.main(["arm0", "--out", str(tmp_path), "--plain"]) == 0
     assert {(0, "01"), (0, "02"), (0, "04"), (0, "05")} <= set(ran) and len(ran) == len(set(ran))
-    assert _read(tmp_path, "01_arm0.json")["fields"]["build_tool"]["status"] == "unknown"
+    assert {_read(tmp_path, "01_arm0.json")["fields"][name]["status"] for name in ("build_tool", "env_names", "version")} == {"unknown"}
+
+
+def test_the_environment_tool_is_connected(arms, ran, tmp_path):
+    assert arms.main(["arm0", "--out", str(tmp_path), "--cases", "02"]) == 0
+    fields = _read(tmp_path, "02_arm0.json")["fields"]
+    assert (fields["env_names"]["status"], fields["env_names"]["value"]) == ("confirmed", ["DATABASE_URL", "REDIS_URL"])
+    assert (fields["db_candidates"]["status"], [each["value"] for each in fields["db_candidates"]["candidates"]]) == ("candidate", ["postgres", "redis"])
 
 
 @pytest.mark.parametrize("option", ["max-calls", "audit-log", "model", "out"])

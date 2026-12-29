@@ -10,7 +10,7 @@
 
 사례 폴더의 코드는 실행하거나 설치하지 않는다. 읽기만 한다.
 
-0안·1안은 `scripts/run_poc_arms.py`로 돌린다. 0안 기준선은 [2026-12-28 측정](../../../../../evidence/measurements/poc-arm0-20261228/README.md)에 있다.
+0안·1안은 `scripts/run_poc_arms.py`로 돌린다. 0안 기준선은 [2026-12-29 측정](../../../../../evidence/measurements/poc-arm0-20261229/README.md)에 있다(③ 도구를 연결하기 전 값은 [2026-12-28 측정](../../../../../evidence/measurements/poc-arm0-20261228/README.md)).
 
 ## `db_candidates` 채점을 읽는 법
 
