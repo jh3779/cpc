@@ -8,6 +8,7 @@ code/server_guard 안에서 실행한다. **빈 DB에만** 넣는다. 표가 하
 - 모든 시각은 `--at`(한국 시각, 없으면 지금)을 기준으로 잡는다. 만료 알림은 그날에만 맞으므로 시연하는 시각으로 만든다.
 - `--github-id`의 사람이 예시 계획의 주인이고 팀의 승인자다. 그 계정으로 로그인해야 계획이 보인다. `--admin`은 같은 팀의 관리자다.
 - 두 사람은 14일 전에 가입해 Discord를 연결했고, 첫 연결 뒤 24시간 대기(D-145)가 끝났다.
+- `--admin`이 있으면 그 사람이 10분 전에 보낸 삭제 요청 하나가 승인을 기다린다. 알림과 답은 넣지 않는다. 실제로 보내고 눌러서 생긴다.
 - 예시 계정에는 역할이 없다. 서버가 이 연결로 AWS를 부르려 하면 쓸 수 없는 연결로 거절된다.
 - 도중에 멈추면 그 DB를 버리고 빈 DB로 다시 한다.
 - 비용 계산에 쓰는 사용 기록(`usage_events`)은 아직 넣지 않는다.
@@ -44,7 +45,8 @@ REGION = "ap-northeast-2"
 JOINED = timedelta(days=14)
 STOPPED = timedelta(days=7, hours=1)                      # 다시 묻는 때(7일 뒤)가 막 지났다(D-146 ②)
 SHOP, BLOG = "demo-shop", "demo-blog"                     # 계획
-STOPPED_SERVER = "i-0de30000000000009"
+STOPPED_SERVER, REQUESTED_SERVER = "i-0de30000000000009", "i-0de30000000000010"
+REQUEST = "demo-delete-request"
 
 
 @dataclass(frozen=True)
@@ -100,6 +102,8 @@ def seed(database: Database, *, github_id: int, login: str, now: datetime, appro
                               expires_at=None if kept else end_of_day(date.fromisoformat(day)))
     registered = register_inventory(database, found, cloud_account_id=ACCOUNT, location=REGION, now=now)
     _stopped_by_approver(database, github_id, now - STOPPED)
+    if admin is not None:
+        _delete_requested(database, admin[0], now - timedelta(minutes=10))
     return Demo((SHOP, BLOG), registered)
 
 
@@ -113,13 +117,22 @@ def _stopped_by_approver(database: Database, github_id: int, at: datetime) -> No
                    (timestamp(at + timedelta(days=7)), row["resource_no"]))
 
 
+def _delete_requested(database: Database, github_id: int, at: datetime) -> None:
+    """2차 승인을 기다리는 삭제 요청. 24시간 동안 답이 없으면 취소된다(D-146 ③)."""
+    with database.transaction() as tx:
+        number = tx.one("SELECT resource_no FROM resources WHERE resource_id = ?", (REQUESTED_SERVER,))["resource_no"]
+        tx.insert("cleanup_requests", request_id=REQUEST, plan_id=SHOP, requester_github_id=github_id, policy_version="web-v1",
+                  state="active", version=1, requested_at=timestamp(at), expires_at=timestamp(at + timedelta(hours=24)))
+        tx.insert("cleanup_request_resources", request_id=REQUEST, resource_no=number, active_resource_no=number)
+
+
 def _resources(today: date, now: datetime) -> list[Resource]:
     """클라우드에서 읽은 것처럼 만든 예시 자원."""
     made = now - timedelta(days=10)
 
     def server(number: int, plan: str | None, **tags: str) -> Instance:
         owned = {} if plan is None else {"env": "test", "provision-id": plan}
-        return Instance(f"i-0de3000000000000{number}", {**owned, **tags}, made, kind="instance", instance_type="t3.micro")
+        return Instance(f"i-0de3000000000{number:04d}", {**owned, **tags}, made, kind="instance", instance_type="t3.micro")
 
     def until(days: int) -> str:
         return (today + timedelta(days=days)).isoformat()
@@ -132,6 +145,7 @@ def _resources(today: date, now: datetime) -> list[Resource]:
         server(4, SHOP, keep="true"),                     # `keep=true` 태그가 있어 지금 코드가 만료를 보지 않는다
         server(5, BLOG, expires=until(20)),               # 만료가 멀어 알림이 없다
         server(9, SHOP, expires=until(5)),                # 승인자가 중지했다. 만료 알림은 아직 없다
+        server(10, SHOP, expires=until(10)),              # 관리자가 삭제를 요청했다. 만료 알림은 없다
         disk,                                             # 만료일 미설정
         Snapshot("snap-0de30000000000007", {"env": "test", BACKUP_TAG: "demo-backup"}, made, volume_id=disk.id, state="completed"),
         server(8, None, name="made-outside-cpc"),         # CPC 밖에서 만들어 계획을 모른다. 등록되지 않는다
