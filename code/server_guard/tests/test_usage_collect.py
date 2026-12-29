@@ -15,7 +15,7 @@ from server_guard.org_registration import Connection, ConnectionStateError
 from server_guard.port import AccessDenied, CloudUnavailable
 from server_guard.usage_collect import AUDIT_DELAY, UsageCollector, open_reader
 from server_guard.usage_cost import Resource, ResourceKey, usage_cost
-from server_guard.usage_event_store import AccountNotConnected, UsageEventStore, changed, created_server
+from server_guard.usage_event_store import AccountNotConnected, AttachedVolume, UsageEventStore, changed, created_server, created_volume
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 from test_usage_event_store import account
 
@@ -36,7 +36,8 @@ class Aws:
 
     def __init__(self):
         self.now, self.delay, self.calls, self.log = at(9), timedelta(0), [], []
-        self.servers, self.disks, self.snaps = {}, {}, {}
+        self.servers, self.disks, self.snaps, self.binned = {}, {}, {}, {}
+        self.keep_days = 0                                          # 휴지통 보관 기간. 0이면 규칙이 없다
         self.fail = {}                                              # 호출 이름 → 예외
         self.page_size = 50
 
@@ -66,10 +67,31 @@ class Aws:
         if after == "terminated":
             for mapping in server["BlockDeviceMappings"]:
                 if mapping["Ebs"]["DeleteOnTermination"]:
-                    self.disks.pop(mapping["Ebs"]["VolumeId"])
+                    self.drop(mapping["Ebs"]["VolumeId"])
             server["BlockDeviceMappings"] = []
         if logged:
             self.record(name, {"instancesSet": {"items": [{"instanceId": "i-1", "previousState": {"name": before}}]}})
+
+    def drop(self, volume):
+        disk = self.disks.pop(volume)
+        if self.keep_days:
+            self.binned[volume] = {**disk, "RecycleBinEnterTime": self.now, "RecycleBinExitTime": self.now + timedelta(days=self.keep_days)}
+
+    def _bin(self, name, items, token):
+        self.calls.append((name,))
+        if name in self.fail:
+            raise self.fail[name]
+        left = [i for i in items if i["RecycleBinExitTime"] > self.now]
+        first = int(token)
+        return left[first:first + 1], ({"NextToken": str(first + 1)} if len(left) > first + 1 else {})
+
+    def list_volumes_in_recycle_bin(self, NextToken="0"):
+        found, rest = self._bin("volumes_bin", [i for i in self.binned.values() if "VolumeId" in i], NextToken)
+        return {"Volumes": found, **rest}
+
+    def list_snapshots_in_recycle_bin(self, NextToken="0"):
+        found, rest = self._bin("snapshots_bin", [i for i in self.binned.values() if "SnapshotId" in i], NextToken)
+        return {"Snapshots": found, **rest}
 
     def stop(self, **kw):
         self.switch("StopInstances", "running", "stopped", **kw)
@@ -414,13 +436,13 @@ def test_storage_made_and_deleted_between_rounds_is_complete(run, aws):
     run(at(12))
     _, by_key = run.cost()
     assert {k: hours(r, at(12)) for k, r in by_key.items()} == {DISK: 2, SNAP: 2}
-    assert by_key[DISK].confirmed and by_key[SNAP].uncosted == ("no_price",)
+    assert by_key[DISK].confirmed and by_key[SNAP].confirmed
 
 
 def test_a_snapshot_is_seen_with_its_size(aws):
     aws.snaps["snap-1"] = {"SnapshotId": "snap-1", "StartTime": at(9), "VolumeSize": 8}
     seen = reader(aws).observe()
-    assert seen.storage == {SNAP} and [(r.event.source, r.event.size_gb) for r in seen.records] == [(uc.RESOURCE_READ, 8)]
+    assert seen.storage == {SNAP: seen.records[0].event} and [(r.event.source, r.event.size_gb) for r in seen.records] == [(uc.RESOURCE_READ, 8)]
 
 
 @pytest.mark.parametrize("name,before", [("StartInstances", "running"), ("StopInstances", "stopped"), ("StopInstances", "stopping"),
@@ -748,7 +770,7 @@ def test_a_server_started_while_it_was_being_read_is_not_stopped(run, aws, stopp
     run(at(9, 30))
     aws.now = at(9, 58)
     aws.stop(logged=False)
-    ticks = iter([at(10), at(10, 0, 3)])
+    ticks = iter([at(10), at(10, 0, 3), at(10, 0, 4)])
     run.collector._now = lambda: next(ticks)
     run.collector.collect(ACCT, reader(aws))
     run.collector._now = lambda: aws.now
@@ -809,3 +831,360 @@ def test_a_record_later_than_the_wait_replaces_the_time_cpc_wrote(run, aws, endi
         run(when)
     result, by_key = run.cost()
     assert hours(by_key[SERVER], at(12)) == 1 and result.confirmed
+
+
+# ---- 휴지통 ----
+def bin_state(run, key=DISK):
+    cost = run.cost()[1][key]
+    return hours(cost, run.aws.now), cost.bin_unknown, cost.recycle_bin > 0, cost.reasons
+
+
+def test_a_disk_in_the_recycle_bin_costs_until_it_is_really_gone(run, aws):
+    aws.keep_days = 1
+    aws.run()
+    run(at(9, 10))
+    aws.now = at(10)
+    aws.terminate()
+    run(at(12))
+    assert bin_state(run) == (3, False, True, ())                  # 09시~10시 사용, 10시~12시 휴지통
+    assert hours(run.cost()[1][SERVER], at(12)) == 1
+    aws.servers.clear()
+    run(at(10, 30) + timedelta(days=1))
+    run(at(9) + timedelta(days=3))
+    assert bin_state(run)[:3] == (25, False, True)                 # 영구 삭제 뒤에는 늘지 않는다
+
+
+def test_a_disk_deleted_without_a_bin_is_known_to_be_gone(run, aws):
+    aws.run()
+    run(at(9, 10))
+    aws.now = at(10)
+    aws.terminate()
+    run(at(10, 5))
+    assert bin_state(run)[1]                                       # 막 지웠으면 아직 휴지통 목록에 안 보일 수 있다
+    run(at(10, 20))
+    assert bin_state(run) == (1, False, False, ())
+
+
+def test_an_old_deletion_that_left_the_bin_before_we_looked_stays_unknown(run, aws):
+    aws.run()
+    run(at(9, 10))
+    aws.now = at(10)
+    aws.terminate()
+    aws.servers.clear()
+    run(at(10, 1) + timedelta(days=1))
+    run(at(10, 21) + timedelta(days=1))
+    assert bin_state(run)[1]
+
+
+def test_without_the_bin_permission_a_deletion_stays_unknown_but_the_round_completes(run, aws):
+    aws.fail["volumes_bin"] = refused("UnauthorizedOperation")
+    aws.run()
+    run(at(9, 10))
+    aws.now = at(10)
+    aws.terminate()
+    done = run(at(11))
+    assert (done.problem, done.recycle_bin_problem, done.collected_until) == (None, "denied", at(10, 45))
+    assert bin_state(run)[1]
+
+
+def test_a_disk_whose_end_was_only_noticed_is_not_said_to_be_unkept(run, aws):
+    aws.run(disks=(("vol-1", 8, False),))
+    run(at(9, 10))
+    aws.disks.clear()
+    for when in (at(10), at(10, 30), at(12)):
+        run(when)
+    assert bin_state(run)[1]
+
+
+@pytest.mark.parametrize("also_noticed", [False, True])
+def test_a_disk_deleted_on_its_own_without_a_bin_is_known_to_be_gone(run, aws, also_noticed):
+    """서버와 상관없이 지운 디스크. 같은 시각에 `cpc_record`가 함께 있어도 감사 로그의 삭제로 판단한다."""
+    sources = [uc.CLOUD_AUDIT, *([uc.CPC_RECORD] if also_noticed else [])]
+    run.store.save([created_volume(DISK, at(9), uc.RESOURCE_READ, size_gb=8, volume_type="gp3"),
+                    *(changed(DISK, uc.DELETED, at(12), s) for s in sources)], collected_at=at(12))
+    run(at(13))
+    run(at(13, 20))
+    assert bin_state(run) == (3, False, False, ())
+
+
+def test_a_disk_that_may_have_ended_earlier_is_not_said_to_be_unkept(run, aws):
+    """앞 서버와 함께 지워졌는지 모르는 디스크가 뒤 서버와 함께 끝났다. 언제 지워졌는지 모르므로 그 시각의 삭제로 적지 않는다."""
+    first, second = SERVER, replace(SERVER, resource_id="i-2")
+    made = [created_server(k, when, uc.CLOUD_AUDIT, instance_type="t3.micro", public_ip=True, volumes=[AttachedVolume("vol-1", gone)])
+            for k, when, gone in ((first, at(9), True), (first, at(9), False), (second, at(11), True))]
+    run.store.save([*made, created_volume(DISK, at(9), uc.RESOURCE_READ, size_gb=8, volume_type="gp3"),
+                    changed(first, uc.DELETED, at(10), uc.CLOUD_AUDIT), changed(second, uc.DELETED, at(12), uc.CLOUD_AUDIT)], collected_at=at(12))
+    run(at(13))
+    run(at(13, 20))
+    assert bin_state(run) == (3, True, False, (uc.DISK_END_UNKNOWN,))
+
+
+def delete_the_disk(aws):
+    disk = aws.disks["vol-1"]
+    aws.drop("vol-1")
+    aws.record("DeleteVolume", None, {"volumeId": "vol-1"})
+    return disk
+
+
+def deleted_at_ten(run, aws, keep_days=7):
+    aws.keep_days = keep_days
+    aws.run(disks=(("vol-1", 8, False),))
+    run(at(9, 10))
+    aws.now = at(10)
+    return delete_the_disk(aws)
+
+
+@pytest.mark.parametrize("before", ["volumes_bin", "describe_volumes"])
+def test_a_disk_restored_between_the_two_lists_is_not_said_to_be_unkept(run, aws, monkeypatch, before):
+    disk = deleted_at_ten(run, aws)
+    lists = {"volumes_bin": "list_volumes_in_recycle_bin", "describe_volumes": "get_paginator"}
+    read = getattr(aws, lists[before])
+
+    def restore_first(*args, **kw):
+        if aws.now == at(10, 25) and args in ((), ("describe_volumes",)):
+            aws.binned.clear()
+            aws.disks["vol-1"] = disk
+        return read(*args, **kw)
+    monkeypatch.setattr(aws, lists[before], restore_first)
+    for when in (at(10, 25), at(10, 45), at(12)):
+        run(when)
+    assert at(10) not in {e.kept_until for e in run.store.load(ACCT)}
+    assert uc.WEAK_SOURCE in run.cost()[1][DISK].reasons
+
+
+def test_a_disk_restored_and_deleted_again_before_we_looked_is_not_said_to_be_unkept(run, aws):
+    aws.delay = timedelta(minutes=12)
+    aws.disks["vol-1"] = deleted_at_ten(run, aws)
+    aws.binned.clear()
+    aws.now, aws.keep_days = at(10, 20), 0
+    delete_the_disk(aws)
+    run(at(10, 25))                                                # 둘째 삭제의 호출 기록이 아직 안 보인다
+    assert bin_state(run)[1]
+    for when in (at(10, 35), at(10, 45), at(12)):
+        run(when)
+    assert at(10) not in {e.kept_until for e in run.store.load(ACCT)}
+    assert bin_state(run)[1]
+
+
+def test_being_nowhere_is_settled_only_after_the_records_up_to_then_are_read(run, aws):
+    deleted_at_ten(run, aws, keep_days=0)
+    run(at(10, 25))
+    run(at(10, 39))
+    assert bin_state(run)[1]
+    aws.fail["DeleteSnapshot"] = refused("AccessDeniedException")
+    run(at(11))
+    assert bin_state(run)[1]
+    aws.fail.clear()
+    run(at(10, 24) + timedelta(days=2))                            # 처음 본 때가 하루 안이면 늦게 확정해도 된다
+    assert bin_state(run) == (1, False, False, ())
+
+
+@pytest.mark.parametrize("seen_alive", [True, False])
+def test_a_restored_disk_deleted_again_is_costed_only_until_then(run, aws, seen_alive):
+    disk = deleted_at_ten(run, aws)
+    run(at(10, 30))
+    aws.binned.clear()
+    aws.now, aws.disks["vol-1"], aws.keep_days = at(11), disk, 0   # 11시에 되살렸다
+    if seen_alive:
+        run(at(11))
+    aws.now = at(11, 4)
+    delete_the_disk(aws)
+    for when in (at(11, 10), at(11, 20), at(11, 40), at(13)):
+        run(when)
+    cost = run.cost()[1][DISK]
+    assert hours(cost, at(13)) == pytest.approx(2 + 4 / 60) and not cost.bin_unknown
+    assert cost.reasons == ((uc.WEAK_SOURCE,) if seen_alive else (uc.CREATE_MISSING,))
+    assert [(e.occurred_at, e.size_gb, e.volume_type) for e in run.store.load(ACCT) if e.source == uc.CPC_RECORD] == (
+        [(at(11), 8, "gp3")] if seen_alive else [])
+
+
+def test_a_disk_still_shown_right_after_its_deletion_is_not_a_restored_one(run, aws):
+    disk = deleted_at_ten(run, aws, keep_days=0)
+    aws.disks["vol-1"] = disk
+    run(at(10, 4))
+    aws.disks.clear()
+    for when in (at(10, 14), at(10, 24), at(10, 40), at(12)):
+        run(when)
+    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT)}
+    assert bin_state(run) == (1, False, False, ())
+
+
+def test_a_disk_restored_between_the_lists_and_deleted_again_soon_is_not_said_to_be_unkept(run, aws, monkeypatch):
+    """먼저 읽은 목록에 이미 있어야 한다. 순서를 바꾸면 둘째 삭제의 늦은 기록이 오기 전에 잘못 확정한다."""
+    aws.delay = timedelta(minutes=14)
+    disk, listed = deleted_at_ten(run, aws), []
+    lists = {name: getattr(aws, name) for name in ("list_volumes_in_recycle_bin", "get_paginator")}
+
+    def reading(name):
+        def read(*args, **kw):
+            if aws.now == at(10, 25) and args in ((), ("describe_volumes",)):
+                listed.append(name)
+                if len(listed) == 2:
+                    aws.binned.clear()
+                    aws.disks["vol-1"] = disk
+            return lists[name](*args, **kw)
+        return read
+    for name in lists:
+        monkeypatch.setattr(aws, name, reading(name))
+    run(at(10, 25))
+    assert len(listed) == 2
+    aws.now, aws.keep_days = at(10, 28), 0
+    delete_the_disk(aws)
+    for when in (at(10, 40), at(10, 50), at(12)):
+        run(when)
+    assert at(10) not in {e.kept_until for e in run.store.load(ACCT)}
+
+
+def test_a_deletion_whose_record_came_late_is_known_to_be_unkept(run, aws):
+    """그동안 처음 본 시각으로 적어 둔 `cpc_record`는 둘째 삭제가 아니다."""
+    aws.delay = timedelta(minutes=35)
+    aws.run(disks=(("vol-1", 8, False),))
+    run(at(9, 50))
+    aws.now = at(10)
+    delete_the_disk(aws)
+    for when in (at(10, 10), at(10, 20), at(10, 30), at(10, 40), at(11)):
+        run(when)
+    assert (at(10, 10), uc.CPC_RECORD) in {(e.occurred_at, e.source) for e in run.store.load(ACCT)}
+    assert bin_state(run) == (1, False, False, ())
+
+
+def test_a_disk_back_soon_after_its_deletion_is_restored_from_when_it_was_first_seen(run, aws):
+    aws.disks["vol-1"] = deleted_at_ten(run, aws)
+    aws.binned.clear()
+    for when in (at(10, 4), at(10, 14), at(10, 24)):
+        run(when)
+    assert [e.occurred_at for e in run.store.load(ACCT) if e.source == uc.CPC_RECORD] == [at(10, 4)]
+
+
+def test_a_disk_missing_from_one_list_only_leaves_no_trace(run, aws):
+    aws.run(disks=(("vol-1", 8, False),))
+    run(at(9, 10))
+    disk = aws.disks.pop("vol-1")
+    run(at(10))
+    aws.disks["vol-1"] = disk
+    for when in (at(10, 10), at(10, 20), at(12)):
+        run(when)
+    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT)}
+
+
+@pytest.mark.parametrize("made,together", [(at(9), False), (at(9, 54), False), (at(9, 59), True), (None, True)])
+def test_a_disk_made_well_before_the_server_did_not_come_with_it(run, aws, made, together):
+    """두 출처의 시각은 5분까지 다를 수 있다. 자원 목록에 없어 만든 시각을 모르는 디스크는 빼지 않는다."""
+    if made:
+        aws.now = made
+        aws.disk("vol-2", 50)
+    aws.now = at(10)
+    aws.run()
+    aws.servers["i-1"]["BlockDeviceMappings"].append({"Ebs": {"VolumeId": "vol-2", "AttachTime": at(10, 1), "DeleteOnTermination": False}})
+    run(at(10, 20))
+    assert disks_of_the_server(run) == {("vol-1", True), *([("vol-2", False)] if together else [])}
+
+
+def test_a_restored_disk_is_costed_once_and_without_a_break(run, aws):
+    aws.keep_days = 7
+    aws.run(disks=(("vol-1", 8, False),))
+    run(at(9, 10))
+    aws.now = at(10)
+    disk = aws.disks["vol-1"]
+    aws.drop("vol-1")
+    aws.record("DeleteVolume", None, {"volumeId": "vol-1"})
+    run(at(10, 30))
+    aws.binned.clear()
+    aws.disks["vol-1"] = disk                                      # 11시에 되살렸다
+    for when in (at(11), at(11, 30), at(13)):
+        run(when)
+    total_hours, unknown, _, reasons = bin_state(run)
+    assert (total_hours, unknown, reasons) == (4, False, (uc.WEAK_SOURCE,)) and run.cost()[1][DISK].uncosted == ()
+
+
+def test_a_disk_restored_after_its_server_took_it_is_not_left_behind(run, aws):
+    """서버와 함께 지워져 휴지통에 있던 것을 되살렸다. 설정을 꺼서 남은 디스크와 달리 앞의 삭제는 그대로 확실하다."""
+    aws.keep_days = 7
+    aws.run()
+    disk = aws.disks["vol-1"]
+    run(at(9, 10))
+    aws.now = at(10)
+    aws.terminate()
+    run(at(10, 30))
+    aws.binned.clear()
+    aws.disks["vol-1"] = disk
+    for when in (at(11), at(11, 30), at(13)):
+        run(when)
+    assert disks_of_the_server(run) == {("vol-1", True)}
+    total_hours, unknown, _, reasons = bin_state(run)
+    assert (total_hours, unknown, reasons) == (4, False, (uc.WEAK_SOURCE,))
+
+
+def test_the_deletion_of_another_disk_does_not_hide_the_one_left_behind(run, aws):
+    aws.run(disks=(("vol-1", 8, True), ("vol-2", 8, True)))
+    run(at(9, 10))
+    keep_the_disk(aws)
+    keep_the_disk(aws, 1)
+    aws.now = at(10)
+    aws.terminate()
+    aws.now = at(10, 2)
+    aws.drop("vol-2")
+    aws.record("DeleteVolume", None, {"volumeId": "vol-2"})
+    run(at(10, 10))
+    assert disks_of_the_server(run) == {("vol-1", None), ("vol-2", True)}
+    assert hours(run.cost()[1][DISK], at(11)) == 2
+
+
+def test_a_disk_left_behind_is_not_written_as_made_again(run, aws):
+    """서버가 지워진 직후에는 지워지는 중인지 남은 것인지 모른다. 남은 것으로 밝혀지면 다시 생긴 것으로 적지 않는다."""
+    aws.run()
+    run(at(9, 10))
+    keep_the_disk(aws)
+    aws.now = at(10)
+    aws.terminate()
+    for when in (at(10, 4), at(10, 20), at(11)):
+        run(when)
+    assert [e.source for e in run.store.load(ACCT) if e.key == DISK and e.event_type == uc.CREATED] == [uc.RESOURCE_READ]
+    assert run.cost()[1][DISK].reasons == (uc.DISK_END_UNKNOWN,) and hours(run.cost()[1][DISK], at(11)) == 2
+
+
+def test_a_restored_disk_keeps_the_type_read_now(run, aws):
+    """단가를 받아 둔 종류가 아니다. 되살린 뒤의 구간도 다른 종류의 단가로 계산하지 않는다."""
+    aws.keep_days = 7
+    aws.run(disks=(("vol-1", 8, False),))
+    aws.disks["vol-1"]["VolumeType"] = "io2"
+    run(at(9, 10))
+    aws.now = at(10)
+    disk = aws.disks["vol-1"]
+    aws.drop("vol-1")
+    aws.record("DeleteVolume", None, {"volumeId": "vol-1"})
+    run(at(10, 30))
+    aws.binned.clear()
+    aws.disks["vol-1"] = disk
+    for when in (at(11), at(11, 30)):
+        run(when)
+    made = [e for e in run.store.load(ACCT) if e.key == DISK and e.event_type == uc.CREATED]
+    assert {(e.source, e.size_gb, e.volume_type) for e in made} == {(uc.RESOURCE_READ, 8, "io2"), (uc.CPC_RECORD, 8, "io2")}
+    assert (run.cost()[1][DISK].storage, run.cost()[1][DISK].uncosted) == (0, ("no_price",))
+
+
+def test_a_disk_first_seen_in_the_bin_is_recorded_with_its_size_and_type(aws):
+    aws.binned["vol-1"] = {"VolumeId": "vol-1", "Size": 20, "VolumeType": "gp2", "CreateTime": at(8), "RecycleBinEnterTime": at(9), "RecycleBinExitTime": at(23)}
+    made, gone = (r.event for r in reader(aws).recycle_bin())
+    assert (made.event_type, made.occurred_at, made.size_gb, made.volume_type) == (uc.CREATED, at(8), 20, "gp2")
+    assert (gone.event_type, gone.occurred_at, gone.kept_until) == (uc.DELETED, at(9), at(23))
+
+
+def test_every_page_of_the_bin_is_read(aws):
+    for n in range(3):
+        aws.binned[f"vol-{n}"] = {"VolumeId": f"vol-{n}", "Size": 8, "VolumeType": "gp3", "CreateTime": at(8), "RecycleBinEnterTime": at(9), "RecycleBinExitTime": at(23)}
+        aws.binned[f"snap-{n}"] = {"SnapshotId": f"snap-{n}", "RecycleBinEnterTime": at(9), "RecycleBinExitTime": at(23)}
+    found = [r.event for r in reader(aws).recycle_bin() if r.event.event_type == uc.DELETED]
+    assert len(found) == 6 and {e.kept_until for e in found} == {at(23)}
+
+
+@pytest.mark.parametrize("missing", [None, "RecycleBinEnterTime", "RecycleBinExitTime"])
+def test_a_bin_answer_without_its_times_is_not_read(aws, missing):
+    item = {"VolumeId": "vol-1", "Size": 8, "VolumeType": "gp3", "CreateTime": at(8), "RecycleBinEnterTime": at(9), "RecycleBinExitTime": at(23)}
+    item.pop(missing, None)
+    aws._bin = lambda name, *_: ([item] if name == "volumes_bin" else [], {})
+    if missing is None:
+        assert len(reader(aws).recycle_bin()) == 2
+        return
+    with pytest.raises(CloudUnavailable):
+        reader(aws).recycle_bin()
