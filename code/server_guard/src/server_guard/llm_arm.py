@@ -332,8 +332,7 @@ class Chat:
         cid = uuid.uuid4().hex
         with _CALL_LOCK:
             if not self.audit_path:
-                if self.max_calls is not None and _PROCESS_CALLS >= self.max_calls:
-                    raise CallCapReached(self._cap_message(_PROCESS_CALLS))
+                self._check_cap(_PROCESS_CALLS)
                 _PROCESS_CALLS += 1
                 self.call_ids.append(cid)
                 return cid
@@ -361,8 +360,7 @@ class Chat:
                     used, logged = self._read_all(f, seen)      # 매번 파일에서 다시 센다(다른 프로세스의 예약 포함)
                     for calls in known:
                         calls |= logged
-                    if self.max_calls is not None and used >= self.max_calls:
-                        raise CallCapReached(self._cap_message(used))
+                    self._check_cap(used)
                 line = {"status": "reserved", "call_id": cid, "ts": datetime.now(timezone.utc).isoformat(),
                         "model_requested": self.model, "prompt_sha256": sha}
                 if self.role is not None:                        # 완료 줄이 없어도 어느 역할의 요청인지 알 수 있게 예약 줄에 남긴다
@@ -390,8 +388,10 @@ class Chat:
         return used, logged
 
     def _check_audit(self) -> None:
-        """예산이 요청을 막아 `_reserve`까지 가지 않을 때, 앞서 센 호출이 감사 기록에 모두 남아 있는지 읽기만 해서 확인한다."""
+        """예산이 요청을 막아 `_reserve`까지 가지 않을 때 읽기만 해서 확인한다. 앞서 센 호출이 감사 기록에 모두 남아 있어야 하고,
+        승인받은 전체 상한에도 닿았으면 예산이 아니라 그 상한으로 멈춘다 — 다시 실행하려면 추가 승인이 필요하다."""
         if not self.audit_path:
+            self._check_cap(_PROCESS_CALLS)
             return
         file = os.path.realpath(self.audit_path)
         with _CALL_LOCK:
@@ -403,9 +403,14 @@ class Chat:
                     fcntl.flock(f.fileno(), fcntl.LOCK_SH)
                     if not _opens(self.audit_path, f):
                         raise AuditFailed(f"감사 기록 {self.audit_path}이 여는 동안 다른 파일로 바뀌어 이전 호출이 남아 있는지 알 수 없습니다")
-                    self._read_all(f, seen)
+                    used, _ = self._read_all(f, seen)
             except (OSError, ValueError) as e:
                 raise AuditFailed(f"감사 기록 {self.audit_path}을 읽지 못해 이전 호출이 남아 있는지 알 수 없습니다: {e}") from e
+        self._check_cap(used)
+
+    def _check_cap(self, used: int) -> None:
+        if self.max_calls is not None and used >= self.max_calls:
+            raise CallCapReached(self._cap_message(used))
 
     def _append_result(self, cid: str, line: dict[str, Any]) -> None:
         """결과 줄을 그 요청을 예약한 파일에 쓴다."""
@@ -477,7 +482,7 @@ class Chat:
                 try:
                     self.budget.reserve()                        # 예산이 거절하면 예약 줄을 쓰지 않아 승인받은 전체 호출 수가 줄지 않는다
                 except Exception:
-                    self._check_audit()                          # 앞선 호출의 기록이 사라졌으면 예산이 아니라 감사 실패로 멈춘다
+                    self._check_audit()                          # 앞선 호출의 기록이 사라졌거나 전체 상한에도 닿았으면 그 이유로 멈춘다
                     raise
             try:
                 cid = self._reserve(sha)                         # 여기서 멈추면 보내지 않은 요청이라 record()를 부르지 않는다
