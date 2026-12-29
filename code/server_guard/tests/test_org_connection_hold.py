@@ -8,11 +8,11 @@ from dataclasses import replace
 
 import pytest
 
+from server_guard.db import connector
 from server_guard.org_connection_store import SharedConnectionStore
 from server_guard.org_registration import disconnect, reopen
 from server_guard.permit_db import PermitStoreUnavailable, SharedPermitStore
 from server_guard.port import AccessDenied, CloudUnavailable, NotPermitted
-from server_guard.shared_claims import connector
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 from test_org_registration import NOW, _register, checks  # noqa: F401 — fixture 포함
 from test_org_session import ACCT, MINE, OTHER_ACCT, PLAN, REGION, THEIRS, Org

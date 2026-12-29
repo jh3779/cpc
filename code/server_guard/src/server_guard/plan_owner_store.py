@@ -8,11 +8,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import datetime
 
-from .db import Database, Duplicate
-from .discord_delivery_shared import timestamp
+from .db import Database, Duplicate, is_deadlock, timestamp
 
-_ATTEMPTS = 5             # 같은 사람·같은 계획을 동시에 처음 적으면 겹치거나 교착한다
-_MYSQL_DEADLOCK = 1213    # MySQL이 한쪽을 골라 전부 되돌렸다 — 다시 해도 두 번 저장되지 않는다
+_ATTEMPTS = 5    # 같은 사람·같은 계획을 동시에 처음 적으면 겹치거나 교착한다
 
 
 class PlanOwnerRefused(Exception):
@@ -40,7 +38,7 @@ class SharedPlanOwners:
                     self._write(tx, plan_id, github_id, login, timestamp(now), member_id, cloud_account_id)
                 return
             except Exception as error:                           # 다른 요청이 방금 적었다. 새 트랜잭션에서 그 행을 읽는다
-                if attempt == _ATTEMPTS - 1 or not (isinstance(error, Duplicate) or error.args[:1] == (_MYSQL_DEADLOCK,)):
+                if attempt == _ATTEMPTS - 1 or not (isinstance(error, Duplicate) or is_deadlock(error)):
                     raise
 
     def owns(self, github_id: int, plan_id: str) -> bool:
