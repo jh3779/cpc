@@ -263,7 +263,7 @@ def test_a_snapshot_amount_is_said_to_be_the_most_it_can_be(world, monkeypatch):
     monkeypatch.setattr(api, "PLAN_COSTS", world.source())
     body = TestClient(api.app, base_url="http://127.0.0.1").get("/api/ops/p1/cost").json()
     assert (body["snapshot_usd"], body["storage_usd"], body["confirmed"]) == ("0.003616", "0.003616", True)
-    assert body["note"] == "사용 기록에 공개 단가를 곱한 예상 비용이에요. 실제 청구 금액과 다를 수 있어요. 스냅샷은 원본 디스크 전체 크기로 계산한 최대 추정이에요."
+    assert body["note"] == "사용 기록에 공개 단가를 곱한 예상 비용이에요. 실제 청구 금액과 다를 수 있어요. 계획에 연결되지 않은 자원의 비용은 들어 있지 않아요. 스냅샷은 원본 디스크 전체 크기로 계산한 최대 추정이에요."
 
 
 def test_a_time_before_the_first_read_is_not_collected(world):

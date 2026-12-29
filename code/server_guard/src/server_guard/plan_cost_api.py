@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from .plan_cost import REASONS, PlanCost, PlanCosts
 
 _log = logging.getLogger(__name__)
-NOTE = "사용 기록에 공개 단가를 곱한 예상 비용이에요. 실제 청구 금액과 다를 수 있어요."
+NOTE = "사용 기록에 공개 단가를 곱한 예상 비용이에요. 실제 청구 금액과 다를 수 있어요. 계획에 연결되지 않은 자원의 비용은 들어 있지 않아요."
 SNAPSHOT_NOTE = "스냅샷은 원본 디스크 전체 크기로 계산한 최대 추정이에요."
 
 
