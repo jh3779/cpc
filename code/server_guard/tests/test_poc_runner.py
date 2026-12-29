@@ -1167,7 +1167,8 @@ def test_a_case_folder_with_letters_a_file_url_must_escape_is_found(folder, argu
     assert poc_runner.names_case_folder({"argv": ["node", argument], "condition": "docker"}, {folder}) is found
 
 
-@pytest.mark.parametrize("value, status", [("typescript", "confirmed"), ("kotlin", "confirmed"), ("go", "unknown"), ("Python", "unknown")])
+@pytest.mark.parametrize("value, status", [("typescript", "confirmed"), ("kotlin", "confirmed"), ("go", "unknown"), ("Python", "unknown"),
+                                           ("Kotlin", "unknown"), ("C++", "unknown"), ("Rust", "unknown"), ("cpp", "unknown")])
 def test_only_a_supported_language_is_taken_from_the_model(tmp_path, value, status):
     """지시문에 적은 언어만 받는다. 후보도 거기에 든 것만 남긴다."""
     root = _case(tmp_path)
@@ -1190,15 +1191,31 @@ def test_a_candidate_only_language_is_never_confirmed(tmp_path, value):
         assert "llm_field_rejected" not in [error["code"] for error in record["errors"]]
 
 
+def test_other_languages_the_tool_offered_are_dropped(tmp_path):
+    """도구가 `go`를 후보로 내도 1안의 결과에는 남기지 않는다. 모델이 답하지 않거나 호출이 실패해도 같다."""
+    root = _case(tmp_path)
+    options = [{"value": name, "evidence": _PROOF} for name in ("go", "python", "rust")]
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000",
+                               inspect_stack=_stack(language=field("candidate", candidates=options, reason="mixed_runtimes")))
+    chats = [FakeChat(), FakeChat(_reply("language", {"status": "unknown"})), FakeChat(_reply("language", {"status": "candidate", "candidates": options})),
+             FakeChat(error=SystemExit("x"))]
+    for chat in chats:
+        record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+        assert record["fields"]["language"]["status"] == "candidate" and _values(record, "language") == ["python", "rust"]
+    assert _values(base, "language") == ["go", "python", "rust"]                 # 0안은 그대로다
+    alone = poc_runner.without_other_languages("language", field("candidate", candidates=options[:1], reason="mixed_runtimes"))
+    assert alone == field("unknown", reason="mixed_runtimes")
+
+
 def test_kotlin_the_tool_only_offered_can_be_confirmed(tmp_path):
     """도구는 `java`와 `kotlin`을 후보로만 낸다. 모델은 근거를 들어 그중 하나로 확정할 수 있다."""
     root = _case(tmp_path)
     options = [{"value": name, "evidence": _PROOF} for name in ("java", "kotlin")]
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000",
                                inspect_stack=_stack(language=field("candidate", candidates=options, evidence=_PROOF, reason="kotlin_present")))
-    given = options + [{"value": "go", "evidence": _PROOF}]
+    given = options + [{"value": name, "evidence": _PROOF} for name in ("go", "c++")]
     record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", {"status": "candidate", "candidates": given})), synthetic_case=True)
-    assert _values(record, "language") == ["java", "kotlin"] and "llm_field_rejected" not in [error["code"] for error in record["errors"]]
+    assert _values(record, "language") == ["java", "kotlin", "c++"] and "llm_field_rejected" not in [error["code"] for error in record["errors"]]
     record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", {"status": "confirmed", "value": "kotlin", "evidence": _PROOF})), synthetic_case=True)
     assert (record["fields"]["language"]["status"], record["fields"]["language"]["value"]) == ("confirmed", "kotlin")
     assert "llm_field_rejected" not in [error["code"] for error in record["errors"]]

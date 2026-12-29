@@ -302,6 +302,14 @@ def lower_to_candidate(name: str, item: Any) -> Any:
     return item
 
 
+def without_other_languages(name: str, item: dict[str, Any]) -> dict[str, Any]:
+    """분석 도구의 결과에서 받지 않는 언어(`go` 등)의 후보를 뺀 것. 도구는 다른 언어와 섞인 저장소에서 그 이름도 후보로 낸다. 1~3안이 함께 쓴다."""
+    if name != "language" or item["status"] != "candidate":
+        return item
+    kept = [option for option in item["candidates"] if valid_value(name, option.get("value"))]
+    return {**item, "candidates": kept} if kept else field("unknown", reason=item.get("reason"))
+
+
 def _carries_local_path(name: str, value: Any) -> bool:
     """모델이 새로 낸 값에 넣을 수 없는 경로가 있는지. `value`는 `valid_value`를 통과한 것이다."""
     if name == "start_command":
@@ -524,6 +532,7 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
         raise ValueError("비밀값이 없는 합성 사례라고 선언한 경우에만 파일을 LLM에 보낸다(D-032)")
     record = copy.deepcopy(record0)
     record.update(arm=1, model_config=getattr(chat, "model", None))
+    record["fields"] = {name: without_other_languages(name, item) for name, item in record["fields"].items()}
     targets = [name for name, item in record["fields"].items() if item["status"] not in ("confirmed", "not_applicable")]
     # 0안이 시작을 거절한 기록. 예전 기록에는 `service_root`가 "."로 남아 있고, 분석 하나가 낸 `invalid_root`는 `success`로 온다
     if record["run_status"] == "failure" and any(error["code"] == "invalid_root" for error in record["errors"]):

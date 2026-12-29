@@ -217,6 +217,7 @@ def test_candidates_lose_only_the_ones_that_fail(run):
     ("env_names", ["PORT"], True), ("env_names", "PORT", False), ("env_names", ["PORT", 1], False), ("version", "3.12", True), ("version", None, False),
     ("entry", "/srv/app.js", False), ("entry", "src/app.js", True), ("build_command", "cat ~/x", False), ("language", "AKIA" + "Q" * 16, False),
     ("language", "java", True), ("language", "kotlin", True), ("language", "go", False),
+    ("language", "Kotlin", False), ("language", "C++", False), ("language", "Rust", False), ("language", "cpp", False),
     ("start_command", START | {"argv": ["node", "/app/server.js"]}, True), ("start_command", START | {"argv": ["node", "/Users/me/server.js"]}, False),
     ("start_command", ["node"], False), ("start_command", START | {"argv": []}, False)])
 def test_values_must_have_the_right_shape_and_no_local_path(run, name, value, ok):
@@ -231,13 +232,24 @@ def test_a_candidate_only_language_is_never_confirmed(run, value):
     assert judge(run, "language", said("confirmed", value), tooled={})["status"] == "unknown"
 
 
+def test_other_languages_the_tool_offered_are_dropped(run):
+    """도구가 `go`를 후보로 내도 2안·3안의 결과에는 남기지 않는다. 모델이 답하지 않거나 호출이 실패해도 같다."""
+    options = [{"value": name, "evidence": [evidence("a.js", 1)]} for name in ("go", "python", "rust")]
+    tooled = {"language": field("candidate", candidates=options, reason="mixed_runtimes")}
+    for item in (None, said("unknown"), {"status": "candidate", "candidates": options}):
+        got = judge(run, "language", item, tooled=tooled)
+        assert (got["status"], [option["value"] for option in got["candidates"]]) == ("candidate", ["python", "rust"])
+    stopped = run(ask(analyze), http_error(400), fields=("language",), tooled=tooled)["fields"]["language"]
+    assert [option["value"] for option in stopped["candidates"]] == ["python", "rust"]
+
+
 def test_kotlin_the_tool_only_offered_can_be_confirmed(run):
     """도구는 `java`와 `kotlin`을 후보로만 낸다. 모델은 근거를 들어 그중 하나로 확정할 수 있다."""
     options = [{"value": name, "evidence": [evidence("a.js", 1)]} for name in ("java", "kotlin")]
     tooled = {"language": field("candidate", candidates=options, evidence=[evidence("a.js", 1)], reason="kotlin_present")}
-    given = options + [{"value": "go", "evidence": [evidence("a.js", 1)]}]
+    given = options + [{"value": name, "evidence": [evidence("a.js", 1)]} for name in ("go", "c++")]
     got = judge(run, "language", {"status": "candidate", "candidates": given}, tooled=tooled)
-    assert (got["status"], [option["value"] for option in got["candidates"]]) == ("candidate", ["java", "kotlin"])
+    assert (got["status"], [option["value"] for option in got["candidates"]]) == ("candidate", ["java", "kotlin", "c++"])
     got = judge(run, "language", said("confirmed", "kotlin", [("a.js", 1)]), tooled=tooled)
     assert (got["status"], got["value"]) == ("confirmed", "kotlin")
 
