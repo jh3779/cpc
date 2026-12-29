@@ -271,6 +271,15 @@ MASKED = [
     ('a.yml', 'password: "sqlite:///hunter2"\nport: 80', 'hunter2', 'port: 80'),
     ('Dockerfile', 'ENV DB_PASSWORD "sqlite:///hunter2"\nEXPOSE 80', 'hunter2', 'EXPOSE 80'),
     ('a.js', 'const url = remote ? tokenizedUrl :\n  "mysql://db/app?ssl=true&password=hunter2";', 'hunter2', 'mysql://db/app?ssl=true&password=<redacted>'),
+    # `default`는 그것을 품은 호출이나 객체의 이름을 본다. 함수가 돌려준 값도 비밀번호의 자리면 가린다
+    ('a.py', 'url = os.getenv("DB_PASSWORD", default="sqlite:///hunter2?mode=ro")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'url = os.getenv(default="sqlite:///hunter2?mode=ro", key="DB_PASSWORD")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'password: str = Field(min=1, default="sqlite:///hunter2?mode=ro")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'parser.add_argument("--password", default="sqlite:///hunter2?mode=ro")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.js', 'const c = { password: { type: String, default: "sqlite:///hunter2?mode=ro" }, port: 80 };', 'hunter2', 'port: 80'),
+    ('a.py', 'password = quote("sqlite:///hunter2?mode=ro")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.js', 'const token = "mysql://db/app?hunter2";\nconst port = 80;', 'hunter2', 'port = 80'),
+    ('a.toml', '[database]\nname = "DB_PASSWORD"\nnote = """a \\""" b\n[ options ]\n"""\nvalue = "hunter2"\n[server]\nvalue = 8080', 'hunter2', 'value = 8080'),
     # 여러 줄 문자열 속의 구역이나 항목 모양은 경계가 아니다
     ('a.toml', '[database]\nname = "DB_PASSWORD"\nnote = """\n[ options ]\n"""\nvalue = "hunter2"\n[server]\nvalue = 8080', 'hunter2', 'value = 8080'),
     ('a.toml', '[server]\nvalue = 8080\n[database]\nvalue = "hunter2"\nnote = \'\'\'\n[ options ]\n- x\n\'\'\'\nname = "DB_PASSWORD"', 'hunter2', 'value = 8080'),
@@ -368,6 +377,13 @@ def test_a_value_that_goes_on_is_masked_with_windows_line_ends():
     ('a.py', 'auth_engine = create_engine("postgresql://db/app?sslmode=require")'),
     ('a.py', 'AUTH_DATABASE_URL = os.getenv("AUTH_DATABASE_URL", "postgresql://db/app?sslmode=require")'),
     ('a.toml', 'name = "DB_PASSWORD"\nnote = """\n[ options ]\n"""\n[server]\nvalue = 8080'),
+    # 앞 문장의 비밀 이름은 다음 문장과 상관없다. 주석이나 한 줄 문자열 속의 따옴표는 여러 줄 문자열을 열지 않는다
+    ('a.js', 'function open() {\n  const password = process.env.DB_PASSWORD\n  return useRemote ? tokenizedUrl :\n    "sqlite:///app.db?mode=ro"\n}'),
+    ('a.js', 'const password = read()\nconnect(useRemote ? tokenizedUrl : "sqlite:///app.db?mode=ro")'),
+    ('a.py', 'password = read()\nauth_engine = create_engine(\n    "sqlite:///app.db?mode=ro")'),
+    ('a.py', 'url = os.getenv("AUTH_DATABASE_URL", default="sqlite:///app.db?mode=ro")'),
+    ('a.toml', '[database]\nname = "DB_PASSWORD" # """\n[server] # """\nvalue = 8080'),
+    ('a.toml', '[database]\nname = "DB_PASSWORD"\nnote = \'a """ b\'\n[server]\nvalue = 8080 # """'),
     ("a.js", 'const url = useRemote ? remoteSession :\n  "sqlite:///app.db";'), ("a.js", 'const url = useRemote ? remoteSession : (\n  "sqlite:///app.db");'),
     ("Dockerfile", "RUN tool --no-auth \\\n  --port 8080 \\\n  --host db"),
     ("a.toml", '[[env]]\nname = "DB_PASSWORD"\n[[env]]\nvalue = 8080'), ("a.py", 'session = (\n    sessionmaker(bind=create_engine("sqlite:///app.db"))\n)'), ("a.yml", "- key: app\n  operator: In"), ("a.xml", "<name>port</name>\n<value>80</value>")])
@@ -413,6 +429,13 @@ def test_very_long_line_is_masked_quickly(unit: str) -> None:
     shown = mask_values(f"{line}\nPORT=3000", "a.yml")
     assert time.perf_counter() - started < 1
     assert shown == "<redacted>\nPORT=3000"
+
+
+def test_a_database_address_with_broken_options_is_checked_quickly():
+    line = 'token = "mysql://db/app' + "?a=b" * 200 + ' "'
+    start = time.perf_counter()
+    assert "mysql" not in mask_values(line, "a.py")
+    assert time.perf_counter() - start < 1
 
 
 @pytest.mark.parametrize("unit", ["token.", "token-", "token_", 'token"a"', "--token ", '"A_B" token='])

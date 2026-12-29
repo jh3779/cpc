@@ -38,10 +38,16 @@ _ASSIGN = re.compile(rf"(?i)^(\s*(?:-\s+)?(?:(?:export|ENV|ARG)\s+)?[\w.-]*{_ANY
 _PLAIN = re.compile(r"(?i)(?:true|false|null|none|[|>][+-]?|[\^~<>=v]*\d+(?:\.[\dx*]+)+[\w.-]*|\$\{[^{}:]+\}|\$\w+|<redacted>|\$\{[^{}]*<redacted>\})")
 # 계정이 없거나 이미 가린 DB 주소와 그 접속 옵션. 비밀 이름 옆에 있어도 넣는 자리가 비밀값의 자리가 아니면 DB의 근거다(`_address`)
 _DB_ADDRESS = re.compile(rf"(?i)((?:jdbc:sqlite:|(?:jdbc:)?(?:postgres(?:ql)?|mysql|mariadb|sqlite|mongodb|rediss?)(?:\+\w+)*://)(?:[^@/\s]*{REDACTED}@)?[^@?;\s]*)"
-                         r"((?:[?&;][\w.-]+=[^&;\s]*)*)")
-_DB_OPTION = re.compile(r"([?&;]([\w.-]+)=)[^&;]+")
+                         r"((?:[?&;][\w.-]+=[^?&;\s]*)*)")
+_DB_OPTION = re.compile(r"([?&;]([\w.-]+)=)[^?&;]+")
 _TARGET = re.compile(r"([\w.$-]+)[\"'\])\s]*(?::\s*[\w.|\[\]<>? ]*)?$")       # `const url: string` 다음에 `=`가 오면 `url`
 _ADDRESS_NAME = re.compile(r"(?i)(?:ur[il]|dsn|database|db|connection(?:_?string)?)$")
+_RESULT_NAME = re.compile(r"(?i)(?:pass(?:word|wd|phrase|code)|pwd|secret|token|credential|(?:api|access|private|signing|encryption)[_.-]?key)s?$")      # 함수가 돌려준 값도 비밀값인 이름
+_QUOTED_NAME = re.compile(r"[\"']([\w.-]+)[\"']")
+_KEY_ARGUMENT = re.compile(r"\bkey\s*=\s*[\"']([\w.-]+)[\"']")
+# 줄이 바뀌어도 같은 문장인 경우: 앞줄이 이렇게 끝나거나 뒷줄이 이렇게 시작한다
+_OPEN_END = re.compile(r"(?:[+\\=?:.,(\[{|&]|\bor|\band|\bnot|\bin|\bif|\belse|\bawait)\s*$")
+_NEXT_PART = re.compile(r"\s*(?:[?:.,+|&)\]}]|(?:or|and|else)\b|if\b[^\n{]*\belse\b)")
 _NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
 _WORD_NAME = re.compile(r"[A-Z]{2,}")                            # `PORT`처럼 밑줄이 없는 이름
 # 문자열 앞이 이렇게 끝나면 그 자리는 값이다: 비밀 이름에 대입, `set_password(…)`의 인자, 명령의 옵션
@@ -80,7 +86,8 @@ _ANY_NAME = re.compile(r"(?i)^\s*(?:-\s+)?[\"']?name[\"']?\s*[:=]|<name>")
 _ITEM = re.compile(r"\s*-\s")
 # 항목이 끝나는 줄. `[database]`·`[[servers]]` 같은 TOML·INI의 구역 제목도 끝이다. 따옴표 안의 쉼표와 대괄호는 이름의 일부다
 _ITEM_END = re.compile(r"""\s*(?:[}\]]|</|---|\[\[?(?:[\w."'-][^\[\],]*|(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\[\],"'])+)\]\]?\s*(?:[#;].*)?$)""")
-_TEXT_BLOCK = re.compile(r":\s*[|>][+\-\d]*\s*(?:#.*)?$")          # YAML의 `note: |`
+_TEXT_BLOCK = re.compile(r":\s*[|>][+\-\d]*\s*$")          # YAML의 `note: |`
+_TOKEN = re.compile(r"""(\"{3}|'{3})|"(?:\\.|[^"\\])*"|'[^']*'|(?<![^\s"'\]}])#.*""")       # 여러 줄 문자열의 시작, 한 줄 문자열, 주석
 _OPEN_TAG = re.compile(rf"(?i)<([\w.:-]*{_WORD}[\w.:-]*|value)(?:\s[^<>]*)?(?<!/)>(?![^\n]*</)")
 _XML_TEXT = re.compile(r"(^|>)[^<>]*[^<>\s][^<>]*(?=<|$)")
 _HEREDOC = re.compile(r"<<-?\s*[\"']?(\w+)")
@@ -155,7 +162,7 @@ def _masked_config(lines: list[str], xml: bool) -> list[str]:
         if _SECRET.search(source) or number in valued:
             opened = _OPEN_TAG.search(source) if xml else None
             document = _HEREDOC.search(source)
-            quote = next((mark for mark in ('"""', "'''") if source.count(mark) % 2), "")
+            quote = _left_open(source, 0)
             if opened and (opened.group(1).lower() != "value" or number in valued):
                 until = f"</{opened.group(1).lower()}"
                 masked = source[:opened.end()] + (REDACTED if source[opened.end():].strip() else "")
@@ -233,22 +240,47 @@ def _texts(lines: list[str]) -> set[int]:
     mark, since, block = "", 0, None                             # 열린 따옴표와 그 줄, YAML 블록을 연 줄의 들여쓰기
     for number, line in enumerate(lines):
         if mark:
-            if mark in line:
-                found.update(range(since + 1, number + 1))
-                mark = ""
+            end = _closed(line, mark, 0)
+            if end is None:
+                continue
+            found.update(range(since + 1, number + 1))
+            mark, since = _left_open(line, end), number
             continue
         indent = len(line) - len(line.lstrip())
         if block is not None and (not line.strip() or indent > block):
             found.add(number)
             continue
         block = None
-        if len(line) > _MAX_LINE or line.lstrip().startswith("#"):
+        if len(line) > _MAX_LINE:
             continue
-        if _TEXT_BLOCK.search(line):
+        mark, since = _left_open(line, 0), number
+        if not mark and _TEXT_BLOCK.search(re.sub(r"(?:^|\s)#.*", "", line)):
             block = indent + (2 if _ITEM.match(line) else 0)
-        else:
-            mark, since = next((quote for quote in ('"""', "'''") if line.count(quote) % 2), ""), number
     return found
+
+
+def _left_open(line: str, at: int) -> str:
+    """`at`부터 읽어 이 줄에서 열리고 닫히지 않은 여러 줄 문자열의 따옴표. 주석과 한 줄 문자열 속의 따옴표는 세지 않는다."""
+    if '"""' not in line and "'''" not in line:
+        return ""
+    while token := _TOKEN.search(line, at):
+        at = token.end()
+        if mark := token.group(1):
+            end = _closed(line, mark, at)
+            if end is None:
+                return mark
+            at = end
+    return ""
+
+
+def _closed(line: str, mark: str, at: int) -> int | None:
+    """`at`부터 여러 줄 문자열이 닫힌 자리. 큰따옴표 문자열에서는 `\\"`가 닫는 따옴표가 아니다."""
+    while (end := line.find(mark, at)) >= 0:
+        before = line[at:end]
+        if mark[0] == "'" or (len(before) - len(before.rstrip("\\"))) % 2 == 0:
+            return end + len(mark)
+        at = end + 1
+    return None
 
 
 def _masked_code(lines: list[str], bare: bool) -> list[str]:
@@ -465,66 +497,90 @@ def _lookup(before: str) -> str | None:
     return None
 
 
-def _address(text: str, raw: str, shape: str) -> str | None:
+def _address(text: str, raw: str, shape: str, after: str) -> str | None:
     """DB 주소면 접속 옵션의 비밀값만 가린 주소, 아니거나 비밀값의 자리에 넣은 것이면 None.
 
     `url = 원격 ? tokenizedUrl : "postgres://db/app?sslmode=require"`는 `url`에 넣는 주소라 남기고, `password: "sqlite:///a.db"`는 가린다."""
     found = _DB_ADDRESS.fullmatch(text)
-    if found is None or _secret_target(raw, shape):
+    if found is None or _secret_target(raw, shape, after):
         return None
     return found.group(1) + _DB_OPTION.sub(lambda option: option.group(1) + REDACTED if _HINT.search(option.group(2)) else option.group(), found.group(2))
 
 
-def _secret_target(raw: str, shape: str) -> bool:
-    """이 자리의 값이 들어가는 이름이 비밀값의 이름인지. `shape`는 `raw`에서 문자열의 내용과 주석을 지운 것이고 자리는 같다.
+def _secret_target(raw: str, shape: str, after: str) -> bool:
+    """이 자리의 값이 들어가는 이름이 비밀값의 이름인지. `shape`는 `raw`에서 문자열의 내용과 주석을 지운 것이고 자리는 같다. `after`는 문자열의 뒤다.
 
-    뒤에서부터 대입, 객체의 키, 함수 호출을 찾는다. 조건식의 `:`는 `?`와 짝을 맞춰 지나간다."""
-    depth, colons, choices, past = 0, [], 0, False               # past: 쉼표를 지나 앞의 다른 항목을 보는 중
-    at = len(shape)
+    같은 문장 안에서 뒤에서부터 대입, 객체의 키, 함수 호출을 찾는다. 조건식의 `:`는 `?`와 짝을 맞춰 지나간다.
+    이름이 `default`면 그것을 품은 호출이나 객체의 이름을 본다: `getenv("DB_PASSWORD", default="값")`."""
+    depth, colons, choices = 0, [], 0
+    listed = default = called = False                            # 쉼표를 지나 앞의 항목을 보는 중, `default`를 지나 바깥 괄호를 찾는 중, 함수의 인자
+    at = start = len(shape)
     while (at := at - 1) >= 0:
         char, two = shape[at], shape[max(0, at - 1):at + 1]
         if char in ")]}":
             depth += 1
-        elif char in "([{" and depth:
-            depth -= 1
-        elif depth:
             continue
-        elif char in "([{,;" and len(colons) > choices:          # 짝이 없는 `:`는 객체의 키다
+        if depth:
+            depth -= char in "([{"
+            continue
+        if char == "\n":
+            if not _OPEN_END.search(shape, max(0, at - 200), at) and not _NEXT_PART.match(shape, at + 1) and shape[at + 1:].strip():
+                break
+            continue
+        if char in "([{,;" and len(colons) > choices:            # 짝이 없는 `:`는 객체의 키다
+            key = raw[max(0, colons[-1] - 200):colons[-1]]
+            if not _is_default(key):
+                return _secret_name(key, called)
+            default, colons, choices = True, [], 0
+        if char == ";":
             break
-        elif char == ";":
-            return False
-        elif char == ",":
-            past, colons, choices = True, [], 0
-        elif char in "([{":
-            ahead = shape[max(0, at - 40):at]
-            if char == "(" and _CALLED.search(ahead):
-                if not _LOOKUP.search(ahead):
-                    return _VALUE.search(raw[max(0, at - 200):at + 1]) is not None
-                asked = re.match(r"\s*[\"']?([\w.-]+)", raw[at + 1:])
-                if asked and _secret_name(asked.group(1)):       # `getenv("DB_PASSWORD", "값")`
+        if char in "([{":
+            if char == "(" and _CALLED.search(shape, max(0, at - 40), at):
+                given = raw[at + 1:]
+                names = [*_QUOTED_NAME.findall(given), *_KEY_ARGUMENT.findall(after[:200])]
+                lookup = _LOOKUP.search(shape[max(0, at - 40):at]) is not None
+                if lookup and (first := re.match(r"\s*(?:key\s*=\s*)?([\w.-]+)", given)):       # `getenv(DB_PASSWORD, "값")`
+                    names.append(first.group(1))
+                if _VALUE.search(raw[max(0, at - 200):at + 1]) or any(_secret_name(name) for name in names):
                     return True
-            past, colons, choices = False, [], 0
-        elif past:
+                called = called or not lookup and not default
+            listed, default, colons, choices = False, False, [], 0
+        elif default:
             continue
+        elif char == ",":
+            listed, colons, choices = True, [], 0
         elif two in ("::", "?:", "??", "==", "!=", "<=", ">="):
             at -= 1
-        elif char == "=":
-            return _secret_name(raw[max(0, at - 200):at].rstrip(" \t+|&?:"))
-        elif char == ">" and two == "=>":
+        elif two == "=>":
             return False
+        elif char == "=":
+            name = raw[max(0, at - 200):at].rstrip(" \t+|&?:")
+            if not _is_default(name):
+                return _secret_name(name, called)
+            default, colons, choices = True, [], 0
+        elif listed:
+            continue
         elif char == ":":
             colons.append(at)
         elif char == "?" and not re.match(r"\?\.(?!\d)", shape[at:at + 3]):
             choices += 1
     if len(colons) > choices:
-        return _secret_name(raw[max(0, colons[-1] - 200):colons[-1]])
-    return not colons and _secret_name(raw[-200:])               # `ENV DB_PASSWORD "값"`, `--token "값"`
+        return _secret_name(raw[max(0, colons[-1] - 200):colons[-1]], called)
+    return not colons and not called and _secret_name(raw[max(at + 1, start - 200):])       # `ENV DB_PASSWORD "값"`, `--token "값"`
 
 
-def _secret_name(text: str) -> bool:
-    """`text`의 끝에 적힌 이름이 비밀값의 이름인지. `AUTH_DATABASE_URL`은 비밀 낱말이 있어도 주소의 이름이다."""
+def _is_default(text: str) -> bool:
     found = _TARGET.search(text)
-    return found is not None and _HINT.search(found.group(1)) is not None and _ADDRESS_NAME.search(found.group(1)) is None
+    return found is not None and found.group(1).lower() == "default"
+
+
+def _secret_name(text: str, called: bool = False) -> bool:
+    """`text`의 끝에 적힌 이름이 비밀값의 이름인지. `AUTH_DATABASE_URL`은 비밀 낱말이 있어도 주소의 이름이다.
+    `called`는 값이 함수의 인자일 때다. `auth_engine = create_engine("주소")`는 비밀값이 아니고 `password = quote("값")`은 비밀값이다."""
+    found = _TARGET.search(text)
+    if found is None or _ADDRESS_NAME.search(found.group(1)):
+        return False
+    return (_RESULT_NAME if called else _HINT).search(found.group(1)) is not None
 
 
 def _line(line: str, code: bool, bare: bool, inside: str = "", above: Sequence[str] = ()) -> str:
@@ -558,7 +614,7 @@ def _line(line: str, code: bool, bare: bool, inside: str = "", above: Sequence[s
         if _DB_ADDRESS.fullmatch(text):
             ahead = [(row, _plain(row, bare).ljust(len(row))) for row in above if len(row) <= _MAX_LINE]
             raw, plain = ("\n".join([*(pair[side] for pair in ahead), now[:match.start()]]) for side, now in enumerate((line, blank)))
-            if (address := _address(text, raw, plain)) is not None:
+            if (address := _address(text, raw, plain, after)) is not None:
                 return match.group()[0] + address + match.group()[-1]
         keep = (not text or _PLAIN.fullmatch(text) or name and not value or not secret and not value or _KEY.match(after)
                 or _NAMED.search(before) or re.fullmatch(r"\.{0,2}/[\w/.:-]{0,60}", text) and before.rstrip().endswith("("))
