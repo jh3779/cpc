@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 LOCK_DAYS = 14
 MIN_REMAINING = timedelta(days=7)          # 삭제하는 순간 잠금이 이만큼은 남아 있어야 한다
@@ -29,14 +29,16 @@ def _state(cloud: Any, snapshot_id: str, now: datetime) -> tuple[str | None, boo
         return "backup_lock_unknown", False
 
 
-def ensure_locked(cloud: Any, snapshot_id: str, now: datetime) -> str | None:
+def ensure_locked(cloud: Any, snapshot_id: str, now: datetime, before_call: Callable[[], None] = lambda: None) -> str | None:
     """잠겨 있지 않으면(만료 포함) 잠그고 **다시 읽어** 확인한다. 보류 이유 코드 또는 None.
 
     상태를 읽지 못하면 잠그지 않는다: 기관이 더 길게 걸어 둔 잠금을 14일로 줄일 수 있다. 잠금 호출의 오류는 결과로 쓰지 않는다 — 응답만 유실됐을 수 있어 다시 읽은 상태로 정한다.
-    백업 나이 기준은 기본 24시간이라 그 값에서는 CPC가 건 잠금이 7일 아래로 남지 않는다. 기준을 늘리면 나이는 통과하고 잠금은 7일보다 짧아 보류될 수 있다(두 검사는 따로 한다). `[알려진 한계]` 잠금이 없다고 읽은 직후 기관이 처음으로 더 긴 잠금을 걸면 14일로 바뀔 수 있다(조건부 쓰기가 없다)."""
+    백업 나이 기준은 기본 24시간이라 그 값에서는 CPC가 건 잠금이 7일 아래로 남지 않는다. 기준을 늘리면 나이는 통과하고 잠금은 7일보다 짧아 보류될 수 있다(두 검사는 따로 한다). `[알려진 한계]` 잠금이 없다고 읽은 직후 기관이 처음으로 더 긴 잠금을 걸면 14일로 바뀔 수 있다(조건부 쓰기가 없다).
+    `before_call`은 잠금 호출 직전에 부른다. 여기서 난 예외는 그대로 나가 잠그지 않는다 — 호출 전 기록을 저장하지 못한 경우다(D-123 ④)."""
     code, may_lock = _state(cloud, snapshot_id, now)
     if not may_lock:
         return code
+    before_call()
     try:
         cloud.lock_snapshot(snapshot_id, LOCK_DAYS)
     except Exception:                                            # noqa: BLE001

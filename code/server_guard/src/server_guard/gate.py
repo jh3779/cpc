@@ -7,6 +7,7 @@ from enum import Enum
 from typing import Any, Callable
 
 from .backup import BackupVerifier, DbBackupVerifier
+from .backup_lock import backup_lock_hold
 from .model import DbInstance, Instance, InstanceProfile, LogGroup, Role, SecurityGroup, Volume, restore_depth_ok
 from .permit import Permit, PermitKind, PermitStore
 from .port import AccessDenied, AmbiguousResource, CloudError, CloudTimeout, CloudUnavailable, NotFound
@@ -245,6 +246,10 @@ def evaluate_delete(
             return _hold(code)
     if decision.verdict is Verdict.ALLOW and profile.volume_safety_nets and isinstance(res, (Instance, Volume)):
         code = volume_safety_hold(cloud, res, checked)           # 사라지는 볼륨은 Recycle Bin이 보관하고, 백업 뒤에 붙임·뗌이 없어야 한다(D-099 ⑤)
+        if code is not None:
+            return _hold(code)
+    if decision.verdict is Verdict.ALLOW and profile.backup_lock and isinstance(res, (Instance, Volume)):
+        code = backup_lock_hold(cloud, checked, now)             # 위에서 확인한 바로 그 백업이 7일 이상 더 잠겨 있어야 한다(D-149 ①)
         if code is not None:
             return _hold(code)
     return decision

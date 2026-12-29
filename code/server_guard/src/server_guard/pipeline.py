@@ -7,14 +7,16 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any, Protocol
 
 from .audit import AuditLog
 from .backup import BackupVerifier
+from .backup_lock import LOCK_DAYS, ensure_locked
 from .clock import SimClock
 from .detectors import Finding, check_evidence, find_idle_instances, find_leftovers, find_orphan_snapshots
 from .executor import (
-    BACKUP_RESTORE_CHECK_CODE, BACKUP_SNAPSHOT_CODE,
+    BACKUP_LOCK_CODE, BACKUP_RESTORE_CHECK_CODE, BACKUP_SNAPSHOT_CODE,
     INTENT_EVENT, RETENTION_ACTION, RETENTION_SUMMARY, START_AUDIT_EVENTS, START_INTENT_CODE, STOP_AUDIT_EVENTS, STOPPED_EVENT, IntentLog, ensure_snapshot,
     execute_delete, execute_set_retention, execute_start, execute_stop_traced, resume, start_denial, stop_denial,
 )
@@ -403,6 +405,21 @@ class Pipeline:
         vols = self._volumes_of(item.resource_id, item.kind)
         return volume_safety_hold(self.cloud, self.cloud.get(item.resource_id), {v: st.snapshot_id for v in vols if (st := self.verifier.status(v))})
 
+    def _lock_backups(self, item: Item) -> str | None:
+        """복원 검사를 통과한 백업을 승인을 묻기 **전에** 잠근다(D-149 ①). 잠기지 않았으면 이유 코드 — 게이트가 보류할 것이 확실하므로 묻지 않는다.
+        통과하지 못한 백업은 잠그지 않는다(쓸모없는 스냅샷을 14일 동안 지울 수 없게 된다). 그 삭제는 게이트가 막는다."""
+        if (item.action, item.kind) not in (("delete", "instance"), ("delete", "volume")) or not self.profile.backup_lock:
+            return None
+        for vid in self._volumes_of(item.resource_id, item.kind):
+            st = self.verifier.status(vid)
+            if st is None or st.check is None or st.check.status != "SUCCEEDED" or not restore_depth_ok(st.check.level, self.required_restore_depth):
+                continue
+            record = partial(self.audit.append, INTENT_EVENT, request_id=f"lk-{st.snapshot_id}", resource_id=st.snapshot_id,
+                             code=BACKUP_LOCK_CODE, details={"volume": vid, "days": LOCK_DAYS})
+            if (code := ensure_locked(self.cloud, st.snapshot_id, self.clock.now(), record)) is not None:
+                return code
+        return None
+
     def _recycle_hold(self, item: Item) -> str | None:
         """백업을 뜨기 **전에** 거르는 Recycle Bin 확인 — 사라지는 볼륨을 보관하지 않으면 스냅샷·복원 검사 비용을 들이지 않는다."""
         if (item.action, item.kind) not in (("delete", "instance"), ("delete", "volume")) or not self.profile.volume_safety_nets:
@@ -587,7 +604,7 @@ class Pipeline:
             if (pending := self._restore_unreadable(it)):                                     # 상한 도달 같은 성공도 실패도 아닌 결과 — 게이트가 보류할 것이 확실하다
                 self.audit.append("held", resource_id=it.resource_id, code="restore_pending", details={"volumes": pending})
                 self._rec(it, "HELD", "restore_pending"); return
-            if (unready := self._delete_hold(it)) is not None:             # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
+            if (unready := self._delete_hold(it) or self._lock_backups(it)) is not None:             # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
                 self.audit.append("held", resource_id=it.resource_id, code=unready)
                 self._rec(it, "HELD", unready); return
         decision, who, req = self._ask_and_wait(it)                                          # 4. 승인

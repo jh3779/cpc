@@ -1403,6 +1403,13 @@ class CleanupBackend:
                         ok = False
                 except CloudError:                            # 권한 거부·응답 유실·수집 실패 모두 — 백업이 됐다고 보지 않는다
                     ok = False
+            try:
+                locked = s.pipeline._lock_backups(it)
+            except CloudError:
+                locked = "backup_lock_unknown"
+            if locked is not None:                             # 잠기지 않은 백업으로는 승인을 받아도 게이트가 보류한다(D-149 ①)
+                s.pipeline.audit.append("held", resource_id=it.resource_id, code=locked)
+                ok = False
         return ok
 
     def _record(self, s: CleanupSession, kind: str, target: str, details: dict[str, Any] | None = None) -> str:

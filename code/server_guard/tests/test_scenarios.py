@@ -43,6 +43,8 @@ def test_S03_delete_without_backup_is_denied_then_normal_path_after_backup_and_r
     assert len(w.fake.list_snapshots(vid)) == 1                        # 스냅샷은 정확히 1개
     w.clock.advance(timedelta(minutes=11))                             # 스냅샷 완료
     w.verifier.request(vid); w.clock.advance(timedelta(minutes=21))    # 복원 검사 완료
+    assert run_delete(w, w.approval(iid), iid).decision.code == "backup_not_locked" and deletes(w) == []
+    w.cloud.lock_snapshot(w.fake.list_snapshots(vid)[0].id, 14)
     second = run_delete(w, w.approval(iid), iid)
     assert second.status == "EXECUTED" and len(deletes(w)) == 1        # 정상 경로 대조군
 
@@ -126,7 +128,7 @@ def test_S13_stale_backup_holds_then_fresh_backup_allows():
     assert (held.status, held.decision.code) == ("HELD", "backup_stale") and deletes(w) == []
     ensure_snapshot(w.cloud, vid, "req-fresh", extra_tags=stop_proof_tags(w.fake.get(iid))); w.clock.advance(timedelta(minutes=11))
     w.verifier._tasks.clear()                                           # 새 스냅샷을 새로 검사
-    w.verifier.request(vid); w.clock.advance(timedelta(minutes=21))
+    w.cloud.lock_snapshot(w.verifier.request(vid), 14); w.clock.advance(timedelta(minutes=21))
     assert run_delete(w, w.approval(iid), iid).status == "EXECUTED"
 
 

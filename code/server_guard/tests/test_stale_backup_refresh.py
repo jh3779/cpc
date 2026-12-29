@@ -53,7 +53,7 @@ def test_a_stale_backup_is_replaced_and_the_approved_delete_goes_through():
 def test_a_backup_inside_the_limit_is_reused():
     w = World()
     vid = _volume(w)
-    recent = w.fake.seed_snapshot(vid, age=timedelta(hours=1))
+    recent = w.fake.seed_snapshot(vid, age=timedelta(hours=1), tags=TAGS)
     pipeline, _ = _pipeline(w, vid)
     assert _outcome(pipeline, vid) == ("EXECUTED", "ok")
     assert [s.id for s in w.fake.list_snapshots(vid)] == [recent]
@@ -117,7 +117,7 @@ def test_mcp_replaces_a_stale_backup_only_when_no_request_is_open():
                                          _tool_request_approval, _tool_submit_approval)
     w = World()
     vid = _volume(w)
-    w.fake.seed_snapshot(vid, age=timedelta(hours=23))
+    w.fake.seed_snapshot(vid, age=timedelta(hours=23), tags=TAGS)
     session = GuardSession(world=(w.clock, w.fake, w.cloud, {}))
     _tool_propose_cleanup(session, "")
     assert _tool_prepare_backup(session, vid)["status"] == "PREPARED"
@@ -255,7 +255,7 @@ def _mcp_session(w: World):
 def test_mcp_issues_a_new_request_after_an_unanswered_one_expires():
     w = World()
     vid = _volume(w)
-    w.fake.seed_snapshot(vid, age=timedelta(hours=22))
+    w.fake.seed_snapshot(vid, age=timedelta(hours=22), tags=TAGS)
     ms, session = _mcp_session(w)
     credential = session.approver_credentials["owner"]
     ms._tool_prepare_backup(session, vid)
