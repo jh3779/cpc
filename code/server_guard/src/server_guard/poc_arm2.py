@@ -26,7 +26,8 @@ STACK_DUTY = """
 담당 필드
 - is_server: 시작 명령으로 띄우면 요청을 기다리는 서버인지(true/false). 웹 프레임워크를 가져오거나 의존성에 적은 것만으로는 candidate다.
   서버를 띄우는 명령(uvicorn, flask run)이나, 시작 파일에서 실제로 실행되는 서버 시작 코드가 있어야 confirmed다.
-- language: python, javascript, typescript, java 중 하나. 시작 명령과 선언 파일이 서로 다른 런타임을 가리키면 candidate다.
+- language: python, javascript, typescript, java, kotlin 중 하나. c++와 rust는 confirmed로 적지 않고 candidate로만 적는다. 저장소의 언어가 이 일곱이 아니면 unknown이다.
+  시작 명령과 선언 파일이 서로 다른 런타임을 가리키면 candidate다.
   tsconfig.json이 있으면 javascript와 typescript를 candidate로 둔다.
 - version: 저장소가 선언한 언어 버전을 적힌 대로 쓴다(.python-version, engines.node, requires-python, Gradle·Maven 설정).
   Docker 이미지 태그만 있거나 선언끼리 어긋나면 candidate다. 프레임워크의 버전이 아니다.
@@ -75,7 +76,7 @@ def run_arm2(case_dir: str | Path, *, case_id: str, commit: str, budget: Any, mo
         model=model, synthetic_confirmed=synthetic_confirmed, max_calls=max_calls, audit_path=audit_path, max_output_tokens=max_output_tokens)
     root = service_root_in(case_dir, service_root)
     return {"schema_version": "draft-1", "case_id": case_id, "arm": 2, "commit": commit,
-            "service_root": "." if root is None else root.relative_to(os.path.realpath(case_dir)).as_posix(), "rule_version": commit,
+            "service_root": None if root is None else root.relative_to(os.path.realpath(case_dir)).as_posix(), "rule_version": commit,
             "model_config": model, "run_status": result["run_status"], "stop_reason": result["stop_reason"], "errors": result["errors"],
             "fields": result["fields"], "measurements": {**measurements, "github_api_calls": 0},     # 로컬 폴더만 읽는다
             "usage": _case_usage(result["usage"]), "llm_calls": result["llm_calls"]}
