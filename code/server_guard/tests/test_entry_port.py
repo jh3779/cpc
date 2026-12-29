@@ -254,10 +254,10 @@ def test_a_remapped_container_path_is_not_confirmed(tmp_path, dockerfile):
     ("COPY <<'server.js' ./", "candidate"), ("COPY <<server.js /app/", "candidate"), ("COPY <<server.js /app/server.js", "candidate"),
     ("ADD 3<<server.js .", "candidate"), ("COPY <<server.js /build-data/", "confirmed"),
     ("COPY <<'server.js' /${APP_DIR}/", "candidate"), ("COPY <<server.js $APP_DIR/", "candidate"), ("COPY <<server.js /a$REST/server.js", "candidate"),
-    ('COPY <<server.js /"app"/', "candidate"), ("COPY <<server.js /ap\\p/", "candidate"), ("COPY <<server.js /etc/$NAME/", "confirmed"), ("RUN cat <<server.js", "confirmed"),
+    ('COPY <<server.js /"app"/', "candidate"), ("COPY <<server.js /ap\\p/", "candidate"), ("COPY <<server.js /etc/$NAME/", "candidate"), ("COPY <<server.js /etc/$NAME/..", "candidate"), ("RUN cat <<server.js", "confirmed"),
 ])
 def test_a_file_written_by_the_dockerfile_may_replace_the_entry(tmp_path, line, status):
-    """`COPY <<이름`은 저장소에 없는 파일을 만든다. 작업 폴더 밖으로 가면 진입 파일은 그대로다. 변수처럼 값을 모르는 자리는 작업 폴더일 수 있으면 확정하지 않는다."""
+    """`COPY <<이름`은 저장소에 없는 파일을 만든다. 작업 폴더 밖으로 가면 진입 파일은 그대로다. 변수의 값은 `../app`일 수도 있으므로 변수가 든 목적지는 밖이라고 보지 않는다."""
     docker = f"FROM node:20\nWORKDIR /app\nCOPY . .\n{line}\nconsole.log(`\nWORKDIR /ignored\n`)\nserver.js\nCMD [\"node\", \"server.js\"]\n"
     entry, port = _run(_repo(tmp_path, {**_SERVERS, "Dockerfile": docker}), _start("node", "server.js"))
     assert (entry["status"], port["status"]) == (status, status), (entry, port)
@@ -272,7 +272,7 @@ def test_a_setting_after_a_literal_backslash_is_still_read(tmp_path, setting, fi
     assert port["status"] == "candidate", port
 
 
-@pytest.mark.parametrize("target, status", [("/$DIR/", "candidate"), ("/etc/$NAME/", "confirmed"), ("/$DIR/node_modules", "confirmed")])
+@pytest.mark.parametrize("target, status", [("/$DIR/", "candidate"), ("/etc/$NAME/", "candidate"), ("/etc/nginx/", "confirmed"), ("/$DIR/node_modules/", "confirmed")])
 def test_a_copy_to_a_folder_named_by_a_variable(tmp_path, target, status):
     """`COPY --from=`으로 다른 단계의 파일을 덮는 경우도 같다. 설치 폴더는 소스를 바꾸지 않는다."""
     docker = f"FROM node:20\nWORKDIR /app\nCOPY . .\nCOPY --from=build /out {target}\nCMD [\"node\", \"server.js\"]\n"

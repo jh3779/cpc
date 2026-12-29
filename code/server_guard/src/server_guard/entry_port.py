@@ -226,7 +226,7 @@ def _entry(reader: _Reader, argv: list[str], proof: list) -> tuple[dict[str, Any
 # ---- 컨테이너 경로 ----
 _PLAIN_COPY_FLAGS = frozenset({"--from", "--chown", "--chmod", "--link", "--checksum"})   # 내용과 자리를 바꾸지 않는 것
 _INLINE_FILE = re.compile(r"\d*<<")
-_EXPANDED = re.compile(r"""[$"'\\]""")
+_EXPANDED = re.compile(r"""[$"'\\]""")                                     # 변수·따옴표·이스케이프. Docker가 값으로 바꾼다
 _INSTALLED_DIRS = frozenset({"node_modules", ".venv", "venv"})            # 다른 단계에서 가져와도 소스 경로를 바꾸지 않는다
 
 
@@ -253,12 +253,15 @@ def _within(path: str, base: str) -> bool:
     return path == base or path.startswith(base.rstrip("/") + "/")
 
 
+def _joined(base: str, path: str) -> str:
+    """컨테이너 안의 경로. Docker가 바꾸는 글자가 있으면 `..`을 풀지 않는다. 변수 값에도 `..`이 있을 수 있다."""
+    whole = posixpath.join(base, path)
+    return whole if _EXPANDED.search(whole) else posixpath.normpath(whole)
+
+
 def _may_touch(target: str, workdir: str) -> bool:
-    """`target`에 복사하면 `workdir` 안이 바뀔 수 있는지. 변수·따옴표·`\\`부터는 Docker가 바꾸므로 그 앞까지만 보고, 닿을 수 있으면 참."""
-    known, base = (_EXPANDED.split(path, maxsplit=1)[0] for path in (target, workdir))
-    if (known, base) == (target, workdir):
-        return _within(target, workdir) or _within(workdir, target)
-    return known.startswith(base) or base.startswith(known)
+    """`target`에 복사하면 `workdir` 안이 바뀔 수 있는지. 어디인지 모르는 경로는 닿을 수 있다고 본다."""
+    return bool(_EXPANDED.search(target + workdir)) or _within(target, workdir) or _within(workdir, target)
 
 
 def _covers(root: Path, relative: str, target: str) -> bool:
@@ -309,12 +312,12 @@ def _copied_in_place(reader: _Reader, instructions: list[tuple[str, str, int, in
         if name == "FROM":
             workdir, copies = "/__base__", []
         elif name == "WORKDIR":
-            workdir = posixpath.normpath(posixpath.join(workdir, value.strip("\"'")))
+            workdir = _joined(workdir, value.strip("\"'"))
         elif name in ("COPY", "ADD"):
             staged, parts = _copy_arguments(value)
             if len(parts) < 2:
                 return False
-            target = posixpath.normpath(posixpath.join(workdir, parts[-1]))
+            target = _joined(workdir, parts[-1])
             directory = parts[-1].endswith("/") or parts[-1] == "."
             copies += [(staged, source, target, directory) for source in parts[:-1]]
     covered = False
@@ -324,7 +327,7 @@ def _copied_in_place(reader: _Reader, instructions: list[tuple[str, str, int, in
         if _INLINE_FILE.match(source):                                  # `COPY <<이름`은 저장소에 없는 파일을 만든다. 실행할 파일을 덮을 수 있다
             return False
         if staged:
-            if posixpath.basename(target) in _INSTALLED_DIRS:
+            if posixpath.basename(posixpath.normpath(target)) in _INSTALLED_DIRS:
                 continue
             return False
         relative = posixpath.normpath(source.lstrip("/") or ".")
