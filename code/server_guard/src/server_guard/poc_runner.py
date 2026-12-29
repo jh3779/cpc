@@ -616,7 +616,8 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     record, spent = measure(_ask_model, record, case_root, chat)     # 2안·3안처럼 파일 고르기부터 답 검사까지 모두 잰다
     for key in ("elapsed_ms", "cpu_ms"):
         record["measurements"][key] = record["measurements"][key] + spent[key]
-    record["measurements"]["max_memory_mb"] = spent["max_memory_mb"]
+    peaks = [peak for peak in (record["measurements"].get("max_memory_mb"), spent["max_memory_mb"]) if peak is not None]
+    record["measurements"]["max_memory_mb"] = max(peaks, default=None)       # 0안과 1안은 다른 프로세스에서 돈다. 둘 중 큰 값이다
     return record
 
 

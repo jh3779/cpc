@@ -824,6 +824,21 @@ def test_the_total_time_of_arm1_covers_everything_around_the_model_call(tmp_path
     assert [(row["module"], row["elapsed_ms"]) for row in one["measurements"]["modules"][len(zero["measurements"]["modules"]):]] == modules
 
 
+@pytest.mark.parametrize("rules, asking, peak", [(128.0, 64.0, 128.0), (64.0, 128.0, 128.0), (128.0, None, 128.0), (None, 64.0, 64.0), (None, None, None)])
+@pytest.mark.parametrize("nothing_to_send", [False, True])
+def test_the_peak_memory_of_arm1_is_the_larger_of_its_two_steps(tmp_path, monkeypatch, nothing_to_send, rules, asking, peak):
+    """0안의 규칙 분석과 1안의 나머지는 다른 프로세스에서 돈다. 모델에 묻지 않아도 규칙 분석이 쓴 메모리를 잃지 않는다."""
+    root = _case(tmp_path)
+    zero = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    zero["measurements"]["max_memory_mb"] = rules
+    measure = poc_runner.measure
+    monkeypatch.setattr(poc_runner, "measure", lambda *args: (lambda got, spent: (got, {**spent, "max_memory_mb": asking}))(*measure(*args)))
+    if nothing_to_send:
+        monkeypatch.setattr(poc_runner, "_select", lambda *_: {})
+    one = poc_runner.run_arm1(zero, root, FakeChat({"fields": {}}), synthetic_case=True)
+    assert (one["measurements"]["max_memory_mb"], zero["measurements"]["max_memory_mb"]) == (peak, rules)
+
+
 def test_arm1_accepts_an_older_record_without_module_times(tmp_path):
     root = _case(tmp_path)
     zero = poc_runner.run_arm0(root, case_id="01", commit="0000000")
