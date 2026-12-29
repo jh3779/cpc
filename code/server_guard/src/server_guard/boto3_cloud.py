@@ -352,6 +352,9 @@ def _translate(exc: Exception) -> Exception | None:
     return mapped
 
 
+translate_error = _translate                        # `boto3_*` 밖의 모듈이 쓰는 이름
+
+
 def _translate_kind(exc: Exception) -> Exception | None:
     if isinstance(exc, ClientError):
         code = exc.response.get("Error", {}).get("Code", "")
@@ -379,9 +382,9 @@ def _translate_kind(exc: Exception) -> Exception | None:
 
 # 쓴 뒤 다시 읽어 확정하는 되돌릴 수 없는 쓰기. 변환표에 없는 SDK 오류도 「반영됐는지 모름」(CloudTimeout)으로 바꿔 실행기가 재확인과
 # 결과 불명 감사를 거치게 한다 — 날것의 예외로 새면 의도 기록만 남고 결과 기록이 빠진다(#220 자동 리뷰). 다른 메서드는 그대로 낸다.
-_UNKNOWN_ON_UNMAPPED = frozenset({"set_log_retention"})
+_UNKNOWN_ON_UNMAPPED = frozenset({"set_log_retention", "lock_snapshot"})
 # 아무것도 바꾸지 않는 조회. 도중에 연결이 닫히는 등 응답을 받지 못했으면(BotoCoreError) 이유와 상관없이 「읽지 못함」이다. 쓰기는 반영됐을 수 있어 여기 넣지 않는다.
-_READS = frozenset({"list_inventory", "get", "lookup_events", "list_snapshots", "list_db_snapshots", "oldest_log_event"})
+_READS = frozenset({"list_inventory", "get", "lookup_events", "list_snapshots", "list_db_snapshots", "oldest_log_event", "snapshot_lock"})
 
 
 def _wrap(fn, *, unmapped_is_unknown: bool = False, reads: bool = False):
