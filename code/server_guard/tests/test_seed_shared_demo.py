@@ -41,7 +41,7 @@ def test_the_resources_cover_each_expiry_case(demo, empty):  # noqa: F811
     found = demo.seed(empty, github_id=7, login="someone", now=NOW).registered
     rows = _all(empty, "SELECT * FROM resources")
     days = sorted((datetime.fromisoformat(r["expires_at"]) - end_of_day(NOW.date())).days for r in rows if r["expires_at"])
-    assert days == [-1, 0, 2, 5, 20, 20, 20, 20, 20] and sum(r["kept_at"] is not None for r in rows) == 1
+    assert days == [-1, 0, 2, 5, 10, 20, 20, 20, 20, 20] and sum(r["kept_at"] is not None for r in rows) == 1
     assert {r["resource_type"]: r["plan_id"] for r in rows if not (r["expires_at"] or r["kept_at"])} == {
         "volume": demo.SHOP, "snapshot": demo.SHOP}
     assert len(found.without_expiry) == 2 and len(found.without_plan) == 1
@@ -84,6 +84,26 @@ def test_the_server_the_approver_stopped_is_due_to_be_asked_again(demo, empty): 
     assert (stop["resource_id"], stop["responsibility_seq"]) == (demo.STOPPED_SERVER, stop["seq"])
     asked, stopped = (datetime.fromisoformat(stop[name]) for name in ("ask_again_at", "responded_at"))
     assert asked - stopped == timedelta(days=7) and asked < NOW < datetime.fromisoformat(stop["expires_at"])
+
+
+def test_the_admins_delete_request_waits_for_an_answer(demo, empty):  # noqa: F811
+    demo.seed(empty, github_id=7, login="someone", now=NOW, admin=ADMIN)
+    (request,) = _all(empty, "SELECT q.*, c.active_resource_no, r.resource_no, r.resource_id, r.plan_id AS plan, r.expires_at AS until "
+                             "FROM cleanup_requests q JOIN cleanup_request_resources c ON c.request_id = q.request_id "
+                             "JOIN resources r ON r.resource_no = c.resource_no")
+    assert (request["requester_github_id"], request["state"], request["version"]) == (ADMIN[0], "active", 1)
+    assert request["plan_id"] == request["plan"] == demo.SHOP and request["resource_id"] == demo.REQUESTED_SERVER
+    assert request["active_resource_no"] == request["resource_no"]
+    asked, expires, until = (datetime.fromisoformat(request[name]) for name in ("requested_at", "expires_at", "until"))
+    assert (NOW - asked, expires - asked) == (timedelta(minutes=10), timedelta(hours=24)) and until - NOW > timedelta(days=5)
+    for table in ("bot_deliveries", "bot_buttons", "decisions"):
+        assert _all(empty, f"SELECT * FROM {table}") == []
+    assert request["resource_no"] not in {r["resource_no"] for r in _all(empty, "SELECT resource_no FROM responses")}
+
+
+def test_without_an_admin_there_is_no_delete_request(demo, empty):  # noqa: F811
+    demo.seed(empty, github_id=7, login="someone", now=NOW)
+    assert _all(empty, "SELECT * FROM cleanup_requests") == []
 
 
 @pytest.mark.parametrize("admin", [(7, "same", "523456789012345678"), (8, "same-discord", PERSON), (8, "bad", "general")])
