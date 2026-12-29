@@ -78,7 +78,7 @@ def run_arm2(case_dir: str | Path, *, case_id: str, commit: str, budget: Any, mo
     return {"schema_version": "draft-1", "case_id": case_id, "arm": 2, "commit": commit,
             "service_root": None if root is None else root.relative_to(os.path.realpath(case_dir)).as_posix(), "rule_version": commit,
             "model_config": model, "run_status": result["run_status"], "stop_reason": result["stop_reason"], "errors": result["errors"],
-            "fields": result["fields"], "measurements": {**measurements, "github_api_calls": 0},     # 로컬 폴더만 읽는다
+            "fields": result["fields"], "measurements": {**measurements, "modules": result["modules"], "github_api_calls": 0},     # 로컬 폴더만 읽는다
             "usage": _case_usage(result["usage"]), "llm_calls": result["llm_calls"]}
 
 

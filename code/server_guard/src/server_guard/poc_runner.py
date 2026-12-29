@@ -40,7 +40,7 @@ from .poc_budget import BudgetExceeded
 from .poc_db_evidence import SQL_ENGINES, connects
 from .poc_field_rules import field_rules
 from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, field
-from .poc_measure import measure
+from .poc_measure import Modules, measure
 from .secret_values import SECRET_VALUE, redact_secrets
 from .service_root import service_root_in
 from .start_command import analyze_start_command, has_secret_sign, program_argv
@@ -63,7 +63,7 @@ _TRAILING_COMMENT = re.compile(r"\s+(?:#|//|<!--).*$")
 _JSON_PAIR = re.compile(r'\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?\d+|true|false|null)\s*,')
 _VALUE_LINE = re.compile(r"(?i)^\s*(?:-\s*)?(?:<value\b|[\"']?value[\"']?\s*[=:])")     # 이름과 값을 두 줄로 적는 설정
 _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
-_META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage")
+_META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage", "elapsed_ms")
 _PATH_START = r"[\s\"'`;&|<>({\[:,=*?$]"                 # 경로 앞에 올 수 있는 글자. 닫는 중괄호 뒤는 `${ROOT}/사례`처럼 이어진 경로다
 _PATH_EDGE = r"[\s\"'`;&|<>(){}\[\]:,=*?$]"               # 셸 문장이나 옵션 안에서 경로가 끝나는 글자
 _URL_HOST = re.compile(r"(?<![\w+./-])[A-Za-z][\w+.-]*://(?=[^/])")        # `https://host`. `file:///…`은 파일 경로라 뺀다
@@ -163,17 +163,22 @@ def _rule_fields(root: Path, start: dict[str, Any]) -> dict[str, dict[str, Any]]
     return fields
 
 
+def _timed_part(modules: Modules, name: str, part: Part | None, *args: Any) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """연결하지 않은 분석은 돌지 않으므로 시간을 적지 않는다."""
+    return run_part(None, *args) if part is None else modules.run(name, run_part, part, *args)
+
+
 def _collect(root: Path, build: Part | None, inspect_env: Part | None,
-             inspect_stack: Part | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    start = analyze_start_command(root)
-    entry_port = analyze_entry_port(root, start["field"])
+             inspect_stack: Part | None, modules: Modules) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    start = modules.run("analyze_start_command", analyze_start_command, root)
+    entry_port = modules.run("analyze_entry_port", analyze_entry_port, root, start["field"])
     if inspect_stack is None:
-        stack = {**_rule_fields(root, start["field"]), "version": field("unknown", reason="not_implemented")}
+        stack = {**modules.run("analyze_stack", _rule_fields, root, start["field"]), "version": field("unknown", reason="not_implemented")}
         stack_errors: list[dict[str, Any]] = []
     else:
-        stack, stack_errors = run_part(inspect_stack, root, STACK_FIELDS, "stack_analysis_failed")
-    built, build_errors = run_part(build, root, BUILD_FIELDS, "build_analysis_failed")
-    environment, env_errors = run_part(inspect_env, root, ENV_FIELDS, "env_analysis_failed")
+        stack, stack_errors = modules.run("analyze_stack", run_part, inspect_stack, root, STACK_FIELDS, "stack_analysis_failed")
+    built, build_errors = _timed_part(modules, "analyze_build_run", build, root, BUILD_FIELDS, "build_analysis_failed")
+    environment, env_errors = _timed_part(modules, "analyze_env_db", inspect_env, root, ENV_FIELDS, "env_analysis_failed")
     fields = {**stack, **entry_port["fields"], **environment, **built, "start_command": start["field"]}
     errors: list[dict[str, Any]] = []
     for item in start["errors"] + entry_port["errors"] + stack_errors + build_errors + env_errors:
@@ -185,6 +190,7 @@ def _collect(root: Path, build: Part | None, inspect_env: Part | None,
 def run_arm0(case_root: str | Path, *, case_id: str, commit: str, service_root: str | Path = ".", build: Part | None = None,
              inspect_env: Part | None = None, inspect_stack: Part | None = None) -> dict[str, Any]:
     root = service_root_in(case_root, service_root)
+    modules = Modules()
     inside, stop = None, None                                # 받은 글자는 사례 밖의 절대 경로일 수 있어, 확인한 상대 경로만 남긴다
     if root is None:
         collected = ({name: field("unknown", reason="invalid_root") for name in FIELD_NAMES},
@@ -193,12 +199,12 @@ def run_arm0(case_root: str | Path, *, case_id: str, commit: str, service_root: 
         status, stop = "failure", "error"
     else:
         inside = root.relative_to(Path(case_root).resolve()).as_posix()
-        collected, measurements = measure(_collect, root, build, inspect_env, inspect_stack)
+        collected, measurements = measure(_collect, root, build, inspect_env, inspect_stack, modules)
         status = "success"                                   # 분석 하나의 오류는 `errors`에만 남긴다. 중간에 멈춘 것이 아니다
     fields, errors = collected
     return {"schema_version": "draft-1", "case_id": case_id, "arm": 0, "commit": commit, "service_root": inside,
             "rule_version": commit, "model_config": None, "run_status": status, "stop_reason": stop, "errors": errors,
-            "fields": fields, "measurements": {**measurements, "github_api_calls": 0},
+            "fields": fields, "measurements": {**measurements, "modules": modules.rows(), "github_api_calls": 0},
             "usage": {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0, "unmeasured_calls": 0, **_NO_TOOLS},
             "llm_calls": []}
 
@@ -603,11 +609,21 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
         raise ValueError("비밀값이 없는 합성 사례라고 선언한 경우에만 파일을 LLM에 보낸다(D-032)")
     record = copy.deepcopy(record0)
     record.update(arm=1, model_config=getattr(chat, "model", None))
-    targets = [name for name, item in record["fields"].items() if item["status"] not in ("confirmed", "not_applicable")]
     # 0안이 시작을 거절한 기록. 예전 기록에는 `service_root`가 "."로 남아 있고, 분석 하나가 낸 `invalid_root`는 `success`로 온다
     if record["run_status"] == "failure" and any(error["code"] == "invalid_root" for error in record["errors"]):
         record.update(service_root=None, stop_reason="error")
         return record
+    record, spent = measure(_ask_model, record, case_root, chat)     # 2안·3안처럼 파일 고르기부터 답 검사까지 모두 잰다
+    for key in ("elapsed_ms", "cpu_ms"):
+        record["measurements"][key] = record["measurements"][key] + spent[key]
+    peaks = [peak for peak in (record["measurements"].get("max_memory_mb"), spent["max_memory_mb"]) if peak is not None]
+    record["measurements"]["max_memory_mb"] = max(peaks, default=None)       # 0안과 1안은 다른 프로세스에서 돈다. 둘 중 큰 값이다
+    return record
+
+
+def _ask_model(record: dict[str, Any], case_root: str | Path, chat: Any) -> dict[str, Any]:
+    """규칙이 정하지 못한 필드를 LLM에 한 번 묻고 답을 검사해 `record`에 채운다."""
+    targets = [name for name, item in record["fields"].items() if item["status"] not in ("confirmed", "not_applicable")]
     root = service_root_in(case_root, record["service_root"])
     if root is None:                                             # 0안이 분석한 뒤에 폴더가 바뀌었다
         return _stopped(record, "error", "invalid_root")
@@ -637,7 +653,8 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
             failure, stop, unreadable = "llm_call_failed", "error", isinstance(exc, (ValueError, LookupError, TypeError, RecursionError))
         return None
 
-    reply, measurements = measure(call)
+    modules = Modules()
+    reply = modules.run("llm", call)
     entries, bad_lines = _attempts(chat, offset, before, reserved)
     record["llm_calls"] = entries
     # 감사 파일을 읽지 못했거나, 보낸 요청의 줄이 통째로 없어졌다. 깨진 줄이 있어도 그 요청의 것인지는 알 수 없다
@@ -647,9 +664,7 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     record["usage"]["cost_usd"] = _cost(record["usage"], getattr(chat, "budget", None))
     if bad_lines:
         record["errors"].append({"code": "audit_bad_line", "path": None})
-    for key in ("elapsed_ms", "cpu_ms"):
-        record["measurements"][key] = record["measurements"][key] + measurements[key]
-    record["measurements"]["max_memory_mb"] = measurements["max_memory_mb"]
+    record["measurements"]["modules"] = [*record["measurements"].get("modules", []), *modules.rows()]      # 예전 0안 기록에는 이 칸이 없다
     if audited and uncounted or any(entry["status"] == "unknown" for entry in entries):   # 요청은 끝났는데 완료 줄이 없다. 답이 있어도 호출 기록이 빠져 비교에 쓸 수 없다
         if failure == "llm_call_cap":                            # 다시 실행하려면 추가 승인이 필요하다는 표시라 가리지 않는다
             record["errors"].append({"code": "audit_failed", "path": None})
