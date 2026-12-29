@@ -281,15 +281,20 @@ def test_a_path_the_tool_gave_is_kept(run):
     assert judge(run, "start_command", said("confirmed", value, [("a.js", 1)])) == TOOLED["start_command"]      # 에이전트가 새로 낸 값
 
 
+CONNECTED = "const { Client } = require('pg');\nconst { createClient } = require('redis');\nconst db = new Client();\nconst cache = createClient();\n"
+
+
 @pytest.mark.parametrize("status", ["confirmed", "candidate"])
 def test_databases_are_kept_in_candidates(run, status):
-    options = [{"value": "postgres", "evidence": [evidence("a.js", 1)]}]
-    assert judge(run, "db_candidates", said(status, None, [("a.js", 1)], options)) == field(status, candidates=options, evidence=[evidence("a.js", 1)])
+    (run.path / "case" / "svc" / "a.js").write_text(CONNECTED, encoding="utf-8")
+    options = [{"value": "postgres", "evidence": [evidence("a.js", 3)]}]
+    assert judge(run, "db_candidates", said(status, None, [("a.js", 3)], options)) == field(status, candidates=options, evidence=[evidence("a.js", 3)])
 
 
 def test_confirmed_databases_written_as_a_value_are_moved_to_candidates(run):
-    proof = [evidence("a.js", 1)]
-    got = judge(run, "db_candidates", said("confirmed", ["postgres", "redis"], [("a.js", 1)]))
+    (run.path / "case" / "svc" / "a.js").write_text(CONNECTED, encoding="utf-8")
+    proof = [evidence("a.js", 3, 4)]
+    got = judge(run, "db_candidates", said("confirmed", ["postgres", "redis"], [("a.js", 3, 4)]))
     assert got == field("confirmed", candidates=[{"value": name, "evidence": proof} for name in ("postgres", "redis")], evidence=proof)
     assert judge(run, "db_candidates", said("confirmed", "postgres", [("a.js", 1)]))["status"] == "unknown"     # 목록이 아니다
     assert judge(run, "db_candidates", said("candidate", ["postgres"], [("a.js", 1)]))["status"] == "unknown"   # 확정일 때만 옮긴다

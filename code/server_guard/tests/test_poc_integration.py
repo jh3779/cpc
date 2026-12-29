@@ -168,6 +168,50 @@ def test_every_arm_confirms_kotlin_from_the_source_file(setup, tmp_path):
     assert [(record["fields"]["language"]["status"], record["fields"]["language"]["value"]) for record in records] == [("confirmed", "kotlin")] * 3
 
 
+STORE = "import psycopg\nimport redis\npsycopg.connect(URL)\nredis.Redis(HOST)\n"
+UNNAMED = "from sqlalchemy import create_engine\nengine = create_engine(url)\n"
+
+
+@pytest.mark.parametrize("called", [True, False])
+@pytest.mark.parametrize("declared, text, given, status, names", [
+    (("psycopg", "redis"), STORE, {"postgres": 3, "redis": 4}, "confirmed", ["postgres", "redis"]),
+    (("psycopg", "redis"), STORE, {"postgres": 3, "redis": 2}, "candidate", ["postgres", "redis"]),     # 하나라도 불러오기 줄뿐이면 목록 전체가 후보다
+    (("psycopg", "redis"), STORE, {"postgres": 1}, "candidate", ["postgres", "redis"]),                 # 도구가 낸 후보를 잃지 않는다
+    (("psycopg", "redis"), STORE, {"postgres": 4}, "candidate", ["postgres", "redis"]),                 # 다른 DB의 연결
+    (("psycopg", "sqlalchemy"), UNNAMED, {"postgres": 2}, "confirmed", ["postgres"]),                   # 선언한 SQL DB가 하나뿐이다
+    (("psycopg", "pymysql", "sqlalchemy"), UNNAMED, {"postgres": 2}, "candidate", ["mysql", "postgres"]),
+])
+def test_every_arm_confirms_a_database_by_the_same_rule(setup, tmp_path, declared, text, given, status, names, called):
+    """확정에는 그 DB의 연결 코드가 든 줄이 있어야 한다. 도구를 부르지 않은 실행도 채운 도구 결과로 같게 본다.
+    연결 코드는 1안도 모델에 보내는 `main.py`에 둔다."""
+    root = tmp_path / "case"
+    root.mkdir()
+    (root / "requirements.txt").write_text("".join(f"{name}==1.0\n" for name in declared), encoding="utf-8")
+    (root / "main.py").write_text(text, encoding="utf-8")
+    item = said("confirmed", None, candidates=[{"value": name, "evidence": [evidence("main.py", line)]} for name, line in given.items()])
+
+    class Model:
+        model, record, call_ids, audit_path = "m", [], [], None
+
+        def json_call(self, prompt, *, strict=False):
+            return {"fields": {"db_candidates": item}}
+    zero = run_arm0(root, case_id="01", commit="c", **PARTS)
+    assert zero["fields"]["db_candidates"]["status"] == "candidate"
+    looked = reply(ask(*[("analyze_env_db", {})] * called, ("read_file", {"path": "main.py"})))
+    records = [run_arm1(zero, root, Model(), synthetic_case=True)]
+    setup.replies = [looked, reply(answer(db_candidates=item))]
+    records.append(run_arm2(root, case_id="01", commit="c", **setup.common, **PARTS))
+    setup.replies = [reply(answer()), reply(answer()), looked, reply(answer(db_candidates=item)), reply(answer())]
+    records.append(run_arm3(root, case_id="01", commit="c", **{**setup.common, "budget": new_budget()}, **PARTS))
+    for record in records:
+        got = record["fields"]["db_candidates"]
+        refused = [error.get("field") for error in record["errors"] if error["code"] == "llm_field_rejected"]
+        assert status == "confirmed" or got["evidence"][0]["path"] == "main.py"              # 모델의 답을 받아서 낮춘 것이다
+        assert (record["run_status"], got["status"], sorted(option["value"] for option in got["candidates"])) == ("success", status, names)
+        assert refused == ["db_candidates"] * (status == "candidate")
+        assert status == "confirmed" or got["reason"] == zero["fields"]["db_candidates"]["reason"]
+
+
 # ---- 모의 응답(#517)과 실제 함수 ----
 FIRST = {role: ask((tool, {})) for role, tool in mock.ROLE_TOOLS.items()}
 SCENES = {
