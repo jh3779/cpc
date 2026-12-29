@@ -1143,11 +1143,11 @@ def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, arg
     ("/tmp/a%20b", "PATH=file:/tmp/a%20b:/usr/bin node boot.mjs", True), ("/tmp/a%41", "PATH=file:/tmp/a%41:/usr/bin node boot.mjs", True),      # 목록에서는 `file`도 폴더 이름이다
     ("/tmp/a%20b", "NODE_PATH=\"/x y:file:/tmp/a%20b\" node boot.mjs", True), ("/tmp/a%20b", "PATH=\"$PATH\":file:/tmp/a%20b node boot.mjs", True),
     ("/tmp/a%20b", "PATH=/bin node --import=file:///tmp/a%20b/boot.mjs", False), ("/tmp/a%20b", "PATH=/bin node --import=file:///tmp/a%2520b/boot.mjs", True),
-    ("/tmp/my case", "PATH=/bin node --import=file:///tmp/my%20case/boot.mjs", True), ("/tmp/my case", "PATH=file:/tmp/my%20case:/bin node boot.mjs", False),
+    ("/tmp/my case", "PATH=/bin node --import=file:///tmp/my%20case/boot.mjs", True), ("/tmp/my case", "PATH=file:/tmp/my%20case:/bin node boot.mjs", True),
     ("/tmp/a%20b", "PATH=/usr/bin:\"file:/tmp/a%20b\" node boot.mjs", True), ("/tmp/a%20b", "PATH=/usr/bin:'file:/tmp/a%20b' node boot.mjs", True),      # 값의 일부만 감싸도 셸에서는 한 값이다
     ("/tmp/a%20b", "sh -c 'PATH=/bin:\"file:/tmp/a%20b\" node boot.mjs'", True), ("/tmp/a%20b", "sh -c \"PATH=/bin:'file:/tmp/a%20b' node boot.mjs\"", True),
     ("/tmp/a%20b", "env 'PATH=/bin:file:/tmp/a%20b' node boot.mjs", True), ("/tmp/a%20b", "env 'PATH=/bin:'\"file:/tmp/a%20b\" node boot.mjs", True),
-    ("/tmp/a%20b", "PATH=$(echo /bin):file:/tmp/a%20b node boot.mjs", True), ("/tmp/my case", "PATH=/bin:\"file:/tmp/my%20case\" node boot.mjs", False),
+    ("/tmp/a%20b", "PATH=$(echo /bin):file:/tmp/a%20b node boot.mjs", True), ("/tmp/my case", "PATH=/bin:\"file:/tmp/my%20case\" node boot.mjs", True),
     ("/tmp/a%20b", "env 'PATH=/bin' node '--import=file:///tmp/a%20b/boot.mjs'", False), ("/tmp/a%20b", "PATH=\"/bin\" node \"--import=file:///tmp/a%20b/boot.mjs\"", False),
     ("/tmp/my case", "env 'PATH=/bin' node '--import=file:///tmp/my%20case/boot.mjs'", True), ("/tmp/my case", "PATH=\"/bin\" node \"--import=file:///tmp/my%20case/boot.mjs\"", True),
     ("/tmp/poc-case", "PATH=$(node --import=file://localhost/tmp/poc-case/setup.mjs -p process.env.PATH) node boot.mjs", True),      # 목록 안의 명령은 따로 실행된다
@@ -1156,12 +1156,15 @@ def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, arg
     ("/tmp/my case", "PATH=$(node --import=file:///tmp/my%20case/setup.mjs):/bin node boot.mjs", True),
     ("/tmp/poc-case", "PATH=$(node --import=file://localhost/tmp/poc-case-old/setup.mjs) node boot.mjs", False),
     ("/tmp/a%20b", "PATH=$(node --import=file:///srv/setup.mjs):\"file:/tmp/a%20b\" node boot.mjs", True),                       # 명령 밖의 `file:`은 그대로 목록이다
-    ("/tmp/my case", "PATH=$(node --import=file:///srv/setup.mjs):\"file:/tmp/my%20case\" node boot.mjs", False),
-    ("/tmp/a%20b", "PATH=`node -p 1`:file:/tmp/a%20b node boot.mjs", True), ("/tmp/my case", "PATH=`node -p 1`:file:/tmp/my%20case node boot.mjs", False),
+    ("/tmp/my case", "PATH=$(node --import=file:///srv/setup.mjs):\"file:/tmp/my%20case\" node boot.mjs", True),
+    ("/tmp/a%20b", "PATH=`node -p 1`:file:/tmp/a%20b node boot.mjs", True), ("/tmp/my case", "PATH=`node -p 1`:file:/tmp/my%20case node boot.mjs", True),
     ("/tmp/poc-case", "PATH=\"$(node -p 'process.env.PATH.replace(/[)]/g, String())' --import=file://localhost/tmp/poc-case/setup.mjs)\" node boot.mjs", True),      # 따옴표나 `\` 뒤의 괄호는 명령의 끝이 아니다
     ("/tmp/poc-case", "PATH=$(node -p \")\" --import=file://localhost/tmp/poc-case/setup.mjs) node boot.mjs", True),
     ("/tmp/poc-case", "PATH=$(echo \\) --import=file://localhost/tmp/poc-case/setup.mjs) node boot.mjs", True),
-    ("/tmp/my case", "PATH=$(node -p '(' ):\"file:/tmp/my%20case\" node boot.mjs", False),
+    ("/tmp/my case", "PATH=$(node -p '(' ):\"file:/tmp/my%20case\" node boot.mjs", True),
+    ("/tmp/poc-case", "PATH=\"$(node -p \"$(echo \")\")\" --import=file://localhost/tmp/poc-case/s.mjs)\" node b", True),      # 셸 문법을 해석하지 않아도 찾는다
+    ("/tmp/poc-case", "PATH=\"$(case x in x) node --import=file://localhost/tmp/poc-case/s.mjs;; esac)\" node b", True),
+    ("/tmp/poc-case", "PATH=\"$(node -p 1 # :)\n node --import=file://localhost/tmp/poc-case/s.mjs)\" node b", True),
     ("/tmp/my case", "CONFIG_PATH=file:///tmp/my%20case/config.json", True),                 # 이름이 비슷해도 목록이 아닌 변수는 주소로 읽는다
 ])
 def test_a_case_folder_with_letters_a_file_url_must_escape_is_found(folder, argument, found):
