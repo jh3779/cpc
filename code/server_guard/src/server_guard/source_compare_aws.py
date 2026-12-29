@@ -47,7 +47,7 @@ class AwsSourceCompare(AwsTemps):
             pass                                                     # 볼륨을 지웠다
 
     def snapshot_source(self, volume_id: str, tags: dict[str, str]) -> str:
-        return self._create("snapshot", tags, lambda token, named: self._ec2.create_snapshot(
+        return self._create("snapshot", tags, lambda token, named: self._once.create_snapshot(
             VolumeId=volume_id, Description=creation_note(token), TagSpecifications=[tag_spec("snapshot", named)])["SnapshotId"])
 
     def snapshot_facts(self, snapshot_id: str) -> SnapshotFacts:
