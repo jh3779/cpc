@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from server_guard import llm_arm
+from server_guard import llm_arm, llm_responses
 from server_guard.agent_loop import Tool, run_loop
 from server_guard.llm_responses import ResponsesChat
 from server_guard.poc_runner import run_arm0, run_arm1
@@ -69,6 +69,21 @@ def test_only_this_client_uses_the_new_address_and_the_longer_wait(server, monke
     monkeypatch.setattr(llm_arm, "_open", open_)
     assert chat().json_call("p") == llm_arm.Chat("k", "m").json_call("p") == {}
     assert seen == [("https://api.openai.com/v1/responses", 300), ("https://api.openai.com/v1/chat/completions", 60)]
+
+
+def test_a_replaced_address_is_used_by_both_clients(monkeypatch):
+    """주소를 미리 복사해 두면 시험이 주소를 바꿔도 실제 서버로 요청이 나간다."""
+    seen = []
+
+    def open_(req, timeout=0):
+        seen.append(req.full_url)
+        return (reply({"content": "{}"}) if "new" in req.full_url else chat_answer("{}"))()
+    monkeypatch.setattr(llm_arm, "_open", open_)
+    monkeypatch.setattr(llm_arm, "URL", "http://127.0.0.1/old")
+    monkeypatch.setattr(llm_responses, "URL", "http://127.0.0.1/new")
+    llm_arm.Chat("k", "m").json_call("p")
+    chat().json_call("p")
+    assert seen == ["http://127.0.0.1/old", "http://127.0.0.1/new"]
 
 
 def test_one_question_without_tools(server):

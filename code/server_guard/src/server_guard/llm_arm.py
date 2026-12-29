@@ -307,9 +307,9 @@ class Chat:
     보낸 요청이 끝나면 `record()`를 한 번 부른다(사용량을 모르면 None). `reserve()`가 올린 예외는 바꾸지 않고 올린다 — 요청도 예약 줄도 없다.
     다만 앞서 센 호출이 감사 기록에서 사라졌으면 그 대신 `AuditFailed`를 올린다.
     role은 감사 기록의 예약 줄에 남길 역할 이름이다. max_output_tokens는 요청 한 번의 출력 토큰 상한이다. 셋 다 없으면 요청과 기록이 예전과 같다.
-    요청과 응답의 모양은 `_payload`·`_received`·`_message`·`_turn_of`에만 있다. Responses API(`llm_responses.ResponsesChat`)는 이것만 바꾼다."""
+    요청과 응답의 모양은 `_payload`·`_received`·`_message`·`_turn_of`에만 있다. Responses API(`llm_responses.ResponsesChat`)는 이것과 주소, 대기 시간만 바꾼다."""
 
-    _url, _timeout = URL, 60
+    _timeout = 60
 
     def __init__(self, key: str, model: str, max_calls: int | None = None, audit_path: str | None = None, *,
                  budget: Any = None, role: str | None = None, max_output_tokens: int | None = None) -> None:
@@ -516,6 +516,10 @@ class Chat:
         """`turn`이 돌려줄, 대화에 이어 붙일 메시지."""
         return _read_turn(message)
 
+    def _address(self) -> str:
+        """보낼 주소. 클래스에 복사해 두면 시험이 `URL`을 바꿔도 실제 서버로 나가므로, 요청할 때마다 모듈에서 읽는다."""
+        return URL
+
     def _payload(self, body: dict[str, Any]) -> dict[str, Any]:
         """서버에 보낼 요청 본문."""
         payload = {"model": self.model, "response_format": {"type": "json_object"}, **body}
@@ -569,7 +573,7 @@ class Chat:
 
     def _call(self, prompt: Any, sha: str, body: dict[str, Any], read: Callable[[Any], Any], cid: str) -> tuple[Any, Any]:
         """요청 **한 번**의 (답, 사용량)(재시도 없음 — 재시도는 _send가 새 예약으로 한다)."""
-        req = urllib.request.Request(self._url, data=json.dumps(self._payload(body)).encode(), headers={
+        req = urllib.request.Request(self._address(), data=json.dumps(self._payload(body)).encode(), headers={
             "Authorization": f"Bearer {self._key}", "Content-Type": "application/json"})
         data, refusal = None, b""
         self._elapsed_ms, started = None, time.perf_counter()

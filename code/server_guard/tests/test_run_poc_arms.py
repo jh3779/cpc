@@ -124,8 +124,8 @@ def test_a_budget_that_cannot_limit_anything_is_refused(arms, ran, sent, tmp_pat
 
 
 def test_every_case_gets_its_own_budget_and_the_cost_is_kept(arms, ran, sent, tmp_path, monkeypatch, capsys):
-    chats, chat = [], arms.Chat
-    monkeypatch.setattr(arms, "Chat", lambda *args, **options: chats.append(chat(*args, **options)) or chats[-1])
+    chats, chat = [], arms.ResponsesChat
+    monkeypatch.setattr(arms, "ResponsesChat", lambda *args, **options: chats.append(chat(*args, **options)) or chats[-1])
     assert arms.main(_once(tmp_path)) == 0 and len(sent) == 3
     budgets = [each.budget for each in chats]
     assert len({id(each) for each in budgets}) == 3

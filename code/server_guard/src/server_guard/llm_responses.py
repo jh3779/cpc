@@ -24,7 +24,10 @@ _USAGE = (("prompt_tokens", "input_tokens"), ("completion_tokens", "output_token
 class ResponsesChat(Chat):
     """`json_call`과 `turn`의 쓰는 법은 `Chat`과 같다. `turn`이 돌려준 메시지에는 받은 항목 그대로(`output_items`)가 함께 있다."""
 
-    _url, _timeout = URL, TIMEOUT_SECONDS
+    _timeout = TIMEOUT_SECONDS
+
+    def _address(self) -> str:
+        return URL
 
     def _payload(self, body: dict[str, Any]) -> dict[str, Any]:
         payload: dict[str, Any] = {"model": self.model, "input": [], "reasoning": {"effort": REASONING_EFFORT},
