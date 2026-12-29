@@ -5,9 +5,10 @@ import logging
 from collections.abc import Callable
 from decimal import ROUND_HALF_UP, Decimal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from .course_access import Manages, manager_access
 from .course_budget import REASONS, CourseBudget, CourseBudgets
 from .plan_cost_api import NOTE, SNAPSHOT_NOTE
 
@@ -68,27 +69,19 @@ def _out(found: CourseBudget) -> CourseBudgetOut:
         note=f"{NOTE} {SNAPSHOT_NOTE}" if cloud.snapshot or found.planned_snapshot else NOTE)
 
 
-def router(budgets: Callable[[], CourseBudgets | None], manages: Callable[[], Callable[[int, str], bool] | None],
+def router(budgets: Callable[[], CourseBudgets | None], manages: Callable[[], Manages | None],
            user_id: Callable[[Request], int | None], require_current: Callable[[Request], None]) -> APIRouter:
-    """`manages(GitHub 숫자 ID, 기관 ID)`는 그 사람이 지금 그 기관의 담당일 때만 참이고, 읽지 못하면 예외다(`org_registration_api`와 같다)."""
+    """`manages()`가 주는 함수의 약속은 `course_access.Manages`에 있다(`org_registration_api`와 같다)."""
     r = APIRouter()
 
     @r.get("/api/courses/{course_id}/budget", response_model=CourseBudgetOut)
     def course_budget(course_id: str, request: Request) -> CourseBudgetOut:
         uid, source, is_manager = user_id(request), budgets(), manages()
-        if uid is None:
-            raise HTTPException(401, "로그인이 필요해요.")
-        if source is None or is_manager is None:
-            raise HTTPException(409, "이 서버는 아직 과정 예산을 계산하지 않아요.")
-        try:
-            institution = source.institution_of(course_id)
-            allowed = institution is not None and is_manager(uid, institution) is True
-            found = source.of(course_id) if allowed else None
-        except Exception as error:                 # DB 드라이버마다 예외가 다르다. 원문에는 접속 정보가 있을 수 있어 종류만 남긴다
-            _log.error("과정 예산을 계산하지 못했다: %s", type(error).__name__)
-            raise HTTPException(503, "과정 예산을 읽지 못했어요. 잠시 뒤 다시 시도해 주세요.") from None
-        if found is None:                          # 없는 과정과 남의 기관 과정을 똑같이 답한다(있는지 알려 주지 않는다)
-            raise HTTPException(404, "담당하는 기관의 과정이 아니에요.")
+        with manager_access(uid, source, is_manager, not_ready="이 서버는 아직 과정 예산을 계산하지 않아요.",
+                            failed="과정 예산을 읽지 못했어요. 잠시 뒤 다시 시도해 주세요.", log=_log,
+                            log_format="과정 예산을 계산하지 못했다: %s") as require_manager:
+            require_manager(source.institution_of(course_id))
+            found = source.of(course_id)
         require_current(request)
         return _out(found)
 
