@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from server_guard import poc_field_rules
 from server_guard.poc_agent_tools import analysis_tools, file_tools
-from server_guard.poc_arm2 import INSTRUCTIONS, run_arm2
+from server_guard.poc_arm2 import ENV_DB_DUTY, INSTRUCTIONS, STACK_DUTY, run_arm2
 from server_guard.poc_fields import FIELD_NAMES, evidence, field
 from server_guard.poc_role_prompts import ROLE_FIELDS, ROLE_INSTRUCTIONS
 from server_guard.poc_runner import ENV_FIELDS, STACK_FIELDS, run_arm0, write_record
@@ -121,7 +122,7 @@ def test_a_service_in_a_subfolder(run):
     record = run(answer(), case=CASE.parent, service_root="01")
     assert record["service_root"] == "01"
     record = run(case=CASE.parent, service_root=str(CASE.parent.parent))
-    assert (record["service_root"], codes(record)) == (".", ["invalid_root"])
+    assert (record["service_root"], codes(record)) == (None, ["invalid_root"])      # 0안·1안도 거절한 폴더는 null이다
 
 
 def test_nothing_is_sent_without_the_synthetic_declaration(run):
@@ -137,6 +138,16 @@ def test_the_instructions_cover_every_field_with_the_shared_guidance():
     for role in ROLE_FIELDS:                                                 # 오류 안내·상태·필드 설명은 3안과 글자까지 같다
         missing = [line for line in ROLE_INSTRUCTIONS[role].splitlines() if line not in INSTRUCTIONS]
         assert len(missing) == 2, missing                                    # 역할 소개와 분석 도구 이름만 다르다
+
+
+def test_the_first_arm_is_told_the_same_field_rules():
+    """1안의 글(`poc_field_rules`)과 이 글은 따로 두고 함께 고친다. 한쪽만 바뀌면 지시문의 차이가 방식의 차이처럼 보인다."""
+    assert (poc_field_rules.STACK_DUTY, poc_field_rules.ENV_DB_DUTY) == (STACK_DUTY, ENV_DB_DUTY)
+
+
+def test_only_the_agreed_languages_may_be_named():
+    line = next(line for line in STACK_DUTY.splitlines() if line.startswith("- language:"))
+    assert "python, javascript, typescript, java, kotlin 중 하나" in line and "c++와 rust는 confirmed로 적지 않고" in line and "이 일곱이 아니면 unknown" in line
 
 
 def test_tools_for_one_role_can_be_picked_by_name(tmp_path):
