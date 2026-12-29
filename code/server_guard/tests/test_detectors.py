@@ -36,6 +36,17 @@ def test_detached_volume_idle_uses_age_threshold(world):
     assert [x.resource_id for x in found] == [old]
 
 
+def test_a_resource_the_owner_keeps_is_not_a_leftover(world):
+    f = world.fake
+    for keep, suffix in (("true", "kept"), ("false", "left")):
+        f.add_volume(tags={"env": "test", "keep": keep, "name": suffix}, age=timedelta(days=10))
+        f.add_log_group(f"/aws/lambda/{suffix}", tags={"env": "test", "keep": keep})
+        f.add_role(f"{suffix}-role", tags={"env": "test", "created-for": "gone-fn", "keep": keep})
+    found = find_leftovers(world.cloud, world.clock.now(), set())
+    assert sorted(x.kind for x in found) == ["log_group", "role", "volume"]
+    assert all(world.fake.get(x.resource_id).tags["keep"] == "false" for x in found)
+
+
 def test_evidence_must_match_collected_values(world):
     world.fake.add_log_group("/aws/lambda/gone-fn", retention_days=None)
     finding = find_leftovers(world.cloud, world.clock.now(), set())[0]
