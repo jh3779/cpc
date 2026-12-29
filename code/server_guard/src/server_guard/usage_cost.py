@@ -416,6 +416,11 @@ def _walk(kind: str, events: list[UsageEvent], ends: list[DiskEnd], as_of: datet
             else:                                        # DELETED
                 if kind != INSTANCE and open_at is not None:
                     ended = (at, dict(opened))
+                elif ended is not None and at - ended[0] > SAME_EVENT_WINDOW:
+                    # 되살린 기록 없이 또 지웠다. 휴지통에 있었든 되살려 썼든 요금은 같으므로 여기까지 잇고, 다시 지운 뒤는 따로 본다
+                    before = ended[1]
+                    settle_bin(at)
+                    ended = (at, before)
                 kept_until = event.kept_until or kept_until
                 if alive or open_at is not None:
                     if not started_once:

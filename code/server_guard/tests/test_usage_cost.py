@@ -882,6 +882,19 @@ def test_a_disk_restored_from_the_bin_is_not_counted_twice():
     assert spans(line) == [(9, 10), (10, 12), (12, None)] and not line.bin_unknown
 
 
+@pytest.mark.parametrize("kept,expected,unknown", [(at(14), [(9, 10), (10, 12), (12, 14)], False), (None, [(9, 10), (10, 12)], True)])
+def test_a_disk_deleted_twice_was_in_the_bin_only_until_the_second(kept, expected, unknown):
+    """되살린 기록이 없다. 요금은 둘째 삭제까지 이어지고, 그 뒤는 둘째 삭제의 휴지통을 따른다."""
+    line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), binned(at(10), at(20)), binned(at(12), kept, source=uc.CLOUD_AUDIT)], as_of=at(15))
+    assert (spans(line), line.bin_unknown, line.missing) == (expected, unknown, (uc.CREATE_MISSING,))
+
+
+@pytest.mark.parametrize("again", [binned(at(10, 4), None, source=uc.CLOUD_AUDIT), binned(at(12), None, source=uc.CPC_RECORD)])
+def test_the_same_deletion_seen_twice_does_not_cut_the_bin(again):
+    line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), binned(at(10), at(14)), again], as_of=at(15))
+    assert (spans(line), line.missing, line.bin_unknown) == ([(9, 10), (10, 14)], (), False)
+
+
 def test_not_knowing_about_the_bin_is_said_only_for_deleted_storage():
     def unknown(kind, *events):
         return rebuild(kind, events, as_of=at(15)).bin_unknown

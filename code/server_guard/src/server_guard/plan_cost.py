@@ -1,7 +1,8 @@
 """계획 하나의 누적 예상 비용(D-121 ②). 공용 DB의 사건을 `usage_cost`로 계산한다. 클라우드를 부르지 않는다.
 
-계획의 자원은 `resources` 표에 그 계획으로 등록된 자원과, 등록된 서버와 함께 생긴 디스크다. 등록되지 않은 자원(예: 계획 태그가 없는 서버)은 있는지도
-알 수 없어 금액과 「미확정」 어디에도 나오지 않는다. 응답의 안내 문구(`plan_cost_api.NOTE`)가 늘 그 사실을 알린다. 등록은 이 모듈이 하지 않는다.
+계획의 자원은 `resources` 표에 그 계획으로 등록된 자원과, 등록된 서버와 함께 생긴 디스크다. 그 디스크가 다른 계획에 등록돼 있으면 등록된 계획의
+비용으로만 센다. 등록되지 않은 자원(예: 계획 태그가 없는 서버)은 있는지도 알 수 없어 금액과 「미확정」 어디에도 나오지 않는다.
+응답의 안내 문구(`plan_cost_api.NOTE`)가 늘 그 사실을 알린다. 등록은 이 모듈이 하지 않는다.
 
 모르는 것은 0원으로 넘기지 않는다. 이유마다 자원 수를 세어 돌려주고, 하나라도 있으면 금액은 「미확정」이다.
 부르는 쪽의 책임: 요청한 사람이 그 계획의 주인인지 확인한다.
@@ -77,6 +78,10 @@ class PlanCosts:
         with self._database.transaction() as tx:
             rows = tx.all("SELECT r.cloud_account_id, r.location, r.resource_type, r.resource_id, c.provider FROM resources r "
                           "JOIN cloud_accounts c ON c.cloud_account_id = r.cloud_account_id WHERE r.plan_id = ?", (plan_id,))
+            # 다른 계획에 등록된 디스크
+            others = tx.all("SELECT cloud_account_id, location, resource_id FROM resources WHERE resource_type = ? AND plan_id <> ? "
+                            "AND cloud_account_id IN (SELECT cloud_account_id FROM resources WHERE plan_id = ?)", (VOLUME, plan_id, plan_id))
+        taken = {ResourceKey(r["cloud_account_id"], r["location"], VOLUME, r["resource_id"]) for r in others}
         now, why = self._now(), Counter()
         why[NOT_MEASURED] = sum(r["resource_type"] not in _FREE | {INSTANCE, VOLUME, SNAPSHOT} for r in rows)
         wanted = {ResourceKey(r["cloud_account_id"], r["location"], r["resource_type"], r["resource_id"]): r["provider"]
@@ -87,7 +92,7 @@ class PlanCosts:
         for account in sorted({key.account for key in wanted}):
             kept = self._store.load(account)
             mine = {k: p for k, p in wanted.items() if k.account == account}
-            mine |= {disk: mine[server] for server, disk in _disks(kept) if server in mine}
+            mine |= {disk: mine[server] for server, disk in _disks(kept) if server in mine and disk not in taken}
             until = {(k.account, k.location): self._collected_until(k.account, k.location) for k in mine}
             costs += self._costs(kept, mine, until, now)
             scopes |= until

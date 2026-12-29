@@ -902,7 +902,7 @@ def test_a_disk_deleted_on_its_own_without_a_bin_is_known_to_be_gone(run, aws, a
     run.store.save([created_volume(DISK, at(9), uc.RESOURCE_READ, size_gb=8, volume_type="gp3"),
                     *(changed(DISK, uc.DELETED, at(12), s) for s in sources)], collected_at=at(12))
     run(at(13))
-    aws.now = at(13)
+    run(at(13, 20))
     assert bin_state(run) == (3, False, False, ())
 
 
@@ -916,6 +916,105 @@ def test_a_disk_that_may_have_ended_earlier_is_not_said_to_be_unkept(run, aws):
     run(at(13))
     aws.now = at(13)
     assert bin_state(run) == (3, True, False, (uc.DISK_END_UNKNOWN,))
+
+
+def delete_the_disk(aws):
+    disk = aws.disks["vol-1"]
+    aws.drop("vol-1")
+    aws.record("DeleteVolume", None, {"volumeId": "vol-1"})
+    return disk
+
+
+def deleted_at_ten(run, aws, keep_days=7):
+    aws.keep_days = keep_days
+    aws.run(disks=(("vol-1", 8, False),))
+    run(at(9, 10))
+    aws.now = at(10)
+    return delete_the_disk(aws)
+
+
+@pytest.mark.parametrize("before", ["volumes_bin", "describe_volumes"])
+def test_a_disk_restored_between_the_two_lists_is_not_said_to_be_unkept(run, aws, monkeypatch, before):
+    disk = deleted_at_ten(run, aws)
+    lists = {"volumes_bin": "list_volumes_in_recycle_bin", "describe_volumes": "get_paginator"}
+    read = getattr(aws, lists[before])
+
+    def restore_first(*args, **kw):
+        if aws.now == at(10, 25) and args in ((), ("describe_volumes",)):
+            aws.binned.clear()
+            aws.disks["vol-1"] = disk
+        return read(*args, **kw)
+    monkeypatch.setattr(aws, lists[before], restore_first)
+    for when in (at(10, 25), at(10, 45), at(12)):
+        run(when)
+    assert at(10) not in {e.kept_until for e in run.store.load(ACCT)}
+    assert uc.WEAK_SOURCE in run.cost()[1][DISK].reasons
+
+
+def test_a_disk_restored_and_deleted_again_before_we_looked_is_not_said_to_be_unkept(run, aws):
+    aws.delay = timedelta(minutes=12)
+    aws.disks["vol-1"] = deleted_at_ten(run, aws)
+    aws.binned.clear()
+    aws.now, aws.keep_days = at(10, 20), 0
+    delete_the_disk(aws)
+    run(at(10, 25))                                                # 둘째 삭제의 호출 기록이 아직 안 보인다
+    assert bin_state(run)[1]
+    for when in (at(10, 35), at(10, 45), at(12)):
+        run(when)
+    assert at(10) not in {e.kept_until for e in run.store.load(ACCT)}
+    assert bin_state(run)[1]
+
+
+def test_being_nowhere_is_settled_only_after_the_records_up_to_then_are_read(run, aws):
+    deleted_at_ten(run, aws, keep_days=0)
+    run(at(10, 25))
+    run(at(10, 39))
+    assert bin_state(run)[1]
+    aws.fail["DeleteSnapshot"] = refused("AccessDeniedException")
+    run(at(11))
+    assert bin_state(run)[1]
+    aws.fail.clear()
+    run(at(10, 24) + timedelta(days=2))                            # 처음 본 때가 하루 안이면 늦게 확정해도 된다
+    assert bin_state(run) == (1, False, False, ())
+
+
+@pytest.mark.parametrize("seen_alive", [True, False])
+def test_a_restored_disk_deleted_again_is_costed_only_until_then(run, aws, seen_alive):
+    disk = deleted_at_ten(run, aws)
+    run(at(10, 30))
+    aws.binned.clear()
+    aws.now, aws.disks["vol-1"], aws.keep_days = at(11), disk, 0   # 11시에 되살렸다
+    if seen_alive:
+        run(at(11))
+    aws.now = at(11, 4)
+    delete_the_disk(aws)
+    for when in (at(11, 10), at(11, 20), at(11, 40), at(13)):
+        run(when)
+    cost = run.cost()[1][DISK]
+    assert hours(cost, at(13)) == pytest.approx(2 + 4 / 60) and not cost.bin_unknown
+    assert cost.reasons == ((uc.WEAK_SOURCE,) if seen_alive else (uc.CREATE_MISSING,))
+    assert [(e.occurred_at, e.size_gb, e.volume_type) for e in run.store.load(ACCT) if e.source == uc.CPC_RECORD] == (
+        [(at(11), 8, "gp3")] if seen_alive else [])
+
+
+def test_a_disk_still_shown_right_after_its_deletion_is_not_a_restored_one(run, aws):
+    disk = deleted_at_ten(run, aws, keep_days=0)
+    aws.disks["vol-1"] = disk
+    run(at(10, 4))
+    aws.disks.clear()
+    for when in (at(10, 14), at(10, 24), at(10, 40), at(12)):
+        run(when)
+    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT)}
+    assert bin_state(run) == (1, False, False, ())
+
+
+def test_a_disk_made_well_before_the_server_did_not_come_with_it(run, aws):
+    aws.disk("vol-old", 50)
+    aws.now = at(10)
+    aws.run()
+    aws.servers["i-1"]["BlockDeviceMappings"].append({"Ebs": {"VolumeId": "vol-old", "AttachTime": at(10, 1), "DeleteOnTermination": False}})
+    run(at(10, 20))
+    assert disks_of_the_server(run) == {("vol-1", True)}
 
 
 def test_a_restored_disk_is_costed_once_and_without_a_break(run, aws):

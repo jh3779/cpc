@@ -86,6 +86,25 @@ def test_another_plans_resources_are_not_in_the_amount(world):
     assert world.cost() == before and world.cost("p2").total == before.total
 
 
+def test_a_disk_registered_to_another_plan_is_counted_only_there(world):
+    """다른 계획의 디스크를 막 만든 서버에 붙이면, 수집기는 서버와 함께 생긴 디스크로 적을 수 있다."""
+    world.own(SERVER)
+    world.own(DISK, "p2")
+    world.life()
+    mine, other = world.cost(), world.cost("p2")
+    assert (mine.storage, mine.resources, other.server, other.resources, other.unconfirmed) == (0, 1, 0, 1, {})
+    assert round(other.storage, 9) == round(D("0.096") * 8 / 730 * 5, 9)
+
+
+@pytest.mark.parametrize("plan", [None, "p1"])
+def test_a_disk_registered_without_a_plan_stays_with_its_server(world, plan):
+    world.own(SERVER)
+    world.own(DISK, plan)
+    world.own(replace(DISK, resource_id="vol-2"), "p2")
+    world.life()
+    assert (world.cost().resources, world.cost().storage > 0) == (2, True)
+
+
 def test_a_disk_registered_alone_still_ends_with_its_server(world):
     world.own(DISK)
     world.life()
