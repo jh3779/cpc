@@ -442,18 +442,25 @@ def test_a_heredoc_mark_that_is_never_closed_does_not_hide_the_next_command(tmp_
     assert field["value"]["argv"] == ["node", "server.js"] and field["evidence"][0]["line_start"] == 3
 
 
-@pytest.mark.parametrize("mark, end", [
-    ("<<BUILD-SCRIPT", "BUILD-SCRIPT"), ("<<'BUILD-SCRIPT'", "BUILD-SCRIPT"), ('<<-"a.b c"', "\ta.b c"), ("<<\\EOF", "EOF"), ("<<END.1 > /f", "END.1"),
-    ("0<<EOF", "EOF"), ("<<끝", "끝"), ("<<EOF;", "EOF"),
+# 아래 두 목록은 BuildKit의 `parser_heredoc_test.go`에 있는 모양을 포함한다
+@pytest.mark.parametrize("line, end", [
+    ("RUN cat <<BUILD-SCRIPT", "BUILD-SCRIPT"), ("RUN cat <<'BUILD-SCRIPT'", "BUILD-SCRIPT"), ('RUN cat <<-"a.b c"', "\ta.b c"), ("RUN cat <<\\EOF", "EOF"),
+    ("RUN 3<<EOF", "EOF"), ("RUN <<끝", "끝"), ("RUN <<EOF;", "EOF;"), ("RUN <<eo'f'", "eof"), ("RUN <<eo\\'f", "eo'f"), ("RUN <<'e'o\\'f", "eo'f"),
+    ("RUN <<'one two'", "one two"), ("RUN <<$EOF", "$EOF"), ("RUN <<  EOF  > foo", "EOF"), ("COPY <<file.txt /dest", "file.txt"),
+    ("RUN --mount=type=cache,target=/foo <<MOUNT", "MOUNT"), ("ONBUILD RUN <<EOF", "EOF"), ("COPY <<A <<B /dest", "A\nCMD x\nB"),
 ])
-def test_a_heredoc_name_is_the_whole_word(tmp_path, mark, end):
-    text = f'FROM node:20\nCMD ["node", "server.js"]\nRUN cat {mark}\nCMD ["node", "fake.js"]\n{end}\n'
+def test_a_heredoc_name_is_the_whole_word(tmp_path, line, end):
+    text = f'FROM node:20\nCMD ["node", "server.js"]\n{line}\nCMD ["node", "fake.js"]\n{end}\n'
     assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
 
 
-@pytest.mark.parametrize("line", ['RUN ["echo", "<<EOF"]', 'RUN echo "<<EOF"', "RUN echo '<<EOF'", 'RUN echo "a \\" <<EOF"'])
-def test_a_quoted_mark_is_not_closed_by_a_later_heredoc(tmp_path, line):
-    text = f'FROM node:20\n{line}\nCMD ["node", "server.js"]\nRUN cat <<EOF\nx\nEOF\n'
+@pytest.mark.parametrize("line", [
+    'RUN ["echo", "<<EOF"]', 'RUN echo "<<EOF"', "RUN echo '<<EOF'", 'RUN echo "a \\" <<EOF"', "RUN cat <<<EOF", "COPY input<<EOF /tmp/input",
+    "ADD a<<EOF b<<EOF /tmp/", 'COPY --chown=1 ["a", "<<EOF"]', "LABEL a=1 <<EOF",
+])
+def test_a_mark_that_is_only_text_is_not_closed_by_a_later_line(tmp_path, line):
+    """뒤의 진짜 heredoc 본문에 같은 이름의 줄이 있어도 그 사이의 시작 명령을 지나치지 않는다."""
+    text = f'FROM node:20\n{line}\nCMD ["node", "server.js"]\nCOPY <<DATA /tmp/payload\nEOF\nDATA\n'
     assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
 
 

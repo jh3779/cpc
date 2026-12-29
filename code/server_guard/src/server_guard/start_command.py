@@ -41,9 +41,10 @@ _NOT_A_PROGRAM = frozenset({"exec", "!", "time", "command", "builtin", "eval", "
                             "typeset", "shopt", "enable", "logout", ":", "true", "false", "echo", "printf", "test", "[", "[[",
                             "then", "else", "elif", "fi", "do", "done", "esac", "select", "function", "coproc", "in"})
 _SHELL_OPERATORS = re.compile(r"&|\||;|<|>|\$|`|\*|\n|(?:^|\s)#")
-# 따옴표 안의 `<<`는 글자라 먼저 지나간다. 이름은 낱말 끝까지다(`<<BUILD-SCRIPT`)
-_HEREDOC = re.compile(r""""(?:\\.|[^"\\])*"|'[^']*'|\\.|(?<!<)<<(-?)\s*((?:"[^"]*"|'[^']*'|\\.|[^\s<"'\\])+)""")
-_HEREDOC_NAME = re.compile(r"\w+")
+# heredoc은 Docker(BuildKit의 `parser.go`·`lex.go`)와 같게 읽는다: 명령을 낱말로 나눠 `<<`로 **시작하는** 낱말만 본다. 따옴표 안이나 낱말 중간의 `<<`는 글자다
+_WORD = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.?|<<\s+|[^\s"'\\])+|["']""")
+_HEREDOC = re.compile(r"\d*<<(-?)\s*([^<]+)")
+_QUOTED = re.compile(r""""((?:\\.|[^"\\])*)"|'([^']*)'|\\(.)""")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
 _JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]:,]')
 # 비밀값은 일부만 가리면 모양마다 새는 자리가 생긴다. 흔적이 하나라도 있으면 그 명령을 통째로 내보내지 않는다.
@@ -80,32 +81,35 @@ def read_service_text(root: Path, name: str) -> tuple[str | None, str | None]:
         return None, "unreadable"
 
 
-def _close(out: list[tuple[str, str, int, int]], buffer: str, start: int, end: int) -> list[list[tuple[bool, str]]]:
-    """모은 줄을 명령 하나로 닫아 `out`에 넣고, 그 명령이 연 heredoc마다 (탭 제거 여부, 끝 표시)의 후보를 돌려준다.
+def _unquoted(match: re.Match[str]) -> str:
+    double, single, escaped = match.groups()
+    return re.sub(r'\\(["$\\])', r"\1", double) if double is not None else single if single is not None else escaped
 
-    끝 표시는 따옴표를 뺀 낱말 전체이고, 그런 줄이 없을 때만 뒤에 붙은 기호를 뺀 이름으로 본다(`<<EOF;`)."""
+
+def _heredocs(args: str) -> list[tuple[bool, str]]:
+    """명령이 연 heredoc의 (탭 제거 여부, 끝 표시). 따옴표가 닫히지 않으면 없다."""
+    words = _WORD.findall(args) if "<<" in args else []
+    if any(word in ("'", '"') for word in words):
+        return []
+    return [(match.group(1) == "-", _QUOTED.sub(_unquoted, match.group(2))) for word in words if (match := _HEREDOC.fullmatch(word))]
+
+
+def _close(out: list[tuple[str, str, int, int]], buffer: str, start: int, end: int) -> list[tuple[bool, str]]:
+    """모은 줄을 명령 하나로 닫아 `out`에 넣고, 그 명령이 연 heredoc의 (탭 제거 여부, 끝 표시)를 돌려준다."""
     parts = buffer.split(None, 1)
     if not parts:
         return []
     name, args = parts[0].upper(), parts[1].strip() if len(parts) > 1 else ""
     out.append((name, args, start, end))
-    if name not in ("RUN", "COPY", "ADD") or _exec_form(args) is not None:      # 배열 안의 `<<`는 프로그램에 넘기는 글자다
-        return []
-    marks = []
-    for match in _HEREDOC.finditer(args):
-        if match.group(2) is None:
-            continue
-        word = re.sub(r"\\(.)|[\"']", r"\1", match.group(2))
-        short = _HEREDOC_NAME.match(word)
-        marks.append([(match.group(1) == "-", name) for name in (word, short.group() if short else word)])
-    return marks
+    inner = args.split(None, 1)[:1] if name == "ONBUILD" else [name]
+    return _heredocs(args) if inner and inner[0].upper() in ("RUN", "COPY", "ADD") else []
 
 
 def _instructions(text: str) -> list[tuple[str, str, int, int]]:
     """Dockerfile의 (명령, 인자, 시작 줄, 끝 줄). 주석·heredoc 본문은 명령으로 읽지 않는다.
 
     이어 쓴 줄(`\\`)은 Docker가 읽는 대로 읽는다: 앞뒤를 그대로 붙이고, 사이의 빈 줄·주석은 건너뛰고, 이어 쓴 채 파일이 끝난 명령은 닫는다.
-    끝 표시가 뒤에 없는 `<<이름`은 heredoc이 아니라 글자다(`RUN ["echo", "<<EOF"]`). 진짜 heredoc이면 Docker가 그 파일을 받지 않는다."""
+    끝 표시가 뒤에 없으면 heredoc으로 보지 않는다. 그런 파일은 Docker도 받지 않으며, 끝까지 건너뛰면 뒤의 명령을 놓친다."""
     out: list[tuple[str, str, int, int]] = []
     buffer, start, end, waiting = "", 0, 0, []
     lines = text.split("\n")
@@ -126,8 +130,7 @@ def _instructions(text: str) -> list[tuple[str, str, int, int]]:
         if stripped.endswith("\\"):
             buffer += line.rstrip()[:-1]                        # `\`와 줄바꿈만 지운다. 공백을 끼우면 `ser\`+`ver.js`가 두 낱말이 된다
             continue
-        marks, buffer = _close(out, buffer + line, start, end), ""
-        waiting = [found for options in marks if (found := next((mark for mark in options if ends.get(mark, 0) > number), None))]
+        waiting, buffer = [mark for mark in _close(out, buffer + line, start, end) if ends.get(mark, 0) > number], ""
     if buffer:
         _close(out, buffer, start, end)
     return out
