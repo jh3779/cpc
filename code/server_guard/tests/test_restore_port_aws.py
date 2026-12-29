@@ -311,6 +311,7 @@ def test_a_crash_right_after_a_saved_refusal_can_be_closed(world, states, closed
         journal.update(journal.request(RID, "volume", world.now), state)
     result, = recover_content_checks(world.port(), world.intents())
     assert (result.check.reason == "recovered_cleaned") is closed and (world.intents().pending() == []) is closed
+    assert world.port().nothing_created(RID) is closed
 
 
 @pytest.mark.parametrize("call", ["CreateVolume", "RunInstances"])
