@@ -1,4 +1,4 @@
-"""기관 설정 CloudFormation 템플릿(`CFN템플릿-기관설정-v05.json`, D-117 ②) 정적 시험 — AWS를 호출하지 않는다.
+"""기관 설정 CloudFormation 템플릿(`CFN템플릿-기관설정-v06.json`, D-117 ②) 정적 시험 — AWS를 호출하지 않는다.
 
 이 시험이 보장하는 것: 템플릿이 정책 JSON(단일 원본)과 같고, 역할 4종의 정책이 D-117 ①이 정한 조건·Deny를 **문자 그대로** 담고 있다
 (삭제 역할의 env·계획 태그·owner 태그 일치, owner 태그 변경 Deny, 태그 역할의 허용 키 제한, 읽기 역할의 태그 쓰기 없음, 신뢰 정책의 External ID, 학생 가드레일).
@@ -60,9 +60,10 @@ CREATED_RESOURCE_TYPES = {
 IAM_USER_TAG_ACTIONS = {"iam:TagUser", "iam:UntagUser"}   # 학생 신원은 주체의 owner 태그다 — 사용자 주체의 태그를 바꾸면 남의 ID로 행세할 수 있다
 REMOVE_ACTIONS = {"ec2:DeleteTags", "rds:RemoveTagsFromResource", "lambda:UntagResource", "logs:UntagResource"}
 UNTAG_ACTIONS = {"ec2:DeleteTags", "rds:RemoveTagsFromResource", "lambda:UntagResource", "logs:UntagResource", "logs:UntagLogGroup", "tag:UntagResources", "iam:UntagRole"}   # 태그를 지우는 동작 — 키 목록 없이 부르면 모든 태그를 지울 수 있다(EC2)
-READ_VERB = re.compile(r"^[a-z0-9]+:(Describe|List|Get)[A-Za-z]*$")
+READ_VERB = re.compile(r"^(cloudtrail:LookupEvents|[a-z0-9]+:(Describe|List|Get)[A-Za-z]*)$")
 # Allow 문장에서 `Resource: "*"`를 허용하는 예외(이유와 함께). 자원 수준 제한을 지원하지 않는 읽기 동작뿐이다
-STAR_ALLOWED = {("read", "ReadInventoryWithoutResourceLevel"): "Describe·List·tag:Get 동작은 자원 수준 권한을 지원하지 않는다(읽기 전용, 값이 아니라 목록을 돌려줌)"}
+STAR_ALLOWED = {("read", "ReadInventoryWithoutResourceLevel"): "Describe·List·tag:Get 동작은 자원 수준 권한을 지원하지 않는다(읽기 전용, 값이 아니라 목록을 돌려줌)",
+                ("read", "ReadDeletionEvidenceWithoutResourceLevel"): "CloudTrail 기록 조회는 자원·이벤트로 좁힐 수 없다(읽기 전용, 계정의 활동 기록 전체가 보인다). 휴지통 규칙 조회의 자원 제한은 확인하지 못했다"}
 
 
 @pytest.fixture(scope="module")
@@ -401,7 +402,7 @@ def test_outputs_are_the_role_arns_and_the_template_version(template, gen):
     out = template["Outputs"]
     assert set(out) == {"ReadRoleArn", "DeleteRoleArn", "TagRoleArn", "DeployRoleArn", "TemplateVersion"}
     assert [out[k]["Value"] for k in ("ReadRoleArn", "DeleteRoleArn", "TagRoleArn")] == [{"Fn::GetAtt": [rid, "Arn"]} for rid in ("ReadRole", "DeleteRole", "TagRole")]
-    assert out["TemplateVersion"]["Value"] == gen.ORG_TEMPLATE_VERSION == "org-setup-v05"
+    assert out["TemplateVersion"]["Value"] == gen.ORG_TEMPLATE_VERSION == "org-setup-v06"
     for rid in ("ReadRole", "DeleteRole", "TagRole", "DeployRole", "ServerRole"):
         assert template["Resources"][rid]["Properties"]["Tags"] == [{"Key": {"Fn::Sub": "${TagPrefix}template-version"}, "Value": gen.ORG_TEMPLATE_VERSION}]
 
@@ -493,8 +494,24 @@ def test_delete_role_needs_env_plan_and_owner_match_on_every_delete_and_denies_o
 def test_read_role_cannot_write_tags_and_only_the_documented_statement_uses_resource_star(docs):
     read = docs["read"]["policy"]
     star = [s["Sid"] for s in _stmts(read, "Allow") if "*" in _l(s["Resource"])]
-    assert star == ["ReadInventoryWithoutResourceLevel"] and ("read", star[0]) in STAR_ALLOWED
+    assert star == ["ReadInventoryWithoutResourceLevel", "ReadDeletionEvidenceWithoutResourceLevel"] and all(("read", sid) in STAR_ALLOWED for sid in star)
     assert all(READ_VERB.match(a) for s in _stmts(read, "Allow") for a in _acts(s))
+
+
+def test_the_design_document_names_every_statement_that_allows_resource_star(template):
+    """기관 관리자가 승인 전에 읽는 목록이다. 배포 부분까지 템플릿 전체를 풀어 센다."""
+    star = {}
+    for rid, res in template["Resources"].items():
+        props = res["Properties"]
+        for body in [p["PolicyDocument"] for p in props.get("Policies", [])] + [props[k] for k in ("PolicyDocument",) if k in props]:
+            for st in _stmts(_doc(body), "Allow"):
+                if "*" in _l(st.get("Resource", [])):
+                    star[st["Sid"]] = (rid, res.get("Condition"), len(_acts(st)))
+    assert star == {"ReadInventoryWithoutResourceLevel": ("ReadRole", None, 17), "ReadDeletionEvidenceWithoutResourceLevel": ("ReadRole", None, 3),
+                    "ReadForDeployAndRecheck": ("DeployRole", "DeployEnabled", 11), "RegisterWithSystemsManager": ("ServerRole", "DeployEnabled", 5)}
+    text = (REPO / "docs/02_technical-design/기관-설정-템플릿-초안-20261219.md").read_text(encoding="utf-8")
+    (line,) = [l for l in text.splitlines() if l.startswith("- 보장: ")]
+    assert [sid for sid in star if f"`{sid}`" not in line] == []
 
 
 def test_tag_role_writes_only_the_service_keys_and_never_owner_env_or_plan(docs):
