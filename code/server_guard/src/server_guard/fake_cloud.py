@@ -9,7 +9,7 @@ from .clock import SimClock
 from .model import (
     ACCESS_EVENTS, ATTACH_EVENTS, FIRST_EVENT_TIME_UNKNOWN,
     DbInstance, DbSnapshot, Event, Function, Instance, InstanceProfile, LogGroup, OldestLogEvent, Resource, ResourceSpec, RestoreCheck,
-    Role, SecurityGroup, Snapshot, Volume,
+    Role, SecurityGroup, Snapshot, SnapshotLock, Volume,
 )
 from .port import AlreadyExists, CloudError, NotFound, NotPermitted, NotSupported, ResourceInUse
 
@@ -32,6 +32,7 @@ class FakeCloud:
         self._resources: dict[str, Resource] = {}
         self._events: list[Event] = []
         self._failed_calls: list[Event] = []         # 서비스가 거부한 삭제 호출(`error_code` 있음) — 삭제 이벤트가 아니라서 `_events`와 따로 둔다
+        self._locks: dict[str, SnapshotLock] = {}
         self._tasks: dict[str, tuple[str, datetime]] = {}  # task_id -> (snapshot_id, ready_at)
         self._counters: dict[str, int] = {}
         self._sg_refs: dict[str, set[str]] = {}   # 보안 그룹 ID -> 그 그룹의 규칙이 가리키는 다른 그룹 ID들(참조당하는 그룹은 지울 수 없다)
@@ -361,6 +362,21 @@ class FakeCloud:
             if isinstance(r, Snapshot) and (volume_id is None or r.volume_id == volume_id)
         ]
 
+    def lock_snapshot(self, snapshot_id: str, days: int) -> None:
+        if not isinstance(self._must(snapshot_id), Snapshot):
+            raise NotSupported("스냅샷만 잠글 수 있다")
+        if type(days) is not int or days < 1:
+            raise ValueError("잠금 기간은 1일 이상이다")
+        self._locks[snapshot_id] = SnapshotLock("governance", self.clock.now() + timedelta(days=days))
+        self._event("LockSnapshot", snapshot_id, "agent")
+
+    def snapshot_lock(self, snapshot_id: str) -> SnapshotLock | None:
+        self._must(snapshot_id)
+        lock = self._locks.get(snapshot_id)
+        if lock is not None and lock.expires_at is not None and self.clock.now() >= lock.expires_at:
+            return SnapshotLock("expired", lock.expires_at)          # 기간이 끝나도 스냅샷은 남고, 지울 수 있게 될 뿐이다
+        return lock
+
     def start_restore_check(self, snapshot_id: str) -> str:
         self._must(snapshot_id)
         tid = self._new_id("task")
@@ -462,6 +478,8 @@ class FakeCloud:
     def _delete_checked(self, resource_id: str, res: Any) -> None:
         if (isinstance(res, Instance) and res.termination_protection) or (isinstance(res, DbInstance) and res.deletion_protection):
             raise NotPermitted(resource_id)                        # 종료·삭제 보호가 켜진 자원은 서비스가 거부한다 — 아무 일도 없었다
+        if isinstance(res, Snapshot) and (lock := self.snapshot_lock(resource_id)) is not None and lock.state != "expired":
+            raise NotPermitted(resource_id)                        # 잠긴 스냅샷은 권한과 상관없이 지울 수 없다
         if isinstance(res, Volume) and res.state == "in-use":
             raise ResourceInUse(resource_id)
         if isinstance(res, Role) and any(isinstance(r, InstanceProfile) and r.role == resource_id for r in self._resources.values()):
