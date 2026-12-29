@@ -20,7 +20,7 @@ STACK_DUTY = """
 담당 필드
 - is_server: 시작 명령으로 띄우면 요청을 기다리는 서버인지(true/false). 웹 프레임워크를 가져오거나 의존성에 적은 것만으로는 candidate다.
   서버를 띄우는 명령(uvicorn, flask run)이나, 시작 파일에서 실제로 실행되는 서버 시작 코드가 있어야 confirmed다.
-- language: 언어의 소문자 이름(예: python, javascript, typescript, java). 지원하지 않는 언어여도 근거가 있으면 실제 이름을 적는다(예: rust, go).
+- language: python, javascript, typescript, java, kotlin 중 하나. c++와 rust는 confirmed로 적지 않고 candidate로만 적는다. 저장소의 언어가 이 일곱이 아니면 unknown이다.
   시작 명령과 선언 파일이 서로 다른 런타임을 가리키면 candidate다.
   tsconfig.json이 있으면 javascript와 typescript를 candidate로 둔다.
 - version: 저장소가 선언한 언어 버전을 적힌 대로 쓴다(.python-version, engines.node, requires-python, Gradle·Maven 설정).
