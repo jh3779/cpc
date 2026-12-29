@@ -2,7 +2,7 @@
 
 - 만든 것만 지운다. 생성 요청은 부르기 전에 `CreationJournal`에 남기고, 삭제는 그 기록에 있는 ID만 한다.
 - 생성 결과를 모르면 `created_temps`가 None을 돌려준다. 시간이 지났다는 이유로 「만들어지지 않았다」고 하지 않는다.
-- 만든 직후에는 조회가 「없음」을 돌려줄 수 있다. 삭제 요청이 받아들여졌거나 만든 지 오래된 자원만 「없음」을 종료로 읽는다.
+- 만든 직후에는 조회가 「없음」을 돌려줄 수 있다. 삭제가 받아들여진 기록이 있는 자원만 「없음」을 종료로 읽는다.
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .boto3_cloud import translate_error
@@ -21,14 +22,15 @@ from .boto3_common import THROTTLE_CODES
 from .port import CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted
 from .restore_journal import CreationJournal
 
-SETTLED_AFTER = timedelta(minutes=20)              # 이보다 오래된 요청만 「조회에 없음」·「실패 기록만 있음」을 결론으로 쓴다 🟡
+SETTLED_AFTER = timedelta(minutes=20)              # 이보다 오래된 요청만 「실패 기록만 있음」을 결론으로 쓴다 🟡
 REQUEST_TAG, TOKEN_TAG = "cleanup-request-id", "creation-token"
 GONE_SECONDS, POLL_SECONDS = 300, 5
 
 
 @dataclass(frozen=True)
 class _Kind:
-    create_event: str                              # CloudTrail에 남는 생성 호출의 이름
+    create_event: str                              # CloudTrail에 남는 생성·삭제 호출의 이름
+    delete_event: str
     describe: str
     listed: str                                    # 조회 응답의 목록 이름
     id: str
@@ -36,9 +38,9 @@ class _Kind:
 
 
 _KINDS = {
-    "volume": _Kind("CreateVolume", "describe_volumes", "Volumes", "VolumeId", "deleted"),
-    "instance": _Kind("RunInstances", "describe_instances", "Reservations", "InstanceId", "terminated"),
-    "snapshot": _Kind("CreateSnapshot", "describe_snapshots", "Snapshots", "SnapshotId", "deleted"),
+    "volume": _Kind("CreateVolume", "DeleteVolume", "describe_volumes", "Volumes", "VolumeId", "deleted"),
+    "instance": _Kind("RunInstances", "TerminateInstances", "describe_instances", "Reservations", "InstanceId", "terminated"),
+    "snapshot": _Kind("CreateSnapshot", "DeleteSnapshot", "describe_snapshots", "Snapshots", "SnapshotId", "deleted"),
 }
 
 
@@ -90,6 +92,8 @@ class AwsTemps:
     def __init__(self, cloud: Any, journal: CreationJournal, *, now: Callable[[], datetime] | None = None,
                  sleep: Callable[[float], None] = time.sleep) -> None:
         self._ec2, self._trail, self._journal = cloud.ec2, cloud._trail, journal
+        # 만들기는 자동 재시도 없이 한 번만 보낸다. 재시도는 원장에 예약하지 않은 유료 호출이 된다.
+        self._once = cloud._session.client("ec2", config=Config(retries={"total_max_attempts": 1, "mode": "standard"}))
         self._now, self._sleep = now or (lambda: datetime.now(timezone.utc)), sleep
 
     def _create(self, kind: str, tags: dict[str, str], call: Callable[[str, dict[str, str]], str]) -> str:
@@ -115,6 +119,10 @@ class AwsTemps:
             if row["resource_id"]:
                 out.add((row["kind"], row["resource_id"]))
         return frozenset(out)
+
+    def nothing_created(self, request_id: str) -> bool:
+        rows = self._journal.rows(request_id)
+        return bool(rows) and all(r["state"] == "refused" for r in rows)
 
     def _resolve(self, row: dict[str, Any]) -> bool:
         """응답을 잃은 생성 요청의 결과를 찾아 `row`와 기록을 고친다. 아직 모르면 False."""
@@ -143,7 +151,16 @@ class AwsTemps:
         if state is not None:
             return state == _KINDS[kind].ended
         row = self._row(kind, resource_id)
-        return row is not None and (row["state"] == "deleted" or self._now() - datetime.fromisoformat(row["at"]) >= SETTLED_AFTER)
+        return row is not None and (row["state"] == "deleted" or self._delete_recorded(row))
+
+    def _delete_recorded(self, row: dict[str, Any]) -> bool:
+        """삭제가 받아들여진 뒤 기록하기 전에 멈췄으면 호출 기록이 근거다. 시간이 지났다는 것은 근거가 아니다."""
+        def this_one(body: dict[str, Any]) -> bool:
+            asked = body.get("requestParameters") or {}
+            ids = [i["instanceId"] for i in asked["instancesSet"]["items"]] if row["kind"] == "instance" else [asked.get(f"{row['kind']}Id")]
+            return not body.get("errorCode") and row["resource_id"] in ids
+        with aws_errors():
+            return bool(self._trail(_KINDS[row["kind"]].delete_event, datetime.fromisoformat(row["at"]), this_one))
 
     # ---- 지우기 ----
     def delete_temp(self, kind: str, resource_id: str) -> None:
