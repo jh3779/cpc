@@ -94,6 +94,8 @@ _QUOTED = r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\''
 _TRIPLE = r'"""(?:.*?"""|.*)|\'\'\'(?:.*?\'\'\'|.*)'
 _PY_TOKEN = re.compile(rf"(?P<drop>{_TRIPLE}|#[^\n]*)|{_QUOTED}", re.DOTALL)              # 세 따옴표 글은 설명문이 많아 함께 지운다
 _PY_COMMENT = re.compile(rf"(?P<drop>#[^\n]*)|{_TRIPLE}|{_QUOTED}", re.DOTALL)            # 다른 DB의 이름을 찾을 때는 세 따옴표 글도 본다
+_TOML_LONG = r'"""(?:[^"\\]|\\.?|"{1,2}(?!"))*(?:"{3,5}|\Z)' r"|'''(?:[^']|'{1,2}(?!'))*(?:'{3,5}|\Z)"          # 끝의 따옴표 두 개까지는 글에 든 것이다
+_TOML_TOKEN = re.compile(rf"(?P<drop>#[^\n]*)|(?P<long>{_TOML_LONG})|\"(?:\\.|[^\"\\\n])*\"|'[^'\n]*'", re.DOTALL)       # 작은따옴표 글에서는 `\`가 보통 글자다
 _C_TOKEN = re.compile(rf"(?P<drop>//[^\n]*|/\*(?:.*?\*/|.*))|{_QUOTED}|`(?:\\.|[^`\\])*`", re.DOTALL)
 _XML_TOKEN = re.compile(r"(?P<drop><!--(?:.*?-->|.*))", re.DOTALL)
 _HASH_TOKEN = re.compile(r"(?P<drop>(?<!\S)#[^\n]*)")
@@ -101,7 +103,7 @@ _LINE_TOKEN = re.compile(r"(?P<drop>^[ \t]*[#!;][^\n]*)", re.MULTILINE)
 _JS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx")
 _SOURCE = {".py": _PY_TOKEN, **dict.fromkeys((*_JS, ".java", ".kt", ".kts", ".go", ".rs", ".cs", ".scala", ".groovy", ".prisma"), _C_TOKEN)}
 _CONFIG = {".properties": _LINE_TOKEN, ".ini": _LINE_TOKEN, ".cfg": _LINE_TOKEN, ".xml": _XML_TOKEN, ".json": None,
-           ".yml": _HASH_TOKEN, ".yaml": _HASH_TOKEN, ".toml": _PY_COMMENT}
+           ".yml": _HASH_TOKEN, ".yaml": _HASH_TOKEN, ".toml": _TOML_TOKEN}
 _KEY = r"(?!jdbc:)(?P<quote>['\"]?)(?P<key>[\w.-]{1,200})(?P=quote)"                          # `jdbc:…`만 적은 줄은 이름이 아니라 주소다
 _COLON_OR_EQUALS = re.compile(rf"{_KEY}\s{{0,9}}[:=](?P<value>.*)")
 _YAML, _INI = (".yml", ".yaml"), (".ini", ".cfg")
@@ -175,9 +177,9 @@ def _pairs(kind: str, text: str, wanted: Collection[int]) -> Iterator[tuple[str,
 def _parsed_pairs(kind: str, text: str, wanted: Collection[int]) -> Iterator[tuple[str, str]]:
     """댄 줄의 값을 줄마다 다른 표시로 바꾼 뒤 파일을 읽어, **그 표시가 항목의 값으로 나온 줄만** 낸다. 같은 이름과 값이 다른 곳에 또 있어도 섞이지 않는다."""
     lines, cited, mark = text.split("\n"), {}, secrets.token_hex(16)     # 파일에 미리 적어 둘 수 없는 글자
-    for number in sorted(wanted):
+    for number in sorted(wanted - _inside_long_text(text) if kind == ".toml" else wanted):
         line = lines[number - 1] if 0 < number <= len(lines) else ""
-        found = _PAIR[kind].fullmatch(_uncommented(_PY_COMMENT, line).rstrip() if kind == ".toml" else line.rstrip(), len(line) - len(line.lstrip()))
+        found = _PAIR[kind].fullmatch(line.rstrip(), len(line) - len(line.lstrip()))
         written = found["value"].strip() if found else ""
         value = _value(kind, written)
         if not found or not value:
@@ -205,11 +207,23 @@ def _parsed_pairs(kind: str, text: str, wanted: Collection[int]) -> Iterator[tup
                     yield (cited[named][1] if named in cited else named) if named and name.lower() in _VALUE_OF else key, original
 
 
+def _inside_long_text(text: str) -> set[int]:
+    """TOML에서 앞줄에서 시작한 여러 줄 글이 아직 끝나지 않은 채 시작하는 줄."""
+    inside: set[int] = set()
+    number, at = 1, 0
+    for found in _TOML_TOKEN.finditer(text):
+        if found["long"] is not None:
+            first = number + text.count("\n", at, found.start())
+            number, at = first + found[0].count("\n"), found.end()
+            inside.update(range(first + 1, number + 1))
+    return inside
+
+
 def _value(kind: str, written: str) -> str:
     """파일에 적은 글자가 뜻하는 값. 따옴표로 다 감싸지 않은 글이나 숫자·목록이면 빈 글자."""
     if kind in _INI:
         return _unquoted(written)
-    if not _WHOLE_QUOTED.fullmatch(written) or '"""' in written or "'''" in written:     # 세 따옴표는 앞에서 시작한 여러 줄 글을 닫는 것일 수 있다
+    if not written.startswith(("'", '"')):
         return ""
     try:
         return json.loads(written) if kind == ".json" else tomllib.loads(f"value = {written}")["value"]
@@ -418,7 +432,7 @@ class _Source:
             elif mark in "([{":
                 before = self.blank[max(0, at - 120):at].rstrip()
                 callee = re.search(r"[\w$]+(?:\s?\??\.\s?[\w$]+){0,9}$", before) if mark == "(" else None
-                block = mark == "{" and re.search(r"(?:\)|=>|\w)$", before) and not re.search(r"\breturn$", before)
+                block = mark == "{" and re.search(r"(?:\)|=>|\w)$", before[-2:]) and not re.search(r"\breturn$", before)
                 name = re.sub(r"\s", "", callee[0]) if callee else ""
                 holder = "" if name else self._holder(slot, at) or (now.holder if now and now.bracket != "{" else "")
                 now = _Frame(now, mark, name, holder, at, bool(block))

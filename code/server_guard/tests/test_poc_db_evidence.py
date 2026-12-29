@@ -472,6 +472,8 @@ def test_an_unnamed_connection_counts_next_to_a_cache_or_a_comment(path, text):
     ("a.toml", '[example]\nurl = "postgres://db/x"\n[live]\nurl = "\\u0063ited-line2"\ndsn = "postgres://db/x"', 2, 5),
     ("a.toml", 'start = """\n글\nurl = \'x""" # it\'\n[database]\nurl = "postgres://db/x"', 3, 5),                 # 설명을 닫는 따옴표가 값처럼 보이는 줄
     ("a.toml", "start = \'\'\'\n글\nurl = \"x\'\'\' # it\"\n[database]\nurl = \"postgres://db/x\"", 3, 5),
+    ("a.toml", 'start = """\n\\"""\nurl = "postgres://db/x"\n""""\n[database]\nurl = "postgres://db/x"', 3, 6),               # 글 속의 `\"""`와 네 따옴표로 닫는 글
+    ("a.toml", "start = '''\nurl = 'postgres://db/x'\n'''''\nurl = 'postgres://db/x'", 2, 4),
 ])
 def test_a_shown_line_does_not_borrow_the_live_item_with_the_same_value(path, text, shown, live):
     assert [_shows("postgres", path, text, *lines) for lines in ([shown], [live], [shown, live])] == [False, True, True]
@@ -481,6 +483,13 @@ def test_a_shown_line_does_not_borrow_the_live_item_with_the_same_value(path, te
     ("a.toml", 'description = """\n글\n"""\n[database]\nurl = "postgres://db/x"', 5),
     ("a.toml", "description = '''글'''\nurl = 'postgres://db/x'", 2),
     ("a.toml", 'ports = [\n  1,  # "\n]\nurl = "postgres://db/x"', 4),
+    ("a.toml", "path = 'C:\\'  # '\"\"\"\nurl = 'postgres://db/x'", 2),                        # 작은따옴표 글에서는 `\`가 보통 글자다
+    ("a.toml", 'url = """postgres://db/x"""', 1),
+    ("a.toml", 'a = 1\nurl = "postgres://db/x"\nb = """\n글\n"""', 2),
+    ("a.toml", 'a = """\n글\n"""\nb = """\n글\n"""\nurl = "postgres://db/x"', 7),
+    ("a.toml", 'a = """\n글"""" # """"\nurl = "postgres://db/x"', 3),                                  # 글의 마지막 글자가 따옴표다
+    ("a.toml", "a = '''\n글'''' # ''''\nurl = 'postgres://db/x'", 3),
+    ("a.toml", "a = '''\n글''글\n'''\nurl = 'postgres://db/x'", 4),
     ("a.ini", 'url = "postgres://db/x"', 1),
     ("a.ini", "URL = postgres://db/x\nurl = a", 1),                        # 대소문자가 다르면 다른 이름이다
 ])
@@ -513,6 +522,12 @@ def test_citing_the_name_and_the_value_together_keeps_both():
     assert not _shows("postgres", "a.toml", text % "example", 2, 3)
 
 
+@pytest.mark.parametrize("path, text", [("a.json", '{\n"postgres_host": "%s"\n}'), ("a.toml", '\npostgres_host = "%s"')])
+@pytest.mark.parametrize("quotes", ["'''", r"\u0027\u0027\u0027", r'\"\"\"'])
+def test_quotes_inside_a_value_do_not_hide_the_connection(path, text, quotes):
+    assert _shows("postgres", path, text % f"/run/{quotes}/pg", 2)
+
+
 @pytest.mark.parametrize("path, text", [("a.json", '{\n"redis_url": "%s"\n}'), ("a.toml", '\nredis_url = "%s"')])
 def test_an_escaped_space_is_read_as_a_space(path, text):
     assert _shows("redis", path, text % "cache", 2)
@@ -527,12 +542,12 @@ def test_only_the_cited_lines_are_judged():
 
 
 @pytest.mark.parametrize("piece", ["redis", "import ", "import\n", "{", "from x import (", "a.", "a = ", "\"\"\"", "/*", "'", "redis url", "a (", " ", "(", "{", "f({", "redis_url=", ',"a', "['redis_url']",
-                                   "'redis://{", "'redis://{a'", "'redis://{{", "'redis://{a}' ", "{a}", "{{a}", "${a}", "${", "\\\\", "\"a\": \"b\", ", "<a b='c' ", " b='c'", "- ", "- a: |\n", "- a: \"\n", "<example>", "<example a='b'>", "{\"example\":", "a: 1\n", "[example]\n", "\\\n", ",", ";", "help = ", "<a "])
+                                   "'redis://{", "'redis://{a'", "'redis://{{", "'redis://{a}' ", "{a}", "{{a}", "${a}", "${", "\\\\", "\"a\": \"b\", ", "<a b='c' ", " b='c'", "- ", "- a: |\n", "- a: \"\n", "<example>", "<example a='b'>", "{\"example\":", "a: 1\n", "[example]\n", "\\\n", ",", ";", "help = ", "<a ", '""', '"""a"""\n', '\\"""', "a = '''\n", "a = \"'''\"\n"])
 @pytest.mark.parametrize("before", ["", "x = 'redis://", "x = f'redis://", "x = `redis://", "url: ${REDIS_URL:-", "- url: |\n"],
                          ids=["file", "address", "f_string", "template", "default", "block"])
 def test_a_long_file_is_judged_quickly(piece, before):
     text = before + piece * (64 * 1024 // len(piece))
-    start = time.perf_counter()
+    start = time.process_time()                                  # 다른 일로 바쁜 컴퓨터에서 기다린 시간은 세지 않는다
     for path in ("a.py", "a.js", "a.yml", "a.properties", "a.json", "a.xml", "a.toml", "a.ini", "Dockerfile"):
         _shows("redis", path, text)
-    assert time.perf_counter() - start < 5
+    assert time.process_time() - start < 5
