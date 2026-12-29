@@ -147,6 +147,48 @@ def test_one_bad_resource_does_not_stop_the_sweep(seeded):
     assert _rows(seeded)["i-2"]["expires_at"] == "2027-01-08T15:00:00+00:00"
 
 
+def test_a_registered_plan_stays_and_the_expiry_is_still_filled(seeded):
+    with seeded.transaction() as tx:
+        tx.insert("plan_owners", plan_id="plan-2", github_id=1, team_id="t1", cloud_account_id="acc", is_migrated=0)
+    _sweep(seeded, _resource(tags={"provision-id": "plan-1"}))
+    assert _rows(seeded)["i-1"]["expires_at"] is None
+    result = _sweep(seeded, _resource(tags=_tags(plan="plan-2")))
+    row = _rows(seeded)["i-1"]
+    assert (row["plan_id"], row["expires_at"], result.failed) == ("plan-1", "2027-01-08T15:00:00+00:00", ())
+
+
+def test_a_resource_registered_during_the_sweep_is_not_gone(seeded):
+    class Busy(Cloud):
+        def list_inventory(self, kinds=None):
+            if "volume" in kinds:                            # 서버 목록을 읽은 뒤 새 서버가 등록된다
+                _record(seeded, _tags(plan="plan-unknown"), resource_id="i-new")
+            return super().list_inventory(kinds)
+    _sweep(seeded, _resource("i-old"))
+    result = sweep_account(seeded, Busy(), cloud_account_id="acc", location="ap-northeast-2", now=NOW)
+    rows = _rows(seeded)
+    assert result.gone == {rows["i-old"]["resource_no"]}
+    assert result.without_team == (rows["i-new"]["resource_no"],)
+
+
+def test_an_error_the_adapter_does_not_translate_stops_only_that_kind(seeded):
+    class Expired(Cloud):
+        def list_inventory(self, kinds=None):
+            if "instance" in kinds:
+                raise RuntimeError("ExpiredToken")           # `Boto3Cloud`는 변환표에 없는 `ClientError`를 그대로 낸다
+            return super().list_inventory(kinds)
+    _sweep(seeded, _resource())
+    result = sweep_account(seeded, Expired(_resource("vol-1", "volume")), cloud_account_id="acc", location="ap-northeast-2", now=NOW)
+    assert result.unchecked == ("instance",) and result.gone == frozenset()
+    assert _rows(seeded)["vol-1"]["expires_at"] == "2027-01-08T15:00:00+00:00"
+
+
+def test_a_date_without_a_next_day_does_not_stop_the_sweep(seeded):
+    result = _sweep(seeded, _resource(tags=_tags("9999-12-31")), _resource("i-2"))
+    assert result.failed == ("instance:i-1",)
+    rows = _rows(seeded)
+    assert rows["i-1"]["expires_at"] is None and rows["i-2"]["expires_at"] == "2027-01-08T15:00:00+00:00"
+
+
 def test_the_sweep_reads_functions_and_databases():
     assert {"function", "db_instance", "db_snapshot"} <= set(SWEEP_KINDS)
 

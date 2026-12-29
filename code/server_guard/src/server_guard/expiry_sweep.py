@@ -17,7 +17,6 @@ from .db import Database
 from .discord_delivery_shared import timestamp
 from .discord_responses_shared import end_of_day
 from .model import Resource
-from .port import CloudError
 from .resource_inventory import register_inventory
 from .resource_registry import register_resource
 
@@ -50,6 +49,7 @@ def record_expiry(
     """태그의 만료일을 적고 (자원 번호, 결과)를 돌려준다. 대상이 아닌 태그면 None.
 
     이미 적힌 만료·유지 시각과 다르면 덮어쓰지 않는다. CPC에서 연장한 값을 옛 태그로 되돌리지 않기 위해서다.
+    이미 등록된 계획이 있으면 태그의 계획이 달라도 그 계획을 그대로 두고 만료일만 적는다.
     """
     found = _read_tags(tags)
     if found is None:
@@ -60,8 +60,11 @@ def record_expiry(
     if plan_id is not None:                              # 태그는 누구나 바꿀 수 있어, 이 계정의 것으로 적힌 계획일 때만 쓴다(D-131 ⑤)
         with database.transaction() as tx:
             plan = tx.one("SELECT plan_id, cloud_account_id FROM plan_owners WHERE plan_id = ?", (plan_id,))
+            known = tx.one("SELECT plan_id FROM resources WHERE cloud_account_id = ? AND location = ? "
+                           "AND resource_type = ? AND resource_id = ?", (cloud_account_id, location, resource_type, resource_id))
         # MySQL은 끝의 빈칸을 무시하고 찾아 계획 ID도 다시 견준다
-        if plan is None or (plan["plan_id"], plan["cloud_account_id"]) != (plan_id, cloud_account_id):
+        mine = plan is not None and (plan["plan_id"], plan["cloud_account_id"]) == (plan_id, cloud_account_id)
+        if not mine or (known is not None and known["plan_id"] is not None):
             plan_id = None
     number = register_resource(
         database, cloud_account_id=cloud_account_id, location=location, resource_type=resource_type,
@@ -82,7 +85,7 @@ class Sweep:
     """하루 한 번 읽은 결과. 못 읽은 것을 「없음」으로 치지 않는다."""
     unchecked: tuple[str, ...] = ()       # 읽지 못한 종류
     different: tuple[int, ...] = ()       # 태그와 DB의 만료일이 다른 자원
-    gone: frozenset[int] = field(default_factory=frozenset)     # 만료일이 있는데 클라우드에 없는 자원
+    gone: frozenset[int] = field(default_factory=frozenset)     # 읽기 전부터 DB에 있었고 만료일이 있는데 클라우드에 없는 자원
     failed: tuple[str, ...] = ()          # 만료일을 적지 못한 자원(`종류:ID`)
     without_team: tuple[int, ...] = ()    # 만료일이 있는데 팀을 몰라 알림을 보낼 수 없는 자원
     without_expiry: tuple[tuple[str, str], ...] = ()        # 만료일 태그를 읽을 수 없는 자원의 (종류, ID)(`Registered`)
@@ -93,11 +96,14 @@ class Sweep:
 def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, location: str, now: datetime) -> Sweep:
     """계정 하나의 한 위치를 읽어 만료일을 적고, 만료일을 모르는 자원까지 계획과 함께 등록한다. 클라우드는 읽기만 한다."""
     unchecked, different, failed, seen = [], [], [], set()
+    with database.transaction() as tx:                   # 읽는 도중 등록된 자원을 `gone`으로 세지 않으려고 먼저 적어 둔다
+        before = {r["resource_no"] for r in tx.all("SELECT resource_no FROM resources WHERE cloud_account_id = ? "
+                                                   "AND location IN (?, 'global')", (cloud_account_id, location))}
     found: dict[str, list[Resource]] = {location: [], "global": []}
     for kind in SWEEP_KINDS:
         try:
             resources = cloud.list_inventory([kind])
-        except CloudError:
+        except Exception:                                # 어댑터가 바꾸지 않은 SDK 오류(`ExpiredToken` 등)도 이 종류만 못 읽은 것으로 남긴다
             unchecked.append(kind)
             continue
         where = "global" if kind in _GLOBAL_KINDS else location
@@ -107,7 +113,7 @@ def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, loca
             try:
                 recorded = record_expiry(database, cloud_account_id=cloud_account_id, location=where,
                                          resource_type=kind, resource_id=resource.id, tags=resource.tags, now=now)
-            except ValueError:                           # 한 자원의 잘못된 값이 나머지를 막지 않게 한다
+            except (ValueError, OverflowError):          # 한 자원의 잘못된 값이 나머지를 막지 않게 한다. 9999-12-31은 다음 날을 계산할 수 없다
                 failed.append(f"{kind}:{resource.id}")
                 continue
             if recorded is not None and recorded[1] is ExpiryRecord.DIFFERENT:
@@ -127,8 +133,8 @@ def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, loca
                       "WHERE r.cloud_account_id = ? AND r.location IN (?, 'global') AND r.expires_at IS NOT NULL "
                       "ORDER BY r.resource_no", (cloud_account_id, location))
     checked = [r for r in rows if r["resource_type"] in SWEEP_KINDS and r["resource_type"] not in unchecked]
-    gone = frozenset(r["resource_no"] for r in checked
-                     if (r["location"], r["resource_type"], r["resource_id"]) not in seen)
+    gone = frozenset(r["resource_no"] for r in checked if r["resource_no"] in before
+                     and (r["location"], r["resource_type"], r["resource_id"]) not in seen)
     return Sweep(tuple(unchecked), tuple(different), gone, tuple(failed),
                  tuple(r["resource_no"] for r in rows if r["team_id"] is None and r["resource_no"] not in gone),
                  tuple(without_expiry), tuple(without_plan), tuple(unregistered))
