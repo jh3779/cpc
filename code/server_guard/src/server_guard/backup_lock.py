@@ -46,6 +46,11 @@ def ensure_locked(cloud: Any, snapshot_id: str, now: datetime, before_call: Call
     return _state(cloud, snapshot_id, now)[0]
 
 
+def cannot_be_extended(cloud: Any, snapshot_id: str, now: datetime) -> bool:
+    """잠금이 이미 걸려 있는데 모자라다(7일 미만·유예 중). CPC는 걸린 잠금을 고치지 않으므로 이 백업으로는 지울 수 없다."""
+    return _state(cloud, snapshot_id, now) == ("backup_not_locked", False)
+
+
 def backup_lock_hold(cloud: Any, backups: Mapping[str, str], now: datetime) -> str | None:
     """`backups`는 볼륨 ID → 게이트가 백업으로 인정한 스냅샷 ID. 하나라도 잠금을 확인하지 못하면 보류 이유 코드를 돌려준다."""
     for snapshot_id in backups.values():

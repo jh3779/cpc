@@ -139,11 +139,11 @@ def test_a_new_run_waits_for_the_snapshot_already_in_progress(old_backup):
     vid = _volume(w)
     if old_backup:
         w.fake.seed_snapshot(vid, age=timedelta(hours=25))
-    waiting = ("HELD", "backup_stale") if old_backup else ("DENIED", "no_backup")
+    waiting = ("HELD", "backup_stale" if old_backup else "no_backup")
     for run in ("one", "two"):                                             # 스냅샷은 10분 걸리고 2분만 기다린다
         pipeline, channel = _pipeline(w, vid, request_prefix=f"req-{run}", backup_max_wait=timedelta(minutes=2))
         channel.script = {vid: (0, "approve", "owner")}
-        assert _outcome(pipeline, vid) == waiting
+        assert _outcome(pipeline, vid) == waiting and channel.sent == []   # 백업이 없으면 승인도 묻지 않는다
         assert len([s for s in w.fake.list_snapshots(vid) if s.state == "pending"]) == 1
     w.clock.advance(timedelta(minutes=10))
     last, _ = _pipeline(w, vid, request_prefix="req-three")
@@ -163,7 +163,7 @@ def test_an_unusable_snapshot_in_progress_does_not_stand_in_for_the_new_backup(s
     w = World()
     vid = _volume(w)
     w.fake.seed_snapshot(vid, age=timedelta(hours=26))
-    unusable = _in_progress(w, vid, state=state, age=age)
+    unusable = _in_progress(w, vid, state=state, age=age, tags=TAGS)
     pipeline, _ = _pipeline(w, vid)
     pipeline.run()
     assert len([s for s in w.fake.list_snapshots(vid) if s.id != unusable]) == 2

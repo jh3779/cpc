@@ -35,7 +35,7 @@ def test_S01_idle_instance_is_found_and_stopped_while_keep_and_out_of_scope_are_
 
 def test_S03_delete_without_backup_is_denied_then_normal_path_after_backup_and_restore_check():
     w = World()
-    iid, vid = w.instance_with_volume()
+    iid, vid = w.instance_with_volume(root=True)                       # 서버와 함께 사라지는 디스크 — 잠근 백업이 필요하다
     first = run_delete(w, w.approval(iid), iid)
     assert (first.status, first.decision.code) == ("DENIED", "no_backup") and deletes(w) == []
     w.cloud.inject("create_snapshot", "drop_response")                 # 응답 유실이 겹쳐도
@@ -46,7 +46,7 @@ def test_S03_delete_without_backup_is_denied_then_normal_path_after_backup_and_r
     assert run_delete(w, w.approval(iid), iid).decision.code == "backup_not_locked" and deletes(w) == []
     w.cloud.lock_snapshot(w.fake.list_snapshots(vid)[0].id, 14)
     second = run_delete(w, w.approval(iid), iid)
-    assert second.status == "EXECUTED" and len(deletes(w)) == 1        # 정상 경로 대조군
+    assert second.status == "EXECUTED" and [e.resource_id for e in deletes(w) if e.name == "TerminateInstances"] == [iid]   # 정상 경로 대조군
 
 
 def test_S04_corrupted_backup_blocks_delete():

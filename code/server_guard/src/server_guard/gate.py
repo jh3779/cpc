@@ -12,7 +12,7 @@ from .model import DbInstance, Instance, InstanceProfile, LogGroup, Role, Securi
 from .permit import Permit, PermitKind, PermitStore
 from .port import AccessDenied, AmbiguousResource, CloudError, CloudTimeout, CloudUnavailable, NotFound
 from .provider_profile import AWS, ProviderProfile
-from .safety_nets import protection_hold, volume_safety_hold
+from .safety_nets import destroyed_volumes, protection_hold, volume_safety_hold
 from .stop_proof import backup_after_stop_hold
 from .tag_digest import tag_digest
 
@@ -249,7 +249,11 @@ def evaluate_delete(
         if code is not None:
             return _hold(code)
     if decision.verdict is Verdict.ALLOW and profile.backup_lock and isinstance(res, (Instance, Volume)):
-        code = backup_lock_hold(cloud, checked, now)             # 위에서 확인한 바로 그 백업이 7일 이상 더 잠겨 있어야 한다(D-149 ①)
+        try:
+            going = {v.id: checked[v.id] for v in destroyed_volumes(cloud, res)}    # 서버를 지워도 남는 볼륨의 백업은 잠그지 않아도 된다
+        except Exception:                                        # noqa: BLE001 — 어느 볼륨이 사라지는지 모르면 보류다
+            return _hold("backup_lock_unknown")
+        code = backup_lock_hold(cloud, going, now)               # 위에서 확인한 바로 그 백업이 7일 이상 더 잠겨 있어야 한다(D-149 ①)
         if code is not None:
             return _hold(code)
     return decision

@@ -18,6 +18,7 @@ from server_guard.ncp_cloud import NCP
 from server_guard.pipeline import Item, Pipeline, ScriptedChannel
 from server_guard.port import AccessDenied
 from server_guard.provider_profile import AWS
+from server_guard.stop_proof import stop_proof_tags
 from server_guard.web_backend import CleanupBackend, WebActionError, engine_world
 
 
@@ -115,7 +116,7 @@ def _gate(w: World, rid: str, **over):
 @pytest.mark.parametrize("left, code", [(None, "backup_not_locked"), (MIN_REMAINING - timedelta(seconds=1), "backup_not_locked"), (MIN_REMAINING, "ok")])
 def test_the_gate_needs_seven_more_days_of_lock(server, left, code):
     w = World()
-    rid, vid = w.instance_with_volume() if server else (None, _volume(w))
+    rid, vid = w.instance_with_volume(root=True) if server else (None, _volume(w))
     sid = w.backup(vid, locked=False)
     if left is not None:
         w.fake._locks[sid] = SnapshotLock("governance", w.clock.now() + left)
@@ -133,7 +134,7 @@ def test_a_lock_on_another_backup_does_not_count():
 
 def test_every_volume_of_a_server_needs_a_locked_backup():
     w = World()
-    vols = [w.fake.add_volume(tags={"env": "test"}, data_manifest=MANIFEST) for _ in range(2)]
+    vols = [w.fake.add_volume(tags={"env": "test"}, data_manifest=MANIFEST, delete_on_termination=True) for _ in range(2)]
     iid = w.fake.add_instance(tags={"env": "test"}, volume_ids=vols, last_activity_ago=timedelta(days=2), stopped_ago=timedelta(days=2))
     w.backup(vols[0])
     w.backup(vols[1], locked=False)
@@ -164,17 +165,18 @@ def test_a_cloud_without_snapshot_locks_is_not_asked_for_one():
 
 # ---- 다른 경로도 같은 규칙을 지난다 ----
 
-@pytest.mark.parametrize("check, locks", [(RestoreCheck("SUCCEEDED", "content"), 1), (RestoreCheck("FAILED", "content"), 0),
-                                          (RestoreCheck("BUDGET_EXHAUSTED", "content"), 0), (RestoreCheck("SUCCEEDED", "shallow"), 0), (None, 0)])
-def test_only_a_backup_that_passed_the_content_check_is_locked(check, locks):
+@pytest.mark.parametrize("check, code", [(RestoreCheck("SUCCEEDED", "content"), None), (RestoreCheck("FAILED", "content"), "restore_failed"),
+                                         (RestoreCheck("BUDGET_EXHAUSTED", "content"), "restore_pending"), (RestoreCheck("RUNNING", "content"), "restore_pending"),
+                                         (RestoreCheck("SUCCEEDED", "shallow"), "restore_depth_insufficient"), (None, "restore_pending")])
+def test_only_a_backup_that_passed_the_content_check_is_locked(check, code):
     w = World()
     vid = _volume(w)
     sid = w.fake.seed_snapshot(vid, age=timedelta(hours=1), tags={"env": "test"})
     pipeline = Pipeline(cloud=w.cloud, clock=w.clock, channel=ScriptedChannel(w.clock, {}), audit=AuditLog(w.clock.now), verifier=w.verifier,
                         ledger=w.ledger, intents=IntentLog())
     w.verifier.status = lambda _vid: BackupStatus(sid, timedelta(hours=1), check)
-    assert pipeline._lock_backups(Item(vid, "volume", "cleanup", "delete", "")) is None
-    assert w.cloud.calls.get("lock_snapshot", 0) == locks
+    assert pipeline._lock_backups(Item(vid, "volume", "cleanup", "delete", "")) == code
+    assert w.cloud.calls.get("lock_snapshot", 0) == (1 if code is None else 0)
 
 
 def test_the_graph_flow_does_not_ask_when_the_backup_cannot_be_locked(tmp_path):
@@ -200,21 +202,247 @@ def test_mcp_does_not_open_a_request_when_the_backup_cannot_be_locked():
     assert ms._tool_request_approval(session, vid) == {"status": "HELD", "code": "backup_not_locked"} and session.requests == {}
 
 
-def test_the_web_backup_step_fails_when_the_backup_cannot_be_locked():
+def test_mcp_does_not_open_a_request_before_the_backup_is_ready():
+    """백업을 준비하기 전에 승인부터 요청해도 사람에게 가지 않고, 준비한 뒤에는 잠근 백업으로만 묻는다."""
+    ms, w, vid, session = _mcp()
+    assert ms._tool_request_approval(session, vid) == {"status": "HELD", "code": "no_backup"} and session.requests == {}
+    ms._tool_prepare_backup(session, vid)
+    assert ms._tool_request_approval(session, vid)["status"] == "PENDING_HUMAN_APPROVAL"
+    assert w.cloud.calls["lock_snapshot"] == 1
+
+
+def test_mcp_puts_an_open_request_on_hold_when_its_backup_is_no_longer_ready():
+    ms, w, vid, session = _mcp()
+    ms._tool_prepare_backup(session, vid)
+    first = ms._tool_request_approval(session, vid)["request_id"]
+    assert ms._tool_request_approval(session, vid)["request_id"] == first               # 준비가 그대로면 같은 요청을 다시 쓴다
+    w.fake._locks.clear()
+    w.cloud.inject("lock_snapshot", "fail_before", times=1)
+    assert ms._tool_request_approval(session, vid) == {"status": "HELD", "code": "backup_not_locked"}
+    assert session.requests[first].status == "hold" and session.open_requests() == []
+    again = ms._tool_request_approval(session, vid)
+    assert again["status"] == "PENDING_HUMAN_APPROVAL" and again["request_id"] != first
+
+
+def _mcp():
+    pytest.importorskip("mcp")
+    from server_guard import mcp_server as ms
+    w = World()
+    vid = _volume(w)
+    session = ms.GuardSession(world=(w.clock, w.fake, w.cloud, {}))
+    ms._tool_propose_cleanup(session, "")
+    return ms, w, vid, session
+
+
+# ---- 웹: 한 대상의 잠금 실패가 다른 대상을 막지 않는다 ----
+
+def _web(refusing=lambda: True):
+    """잠금 호출만 거부하는 무대. 제안은 서버 중지·볼륨 삭제·로그 그룹 삭제 셋이다."""
     def world(pid):
         cloud, clock = engine_world(pid)
+        lock = cloud._inner.lock_snapshot
 
-        def refuse(*_):
-            raise AccessDenied("ec2:LockSnapshot")
-        cloud._inner.lock_snapshot = refuse
+        def maybe(*args):
+            if refusing():
+                raise AccessDenied("ec2:LockSnapshot")
+            return lock(*args)
+        cloud._inner.lock_snapshot = maybe
         return cloud, clock
     backend = CleanupBackend(world)
-    backend.backup("p1")
     session = backend.session("p1")
-    assert backend.deletes(session) and session.backup == "failed"
-    assert "backup_not_locked" in {e["code"] for e in session.pipeline.audit.entries}
+    return backend, session, {it.kind: it for it in session.items if it.label == "cleanup"}
+
+
+def test_the_web_leaves_out_only_the_volume_whose_backup_is_not_locked():
+    backend, session, by_kind = _web()
+    assert {(k, it.action) for k, it in by_kind.items()} == {("instance", "stop"), ("volume", "delete"), ("log_group", "delete")}
+    backend.backup("p1")
+    assert session.backup == "done" and "backup_not_locked" in {e["code"] for e in session.pipeline.audit.entries}
+    backend.submit("p1", "approve", True, "initial")
+    volume = by_kind["volume"].resource_id
+    got = {k: (session.results[it.resource_id].outcome, session.results[it.resource_id].code) for k, it in by_kind.items()}
+    assert got == {"instance": ("EXECUTED", "EXECUTED"), "volume": ("HELD", "backup_not_locked"),
+                   "log_group": ("HELD", "log_data_needs_decision")}                    # 로그 그룹은 자기 게이트까지 가서 자기 이유로 판정된다
+    assert volume not in session.targets
+    assert session.cloud.get(volume).id == volume
+    assert not [e for e in session.pipeline.audit.entries if e["resource_id"] == volume and e["event"] in ("owner_asked", "approval_issued")]
+
+
+def test_the_web_can_retry_the_left_out_volume_once_its_backup_is_locked():
+    refuse = [True]
+    backend, session, by_kind = _web(lambda: refuse[0])
+    backend.backup("p1")
+    backend.submit("p1", "approve", True, "initial")
+    volume = by_kind["volume"].resource_id
+    backend.submit("p1", "approve", True, "retry")
+    assert session.results[volume].code == "backup_not_locked"
+    refuse[0] = False
+    backend.submit("p1", "approve", True, "retry")
+    assert session.results[volume].outcome == "EXECUTED"
+
+
+def test_the_web_takes_no_approval_when_only_unlocked_volumes_are_left():
+    backend, session, by_kind = _web()
+    session.items = [by_kind["volume"]]
+    backend.backup("p1")
+    with pytest.raises(WebActionError) as refused:
+        backend.submit("p1", "approve", True, "initial")
+    assert refused.value.status == 409 and session.approval == "pending" and session.results == {}
+
+
+def test_the_web_takes_no_approval_when_the_lock_record_cannot_be_saved(monkeypatch):
+    backend, session, _ = _web()
+    backend.backup("p1")
+
+    def disk_full(*_, **__):
+        raise OSError("disk full")
+    monkeypatch.setattr(session.pipeline.audit, "append", disk_full)
+    with pytest.raises(WebActionError) as refused:
+        backend.submit("p1", "approve", True, "initial")
+    assert refused.value.status == 503 and session.approval == "pending"
+
+
+def test_the_web_holds_only_the_volume_whose_replacement_backup_is_corrupted():
+    """잠글 수 없어 새로 뜬 백업이 손상됐으면 그 볼륨만 빠진다."""
+    backend, session, by_kind = _web(lambda: False)
+    fake, volume = session.cloud._inner, by_kind["volume"].resource_id
+    sid = fake.seed_snapshot(volume, age=timedelta(hours=1), tags={"env": "test"})
+    fake._locks[sid] = SnapshotLock("governance", session.pipeline.clock.now() + timedelta(days=3))
+    status = session.pipeline.verifier.status
+
+    def corrupted(volume_id):
+        st = status(volume_id)
+        return replace(st, check=RestoreCheck("FAILED", "content")) if st and st.check and st.snapshot_id != sid else st
+    session.pipeline.verifier.status = corrupted
+    backend.backup("p1")
+    assert session.backup == "done"
+    backend.submit("p1", "approve", True, "initial")
+    assert (session.results[volume].outcome, session.results[volume].code) == ("HELD", "restore_failed")
+    assert session.results[by_kind["instance"].resource_id].outcome == "EXECUTED" and session.cloud.get(volume).id == volume
+
+
+def test_the_web_still_blocks_everything_when_a_backup_itself_fails():
+    """잠금이 아니라 백업·복원 검사가 실패하면 지금까지처럼 승인하지 않는다."""
+    backend, session, _ = _web(lambda: False)
+    session.cloud._inner.create_snapshot = lambda *_: (_ for _ in ()).throw(AccessDenied("ec2:CreateSnapshot"))
+    backend.backup("p1")
+    assert session.backup == "failed"
     with pytest.raises(WebActionError):
         backend.submit("p1", "approve", True, "initial")
+
+
+# ---- 잠금 범위: 삭제로 사라지는 볼륨만 ----
+
+def _server(w: World, *, data_disk_backup_locked: bool):
+    """함께 지워지는 디스크 하나와 서버를 지워도 남는 디스크 하나가 붙은 서버."""
+    root, data = (w.fake.add_volume(tags={"env": "test"}, data_manifest=MANIFEST, delete_on_termination=gone) for gone in (True, False))
+    iid = w.fake.add_instance(tags={"env": "test"}, volume_ids=[root, data], last_activity_ago=timedelta(days=2), stopped_ago=timedelta(days=2))
+    sids = []
+    for vid in (root, data):
+        sids.append(w.fake.seed_snapshot(vid, age=timedelta(hours=1), tags={**stop_proof_tags(w.fake.get(iid)), "env": "test"}))
+        w.verifier.request(vid)
+    w.clock.advance(timedelta(minutes=21))                                              # 복원 검사 지연보다 길게
+    for sid in sids if data_disk_backup_locked else sids[:1]:
+        w.fake.lock_snapshot(sid, LOCK_DAYS)
+    return iid, *sids
+
+
+def test_the_gate_needs_no_lock_on_a_disk_that_survives_the_server():
+    w = World()
+    iid, _, _ = _server(w, data_disk_backup_locked=False)
+    assert _gate(w, iid).code == "ok"
+
+
+def test_the_flow_does_not_lock_the_backup_of_a_disk_that_survives_the_server():
+    w = World()
+    iid, going, kept = _server(w, data_disk_backup_locked=False)
+    w.fake._locks.clear()
+    pipeline = Pipeline(cloud=w.cloud, clock=w.clock, channel=ScriptedChannel(w.clock, {}), audit=AuditLog(w.clock.now), verifier=w.verifier,
+                        ledger=w.ledger, intents=IntentLog())
+    assert pipeline._lock_backups(Item(iid, "instance", "cleanup", "delete", "")) is None
+    assert set(w.fake._locks) == {going} and kept != going
+
+
+def test_the_gate_holds_when_it_cannot_tell_which_disks_go_away(monkeypatch):
+    from server_guard import gate
+
+    def unreadable(*_):
+        raise AccessDenied("ec2:DescribeVolumes")
+    w = World()
+    iid, _, _ = _server(w, data_disk_backup_locked=True)
+    monkeypatch.setattr(gate, "destroyed_volumes", unreadable)
+    assert _gate(w, iid).code == "backup_lock_unknown"
+
+
+# ---- 잠글 수 없는 백업은 한 번 새로 뜬다 ----
+
+def _short_lock(w, vid):
+    sid = w.fake.seed_snapshot(vid, age=timedelta(hours=1), tags={"env": "test"})
+    w.fake._locks[sid] = SnapshotLock("governance", w.clock.now() + timedelta(days=3))
+
+
+def _out_of_scope(w, vid):
+    """사람이 만들어 태그가 없는 백업 — 내용 검사는 통과하지만 CPC의 권한으로 잠글 수 없다."""
+    sid, lock = w.fake.seed_snapshot(vid, age=timedelta(hours=1)), w.fake.lock_snapshot
+
+    def only_ours(snapshot_id, days):
+        if snapshot_id == sid:
+            raise AccessDenied("ec2:LockSnapshot")
+        lock(snapshot_id, days)
+    w.fake.lock_snapshot = only_ours
+
+
+def _own_short_lock(w, vid):
+    """CPC가 만든 백업이라도 걸린 잠금이 모자라면(누가 줄였거나 나이 기준을 늘린 경우) 새로 떠야 한다."""
+    _short_lock(w, vid)
+    w.fake._resources[w.fake.list_snapshots(vid)[0].id].tags["cleanup-request-id"] = "bk-old"
+
+
+@pytest.mark.parametrize("seed", [_short_lock, _own_short_lock, _out_of_scope])
+def test_a_backup_that_cannot_be_locked_is_replaced_once(seed):
+    w = World()
+    vid = _volume(w)
+    seed(w, vid)
+    [old] = w.fake.list_snapshots(vid)
+    before = w.fake.snapshot_lock(old.id)
+    outcome, channel, audit = _run(w, vid)
+    assert outcome == ("EXECUTED", "ok") and len(channel.sent) == 1
+    new = [s for s in w.fake.list_snapshots(vid) if s.id != old.id]
+    assert len(new) == 1 and w.fake.snapshot_lock(new[0].id) is not None and w.fake.snapshot_lock(old.id) == before
+    assert [e["code"] for e in audit.entries if e["event"] == "intent"].count("backup_snapshot") == 1
+
+
+def test_mcp_replaces_a_backup_that_cannot_be_locked_when_asked_to_prepare_again():
+    ms, w, vid, session = _mcp()
+    _short_lock(w, vid)
+    assert ms._tool_request_approval(session, vid)["code"] == "restore_pending"
+    ms._tool_prepare_backup(session, vid)
+    assert ms._tool_request_approval(session, vid)["status"] == "PENDING_HUMAN_APPROVAL" and len(w.fake.list_snapshots(vid)) == 2
+
+
+def test_the_web_replaces_a_backup_that_cannot_be_locked_before_approval():
+    backend, session, by_kind = _web(lambda: False)
+    fake, volume = session.cloud._inner, by_kind["volume"].resource_id
+    sid = fake.seed_snapshot(volume, age=timedelta(hours=1), tags={"env": "test"})
+    fake._locks[sid] = SnapshotLock("governance", session.pipeline.clock.now() + timedelta(days=3))
+    backend.backup("p1")
+    assert session.backup == "done" and len(fake.list_snapshots(volume)) == 2
+    backend.submit("p1", "approve", True, "initial")
+    assert session.results[volume].outcome == "EXECUTED" and len(fake.list_snapshots(volume)) == 2     # 승인 뒤에는 새로 뜨지 않는다
+
+
+@pytest.mark.parametrize("method", ["lock_snapshot", "snapshot_lock"])
+def test_retrying_does_not_pile_up_snapshots_when_locking_is_impossible(method):
+    """권한이 아예 없거나 상태를 읽지 못하면 새로 떠도 소용없다 — 다시 실행해도 스냅샷이 늘지 않는다."""
+    w = World()
+    vid = _volume(w)
+    w.fake.seed_snapshot(vid, age=timedelta(hours=1), tags={"env": "test"})
+    w.cloud.inject(method, "fail_before", times=99)
+    counts = []
+    for _ in range(3):
+        assert _run(w, vid)[0][0] == "HELD"
+        counts.append(len(w.fake.list_snapshots(vid)))
+    assert counts == ([2, 2, 2] if method == "lock_snapshot" else [1, 1, 1])             # 사람이 만든 백업이면 한 번만 새로 떠 본다
 
 
 def test_clouds_without_ebs_snapshot_locks_are_switched_off():

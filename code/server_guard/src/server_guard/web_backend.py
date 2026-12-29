@@ -1035,6 +1035,7 @@ class CleanupSession:
     running: bool = False
     approved_at: datetime | None = None
     approved_by: str = ""                 # 화면에 보일 승인자 이름
+    backup_holds: frozenset[str] = frozenset()  # 백업은 했으나 잠근 백업을 마련하지 못한 삭제 대상 — 승인할 때 다시 확인하고, 그대로면 그 대상만 뺀다
     targets: frozenset[str] = frozenset()  # 지금(또는 마지막) 실행이 다루는 승인 대상 — 실행 중에는 예전 결과 대신 「실행 중」으로 보인다
     results: dict[str, StepResult] = field(default_factory=dict)
     ops_results: dict[str, StepResult] = field(default_factory=dict)   # 운영 화면 조치의 서버별 마지막 결과(D-089) — 위의 정리 승인 상태와 따로 둔다
@@ -1389,8 +1390,9 @@ class CleanupBackend:
     def _backup_all(self, s: CleanupSession) -> bool:
         """삭제 대상의 볼륨마다 스냅샷 → 복원 검사를 한다. **과금 호출(스냅샷 생성·복원 검사의 임시 볼륨) 직전에 의도와 감사 기록을 먼저 저장**하고,
         저장하지 못하면 호출하지 않는다(`OSError`가 그대로 올라가 백업은 실패). 이렇게 준비해 두면 승인 뒤 파이프라인(`_prepare_backup`)은
-        완료된 스냅샷과 이미 요청한 복원 검사를 그대로 써서 새 과금 호출을 하지 않는다. 하나라도 통과하지 못하면 False."""
-        ok = True
+        완료된 스냅샷과 이미 요청한 복원 검사를 그대로 써서 새 과금 호출을 하지 않는다. 하나라도 통과하지 못하면 False.
+        잠그지 못한 것(새로 뜬 백업이 검사를 통과하지 못한 것 포함)은 실패로 세지 않고 `backup_holds`에 남긴다 — 그 대상만 승인에서 빠진다."""
+        ok, holds = True, set()
         for it in self.deletes(s):
             try:
                 vids = s.pipeline._volumes_of(it.resource_id, it.kind)
@@ -1404,13 +1406,25 @@ class CleanupBackend:
                 except CloudError:                            # 권한 거부·응답 유실·수집 실패 모두 — 백업이 됐다고 보지 않는다
                     ok = False
             try:
-                locked = s.pipeline._lock_backups(it)
-            except CloudError:
-                locked = "backup_lock_unknown"
-            if locked is not None:                             # 잠기지 않은 백업으로는 승인을 받아도 게이트가 보류한다(D-149 ①)
-                s.pipeline.audit.append("held", resource_id=it.resource_id, code=locked)
-                ok = False
+                for vid in s.pipeline._unlockable_backups(it):     # 새로 떠야 잠글 수 있는 백업 — 승인 전인 지금 한 번만 새로 뜬다
+                    if self._snapshot(s, vid, replace=True):
+                        self._restore_check(s, vid)
+            except CloudError:                                 # 새로 뜨지 못했으면 바로 아래에서 보류된다
+                pass
+            if self._backup_hold(s, it) is not None:           # 백업·복원 검사의 실패는 위에서 이미 `ok`에 들어갔다
+                holds.add(it.resource_id)
+        s.backup_holds = frozenset(holds)
         return ok
+
+    def _backup_hold(self, s: CleanupSession, it: Item) -> str | None:
+        """백업을 잠그고 확인한다. 잠기지 않은 백업으로는 승인을 받아도 게이트가 보류한다(D-149 ①) — 이유 코드를 감사 기록에 남기고 돌려준다."""
+        try:
+            code = s.pipeline._lock_backups(it)
+        except CloudError:
+            code = "backup_lock_unknown"
+        if code is not None:
+            s.pipeline.audit.append("held", resource_id=it.resource_id, code=code)
+        return code
 
     def _record(self, s: CleanupSession, kind: str, target: str, details: dict[str, Any] | None = None) -> str:
         """호출 전 기록: 의도(파일, fsync) → 감사(파일, fsync). 둘 중 하나라도 저장하지 못하면 예외로 멈춘다(호출하지 않는다)."""
@@ -1432,10 +1446,10 @@ class CleanupBackend:
         self._backup_intents().done(rid)
         return False
 
-    def _snapshot(self, s: CleanupSession, vid: str) -> bool:
+    def _snapshot(self, s: CleanupSession, vid: str, *, replace: bool = False) -> bool:
         v = s.pipeline.verifier
         st = v.status(vid)
-        if st is not None and st.age <= s.pipeline.max_backup_age:   # 게이트가 받아 줄 만큼 새 스냅샷이 있다 → 새로 만들지 않는다(오래됐으면 새로 만든다, #200 3차 ②)
+        if not replace and st is not None and st.age <= s.pipeline.max_backup_age:   # 게이트가 받아 줄 만큼 새 스냅샷이 있다 → 새로 만들지 않는다(오래됐으면 새로 만든다, #200 3차 ②)
             return True
         if any(sn.state != "completed" for sn in s.cloud.list_snapshots(vid)):   # 만드는 중인 스냅샷이 있다(재시작 전 요청 등) → 중복으로 만들지 않고 다음에 다시
             return False
@@ -1530,6 +1544,14 @@ class CleanupBackend:
             self._guard()
             if context != "retry":                               # 재시도는 목록을 바꾸지 않는다 — 조치가 달라진 대상은 실행이 보류한다
                 self._refuse_changed_targets(s, shown)
+            held = self._still_held(s, targets)
+            if held:                                             # 보류할 것이 확실한 대상만 뺀다 — 나머지는 각자의 승인·게이트를 지난다
+                targets = targets - set(held)
+                shown = {key: act for key, act in shown.items() if key[0] in targets}
+                if not shown:
+                    raise WebActionError(409, "백업이 삭제 조건을 채우지 못해 지금 승인할 수 있는 대상이 없어요. 잠시 뒤 다시 시도해 주세요.")
+                s.results.update({it.resource_id: StepResult(it.resource_id, it.kind, "cleanup", it.action, "HELD", code)
+                                  for it in self.deletes(s) if (code := held.get(it.resource_id)) is not None})
             s.channel.approved = frozenset((rid, act) for (rid, _), act in shown.items())
             s.channel.approver = approver
             s.pipeline.approvers = frozenset({approver})     # 게이트가 확인하는 승인자도 같은 사람
@@ -1557,6 +1579,14 @@ class CleanupBackend:
                     raise only.error
             self._run(s, work)
         return s
+
+    def _still_held(self, s: CleanupSession, targets: set[str]) -> dict[str, str]:
+        """백업 단계에서 보류한 승인 대상을 다시 확인한다 → 여전히 보류인 대상과 이유 코드. 그사이 풀렸으면 승인 대상에 남는다."""
+        try:
+            now = {it.resource_id: self._backup_hold(s, it) for it in self.deletes(s) if it.resource_id in s.backup_holds & targets}
+        except OSError:                                          # 잠금 호출 전 기록을 저장하지 못했다 → 잠그지 않았다
+            raise WebActionError(503, "감사 기록을 저장하지 못했어요 — 승인하지 않았어요. 다시 시도해 주세요.") from None
+        return {rid: code for rid, code in now.items() if code is not None}
 
     def _refuse_changed_targets(self, s: CleanupSession, shown: ShownActions) -> None:
         """승인 직전에 다시 제안해 화면에 보인 대상과 대조한다. 하나라도 읽지 못했으면 승인하지 않는다(503, 목록은 그대로).
