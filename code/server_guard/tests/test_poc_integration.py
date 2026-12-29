@@ -121,12 +121,51 @@ def test_every_arm_takes_the_same_languages(setup, tmp_path, item, status, value
         got = record["fields"]["language"]
         assert (record["run_status"], got["status"], got["value"], [option["value"] for option in got["candidates"]]) == ("success", status, value, names)
         write_record(tmp_path / "out", record)
+    assert shown_languages(setup) == [zero["fields"]["language"]] * 2                   # 2안·3안의 모델도 `go`를 뺀 0안의 결과를 본다
     (tmp_path / "answers").mkdir()
     right = {"language": field("candidate", candidates=[{"value": "c++", "evidence": [evidence("requirements.txt", 1)]}])}
     (tmp_path / "answers" / "01.json").write_text(json.dumps({"fields": right}), encoding="utf-8")
     result = collect([tmp_path / "out"], tmp_path / "answers", cases=("01",))
     want = "correct_abstain" if names == ["c++"] else "wrong_confirmed" if value else "missed"
     assert not result["problems"] and [row["fields"]["language"]["outcome"] for row in result["rows"]] == [want] * 3
+
+
+def shown_languages(server):
+    """2안·3안의 모델이 `analyze_stack`에서 받은 언어 필드. 요청마다 앞 대화가 되풀이되므로 답 하나에 한 번만 센다."""
+    given = {message["tool_call_id"] + str(sent["messages"][0]): json.loads(message["content"])
+             for sent in server.sent for message in sent["messages"] if message["role"] == "tool"}
+    return [response["fields"]["language"] for response in given.values() if "language" in response.get("fields", {})]
+
+
+def test_other_languages_are_dropped_when_the_model_fails(setup, tmp_path):
+    for name, text in {"requirements.txt": "fastapi==0.115.0\n", "go.mod": "module a\n"}.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    setup.replies = [reply(ask(("analyze_stack", {}))), http_error(400)]
+    got = run_arm2(tmp_path, case_id="01", commit="c", **setup.common, **PARTS)
+    assert got["run_status"] == "partial_failure" and [option["value"] for option in got["fields"]["language"]["candidates"]] == ["python"]
+
+
+def test_every_arm_confirms_kotlin_from_the_source_file(setup, tmp_path):
+    """언어를 알 수 있는 곳이 `.kt` 파일뿐인 저장소. 도구가 후보의 근거로 준 줄이면 1안도 확정할 수 있다."""
+    source = tmp_path / "src/main/kotlin/App.kt"
+    source.parent.mkdir(parents=True)
+    source.write_text("fun main() {}\n", encoding="utf-8")
+    (tmp_path / "build.gradle.kts").write_text('plugins { id("my.common") }\n', encoding="utf-8")
+    given = {"language": said("confirmed", "kotlin", [("src/main/kotlin/App.kt", 1)])}
+
+    class Model:
+        model, record, call_ids, audit_path = "m", [], [], None
+
+        def json_call(self, prompt, *, strict=False):
+            return {"fields": given}
+    zero = run_arm0(tmp_path, case_id="01", commit="c", **PARTS)
+    records = [run_arm1(zero, tmp_path, Model(), synthetic_case=True)]
+    setup.replies = [reply(ask(("analyze_stack", {}))), reply(answer(**given))]
+    records.append(run_arm2(tmp_path, case_id="01", commit="c", **setup.common, **PARTS))
+    setup.replies = [reply(ask(("analyze_stack", {}))), reply(answer(**given)), *[reply(answer())] * 3]
+    records.append(run_arm3(tmp_path, case_id="01", commit="c", **{**setup.common, "budget": new_budget()}, **PARTS))
+    assert zero["fields"]["language"]["status"] == "candidate"
+    assert [(record["fields"]["language"]["status"], record["fields"]["language"]["value"]) for record in records] == [("confirmed", "kotlin")] * 3
 
 
 # ---- 모의 응답(#517)과 실제 함수 ----
