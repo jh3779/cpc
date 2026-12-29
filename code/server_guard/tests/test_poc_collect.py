@@ -176,6 +176,18 @@ def test_report_keeps_unmeasured_apart_from_zero_and_never_overwrites(tmp_path):
         write_report(out, collect([runs], ANSWERS, ["01"]))
 
 
+def test_a_value_utf8_cannot_hold_does_not_stop_the_report(tmp_path):
+    odd = "pip\ud800"
+    runs = tmp_path / "runs"
+    _save(runs, _record("01", 0))
+    runs.joinpath("01_arm1.json").write_text(json.dumps(_record("01", 1, {**_answer(), "build_tool": field("confirmed", odd)})), encoding="utf-8")
+    scores, report = write_report(tmp_path / "out", collect([runs], ANSWERS, ["01"]))
+    [changed] = json.loads(scores.read_text(encoding="utf-8"))["changes"][0]["changed"]
+    text = report.read_text(encoding="utf-8")
+    assert changed["field"] == "build_tool" and odd in json.loads(changed["after_value"].split(": ", 1)[1])
+    assert "pip\\ud800" in text and "| 01 | 0 | success |" in text
+
+
 def _databases(status, *names):
     return field(status, candidates=[{"value": name, "evidence": []} for name in names])
 

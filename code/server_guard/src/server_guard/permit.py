@@ -206,6 +206,7 @@ class PermitRecord:
     state: PermitState
     retry_marked: bool = False                                    # 「삭제가 일어나지 않았음이 확실해 같은 승인으로 다시 시도할 수 있다」는 표시(3-5). 상태는 그대로 `실행 확정`
     generation: int = 0                                           # 만료 무응답 표의 현재 응답 세대(처음 값은 묶음 칸의 `generation`). 올리는 쪽은 5단계
+    confirmed_by: str | None = None                               # 실행 확정한 서버의 의도 기록 번호. 공용 DB판만 채운다 — 파일판은 의도 기록과 같은 자리에 있어 가를 것이 없다
 
     def to_dict(self) -> dict[str, Any]:
         return {"permit": self.permit.to_dict(), "state": self.state.value, "retry_marked": self.retry_marked, "generation": self.generation}
@@ -342,6 +343,10 @@ class PermitStore(ABC):
     @abstractmethod
     def records(self) -> list[PermitRecord]:
         """모든 기록의 사본(`permit_id` 순). 복구 대조가 쓴다."""
+
+    def held_elsewhere(self, record: PermitRecord) -> bool:
+        """다른 서버가 실행을 쥔 허가인가. 복구는 이런 허가를 건드리지 않는다(K-97). 의도 기록과 함께 있는 저장소에는 없다."""
+        return False
 
     @abstractmethod
     def verify(self, permit: Permit, *, resource_ids: tuple[str, ...], action: str, now: datetime) -> StoreResult:

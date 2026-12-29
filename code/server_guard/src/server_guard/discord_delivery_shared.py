@@ -1,7 +1,7 @@
 """Discord 알림 전달 기록을 공용 DB의 `bot_deliveries`에 둔다. `DeliveryStore`와 같은 동작이라 `NotificationDelivery`가 그대로 쓴다.
 
 알림 ID(`alert_id`)는 표 전체에서 하나다. 지금 SQLite 저장소와 달리 채널이 달라도 같은 ID를 다시 쓰지 못한다.
-자원·팀 번호는 알림 내용만으로 알 수 없어 비운다. 만료 응답 코드(`discord_responses`)는 아직 옛 SQLite 표를 직접 읽으므로
+팀·자원 번호, 연결 버전, 응답 세대는 알림 내용만으로 알 수 없어 보내는 쪽이 넘길 때만 적는다. 만료 응답 코드(`discord_responses`)는 아직 옛 SQLite 표를 직접 읽으므로
 서비스에는 연결하지 않았다.
 """
 import json
@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from .db import Database, Duplicate
 from .discord_notifications import (
-    REVIEW_OFFSETS, Claim, DeliveryRecord, DeliveryState, Destination, ExpiryNotice,
+    REVIEW_OFFSETS, Claim, DeliveryRecord, DeliveryState, Destination, ExpiryNotice, told_link_version,
 )
 
 
@@ -61,8 +61,14 @@ class SharedDeliveryStore:
         self, notice: ExpiryNotice, destination: Destination, now: datetime,
         lease: timedelta, confirmation_delay: timedelta, *, review_deadline: datetime | None = None,
         team_id: str | None = None, resource_no: int | None = None,
+        link_version: int | None = None, response_gen: int | None = None,
     ) -> Claim:
-        """team_id·resource_no는 새 행을 만들 때만 적는다. 이미 있는 행은 바꾸지 않는다."""
+        """team_id·resource_no·link_version·response_gen은 새 행을 만들 때만 적는다. 이미 있는 행은 바꾸지 않는다.
+
+        연결 버전은 새 메시지를 보내기 직전에 `start_send`가 그 전송의 값으로 다시 적는다. 무응답 삭제는 이 값으로
+        담당자에게 알렸는지 본다.
+        """
+        link_version = told_link_version(notice, destination, link_version)
         key, token = self._key(notice, destination), uuid4().hex
         # 만료 알림은 앞선 실행기의 임대와 확인 대기가 지난 뒤에만 다시 잡는다
         available_at = timestamp(now + lease + confirmation_delay)
@@ -71,7 +77,7 @@ class SharedDeliveryStore:
             with self.database.transaction() as tx:
                 tx.insert(
                     "bot_deliveries", alert_id=notice.notice_id, alert_key=key, kind=notice.kind,
-                    team_id=team_id, resource_no=resource_no,
+                    team_id=team_id, resource_no=resource_no, link_version=link_version, response_gen=response_gen,
                     expires_on=notice.day.isoformat(), creator_seq=notice.creator_seq,
                     channel_id=destination.channel_id, discord_user_id=destination.recipient_id,
                     state=DeliveryState.SENDING, claim_owner=token, claimed_at=timestamp(now),
@@ -100,15 +106,20 @@ class SharedDeliveryStore:
                        (DeliveryState.SENDING, token, timestamp(now), timestamp(now), available_at, key))
             return Claim(self._record(self._row(tx, "alert_key", key)), token, search_from)
 
-    def start_send(self, token: str, now: datetime, lease: timedelta, confirmation_delay: timedelta) -> bool:
+    def start_send(self, token: str, now: datetime, lease: timedelta, confirmation_delay: timedelta, *,
+                   link_version: int | None = None) -> bool:
+        """새 메시지를 보내기 직전에 부른다. 이번 전송의 연결 버전을 적고, 담당자를 멘션하지 않으면(None) 비운다.
+
+        앞선 메시지를 채널 기록에서 찾아 복구할 때는 부르지 않으므로 그 메시지를 보낼 때 적은 값이 남는다.
+        """
         with self.database.transaction() as tx:
             found = self._row(tx, "claim_owner", token)    # 색인이 없는 칸은 잠그지 않고 기본 키로 다시 잠근다
             row = found and self._row(tx, "alert_id", found["alert_id"], lock=True)
             if (not row or row["claim_owner"] != token or row["state"] != DeliveryState.SENDING
                     or datetime.fromisoformat(row["available_at"]) <= now + confirmation_delay):
                 return False
-            tx.execute("UPDATE bot_deliveries SET available_at = ? WHERE alert_id = ?",
-                       (timestamp(now + lease + confirmation_delay), row["alert_id"]))
+            tx.execute("UPDATE bot_deliveries SET available_at = ?, link_version = ? WHERE alert_id = ?",
+                       (timestamp(now + lease + confirmation_delay), link_version, row["alert_id"]))
             return True
 
     def finish(

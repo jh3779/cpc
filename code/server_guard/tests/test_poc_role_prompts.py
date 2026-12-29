@@ -109,3 +109,22 @@ def test_the_db_exception_is_only_for_the_role_that_owns_the_field():
     owner = compose_instructions("analyze_env_db", "\n담당 필드\n- db_candidates: DB 후보\n")
     assert [line for line in owner.split("\n") if "db_candidates" not in line] == other.replace(
         "`analyze_stack`", "`analyze_env_db`").replace("- language: 언어\n", "").split("\n")
+
+
+def test_the_start_command_may_keep_a_path_that_other_fields_may_not():
+    """실행 함수는 도구가 낸 후보의 경로를 보지 않고 새 명령의 컨테이너 경로를 받는다(#517 4절 7번). 지시문이 금지하면 모델이 그 후보를 답에서 뺀다."""
+    lines = ROLE_INSTRUCTIONS["build_run"].split("\n")
+    at = next(i for i, line in enumerate(lines) if "절대 경로는 답에 넣지 않는다" in line)
+    rule = lines[at + 1]                                                     # 일반 규칙 바로 다음 줄이어야 예외로 읽힌다
+    assert rule.startswith("- `start_command`만은") and "비밀값은 여기서도 넣지 않는다" in rule
+    assert "분석 도구가 낸 후보는 어떤 경로가 있어도 그대로 답" in rule
+    assert "`/app/server.js` 같은 컨테이너 안의 경로를 적어도 된다" in rule
+    assert all(path in rule for path in ("`/Users/…`", "`/home/…`", "`~`", "`C:\\`"))       # 답 검사가 버리는 경로
+
+
+def test_the_path_exception_is_only_for_the_role_that_owns_the_start_command():
+    other = compose_instructions("analyze_stack", "\n담당 필드\n- language: 언어\n")
+    for text in (other, ROLE_INSTRUCTIONS["entrypoint"]):
+        assert "비밀값처럼 보이는 값과 절대 경로는 답에 넣지 않는다" in text and "`start_command`만은" not in text
+    owner = compose_instructions("analyze_stack", "\n담당 필드\n- start_command: 시작 명령\n")
+    assert owner.count("`start_command`만은") == 1
