@@ -132,6 +132,23 @@ def test_register_reactivates_a_removed_member(db, store):  # noqa: F811
     assert row == {"role": om.MANAGER, "status": "active", "membership_version": 2}
 
 
+def test_register_refuses_someone_who_is_still_recorded_as_a_team_admin(db, store, log):  # noqa: F811
+    _member(db, "old", 5, om.STUDENT, status="inactive")
+    _team(db, "t1", "old", leader=True)
+    with pytest.raises(om.Refused, match="팀장"):
+        store.register_manager(5, "back", institution_id="org")
+    with db.transaction() as tx:
+        row = tx.one("SELECT m.role, m.status, e.active_member_id FROM members m JOIN enrollments e ON e.member_id = m.member_id")
+    assert row == {"role": om.STUDENT, "status": "inactive", "active_member_id": "old"} and log.entries == []
+
+
+@pytest.mark.parametrize("name", ["가\n나", "가\x1b[2J", "가\u202e나", "가\u2028나"])
+def test_register_refuses_a_name_with_control_characters(db, store, name):  # noqa: F811
+    with pytest.raises(om.Refused):
+        store.register_manager(7, "boss", name=name)
+    assert _count(db, "institutions") == 0
+
+
 def test_two_registrations_at_once_leave_one_manager(db, store):  # noqa: F811
     with db.transaction() as tx:
         tx.insert("institutions", institution_id="org", member_cap=30)
@@ -216,7 +233,7 @@ def test_a_read_only_store_cannot_change_anything(db):  # noqa: F811
 
 
 # ---- 서버 명령 ----
-def _run(tmp_path, db, *args, answer="y", login="boss", **env):  # noqa: F811
+def _run(args, url, state, *, answer="y", login="boss"):
     asked = []
 
     def ask(text):
@@ -228,8 +245,8 @@ def _run(tmp_path, db, *args, answer="y", login="boss", **env):  # noqa: F811
             raise om.Refused("GitHub에서 그 번호의 계정을 찾지 못했어요.")
         return login
 
-    values = {"SERVER_GUARD_DB": env.get("url"), "SERVER_GUARD_WEB_STATE_DIR": env.get("state", str(tmp_path))}
-    code = om.main(["register", *args], {k: v for k, v in values.items() if v}, lookup=lookup, ask=ask)
+    env = {"SERVER_GUARD_DB": url, "SERVER_GUARD_WEB_STATE_DIR": state}
+    code = om.main(["register", *args], env, lookup=lookup, ask=ask)
     return code, asked
 
 
@@ -243,7 +260,7 @@ def url(tmp_path):
 
 def test_the_command_shows_the_account_and_registers_after_yes(tmp_path, url, capsys):
     from server_guard.db import Database
-    code, asked = _run(tmp_path, None, "--github-id", "7", "--name", "가상 교육원", url=url)
+    code, asked = _run(["--github-id", "7", "--name", "가상 교육원"], url, str(tmp_path))
     assert code == 0 and "@boss" in asked[0] and "7" in asked[0]
     printed = json.loads(capsys.readouterr().out)
     assert om.SharedMembers(Database(url)).manages(7, printed["institution_id"])
@@ -253,16 +270,28 @@ def test_the_command_shows_the_account_and_registers_after_yes(tmp_path, url, ca
 @pytest.mark.parametrize("answer, login", [("", "boss"), ("n", "boss"), ("y", None)])
 def test_the_command_saves_nothing_without_a_confirmed_account(tmp_path, url, answer, login):
     from server_guard.db import Database
-    code, _ = _run(tmp_path, None, "--github-id", "7", "--name", "가상 교육원", url=url, answer=answer, login=login)
+    code, _ = _run(["--github-id", "7", "--name", "가상 교육원"], url, str(tmp_path), answer=answer, login=login)
     assert code == 1 and _count(Database(url), "institutions") == 0
 
 
 @pytest.mark.parametrize("missing", ["url", "state"])
 def test_the_command_needs_both_settings(tmp_path, url, missing):
-    env = {"url": url, "state": str(tmp_path)}
-    env[missing] = ""
-    code, asked = _run(tmp_path, None, "--github-id", "7", "--name", "a", **env)
+    code, asked = _run(["--github-id", "7", "--name", "a"], "" if missing == "url" else url,
+                       "" if missing == "state" else str(tmp_path))
     assert code == 2 and not asked
+
+
+def test_the_command_shows_the_name_of_an_existing_institution(tmp_path, url):
+    from server_guard.db import Database
+    with Database(url).transaction() as tx:
+        tx.insert("institutions", institution_id="org", name="가상 교육원", member_cap=30)
+        tx.insert("institutions", institution_id="old", member_cap=30)
+    code, asked = _run(["--github-id", "7", "--institution", "org"], url, str(tmp_path), answer="n")
+    assert code == 1 and "「가상 교육원」" in asked[0] and "org" in asked[0]
+    _, asked = _run(["--github-id", "7", "--institution", "old"], url, str(tmp_path), answer="n")
+    assert "이름 없음" in asked[0]
+    code, asked = _run(["--github-id", "7", "--institution", "none"], url, str(tmp_path))
+    assert code == 1 and not asked
 
 
 def test_the_github_lookup_reads_the_login_of_that_number(monkeypatch):

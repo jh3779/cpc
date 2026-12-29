@@ -67,6 +67,14 @@ class SharedMembers:
                      "role": row["role"], "team": _team(tx, row) if row["role"] == STUDENT else None}
                     for row in rows if row["role"] in (MANAGER, STUDENT)]
 
+    def institution_name(self, institution_id: str) -> str | None:
+        """명령이 확인받을 때 보여 줄 이름. 기관이 없으면 거부한다. 옛 DB에서 옮긴 기관은 이름이 없을 수 있다."""
+        with self._database.transaction() as tx:
+            row = tx.one("SELECT institution_id, name FROM institutions WHERE institution_id = ?", (institution_id,))
+        if row is None or row["institution_id"] != institution_id:
+            raise Refused("그 기관을 찾을 수 없어요.")
+        return row["name"]
+
     # ---- 첫 담당자 ----
     def register_manager(self, github_id: int, login: str, *, institution_id: str | None = None,
                          name: str | None = None) -> tuple[str, str]:
@@ -74,9 +82,7 @@ class SharedMembers:
         if (institution_id is None) == (name is None):
             raise Refused("새 기관 이름과 기존 기관 번호 가운데 하나만 주세요.")
         if name is not None:
-            name = unicodedata.normalize("NFC", name).strip()
-            if not 0 < len(name) <= _NAME_MAX:
-                raise Refused(f"기관 이름은 1자에서 {_NAME_MAX}자까지예요.")
+            name = _clean_name(name)
 
         def change(tx):
             records = []
@@ -130,6 +136,16 @@ def _team(tx, member) -> dict | None:
             "is_admin": row["admin_enrollment_id"] == row["enrollment_id"], "is_approver": row["team_role"] == APPROVER}
 
 
+def _clean_name(name: str) -> str:
+    name = unicodedata.normalize("NFC", name).strip()
+    # 줄바꿈·터미널 제어·글자 방향 바꿈 문자는 확인 문장과 화면을 속일 수 있다
+    if any(unicodedata.category(c)[0] == "C" or unicodedata.category(c) in ("Zl", "Zp") for c in name):
+        raise Refused("기관 이름에는 줄바꿈이나 제어 문자를 쓸 수 없어요.")
+    if not 0 < len(name) <= _NAME_MAX:
+        raise Refused(f"기관 이름은 1자에서 {_NAME_MAX}자까지예요.")
+    return name
+
+
 def _create_institution(tx, name: str) -> str:
     # 번호를 이름에서 만든다. 같은 이름을 동시에 만들어도 기본 키가 하나만 받는다
     institution_id = "inst_" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:24]
@@ -165,6 +181,9 @@ def _save_manager(tx, institution_id: str, github_id: int, login: str) -> str:
         return member_id
     if old["status"] == ACTIVE:                                      # 담당 기관과 팀원을 겸하지 않는다(D-124 ②)
         raise Refused("이미 이 기관의 회원이에요. 회원을 제거한 뒤 등록해 주세요.")
+    if tx.all("SELECT t.team_id FROM teams t JOIN enrollments e ON e.enrollment_id = t.admin_enrollment_id "
+              "WHERE e.member_id = ?" + tx.for_update, (old["member_id"],)):
+        raise Refused("이 사람이 아직 팀장으로 적혀 있어요. 그 팀의 팀장을 바꾼 뒤 등록해 주세요.")
     tx.execute("UPDATE enrollments SET active_member_id = NULL WHERE active_member_id = ?", (old["member_id"],))
     tx.execute("UPDATE members SET role = ?, status = ?, joined_at = ?, membership_version = membership_version + 1 "
                "WHERE member_id = ?", (MANAGER, ACTIVE, now, old["member_id"]))
@@ -207,14 +226,19 @@ def main(argv=None, env=None, *, lookup=github_login, ask=input) -> int:
     try:
         if args.github_id <= 0:
             raise Refused("GitHub 숫자 ID는 1 이상이에요.")
+        database = Database(url)
+        if args.name is not None:
+            where = f"새 기관 「{_clean_name(args.name)}」"
+        else:
+            name = SharedMembers(database).institution_name(args.institution)
+            where = f"기관 「{name or '이름 없음'}」({args.institution})"
         login = lookup(args.github_id)
-        where = f"새 기관 「{args.name}」" if args.name is not None else f"기관 {args.institution}"
         if ask(f"@{login} (GitHub {args.github_id})를 {where}의 첫 담당자로 등록할까요? [y/N] ").strip().lower() != "y":
             print("등록하지 않았어요.", file=sys.stderr)
             return 1
         Path(state).mkdir(mode=0o700, parents=True, exist_ok=True)
         audit = FileAuditLog(Path(state) / AUDIT_FILE, lambda: datetime.now(timezone.utc))
-        org, member = SharedMembers(Database(url), audit).register_manager(
+        org, member = SharedMembers(database, audit).register_manager(
             args.github_id, login, institution_id=args.institution, name=args.name)
     except Refused as error:
         print(error, file=sys.stderr)
