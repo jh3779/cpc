@@ -320,9 +320,38 @@ class Chat:
         if max_output_tokens is not None and (type(max_output_tokens) is not int or max_output_tokens < 1):
             raise ValueError("max_output_tokens는 1 이상의 정수여야 합니다")
         self.budget, self.role, self.max_output_tokens = budget, role, max_output_tokens
+        self._last_used = 0                            # 마지막으로 예약할 때 센 전체 호출 수(그 요청 포함). 감사 기록을 다시 셀 수 없을 때만 쓴다
 
     def _cap_message(self, used: int) -> str:
         return f"실제 호출 상한 {self.max_calls}회에 닿아 중단합니다(초과는 소유자 재승인 필요, 이 감사 기록을 포함한 누적 {used}회)"
+
+    @property
+    def at_cap(self) -> bool:
+        """승인받은 전체 호출을 다 썼는지. 다 썼으면 다시 실행하기 전에 추가 승인이 필요하다.
+        예약한 뒤에 다른 실행이 거절된 자리를 돌려줬을 수 있어 볼 때마다 다시 센다. 셀 수 없으면 마지막으로 예약할 때의 수로 답한다."""
+        if self.max_calls is None:
+            return False
+        used = self._recount()
+        return (self._last_used if used is None else used) >= self.max_calls
+
+    def _recount(self) -> int | None:
+        """지금까지의 전체 호출 수. 감사 기록이 아니거나 읽지 못하거나 앞서 센 호출이 빠져 있으면 None이다. 파일을 만들거나 쓰지 않는다."""
+        with _CALL_LOCK:
+            if not self.audit_path:
+                return _PROCESS_CALLS
+            file = os.path.realpath(self.audit_path)
+            if not _audit_name(file):
+                return None
+            seen = set(self.call_ids).union(*(_SEEN_CALLS.get(path, ()) for path in (os.path.abspath(self.audit_path), file)))
+            try:
+                with open(file, encoding="utf-8") as f:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+                    if not _is_audit(f, known=True):             # 예약할 때 거절한 다른 파일의 줄을 호출로 세지 않는다
+                        return None
+                    used, logged = _read_calls(f)
+                    return used if _opens(self.audit_path, f) and logged >= seen else None
+            except (OSError, ValueError):
+                return None
 
     def _reserve(self, sha: str) -> str:
         """요청 하나의 자리를 잡는다. 감사 기록이 있으면 파일 잠금 안에서 기록된 요청 수로 상한을 확인하고 예약 줄을 확정한다.
@@ -332,8 +361,7 @@ class Chat:
         cid = uuid.uuid4().hex
         with _CALL_LOCK:
             if not self.audit_path:
-                if self.max_calls is not None and _PROCESS_CALLS >= self.max_calls:
-                    raise CallCapReached(self._cap_message(_PROCESS_CALLS))
+                self._check_cap(_PROCESS_CALLS)
                 _PROCESS_CALLS += 1
                 self.call_ids.append(cid)
                 return cid
@@ -361,8 +389,7 @@ class Chat:
                     used, logged = self._read_all(f, seen)      # 매번 파일에서 다시 센다(다른 프로세스의 예약 포함)
                     for calls in known:
                         calls |= logged
-                    if self.max_calls is not None and used >= self.max_calls:
-                        raise CallCapReached(self._cap_message(used))
+                    self._check_cap(used)
                 line = {"status": "reserved", "call_id": cid, "ts": datetime.now(timezone.utc).isoformat(),
                         "model_requested": self.model, "prompt_sha256": sha}
                 if self.role is not None:                        # 완료 줄이 없어도 어느 역할의 요청인지 알 수 있게 예약 줄에 남긴다
@@ -373,6 +400,8 @@ class Chat:
                     raise AuditFailed(f"감사 기록 {self.audit_path}에 호출 예약을 쓰지 못해 요청을 보내지 않고 멈춥니다: {e}")
                 for calls in known:
                     calls.add(cid)
+                if self.max_calls is not None:
+                    self._last_used = used + 1
                 reserved_in = file, os.fstat(f.fileno())
             _PROCESS_CALLS += 1
             self.call_ids.append(cid)
@@ -390,8 +419,10 @@ class Chat:
         return used, logged
 
     def _check_audit(self) -> None:
-        """예산이 요청을 막아 `_reserve`까지 가지 않을 때, 앞서 센 호출이 감사 기록에 모두 남아 있는지 읽기만 해서 확인한다."""
+        """예산이 요청을 막아 `_reserve`까지 가지 않을 때 읽기만 해서 확인한다. 앞서 센 호출이 감사 기록에 모두 남아 있어야 하고,
+        승인받은 전체 상한에도 닿았으면 예산이 아니라 그 상한으로 멈춘다 — 다시 실행하려면 추가 승인이 필요하다."""
         if not self.audit_path:
+            self._check_cap(_PROCESS_CALLS)
             return
         file = os.path.realpath(self.audit_path)
         with _CALL_LOCK:
@@ -403,9 +434,14 @@ class Chat:
                     fcntl.flock(f.fileno(), fcntl.LOCK_SH)
                     if not _opens(self.audit_path, f):
                         raise AuditFailed(f"감사 기록 {self.audit_path}이 여는 동안 다른 파일로 바뀌어 이전 호출이 남아 있는지 알 수 없습니다")
-                    self._read_all(f, seen)
+                    used, _ = self._read_all(f, seen)
             except (OSError, ValueError) as e:
                 raise AuditFailed(f"감사 기록 {self.audit_path}을 읽지 못해 이전 호출이 남아 있는지 알 수 없습니다: {e}") from e
+        self._check_cap(used)
+
+    def _check_cap(self, used: int) -> None:
+        if self.max_calls is not None and used >= self.max_calls:
+            raise CallCapReached(self._cap_message(used))
 
     def _append_result(self, cid: str, line: dict[str, Any]) -> None:
         """결과 줄을 그 요청을 예약한 파일에 쓴다."""
@@ -427,6 +463,8 @@ class Chat:
             self._append_result(cid, line)
         except OSError as failed:
             return failed                                        # 오류 줄을 못 써도 예약 줄이 남아 상한은 보수적으로 센다(거절이었다면 과대 계산)
+        if billed is False:                                      # 거절이 기록돼 자리를 돌려받았다
+            self._last_used -= 1
         return None
 
     def _spend(self, usage: Any) -> None:
@@ -477,7 +515,7 @@ class Chat:
                 try:
                     self.budget.reserve()                        # 예산이 거절하면 예약 줄을 쓰지 않아 승인받은 전체 호출 수가 줄지 않는다
                 except Exception:
-                    self._check_audit()                          # 앞선 호출의 기록이 사라졌으면 예산이 아니라 감사 실패로 멈춘다
+                    self._check_audit()                          # 앞선 호출의 기록이 사라졌거나 전체 상한에도 닿았으면 그 이유로 멈춘다
                     raise
             try:
                 cid = self._reserve(sha)                         # 여기서 멈추면 보내지 않은 요청이라 record()를 부르지 않는다

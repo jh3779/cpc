@@ -176,6 +176,26 @@ def test_the_real_function_keeps_the_rule_values_when_the_agent_adds_nothing(tmp
             assert record["fields"][name] == item, name
 
 
+@pytest.mark.parametrize("cap, reason, halts", [(4, "calls", {"audit_failed", "llm_call_cap"}), (5, "error", {"audit_failed"})])
+def test_the_approved_cap_is_not_hidden_when_a_role_loses_its_last_line(tmp_path, server, monkeypatch, parts, cap, reason, halts):
+    """두 번째 역할이 마지막 승인 호출을 보냈는데 완료 줄을 쓰지 못했다. 남은 역할은 요청을 보내지 않는다."""
+    from server_guard import llm_arm
+
+    def lost(*_):
+        raise OSError("disk")
+
+    def last():
+        monkeypatch.setattr(llm_arm, "_append_audit", lost)
+        return reply(answer())()
+    server.replies = [reply(ask((ROLE_TOOLS["language"], {}))), reply(answer()), reply(ask((ROLE_TOOLS["entrypoint"], {}))), last]
+    record = _real(tmp_path, server, monkeypatch, max_calls=cap, **parts)
+    assert record["stop_reason"] == record["roles"]["entrypoint"]["stop_reason"] == reason
+    assert {error["code"] for error in record["errors"]} & {"audit_failed", "llm_call_cap"} == halts
+    assert len(server.sent) == record["usage"]["calls"] == 4
+    for role in ("db_env", "build_run"):
+        assert record["roles"][role]["calls"] == 0 and all(record["fields"][name]["reason"] == "not_run" for name in ROLE_FIELDS[role])
+
+
 def test_the_real_function_refuses_a_root_outside_the_case_without_calling(tmp_path, server, monkeypatch):
     record = _real(tmp_path, server, monkeypatch, service_root="..")
     assert record["run_status"] == "failure" and record["usage"]["calls"] == 0
