@@ -196,8 +196,7 @@ def _unexplained(change: _Unrecorded, lines: dict[ResourceKey, Timeline], found:
     if change.what == DELETED or found.get(key) == change.what == CREATED:
         return found.get(key) == change.what
     if change.what == CREATED:                            # 지운 직후에 보인 것은 지워지는 중이었을 수 있다
-        lived = [i for i in lines[key].intervals if not i.in_bin and i.start <= at]
-        return all(i.end is not None and at - i.end > SAME_EVENT_WINDOW for i in lived)
+        return all(i.end is not None and at - i.end > SAME_EVENT_WINDOW for i in lines[key].intervals if not i.in_bin)
     server = seen.servers.get(key)
     return any(i.start < at and (server is None or server.state not in ("pending", "running") if i.end is None else
                                  at < i.end and STOP_MISSING in i.reasons) for i in lines[key].intervals)
@@ -250,6 +249,6 @@ def _absent(kept: tuple[UsageEvent, ...], scope: tuple[str, str], seen: Observed
         source = deleted.get((key, at)) or with_server.get((key, at))
         if at is None or source in (None, CPC_RECORD) or DISK_END_UNKNOWN in last.reasons:
             continue
-        if last_deleted.get(key, at) - at <= SAME_EVENT_WINDOW:
+        if last_deleted.get(key, at) <= at:
             out[key, at] = source
     return out

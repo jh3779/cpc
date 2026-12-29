@@ -872,6 +872,7 @@ def test_an_old_deletion_that_left_the_bin_before_we_looked_stays_unknown(run, a
     aws.terminate()
     aws.servers.clear()
     run(at(10, 1) + timedelta(days=1))
+    run(at(10, 21) + timedelta(days=1))
     assert bin_state(run)[1]
 
 
@@ -914,7 +915,7 @@ def test_a_disk_that_may_have_ended_earlier_is_not_said_to_be_unkept(run, aws):
     run.store.save([*made, created_volume(DISK, at(9), uc.RESOURCE_READ, size_gb=8, volume_type="gp3"),
                     changed(first, uc.DELETED, at(10), uc.CLOUD_AUDIT), changed(second, uc.DELETED, at(12), uc.CLOUD_AUDIT)], collected_at=at(12))
     run(at(13))
-    aws.now = at(13)
+    run(at(13, 20))
     assert bin_state(run) == (3, True, False, (uc.DISK_END_UNKNOWN,))
 
 
@@ -1008,13 +1009,75 @@ def test_a_disk_still_shown_right_after_its_deletion_is_not_a_restored_one(run, 
     assert bin_state(run) == (1, False, False, ())
 
 
-def test_a_disk_made_well_before_the_server_did_not_come_with_it(run, aws):
-    aws.disk("vol-old", 50)
+def test_a_disk_restored_between_the_lists_and_deleted_again_soon_is_not_said_to_be_unkept(run, aws, monkeypatch):
+    """먼저 읽은 목록에 이미 있어야 한다. 순서를 바꾸면 둘째 삭제의 늦은 기록이 오기 전에 잘못 확정한다."""
+    aws.delay = timedelta(minutes=14)
+    disk, listed = deleted_at_ten(run, aws), []
+    lists = {name: getattr(aws, name) for name in ("list_volumes_in_recycle_bin", "get_paginator")}
+
+    def reading(name):
+        def read(*args, **kw):
+            if aws.now == at(10, 25) and args in ((), ("describe_volumes",)):
+                listed.append(name)
+                if len(listed) == 2:
+                    aws.binned.clear()
+                    aws.disks["vol-1"] = disk
+            return lists[name](*args, **kw)
+        return read
+    for name in lists:
+        monkeypatch.setattr(aws, name, reading(name))
+    run(at(10, 25))
+    assert len(listed) == 2
+    aws.now, aws.keep_days = at(10, 28), 0
+    delete_the_disk(aws)
+    for when in (at(10, 40), at(10, 50), at(12)):
+        run(when)
+    assert at(10) not in {e.kept_until for e in run.store.load(ACCT)}
+
+
+def test_a_deletion_whose_record_came_late_is_known_to_be_unkept(run, aws):
+    """그동안 처음 본 시각으로 적어 둔 `cpc_record`는 둘째 삭제가 아니다."""
+    aws.delay = timedelta(minutes=35)
+    aws.run(disks=(("vol-1", 8, False),))
+    run(at(9, 50))
+    aws.now = at(10)
+    delete_the_disk(aws)
+    for when in (at(10, 10), at(10, 20), at(10, 30), at(10, 40), at(11)):
+        run(when)
+    assert (at(10, 10), uc.CPC_RECORD) in {(e.occurred_at, e.source) for e in run.store.load(ACCT)}
+    assert bin_state(run) == (1, False, False, ())
+
+
+def test_a_disk_back_soon_after_its_deletion_is_restored_from_when_it_was_first_seen(run, aws):
+    aws.disks["vol-1"] = deleted_at_ten(run, aws)
+    aws.binned.clear()
+    for when in (at(10, 4), at(10, 14), at(10, 24)):
+        run(when)
+    assert [e.occurred_at for e in run.store.load(ACCT) if e.source == uc.CPC_RECORD] == [at(10, 4)]
+
+
+def test_a_disk_missing_from_one_list_only_leaves_no_trace(run, aws):
+    aws.run(disks=(("vol-1", 8, False),))
+    run(at(9, 10))
+    disk = aws.disks.pop("vol-1")
+    run(at(10))
+    aws.disks["vol-1"] = disk
+    for when in (at(10, 10), at(10, 20), at(12)):
+        run(when)
+    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT)}
+
+
+@pytest.mark.parametrize("made,together", [(at(9), False), (at(9, 54), False), (at(9, 59), True), (None, True)])
+def test_a_disk_made_well_before_the_server_did_not_come_with_it(run, aws, made, together):
+    """두 출처의 시각은 5분까지 다를 수 있다. 자원 목록에 없어 만든 시각을 모르는 디스크는 빼지 않는다."""
+    if made:
+        aws.now = made
+        aws.disk("vol-2", 50)
     aws.now = at(10)
     aws.run()
-    aws.servers["i-1"]["BlockDeviceMappings"].append({"Ebs": {"VolumeId": "vol-old", "AttachTime": at(10, 1), "DeleteOnTermination": False}})
+    aws.servers["i-1"]["BlockDeviceMappings"].append({"Ebs": {"VolumeId": "vol-2", "AttachTime": at(10, 1), "DeleteOnTermination": False}})
     run(at(10, 20))
-    assert disks_of_the_server(run) == {("vol-1", True)}
+    assert disks_of_the_server(run) == {("vol-1", True), *([("vol-2", False)] if together else [])}
 
 
 def test_a_restored_disk_is_costed_once_and_without_a_break(run, aws):
