@@ -1,4 +1,5 @@
-"""기관 설정 템플릿 v07 — 삭제 역할과 학생은 백업을 지우거나 잠금을 바꾸지 못하고, 읽기 역할은 잠금 상태를 볼 수 있다(D-149 ①⑥). AWS를 호출하지 않는다.
+"""기관 설정 템플릿 v07 — 삭제 역할과 학생은 백업을 지우거나 잠금을 바꾸지 못하고, 읽기 역할은 잠금 상태를 볼 수 있다(D-149 ①⑥).
+읽기 역할은 휴지통에 있는 디스크와 스냅샷의 목록도 읽는다(과금 계산, K-84). AWS를 호출하지 않는다.
 
 정책 문구를 이 저장소의 판정 함수로 풀어 본 것이다. 실제 IAM이 같은 판정을 하는지는 이 시험으로 알 수 없다 ⬜.
 """
@@ -11,6 +12,7 @@ import pytest
 from botocore.stub import Stubber
 
 from server_guard.boto3_cloud import Boto3Cloud
+from server_guard.boto3_usage import AwsUsageReader
 from test_cfn_org_setup_template import _doc, gen, resolved, template  # noqa: F401 — fixture
 from test_org_deploy_role import OWNER, REGION, SESSION, TAGS, _policy, allowed
 
@@ -20,6 +22,8 @@ MINE = {**SESSION, **{f"aws:ResourceTag/{k}": v for k, v in TAGS.items()}}
 STUDENT = {"aws:PrincipalTag/cpc-owner": OWNER, "aws:ResourceTag/cpc-owner": OWNER}
 REMOVE_BACKUP = [("ec2:DeleteSnapshot", SNAPSHOT), ("ec2:LockSnapshot", SNAPSHOT), ("ec2:UnlockSnapshot", SNAPSHOT),
                  ("rds:DeleteDBSnapshot", "arn:aws:rds:ap-northeast-2:ACCOUNT:snapshot:db-1")]
+
+RECYCLE_BIN_READS = ["ec2:ListVolumesInRecycleBin", "ec2:ListSnapshotsInRecycleBin"]
 
 
 def _saved(gen, version):  # noqa: F811
@@ -71,6 +75,27 @@ def test_the_read_role_allows_the_call_that_reads_a_backup_lock(gen, template, m
     assert allowed(_policy(template, "ReadRole"), called[0], "*", {}) and not allowed(_policy(_saved(gen, "v06"), "ReadRole"), called[0], "*", {})
 
 
+def test_only_the_read_role_allows_the_calls_that_list_the_recycle_bin(gen, template, monkeypatch):  # noqa: F811
+    """지운 디스크·스냅샷이 휴지통에 남은 동안의 요금을 읽는 코드가 실제로 부르는 동작을 모아 읽기 역할과 대조한다."""
+    for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(key, "testing")
+    for key in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
+        monkeypatch.setenv(key, "/nonexistent")
+    called, session = [], boto3.Session(region_name="ap-northeast-2")
+    session.events.register("before-parameter-build.*.*", lambda model, **_: called.append(f"{model.service_model.endpoint_prefix}:{model.name}"))
+    ec2 = session.client("ec2")
+    reader = AwsUsageReader(ec2, None, cloud_account_id="account-1", account_number="ACCOUNT", region="ap-northeast-2")
+    with Stubber(ec2) as stub:                                                         # 준비한 응답만 돌려준다 — 네트워크로 나가지 않는다
+        stub.add_response("list_volumes_in_recycle_bin", {"Volumes": []})
+        stub.add_response("list_snapshots_in_recycle_bin", {"Snapshots": []})
+        assert reader.recycle_bin() == []
+    assert called == RECYCLE_BIN_READS
+    for action in called:
+        assert allowed(_policy(template, "ReadRole"), action, "*", {}) and not allowed(_policy(_saved(gen, "v06"), "ReadRole"), action, "*", {})
+        for rid in ("DeleteRole", "TagRole", "DeployRole", "ServerRole"):
+            assert not allowed(_policy(template, rid), action, "*", MINE), (rid, action)
+
+
 def test_no_role_of_this_template_can_lock_a_backup(template):  # noqa: F811
     """잠그는 권한은 이 템플릿에 없다 — 백업 역할은 별도 선택 스택이 만든다. 이 템플릿만 올린 기관의 디스크 삭제는 계속 보류된다."""
     for rid in ("ReadRole", "DeleteRole", "TagRole", "DeployRole", "ServerRole"):
@@ -84,7 +109,7 @@ def _statements(doc, name):
     return {s["Sid"]: s for s in _doc(found, params)["Statement"]}
 
 
-def test_v07_differs_from_v06_only_in_the_backup_protection(gen, template):  # noqa: F811
+def test_v07_differs_from_v06_only_in_backup_protection_and_recycle_bin_reads(gen, template):  # noqa: F811
     """v06은 기록으로 두고 고치지 않는다 — 아래에 적은 변경만 되돌리면 모든 역할·정책의 문장이 v06과 같아야 한다."""
     old, new = _saved(gen, "v06"), template
     same = ("TagRole", "DeployRole", "ServerRole")
@@ -97,7 +122,8 @@ def test_v07_differs_from_v06_only_in_the_backup_protection(gen, template):  # n
         k: v["AllowedPattern"] for k, v in old["Parameters"].items() if "AllowedPattern" in v}
 
     read = _statements(new, "ReadRole")
-    read["ReadInventoryWithoutResourceLevel"]["Action"].remove("ec2:DescribeLockedSnapshots")
+    for action in ("ec2:DescribeLockedSnapshots", *RECYCLE_BIN_READS):
+        read["ReadInventoryWithoutResourceLevel"]["Action"].remove(action)
     assert read == _statements(old, "ReadRole")
 
     delete, before = _statements(new, "DeleteRole"), _statements(old, "DeleteRole")

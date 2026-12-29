@@ -10,6 +10,8 @@
         "ec2:DescribeVolumes",
         "ec2:DescribeSnapshots",
         "ec2:DescribeLockedSnapshots",
+        "ec2:ListVolumesInRecycleBin",
+        "ec2:ListSnapshotsInRecycleBin",
         "ec2:DescribeSecurityGroups",
         "ec2:DescribeNetworkInterfaces",
         "ec2:DescribeTags",

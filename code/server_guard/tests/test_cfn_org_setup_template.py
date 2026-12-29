@@ -522,7 +522,7 @@ def test_the_design_document_names_every_statement_that_allows_resource_star(tem
             for st in _stmts(_doc(body), "Allow"):
                 if "*" in _l(st.get("Resource", [])):
                     star[st["Sid"]] = (rid, res.get("Condition"), len(_acts(st)))
-    assert star == {"ReadInventoryWithoutResourceLevel": ("ReadRole", None, 18), "ReadDeletionEvidenceWithoutResourceLevel": ("ReadRole", None, 3),
+    assert star == {"ReadInventoryWithoutResourceLevel": ("ReadRole", None, 20), "ReadDeletionEvidenceWithoutResourceLevel": ("ReadRole", None, 3),
                     "ReadForDeployAndRecheck": ("DeployRole", "DeployEnabled", 11), "RegisterWithSystemsManager": ("ServerRole", "DeployEnabled", 5)}
     text = (REPO / "docs/02_technical-design/기관-설정-템플릿-초안-20261219.md").read_text(encoding="utf-8")
     (line,) = [l for l in text.splitlines() if l.startswith("- 보장: ")]
