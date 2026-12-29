@@ -453,7 +453,6 @@ def _accept(name: str, item: Any, lines: tuple[Lines, set[str]], ruled: dict[str
     """LLM이 낸 필드 하나를 검사한다. `ruled`는 같은 필드의 0안 결과다. 받아들일 수 없으면 None.
 
     근거와 후보는 틀린 것만 뺀다. 하나 때문에 필드를 버리면 2안·3안(#517 4절)보다 1안의 누락만 늘어난다."""
-    item = lower_to_candidate(name, item)
     status = item.get("status") if isinstance(item, dict) else None
     if status not in ("confirmed", "candidate", "not_applicable"):
         return None
@@ -665,6 +664,7 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     case_paths = {os.path.abspath(case_root), os.path.realpath(case_root)} - {os.sep}
     lines = _shown_lines(sent, record["fields"])
     for name, item in reply["fields"].items():
+        item = lower_to_candidate(name, item)                    # 언어를 후보로 낮춘 것은 거절로 적지 않는다(2안·3안과 같다)
         accepted = _accept(name, item, lines, record["fields"][name], case_paths, root) if name in targets else None
         if accepted is not None:
             record["fields"][name] = accepted
