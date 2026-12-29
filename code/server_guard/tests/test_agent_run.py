@@ -232,21 +232,30 @@ def test_candidates_lose_only_the_ones_that_fail(run):
     ("port", 80, True), ("port", "80", False), ("port", True, False), ("port", 0, False), ("is_server", "true", False), ("is_server", False, True),
     ("env_names", ["PORT"], True), ("env_names", "PORT", False), ("env_names", ["PORT", 1], False), ("version", "3.12", True), ("version", None, False),
     ("entry", "/srv/app.js", False), ("entry", "src/app.js", True), ("build_command", "cat ~/x", False), ("language", "AKIA" + "Q" * 16, False),
-    ("language", "java", True), ("language", "go", False),
+    ("language", "java", True), ("language", "kotlin", True), ("language", "go", False),
     ("start_command", START | {"argv": ["node", "/app/server.js"]}, True), ("start_command", START | {"argv": ["node", "/Users/me/server.js"]}, False),
     ("start_command", ["node"], False), ("start_command", START | {"argv": []}, False)])
 def test_values_must_have_the_right_shape_and_no_local_path(run, name, value, ok):
     assert (judge(run, name, said("confirmed", value, [("a.js", 1)]))["status"] == "confirmed") is ok
 
 
-def test_a_language_the_tool_offered_stays_a_candidate(run):
-    """0안이 낸 `kotlin` 후보가 2안·3안에서만 빠지지 않게 한다. 확정은 네 언어만 된다."""
+@pytest.mark.parametrize("value", ["c++", "rust"])
+def test_a_candidate_only_language_is_never_confirmed(run, value):
+    """확정으로 답해도 버리지 않고 후보로 낮춘다. 근거가 없으면 받지 않는다."""
+    got = judge(run, "language", said("confirmed", value, [("a.js", 1)]), tooled={})
+    assert (got["status"], [option["value"] for option in got["candidates"]]) == ("candidate", [value])
+    assert judge(run, "language", said("confirmed", value), tooled={})["status"] == "unknown"
+
+
+def test_kotlin_the_tool_only_offered_can_be_confirmed(run):
+    """도구는 `java`와 `kotlin`을 후보로만 낸다. 모델은 근거를 들어 그중 하나로 확정할 수 있다."""
     options = [{"value": name, "evidence": [evidence("a.js", 1)]} for name in ("java", "kotlin")]
     tooled = {"language": field("candidate", candidates=options, evidence=[evidence("a.js", 1)], reason="kotlin_present")}
     given = options + [{"value": "go", "evidence": [evidence("a.js", 1)]}]
-    for reply_given in ({"status": "candidate", "candidates": given}, said("confirmed", "kotlin", [("a.js", 1)])):
-        got = judge(run, "language", reply_given, tooled=tooled)
-        assert (got["status"], [option["value"] for option in got["candidates"]]) == ("candidate", ["java", "kotlin"])
+    got = judge(run, "language", {"status": "candidate", "candidates": given}, tooled=tooled)
+    assert (got["status"], [option["value"] for option in got["candidates"]]) == ("candidate", ["java", "kotlin"])
+    got = judge(run, "language", said("confirmed", "kotlin", [("a.js", 1)]), tooled=tooled)
+    assert (got["status"], got["value"]) == ("confirmed", "kotlin")
 
 
 def test_the_case_folder_is_never_in_a_new_value(run):
