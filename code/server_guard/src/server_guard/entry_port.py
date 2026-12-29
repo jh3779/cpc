@@ -225,6 +225,7 @@ def _entry(reader: _Reader, argv: list[str], proof: list) -> tuple[dict[str, Any
 
 # ---- 컨테이너 경로 ----
 _PLAIN_COPY_FLAGS = frozenset({"--from", "--chown", "--chmod", "--link", "--checksum"})   # 내용과 자리를 바꾸지 않는 것
+_INLINE_FILE = re.compile(r"\d*<<")
 _INSTALLED_DIRS = frozenset({"node_modules", ".venv", "venv"})            # 다른 단계에서 가져와도 소스 경로를 바꾸지 않는다
 
 
@@ -311,6 +312,8 @@ def _copied_in_place(reader: _Reader, instructions: list[tuple[str, str, int, in
     for staged, source, target, directory in copies:
         if not (_within(target, workdir) or _within(workdir, target)):
             continue                                                    # 작업 폴더와 상관없는 곳으로 가는 복사
+        if _INLINE_FILE.match(source):                                  # `COPY <<이름`은 저장소에 없는 파일을 만든다. 실행할 파일을 덮을 수 있다
+            return False
         if staged:
             if posixpath.basename(target) in _INSTALLED_DIRS:
                 continue

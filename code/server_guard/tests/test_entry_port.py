@@ -250,6 +250,26 @@ def test_a_remapped_container_path_is_not_confirmed(tmp_path, dockerfile):
     assert entry["status"] != "confirmed" and port["status"] != "confirmed", (entry, port)
 
 
+@pytest.mark.parametrize("line, status", [
+    ("COPY <<'server.js' ./", "candidate"), ("COPY <<server.js /app/", "candidate"), ("COPY <<server.js /app/server.js", "candidate"),
+    ("ADD 3<<server.js .", "candidate"), ("COPY <<server.js /build-data/", "confirmed"), ("RUN cat <<server.js", "confirmed"),
+])
+def test_a_file_written_by_the_dockerfile_may_replace_the_entry(tmp_path, line, status):
+    """`COPY <<이름`은 저장소에 없는 파일을 만든다. 작업 폴더 밖으로 가면 진입 파일은 그대로다."""
+    docker = f"FROM node:20\nWORKDIR /app\nCOPY . .\n{line}\nconsole.log(`\nWORKDIR /ignored\n`)\nserver.js\nCMD [\"node\", \"server.js\"]\n"
+    entry, port = _run(_repo(tmp_path, {**_SERVERS, "Dockerfile": docker}), _start("node", "server.js"))
+    assert (entry["status"], port["status"]) == (status, status), (entry, port)
+
+
+@pytest.mark.parametrize("setting, files, argv", [
+    ("WORKDIR /app/api", _SERVERS, ("node", "server.js")), ("ENV SERVER_PORT=9000", {_PROPERTIES: "server.port=8080\n"}, ("java", "-jar", "app.jar")),
+])
+def test_a_setting_after_a_literal_backslash_is_still_read(tmp_path, setting, files, argv):
+    docker = f"# escape=`\nFROM x\nWORKDIR /app\nCOPY . .\nRUN true # \\\n\n{setting}\n"
+    _, port = _run(_repo(tmp_path, {**files, "Dockerfile": docker}), _start(*argv))
+    assert port["status"] == "candidate", port
+
+
 def test_a_remapped_container_keeps_the_command_line_port(tmp_path):
     root = _repo(tmp_path, {"api/app.py": "app = 1\n", "app.py": "app = 2\n",
                             "Dockerfile": "FROM x\nWORKDIR /app\nCOPY api/ .\n"})

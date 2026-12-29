@@ -46,7 +46,8 @@ _SHELL_OPERATORS = re.compile(r"&|\||;|<|>|\$|`|\*|\n|(?:^|\s)#")
 _PLAIN = r""""(?:\\.|[^"\\])*"|'[^']*'|\\.?|[^\s"'\\]"""
 _WORDS = tuple(re.compile(rf"""(?:{piece})+|["']""") for piece in (r"<<\s*|" + _PLAIN, _PLAIN))
 _HEREDOC = re.compile(r"\d*<<(?:(-)|(?!-))\s*([^<]+)")
-_QUOTED = re.compile(r""""((?:\\.|[^"\\])*)"|'([^']*)'|\\(.)""")
+_DIRECTIVE = re.compile(r"(?i)#\s*(syntax|escape|check)\s*=\s*(\S.*)")
+_QUOTED = re.compile(r""""((?:\\.|[^"\\])*)"|'([^']*)'|\\(.?)""")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
 _JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]:,]')
 # 비밀값은 일부만 가리면 모양마다 새는 자리가 생긴다. 흔적이 하나라도 있으면 그 명령을 통째로 내보내지 않는다.
@@ -108,14 +109,26 @@ def _close(out: list[tuple[str, str, int, int]], buffer: str, start: int, end: i
     return _heredocs(args, split) if inner and inner[0].upper() in ("RUN", "COPY", "ADD") else []
 
 
+def _escape(lines: list[str]) -> str:
+    """줄을 잇는 글자. 맨 앞 지시문에 `# escape=`가 있으면 백틱일 수 있다. 지시문은 아는 이름의 `# 이름=값`이 아닌 첫 줄에서 끝난다."""
+    for line in lines:
+        directive = _DIRECTIVE.fullmatch(line.strip())
+        if directive is None:
+            break
+        if directive.group(1).lower() == "escape":
+            return "`" if directive.group(2) == "`" else "\\"
+    return "\\"
+
+
 def _instructions(text: str, split: re.Pattern[str]) -> list[tuple[str, str, int, int]]:
     """Dockerfile의 (명령, 인자, 시작 줄, 끝 줄). 주석·heredoc 본문은 명령으로 읽지 않는다.
 
-    이어 쓴 줄(`\\`)은 Docker가 읽는 대로 읽는다: 앞뒤를 그대로 붙이고, 사이의 빈 줄·주석은 건너뛰고, 이어 쓴 채 파일이 끝난 명령은 닫는다.
+    이어 쓴 줄(끝이 `\\`이나 `# escape=`로 정한 글자 하나)은 Docker가 읽는 대로 읽는다: 앞뒤를 그대로 붙이고, 사이의 빈 줄·주석은 건너뛰고, 이어 쓴 채 파일이 끝난 명령은 닫는다.
     끝 표시가 뒤에 없으면 heredoc으로 보지 않는다. 그런 파일은 Docker도 받지 않으며, 끝까지 건너뛰면 뒤의 명령을 놓친다."""
     out: list[tuple[str, str, int, int]] = []
     buffer, start, end, waiting = "", 0, 0, []
     lines = text.split("\n")
+    escape = _escape(lines)
     ends = {(tabbed, line.rstrip("\r").lstrip("\t" if tabbed else "")): number for tabbed in (False, True) for number, line in enumerate(lines, 1)}
     for number, line in enumerate(lines, 1):
         if waiting:                                             # heredoc 본문 — 끝 표시까지 건너뛴다
@@ -130,8 +143,9 @@ def _instructions(text: str, split: re.Pattern[str]) -> list[tuple[str, str, int
         if not buffer:
             start = number
         end = number
-        if stripped.endswith("\\"):
-            buffer += line.rstrip()[:-1]                        # `\`와 줄바꿈만 지운다. 공백을 끼우면 `ser\`+`ver.js`가 두 낱말이 된다
+        body = line.rstrip("\r").rstrip(" \t")
+        if body.endswith(escape) and body[-2:-1] != escape:     # 두 개를 겹쳐 쓰면 글자다
+            buffer += body[:-1]                                 # `\`와 줄바꿈만 지운다. 공백을 끼우면 `ser\`+`ver.js`가 두 낱말이 된다
             continue
         waiting, buffer = [mark for mark in _close(out, buffer + line, start, end, split) if ends.get(mark, 0) > number], ""
     if buffer:
