@@ -1,0 +1,191 @@
+"""만료일 기록과 하루 한 번 읽기. SQLite는 늘, MySQL은 `SERVER_GUARD_TEST_MYSQL_URL`이 있으면 돈다."""
+from datetime import datetime
+
+import pytest
+
+from server_guard.expiry_day import KST
+from server_guard.expiry_sweep import SWEEP_KINDS, ExpiryRecord, record_expiry, sweep_account
+from server_guard.model import Resource, Snapshot, Volume
+from server_guard.port import AccessDenied
+from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
+
+NOW = datetime(2027, 1, 8, 11, tzinfo=KST)               # 1월 8일 오전 11시
+
+
+@pytest.fixture
+def seeded(db):  # noqa: F811
+    with db.transaction() as tx:
+        tx.insert("users", github_id=1, revoke_epoch=0)
+        tx.insert("institutions", institution_id="org")
+        for account in ("acc", "other"):
+            tx.insert("cloud_accounts", cloud_account_id=account, institution_id="org", connection_version=1)
+        tx.insert("teams", team_id="t1", institution_id="org", admin_generation=0, approver_set_version=0)
+        for plan, account, migrated in (("plan-1", "acc", 0), ("plan-other", "other", 0), ("plan-old", None, 1)):
+            tx.insert("plan_owners", plan_id=plan, github_id=1, team_id="t1", cloud_account_id=account, is_migrated=migrated)
+    return db
+
+
+def _tags(expires="2027-01-08", plan="plan-1", **over):
+    return {"env": "test", "expires": expires, "provision-id": plan, **over}
+
+
+def _record(database, tags=None, *, resource_id="i-1", now=NOW):
+    return record_expiry(database, cloud_account_id="acc", location="ap-northeast-2", resource_type="instance",
+                         resource_id=resource_id, tags=tags or _tags(), now=now)
+
+
+def _row(database, number):
+    with database.transaction() as tx:
+        return tx.one("SELECT * FROM resources WHERE resource_no = ?", (number,))
+
+
+class Cloud:
+    """종류별 목록만 돌려준다. `denied`의 종류는 읽을 수 없다."""
+
+    def __init__(self, *resources, denied=()):
+        self.resources, self.denied = resources, denied
+
+    def list_inventory(self, kinds=None):
+        if set(kinds) & set(self.denied):
+            raise AccessDenied("denied")
+        return [r for r in self.resources if r.kind in kinds]
+
+
+def _rows(database):
+    with database.transaction() as tx:
+        return {row["resource_id"]: row for row in tx.all("SELECT * FROM resources")}
+
+
+def _resource(resource_id="i-1", kind="instance", tags=None):
+    return Resource(resource_id, tags or _tags(), NOW, kind=kind)
+
+
+def _sweep(database, *resources, now=NOW, denied=()):
+    return sweep_account(database, Cloud(*resources, denied=denied), cloud_account_id="acc", location="ap-northeast-2", now=now)
+
+
+# ---------- 만료일 기록 ----------
+def test_a_created_resource_is_recorded_until_the_end_of_its_day(seeded):
+    number, result = _record(seeded)
+    row = _row(seeded, number)
+    assert result is ExpiryRecord.SAME
+    assert (row["plan_id"], row["expires_at"], row["kept_at"]) == ("plan-1", "2027-01-08T15:00:00+00:00", None)
+
+
+def test_a_kept_resource_has_no_expiry(seeded):
+    number, result = _record(seeded, _tags(keep="true"))
+    row = _row(seeded, number)
+    assert result is ExpiryRecord.SAME and row["expires_at"] is None and row["kept_at"] is not None
+
+
+@pytest.mark.parametrize("tags", [
+    {"env": "prod", "expires": "2027-01-08"}, {"expires": "2027-01-08"}, {"env": "test"}, {"env": "test", "expires": "soon"},
+])
+def test_tags_outside_the_rule_record_nothing(seeded, tags):
+    assert _record(seeded, tags) is None
+    with seeded.transaction() as tx:
+        assert tx.all("SELECT * FROM resources") == []
+
+
+@pytest.mark.parametrize("plan", ["plan-unknown", "plan-other", "plan-old", "plan-1 "])
+def test_a_plan_the_service_does_not_know_for_that_account_is_not_used(seeded, plan):
+    number, _ = _record(seeded, _tags(plan=plan))
+    assert _row(seeded, number)["plan_id"] is None
+
+
+def test_an_unknown_expiry_is_filled_but_a_known_one_is_not_overwritten(seeded):
+    number, _ = _record(seeded)
+    assert _record(seeded, _tags("2027-02-01")) == (number, ExpiryRecord.DIFFERENT)
+    assert _record(seeded, _tags(keep="true")) == (number, ExpiryRecord.DIFFERENT)
+    assert _row(seeded, number)["expires_at"] == "2027-01-08T15:00:00+00:00"
+    with seeded.transaction() as tx:
+        tx.execute("UPDATE resources SET expires_at = NULL WHERE resource_no = ?", (number,))
+    assert _record(seeded, _tags("2027-02-01")) == (number, ExpiryRecord.SAME)
+
+
+def test_an_old_tag_does_not_undo_an_answer(seeded):
+    number, _ = _record(seeded)
+    with seeded.transaction() as tx:                     # 사람이 「유지」를 골랐다
+        tx.execute("UPDATE resources SET expires_at = NULL, kept_at = ?, response_gen = 1 WHERE resource_no = ?",
+                   (NOW.isoformat(), number))
+    assert _record(seeded) == (number, ExpiryRecord.DIFFERENT)
+    assert _row(seeded, number)["expires_at"] is None
+
+
+# ---------- 하루 한 번 읽기 ----------
+def test_the_sweep_finds_a_resource_made_outside_cpc(seeded):
+    result = _sweep(seeded, _resource(), _resource("role-1", "role"), _resource("fn", "function"))
+    assert (result.unchecked, result.different, result.gone, result.failed, result.without_team) == ((), (), frozenset(), (), ())
+    with seeded.transaction() as tx:
+        rows = tx.all("SELECT resource_id, location FROM resources ORDER BY resource_id")
+    assert {r["resource_id"]: r["location"] for r in rows} == {"i-1": "ap-northeast-2", "role-1": "global", "fn": "ap-northeast-2"}
+
+
+def test_a_kind_that_cannot_be_read_is_reported_and_not_called_gone(seeded):
+    _sweep(seeded, _resource(), _resource("db", "db_instance"))
+    result = _sweep(seeded, denied=("db_instance",))
+    with seeded.transaction() as tx:
+        server = tx.one("SELECT resource_no FROM resources WHERE resource_id = 'i-1'")["resource_no"]
+    assert result.unchecked == ("db_instance",) and result.gone == {server}
+
+
+def test_a_resource_whose_tag_was_removed_is_still_there(seeded):
+    _sweep(seeded, _resource())
+    assert _sweep(seeded, _resource(tags={"env": "test"})).gone == frozenset()
+
+
+def test_the_sweep_reports_a_changed_tag_and_a_resource_without_a_team(seeded):
+    _sweep(seeded, _resource())
+    result = _sweep(seeded, _resource(tags=_tags("2027-02-01")), _resource("i-2", tags=_tags(plan="plan-unknown")))
+    assert len(result.different) == 1 and len(result.without_team) == 1
+    assert result.different != result.without_team
+
+
+def test_one_bad_resource_does_not_stop_the_sweep(seeded):
+    result = _sweep(seeded, _resource(" i-bad"), _resource("i-2"))
+    assert result.failed == ("instance: i-bad",)
+    assert _rows(seeded)["i-2"]["expires_at"] == "2027-01-08T15:00:00+00:00"
+
+
+def test_the_sweep_reads_functions_and_databases():
+    assert {"function", "db_instance", "db_snapshot"} <= set(SWEEP_KINDS)
+
+
+# ---------- 만료일을 모르는 자원의 등록 ----------
+def _backup():
+    return Snapshot("snap-1", {"env": "test", "cleanup-request-id": "bk-1"}, NOW, volume_id="vol-1")
+
+
+def test_the_sweep_registers_what_has_no_expiry_with_its_plan(seeded):
+    disk = Volume("vol-1", {"env": "test", "provision-id": "plan-1"}, NOW)
+    result = _sweep(seeded, _backup(), disk, _resource("role-1", "role", {"provision-id": "plan-1"}), _resource("i-9", tags={"a": "b"}))
+    rows = _rows(seeded)
+    assert {k: (r["plan_id"], r["location"], r["expires_at"]) for k, r in rows.items()} == {
+        "vol-1": ("plan-1", "ap-northeast-2", None), "snap-1": ("plan-1", "ap-northeast-2", None), "role-1": ("plan-1", "global", None)}
+    assert set(result.without_expiry) == {("volume", "vol-1"), ("role", "role-1"), ("instance", "i-9")}
+    assert result.without_plan == (("instance", "i-9"),)
+    assert (result.unregistered, result.without_team, result.gone) == ((), (), frozenset())
+
+
+def test_a_kind_that_cannot_be_read_does_not_stop_the_registration(seeded):
+    result = _sweep(seeded, _resource("vol-1", "volume", {"provision-id": "plan-1"}), denied=("instance", "role"))
+    assert result.unchecked == ("instance", "role") and result.unregistered == ()
+    assert _rows(seeded)["vol-1"]["plan_id"] == "plan-1"
+
+
+def test_a_stopped_registration_leaves_the_expiry_and_gone_results(seeded):
+    _sweep(seeded, _resource("i-gone"))
+    result = _sweep(seeded, _resource(" i-bad", tags={"provision-id": "plan-1"}), _resource("fn", "function"),
+                    _resource("role-1", "role", {"provision-id": "plan-1"}))
+    rows = _rows(seeded)
+    assert result.unregistered == ("ap-northeast-2",)
+    assert rows["fn"]["expires_at"] == "2027-01-08T15:00:00+00:00"
+    assert result.gone == {rows["i-gone"]["resource_no"]}
+    assert rows["role-1"]["plan_id"] == "plan-1" and result.without_expiry == (("role", "role-1"),)     # 다른 위치는 계속한다
+
+
+def test_a_plan_without_an_account_is_not_joined_by_the_sweep(seeded):
+    result = _sweep(seeded, _resource(tags=_tags(plan="plan-old")))
+    row = _rows(seeded)["i-1"]
+    assert (row["plan_id"], row["expires_at"]) == (None, "2027-01-08T15:00:00+00:00")
+    assert result.without_plan == (("instance", "i-1"),) and result.without_team == (row["resource_no"],)
