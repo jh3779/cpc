@@ -10,10 +10,11 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from server_guard import poc_runner
+from server_guard import poc_measure, poc_runner
 from server_guard.poc_fields import FIELD_NAMES, SKIPPED_DIRS, field
 from server_guard.stack import analyze_stack
 
@@ -748,7 +749,7 @@ def test_an_unreadable_answer_is_told_apart_from_an_unreadable_response(tmp_path
     assert [(c["status"], c["billed"]) for c in record["llm_calls"]] == [("error", billed)]
 
 
-_CALL_KEYS = ["call_id", "role", "status", "billed", "ts", "model_requested", "model_actual", "prompt_sha256", "usage"]
+_CALL_KEYS = ["call_id", "role", "status", "billed", "ts", "model_requested", "model_actual", "prompt_sha256", "usage", "elapsed_ms"]
 
 
 def test_each_request_is_one_entry_with_only_the_agreed_keys(tmp_path, monkeypatch):
@@ -757,6 +758,93 @@ def test_each_request_is_one_entry_with_only_the_agreed_keys(tmp_path, monkeypat
     assert [list(call) for call in record["llm_calls"]] == [_CALL_KEYS] * 2
     assert [call["call_id"] for call in record["llm_calls"]] == chat.call_ids
     assert [(call["status"], call["billed"]) for call in record["llm_calls"]] == [("error", None), ("ok", True)]
+
+
+def test_the_waiting_time_of_every_request_is_kept(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch, 429)
+    _, record = _arm1(tmp_path, chat)
+    assert [type(call["elapsed_ms"]) for call in record["llm_calls"]] == [int, int]      # 실패한 요청도 잰다
+
+
+def test_waiting_for_the_body_of_an_error_is_counted_too(tmp_path, monkeypatch):
+    from server_guard import llm_arm
+    chat, answer, clock = _real_chat(tmp_path, monkeypatch), llm_arm._open, [0.0]
+
+    class SlowBody(io.BytesIO):
+        def read(self, *size):
+            clock[0] += 2
+            return super().read(*size)
+
+    def busy_once(request, timeout):
+        monkeypatch.setattr(llm_arm, "_open", answer)
+        clock[0] += 0.125
+        raise llm_arm.urllib.error.HTTPError("u", 429, "busy", None, SlowBody(b"busy"))
+    monkeypatch.setattr(llm_arm, "_open", busy_once)
+    monkeypatch.setattr(llm_arm.time, "perf_counter", lambda: clock[0])
+    _, record = _arm1(tmp_path, chat)
+    assert [(call["status"], call["elapsed_ms"]) for call in record["llm_calls"]] == [("error", 2125), ("ok", 0)]
+
+
+def test_the_waiting_time_is_kept_when_there_is_no_audit_file(tmp_path, monkeypatch):
+    monkeypatch.delenv("SG_LLM_AUDIT_LOG", raising=False)
+    chat = _real_chat(tmp_path, monkeypatch)
+    chat.audit_path = chat.max_calls = None
+    _, record = _arm1(tmp_path, chat)
+    assert [type(call["elapsed_ms"]) for call in record["llm_calls"]] == [int]
+
+
+@pytest.mark.parametrize("parts, added", [({}, []), ({"build": lambda root: {"fields": {}}}, ["analyze_build_run"]),
+                                          ({"inspect_env": lambda root: 1 / 0}, ["analyze_env_db"])])
+def test_arm0_and_arm1_say_where_the_time_went(tmp_path, parts, added):
+    """연결하지 않은 분석은 돌지 않아 적지 않는다. 연결한 분석은 실패해도 적는다."""
+    zero, one = _arm1(tmp_path, FakeChat({"fields": {}}), **parts)
+    names = ["analyze_start_command", "analyze_entry_port", "analyze_stack", *added]
+    assert [row["module"] for row in zero["measurements"]["modules"]] == names
+    assert [(row["module"], row["calls"]) for row in one["measurements"]["modules"]] == [(name, 1) for name in [*names, "llm"]]
+    assert one["measurements"]["modules"][:-1] == zero["measurements"]["modules"]
+
+
+@pytest.mark.parametrize("nothing_to_send, total, modules", [(False, 1111, [("llm", 1000.0)]), (True, 1, [])])
+def test_the_total_time_of_arm1_covers_everything_around_the_model_call(tmp_path, monkeypatch, nothing_to_send, total, modules):
+    """2안·3안의 전체 시간과 같은 범위다: 파일 고르기, 프롬프트 만들기, 모델 호출, 답 검사. 보낼 파일이 없어 묻지 않아도 쓴 시간은 적는다."""
+    clock, chat = [0.0], FakeChat({"fields": {}})
+
+    def slow(fn, seconds):
+        def run(*args, **kwargs):
+            clock[0] += seconds
+            return fn(*args, **kwargs)
+        return run
+    monkeypatch.setattr(poc_measure, "time", SimpleNamespace(perf_counter=lambda: clock[0], process_time=lambda: 0.0))
+    monkeypatch.setattr(poc_runner, "_select", slow((lambda *_: {}) if nothing_to_send else poc_runner._select, 0.001))
+    monkeypatch.setattr(poc_runner, "_prompt", slow(poc_runner._prompt, 0.01))
+    monkeypatch.setattr(poc_runner, "_shown_lines", slow(poc_runner._shown_lines, 0.1))
+    monkeypatch.setattr(chat, "json_call", slow(chat.json_call, 1.0))
+    zero, one = _arm1(tmp_path, chat)
+    assert (zero["measurements"]["elapsed_ms"], one["measurements"]["elapsed_ms"]) == (0, total)
+    assert [(row["module"], row["elapsed_ms"]) for row in one["measurements"]["modules"][len(zero["measurements"]["modules"]):]] == modules
+
+
+@pytest.mark.parametrize("rules, asking, peak", [(128.0, 64.0, 128.0), (64.0, 128.0, 128.0), (128.0, None, 128.0), (None, 64.0, 64.0), (None, None, None)])
+@pytest.mark.parametrize("nothing_to_send", [False, True])
+def test_the_peak_memory_of_arm1_is_the_larger_of_its_two_steps(tmp_path, monkeypatch, nothing_to_send, rules, asking, peak):
+    """0안의 규칙 분석과 1안의 나머지는 다른 프로세스에서 돈다. 모델에 묻지 않아도 규칙 분석이 쓴 메모리를 잃지 않는다."""
+    root = _case(tmp_path)
+    zero = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    zero["measurements"]["max_memory_mb"] = rules
+    measure = poc_runner.measure
+    monkeypatch.setattr(poc_runner, "measure", lambda *args: (lambda got, spent: (got, {**spent, "max_memory_mb": asking}))(*measure(*args)))
+    if nothing_to_send:
+        monkeypatch.setattr(poc_runner, "_select", lambda *_: {})
+    one = poc_runner.run_arm1(zero, root, FakeChat({"fields": {}}), synthetic_case=True)
+    assert (one["measurements"]["max_memory_mb"], zero["measurements"]["max_memory_mb"]) == (peak, rules)
+
+
+def test_arm1_accepts_an_older_record_without_module_times(tmp_path):
+    root = _case(tmp_path)
+    zero = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    del zero["measurements"]["modules"]
+    one = poc_runner.run_arm1(zero, root, FakeChat({"fields": {}}), synthetic_case=True)
+    assert [row["module"] for row in one["measurements"]["modules"]] == ["llm"]
 
 
 def test_a_request_the_server_refused_is_counted_but_not_billed(tmp_path, monkeypatch):
