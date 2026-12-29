@@ -6,7 +6,7 @@ code/server_guard 안에서 실행한다. 있는 결과는 덮어쓰지 않고, 
 
 - 사례는 디스크의 폴더가 아니라 **지금 체크아웃한 커밋**에서 꺼내 쓴다. 커밋하지 않은 파일은 읽지도 보내지도 않는다.
 - 결과의 `commit`은 그 커밋이다. 코드나 사례에 커밋하지 않은 변경이 있으면 돌리지 않는다.
-- 0안은 ① `analyze_stack`과 ④ `detect_build`를 연결한다. `--plain`이면 연결하지 않는다(실행기의 기본값).
+- 0안은 ① `analyze_stack`, ③ `analyze_env_db`, ④ `detect_build`를 연결한다. ②와 시작 명령은 실행기에 들어 있다. `--plain`이면 연결하지 않는다(실행기의 기본값).
 - 1안은 같은 실행에서 모든 사례의 0안을 먼저 돌려 저장하고, 그 결과에서 시작한다. 예전 0안 결과를 받지 않으므로 규칙이나 사례가
   다른 결과와 섞이지 않고, 결과를 저장할 수 없는 폴더라면 첫 요청 전에 멈춘다.
 - 1안은 작업별 상한을 승인받은 뒤에만 돌린다(D-032). 상한은 감사 파일에 적힌 요청 수로 세므로, 다시 돌릴 때도 같은 파일을 쓴다.
@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from server_guard.build_rules import detect_build  # noqa: E402
+from server_guard.db_env import analyze_env_db  # noqa: E402
 from server_guard.llm_arm import Chat, is_audit_file, load_key  # noqa: E402
 from server_guard.poc_collect import NOT_COMPARED  # noqa: E402
 from server_guard.poc_runner import run_arm0, run_arm1, write_record  # noqa: E402
@@ -77,7 +78,7 @@ def _cases(root: Path, wanted: list[str] | None) -> list[str]:
 
 def run_case(args: argparse.Namespace, arm: int, root: Path, case: str, commit: str) -> None:
     if arm == 0:
-        tools = {} if args.plain else {"build": detect_build, "inspect_stack": analyze_stack}
+        tools = {} if args.plain else {"build": detect_build, "inspect_env": analyze_env_db, "inspect_stack": analyze_stack}
         record = run_arm0(root / case, case_id=case, commit=commit, **tools)
     else:
         chat = Chat(load_key(), args.model, args.max_calls, args.audit_log, max_output_tokens=args.max_output_tokens)
