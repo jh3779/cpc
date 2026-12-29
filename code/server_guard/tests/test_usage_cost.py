@@ -895,6 +895,36 @@ def test_the_same_deletion_seen_twice_does_not_cut_the_bin(again):
     assert (spans(line), line.missing, line.bin_unknown) == ([(9, 10), (10, 14)], (), False)
 
 
+@pytest.mark.parametrize("kept, unknown", [(at(10), False), (None, True)])
+def test_two_records_from_one_source_are_two_deletions_however_close(kept, unknown):
+    """한 출처의 두 삭제 사이에는 되살린 일이 있었다. 앞 삭제를 「휴지통에 남지 않음」으로 적어 뒀어도 둘째 삭제까지는 있었다."""
+    first = replace(ev("deleted", at(10), DISK), kept_until=kept)
+    line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), first, binned(at(10, 3), at(10, 3), source=uc.CLOUD_AUDIT)], as_of=at(15))
+    assert [(i.start, i.end) for i in line.intervals] == [(at(9), at(10)), *([] if unknown else [(at(10), at(10, 3))])]
+    assert line.bin_unknown == unknown
+
+
+def test_a_disk_that_went_with_its_server_is_split_only_by_its_own_second_deletion():
+    """10시 1분의 기록은 서버와 함께 지워진 그 일이고, 10시 3분의 기록은 되살린 뒤 다시 지운 것이다."""
+    events = [ev("created", at(9), DISK), binned(at(10, 1), at(20)), binned(at(10, 3), at(12))]
+    line = rebuild(uc.VOLUME, events, as_of=at(15), server_ends=[uc.DiskEnd(at(10), uc.CLOUD_AUDIT, at(9), True)])
+    assert [i.end for i in line.intervals] == [at(10), at(10, 3), at(12)] and not line.bin_unknown
+
+
+def test_a_deletion_long_after_its_server_took_the_disk_is_another_one():
+    """서버와 함께 지워진 뒤 두 시간이 지나 또 지운 기록이 왔다. 그 사이는 휴지통에 있었는지 모른다."""
+    line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), binned(at(12), at(14))], as_of=at(15),
+                   server_ends=[uc.DiskEnd(at(10), uc.CLOUD_AUDIT, at(9), True)])
+    assert (spans(line), line.bin_unknown) == ([(9, 10), (12, 14)], True)
+
+
+def test_a_restored_disk_that_went_with_a_server_was_deleted_once():
+    """앞서 따로 지운 적이 있어도, 서버와 함께 지워진 직후의 기록은 그 일이다."""
+    events = [ev("created", at(9), DISK), binned(at(10), at(20)), ev("created", at(11), DISK), binned(at(12, 1), at(14))]
+    line = rebuild(uc.VOLUME, events, as_of=at(15), server_ends=[uc.DiskEnd(at(12), uc.CLOUD_AUDIT, at(11), True)])
+    assert [(i.start, i.end) for i in line.intervals] == [(at(9), at(10)), (at(10), at(11)), (at(11), at(12)), (at(12), at(14))]
+
+
 def test_not_knowing_about_the_bin_is_said_only_for_deleted_storage():
     def unknown(kind, *events):
         return rebuild(kind, events, as_of=at(15)).bin_unknown

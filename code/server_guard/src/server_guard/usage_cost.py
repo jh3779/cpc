@@ -337,6 +337,7 @@ def _walk(kind: str, events: list[UsageEvent], ends: list[DiskEnd], as_of: datet
     end_unknown = False                                  # 지금 디스크가 이미 서버와 함께 지워졌을 수 있는가
     closed: set[datetime] = set()
     ended: tuple[datetime, dict[str, object]] | None = None   # 아직 휴지통 구간을 만들지 않은 삭제(시각, 사양). 디스크·스냅샷만
+    deleted_itself = False                               # `ended`에 디스크 자체의 삭제 기록이 있는가. 서버와 함께 지워진 것만 알면 False
     kept_until: datetime | None = None
     bin_unknown = False
 
@@ -407,7 +408,7 @@ def _walk(kind: str, events: list[UsageEvent], ends: list[DiskEnd], as_of: datet
                 alive, started_once = not gone, True
             elif event_type == _WITH_SERVER:
                 if alive and taken(event):
-                    ended = (at, dict(opened)) if open_at is not None else None
+                    ended, deleted_itself = (at, dict(opened)) if open_at is not None else None, False
                     close(at, source, *((DISK_END_UNKNOWN,) if end_unknown else ()))
                     alive, gone, closed_with_server = False, True, at
                     closed.add(at)
@@ -416,11 +417,13 @@ def _walk(kind: str, events: list[UsageEvent], ends: list[DiskEnd], as_of: datet
             else:                                        # DELETED
                 if kind != INSTANCE and open_at is not None:
                     ended = (at, dict(opened))
-                elif ended is not None and at - ended[0] > SAME_EVENT_WINDOW:
-                    # 되살린 기록 없이 또 지웠다. 휴지통에 있었든 되살려 썼든 요금은 같으므로 여기까지 잇고, 다시 지운 뒤는 따로 본다
-                    before = ended[1]
+                elif ended is not None and (deleted_itself or at - ended[0] > SAME_EVENT_WINDOW):
+                    # 되살린 기록 없이 또 지웠다. 휴지통에 있었든 되살려 썼든 요금은 같으므로 여기까지 잇고, 다시 지운 뒤는 따로 본다.
+                    # 휴지통에 남지 않았다고 적어 둔 것도 둘째 삭제가 있으면 틀린 것이다
+                    before, kept_until = ended[1], kept_until and max(kept_until, at)
                     settle_bin(at)
                     ended = (at, before)
+                deleted_itself = True
                 kept_until = event.kept_until or kept_until
                 if alive or open_at is not None:
                     if not started_once:

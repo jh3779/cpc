@@ -861,7 +861,9 @@ def test_a_disk_deleted_without_a_bin_is_known_to_be_gone(run, aws):
     aws.terminate()
     run(at(10, 5))
     assert bin_state(run)[1]                                       # 막 지웠으면 아직 휴지통 목록에 안 보일 수 있다
-    run(at(10, 20))
+    run(at(11, 19))
+    assert bin_state(run)[1]                                       # 10:05까지의 기록을 아직 한 번 더 읽는다
+    run(at(11, 20))
     assert bin_state(run) == (1, False, False, ())
 
 
@@ -872,7 +874,7 @@ def test_an_old_deletion_that_left_the_bin_before_we_looked_stays_unknown(run, a
     aws.terminate()
     aws.servers.clear()
     run(at(10, 1) + timedelta(days=1))
-    run(at(10, 21) + timedelta(days=1))
+    run(at(12) + timedelta(days=1))
     assert bin_state(run)[1]
 
 
@@ -903,7 +905,7 @@ def test_a_disk_deleted_on_its_own_without_a_bin_is_known_to_be_gone(run, aws, a
     run.store.save([created_volume(DISK, at(9), uc.RESOURCE_READ, size_gb=8, volume_type="gp3"),
                     *(changed(DISK, uc.DELETED, at(12), s) for s in sources)], collected_at=at(12))
     run(at(13))
-    run(at(13, 20))
+    run(at(14, 15))
     assert bin_state(run) == (3, False, False, ())
 
 
@@ -915,7 +917,7 @@ def test_a_disk_that_may_have_ended_earlier_is_not_said_to_be_unkept(run, aws):
     run.store.save([*made, created_volume(DISK, at(9), uc.RESOURCE_READ, size_gb=8, volume_type="gp3"),
                     changed(first, uc.DELETED, at(10), uc.CLOUD_AUDIT), changed(second, uc.DELETED, at(12), uc.CLOUD_AUDIT)], collected_at=at(12))
     run(at(13))
-    run(at(13, 20))
+    run(at(14, 15))
     assert bin_state(run) == (3, True, False, (uc.DISK_END_UNKNOWN,))
 
 
@@ -998,6 +1000,79 @@ def test_a_restored_disk_deleted_again_is_costed_only_until_then(run, aws, seen_
         [(at(11), 8, "gp3")] if seen_alive else [])
 
 
+def restored_right_after_the_bin_was_read(run, aws, monkeypatch, shown):
+    """10시에 지운 디스크를 10시 4분에 휴지통에서 보았고, 그 직후 되살렸다. `shown`이면 이어서 읽은 자원 목록에도 나온다."""
+    disk, read = deleted_at_ten(run, aws), aws.list_volumes_in_recycle_bin
+
+    def then_restore(*args, **kw):
+        page = read(*args, **kw)
+        if aws.now == at(10, 4) and page["Volumes"]:
+            aws.binned.clear()
+            aws.disks.update({"vol-1": disk} if shown else {})
+        return page
+    monkeypatch.setattr(aws, "list_volumes_in_recycle_bin", then_restore)
+    run(at(10, 4))
+    aws.disks["vol-1"] = disk
+
+
+@pytest.mark.parametrize("shown", [True, False])
+@pytest.mark.parametrize("keep_days, hours_kept", [(0, 0), (7, 3)])
+def test_a_disk_restored_and_deleted_again_within_minutes_is_costed_only_until_then(run, aws, monkeypatch, shown, keep_days, hours_kept):
+    restored_right_after_the_bin_was_read(run, aws, monkeypatch, shown)
+    aws.now, aws.keep_days = at(10, 5), keep_days
+    delete_the_disk(aws)
+    for when in (at(10, 14), at(10, 24), at(10, 40), at(13, 5)):
+        run(when)
+    cost = run.cost()[1][DISK]
+    assert hours(cost, at(13, 5)) == pytest.approx(1 + 5 / 60 + hours_kept) and not cost.bin_unknown
+    assert cost.reasons == ((uc.WEAK_SOURCE,) if shown else (uc.CREATE_MISSING,))
+    assert [e.occurred_at for e in run.store.load(ACCT) if e.source == uc.CPC_RECORD] == ([at(10, 4)] if shown else [])
+    assert run.collector._unrecorded[ACCT, REGION] == []            # 적은 것을 회차마다 다시 적지 않는다
+
+
+def test_a_restored_disk_that_is_gone_again_is_kept_even_without_the_bin_permission(run, aws):
+    aws.fail["volumes_bin"] = refused("UnauthorizedOperation")
+    disk = deleted_at_ten(run, aws)
+    run(at(10, 30))
+    aws.disks["vol-1"] = disk
+    run(at(11))
+    aws.now = at(11, 4)
+    delete_the_disk(aws)
+    for when in (at(11, 10), at(11, 20), at(11, 40)):
+        run(when)
+    assert [e.occurred_at for e in run.store.load(ACCT) if e.source == uc.CPC_RECORD] == [at(11)]
+
+
+def test_a_disk_still_shown_after_it_went_into_the_bin_is_not_a_restored_one(run, aws):
+    """자원 목록이 늦게 바뀌었다. 다음에 보니 처음 지운 그대로 휴지통에 있다."""
+    aws.disks["vol-1"] = deleted_at_ten(run, aws)
+    run(at(10, 4))
+    aws.disks.clear()
+    for when in (at(10, 14), at(10, 24), at(10, 40), at(13)):
+        run(when)
+    assert uc.CPC_RECORD not in {e.source for e in run.store.load(ACCT)}
+    assert bin_state(run) == (4, False, True, ())
+
+
+def test_a_second_deletion_whose_record_came_late_brings_the_cost_back(run, aws):
+    """되살렸다가 10시 20분에 다시 지웠는데 그 기록만 늦다. 겹쳐 읽는 동안 오면 확정하지 않고, 그보다 늦으면(서비스를 다시 켤 때) 확정한 것을 버린다."""
+    deleted_at_ten(run, aws)
+    aws.binned.clear()
+    aws.keep_days = 0
+    run(at(10, 25))
+    for when in (at(10, 40), at(11, 39)):
+        run(when)
+        assert bin_state(run)[1]
+    run(at(11, 40))
+    assert bin_state(run) == (1, False, False, ())                 # 여기까지는 둘째 삭제를 알 길이 없다
+    run.store.save([changed(DISK, uc.DELETED, at(10, 20), uc.CLOUD_AUDIT)], collected_at=at(11, 45))
+    total, unknown, _, reasons = bin_state(run)
+    assert (total, unknown, reasons) == (pytest.approx(1 + 20 / 60), True, (uc.CREATE_MISSING,))
+    for when in (at(11, 50), at(13, 5)):
+        run(when)
+    assert bin_state(run)[:2] == (pytest.approx(1 + 20 / 60), False)
+
+
 def test_a_disk_still_shown_right_after_its_deletion_is_not_a_restored_one(run, aws):
     disk = deleted_at_ten(run, aws, keep_days=0)
     aws.disks["vol-1"] = disk
@@ -1042,7 +1117,7 @@ def test_a_deletion_whose_record_came_late_is_known_to_be_unkept(run, aws):
     run(at(9, 50))
     aws.now = at(10)
     delete_the_disk(aws)
-    for when in (at(10, 10), at(10, 20), at(10, 30), at(10, 40), at(11)):
+    for when in (at(10, 10), at(10, 20), at(10, 30), at(10, 40), at(12)):
         run(when)
     assert (at(10, 10), uc.CPC_RECORD) in {(e.occurred_at, e.source) for e in run.store.load(ACCT)}
     assert bin_state(run) == (1, False, False, ())
