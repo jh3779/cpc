@@ -34,7 +34,7 @@ def _config(**over) -> dict:
                 read_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-read",
                 delete_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-delete",
                 tag_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-tag",
-                template_version="org-setup-v05", broker_principal_arn=BROKER, issued_owner_ids=[])
+                template_version="org-setup-v06", broker_principal_arn=BROKER, issued_owner_ids=[])
     data.update(over)
     return data
 
@@ -429,7 +429,7 @@ def test_a_wrong_owner_id_is_refused_before_aws(tmp_path, owner, dry_run):
 
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_an_unreadable_template_is_refused_before_aws(tmp_path, monkeypatch, dry_run):
-    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v05", tmp_path / "missing-template.json")
+    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v06", tmp_path / "missing-template.json")
     sessions = Sessions()
     with pytest.raises(OrgAwsError):
         _run(tmp_path, sessions=sessions, dry_run=dry_run)

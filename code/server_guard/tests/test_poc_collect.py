@@ -160,7 +160,7 @@ def test_secret_names_without_values_are_still_scored(tmp_path):
 
 def test_a_case_without_an_answer_is_not_scored(tmp_path):
     _save(tmp_path, _record("03", 0, _answer()))
-    result = collect([tmp_path], ANSWERS, ["03"])
+    result = collect([tmp_path], tmp_path / "no-answers", ["03"])
     assert _codes(result) == ["answer_missing_or_invalid"] and result["rows"] == []
 
 
