@@ -1,0 +1,284 @@
+{
+  "case_id": "T13",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 35,
+          "line_end": 35
+        },
+        {
+          "path": "src/index.ts",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "javascript",
+          "evidence": [
+            {
+              "path": "tsconfig.json",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        },
+        {
+          "value": "typescript",
+          "evidence": [
+            {
+              "path": "tsconfig.json",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "tsconfig.json",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": "tsconfig_present"
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "23.11.1",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".tool-versions",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 23,
+          "line_end": 23
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "express",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/server.ts",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "src/server.ts",
+          "line_start": 14,
+          "line_end": 14
+        },
+        {
+          "path": "package.json",
+          "line_start": 22,
+          "line_end": 22
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "src/index.ts",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 35,
+              "line_end": 35
+            },
+            {
+              "path": "package.json",
+              "line_start": 47,
+              "line_end": 50
+            },
+            {
+              "path": "src/index.ts",
+              "line_start": 4,
+              "line_end": 4
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 35,
+          "line_end": 35
+        },
+        {
+          "path": "package.json",
+          "line_start": 47,
+          "line_end": 50
+        },
+        {
+          "path": "src/index.ts",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": "built_output"
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 8080,
+          "evidence": [
+            {
+              "path": "src/common/utils/envConfig.ts",
+              "line_start": 11,
+              "line_end": 11
+            },
+            {
+              "path": "src/index.ts",
+              "line_start": 4,
+              "line_end": 4
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/common/utils/envConfig.ts",
+          "line_start": 11,
+          "line_end": 11
+        },
+        {
+          "path": "src/index.ts",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "COMMON_RATE_LIMIT_MAX_REQUESTS",
+        "COMMON_RATE_LIMIT_WINDOW_MS",
+        "CORS_ORIGIN",
+        "HOST",
+        "NODE_ENV",
+        "PORT"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/common/utils/envConfig.ts",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "src/common/utils/envConfig.ts",
+          "line_start": 9,
+          "line_end": 9
+        },
+        {
+          "path": "src/common/utils/envConfig.ts",
+          "line_start": 11,
+          "line_end": 11
+        },
+        {
+          "path": "src/common/utils/envConfig.ts",
+          "line_start": 13,
+          "line_end": 13
+        },
+        {
+          "path": "src/common/utils/envConfig.ts",
+          "line_start": 15,
+          "line_end": 15
+        },
+        {
+          "path": "src/common/utils/envConfig.ts",
+          "line_start": 17,
+          "line_end": 17
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_database"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "pnpm",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pnpm-lock.yaml",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 18,
+          "line_end": 18
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "confirmed",
+      "value": "pnpm run build",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 11,
+          "line_end": 11
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 20,
+          "line_end": 20
+        }
+      ],
+      "reason": null
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "node",
+          "dist/index.js"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 35,
+          "line_end": 35
+        }
+      ],
+      "reason": null
+    }
+  }
+}

@@ -1,0 +1,259 @@
+{
+  "case_id": "T02",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 51,
+          "line_end": 51
+        },
+        {
+          "path": "manage.py",
+          "line_start": 13,
+          "line_end": 13
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 51,
+          "line_end": 51
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": "not_declared"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "flask",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "openelevationservice/server/__init__.py",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "openelevationservice/server/__init__.py",
+          "line_start": 18,
+          "line_end": 18
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "manage:app",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 51,
+          "line_end": 51
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 33,
+          "line_end": 33
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 46,
+          "line_end": 46
+        },
+        {
+          "path": "manage.py",
+          "line_start": 13,
+          "line_end": 13
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 5000,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 51,
+          "line_end": 51
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 32,
+          "line_end": 32
+        },
+        {
+          "path": "gunicorn_config.py",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "APP_SETTINGS",
+        "OES_LOGLEVEL",
+        "SRTMPASS",
+        "SRTMUSER",
+        "TESTING"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "openelevationservice/__init__.py",
+          "line_start": 11,
+          "line_end": 11
+        },
+        {
+          "path": "openelevationservice/server/__init__.py",
+          "line_start": 30,
+          "line_end": 30
+        },
+        {
+          "path": "openelevationservice/server/db_import/filestreams.py",
+          "line_start": 34,
+          "line_end": 35
+        },
+        {
+          "path": "openelevationservice/server/utils/logger.py",
+          "line_start": 18,
+          "line_end": 18
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "openelevationservice/server/config.py",
+              "line_start": 18,
+              "line_end": 18
+            },
+            {
+              "path": "openelevationservice/server/__init__.py",
+              "line_start": 34,
+              "line_end": 34
+            },
+            {
+              "path": "requirements.txt",
+              "line_start": 18,
+              "line_end": 18
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "openelevationservice/server/config.py",
+          "line_start": 18,
+          "line_end": 18
+        },
+        {
+          "path": "openelevationservice/server/__init__.py",
+          "line_start": 34,
+          "line_end": 34
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 18,
+          "line_end": 18
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "pip",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 41,
+          "line_end": 41
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 41,
+          "line_end": 41
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 51,
+          "line_end": 51
+        }
+      ],
+      "reason": "install_only"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "/oes_venv/bin/gunicorn",
+          "--config",
+          "/deploy/gunicorn_config.py",
+          "manage:app"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 51,
+          "line_end": 51
+        }
+      ],
+      "reason": null
+    }
+  }
+}

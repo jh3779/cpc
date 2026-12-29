@@ -1,0 +1,238 @@
+{
+  "case_id": "T17",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "pom.xml",
+          "line_start": 50,
+          "line_end": 50
+        },
+        {
+          "path": "src/main/java/com/farukgenc/boilerplate/springboot/SpringBootBoilerplateApplication.java",
+          "line_start": 6,
+          "line_end": 12
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pom.xml",
+          "line_start": 32,
+          "line_end": 32
+        },
+        {
+          "path": "src/main/java/com/farukgenc/boilerplate/springboot/SpringBootBoilerplateApplication.java",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "25",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pom.xml",
+          "line_start": 32,
+          "line_end": 32
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "spring",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pom.xml",
+          "line_start": 50,
+          "line_end": 50
+        },
+        {
+          "path": "src/main/java/com/farukgenc/boilerplate/springboot/SpringBootBoilerplateApplication.java",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/main/java/com/farukgenc/boilerplate/springboot/SpringBootBoilerplateApplication.java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "src/main/java/com/farukgenc/boilerplate/springboot/SpringBootBoilerplateApplication.java",
+          "line_start": 6,
+          "line_end": 12
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": "expose_only"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "POSTGRES_DB_SERVER_ADDRESS",
+        "POSTGRES_DB_SERVER_PORT",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_USER"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 7,
+          "line_end": 9
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "src/main/resources/application.yml",
+              "line_start": 7,
+              "line_end": 7
+            },
+            {
+              "path": "pom.xml",
+              "line_start": 80,
+              "line_end": 81
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "pom.xml",
+          "line_start": 80,
+          "line_end": 81
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "maven",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pom.xml",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": ".github/workflows/publish.yml",
+          "line_start": 22,
+          "line_end": 22
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "mvn -B package --file pom.xml",
+          "evidence": [
+            {
+              "path": ".github/workflows/publish.yml",
+              "line_start": 22,
+              "line_end": 22
+            }
+          ]
+        },
+        {
+          "value": "mvn clean install",
+          "evidence": [
+            {
+              "path": "README.md",
+              "line_start": 29,
+              "line_end": 29
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": ".github/workflows/publish.yml",
+          "line_start": 22,
+          "line_end": 22
+        },
+        {
+          "path": "README.md",
+          "line_start": 29,
+          "line_end": 29
+        }
+      ],
+      "reason": "conflicting_evidence"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "java",
+          "-jar",
+          "spring-boot-boilerplate.jar"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    }
+  }
+}

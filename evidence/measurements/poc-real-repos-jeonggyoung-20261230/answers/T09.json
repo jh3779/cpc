@@ -1,0 +1,488 @@
+{
+  "case_id": "T09",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 86,
+          "line_end": 90
+        },
+        {
+          "path": "config/wsgi.py",
+          "line_start": 16,
+          "line_end": 16
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".python-version",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 86,
+          "line_end": 86
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "3.14",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".python-version",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 79,
+          "line_end": 79
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "django",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "config/wsgi.py",
+          "line_start": 12,
+          "line_end": 12
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 81,
+          "line_end": 81
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "config.wsgi:application",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 86,
+          "line_end": 86
+        },
+        {
+          "path": "config/wsgi.py",
+          "line_start": 16,
+          "line_end": 16
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 8000,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 87,
+          "line_end": 87
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "ACCOUNT_EMAIL_VERIFICATION",
+        "ACCOUNT_EMAIL_VERIFICATION_ENABLED",
+        "ACCOUNT_LOGIN_BY_CODE_ENABLED",
+        "ADMIN_URL",
+        "ALLOWED_HOSTS",
+        "CHRISDEVCODE_LOG_LEVEL",
+        "CONN_MAX_AGE",
+        "DATABASE_URL",
+        "DEBUG",
+        "DEFAULT_FROM_EMAIL",
+        "DEV_SUPERUSER_EMAIL",
+        "DEV_SUPERUSER_PASSWORD",
+        "DJANGO_LOG_LEVEL",
+        "EMAIL_BACKEND",
+        "EMAIL_HOST",
+        "EMAIL_HOST_PASSWORD",
+        "EMAIL_HOST_USER",
+        "EMAIL_PORT",
+        "EMAIL_TIMEOUT",
+        "EMAIL_USE_SSL",
+        "EMAIL_USE_TLS",
+        "ENABLE_DEBUG_TOOLBAR",
+        "FRONTEND_URL",
+        "GOOGLE_CLIENT_ID",
+        "GOOGLE_CLIENT_SECRET",
+        "LOGINOUT_SERVER",
+        "REDIS_HOST",
+        "REDIS_PORT",
+        "REDIS_TLS_URL",
+        "REDIS_URL",
+        "RESEND_API_KEY",
+        "SECRET_KEY",
+        "SECURE_HSTS_INCLUDE_SUBDOMAINS",
+        "SECURE_HSTS_PRELOAD",
+        "SECURE_HSTS_SECONDS",
+        "SENTRY_DSN",
+        "SENTRY_ENVIRONMENT",
+        "SENTRY_TRACES_SAMPLE_RATE",
+        "SERVER_EMAIL",
+        "UMAMI_SCRIPT_URL",
+        "UMAMI_WEBSITE_ID",
+        "USE_HTTPS_IN_ABSOLUTE_URLS"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "apps/web/management/commands/runserver.py",
+          "line_start": 35,
+          "line_end": 35
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 36,
+          "line_end": 37
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 132,
+          "line_end": 132
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 136,
+          "line_end": 136
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 212,
+          "line_end": 212
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 267,
+          "line_end": 267
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 272,
+          "line_end": 272
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 276,
+          "line_end": 276
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 280,
+          "line_end": 281
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 319,
+          "line_end": 319
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 383,
+          "line_end": 384
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 392,
+          "line_end": 392
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 400,
+          "line_end": 403
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 406,
+          "line_end": 407
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 409,
+          "line_end": 409
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 443,
+          "line_end": 443
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 445,
+          "line_end": 446
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 485,
+          "line_end": 485
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 492,
+          "line_end": 493
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 513,
+          "line_end": 513
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 517,
+          "line_end": 517
+        },
+        {
+          "path": "config/settings/prod.py",
+          "line_start": 15,
+          "line_end": 16
+        },
+        {
+          "path": "config/settings/prod.py",
+          "line_start": 27,
+          "line_end": 27
+        },
+        {
+          "path": "config/settings/prod.py",
+          "line_start": 36,
+          "line_end": 36
+        },
+        {
+          "path": "config/settings/prod.py",
+          "line_start": 67,
+          "line_end": 67
+        },
+        {
+          "path": "config/settings/prod.py",
+          "line_start": 69,
+          "line_end": 70
+        },
+        {
+          "path": "config/settings/prod.py",
+          "line_start": 83,
+          "line_end": 83
+        },
+        {
+          "path": "config/settings/prod.py",
+          "line_start": 92,
+          "line_end": 92
+        },
+        {
+          "path": "config/settings/prod.py",
+          "line_start": 94,
+          "line_end": 94
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "config/settings/prod.py",
+              "line_start": 30,
+              "line_end": 33
+            },
+            {
+              "path": "Dockerfile",
+              "line_start": 39,
+              "line_end": 39
+            },
+            {
+              "path": "pyproject.toml",
+              "line_start": 90,
+              "line_end": 90
+            }
+          ]
+        },
+        {
+          "value": "redis",
+          "evidence": [
+            {
+              "path": "config/settings/base.py",
+              "line_start": 452,
+              "line_end": 457
+            },
+            {
+              "path": "config/settings/prod.py",
+              "line_start": 10,
+              "line_end": 10
+            },
+            {
+              "path": "pyproject.toml",
+              "line_start": 91,
+              "line_end": 91
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "config/settings/prod.py",
+          "line_start": 30,
+          "line_end": 33
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 39,
+          "line_end": 39
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 90,
+          "line_end": 90
+        },
+        {
+          "path": "config/settings/base.py",
+          "line_start": 452,
+          "line_end": 457
+        },
+        {
+          "path": "config/settings/prod.py",
+          "line_start": 10,
+          "line_end": 10
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 91,
+          "line_end": 91
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "uv",
+          "evidence": [
+            {
+              "path": "uv.lock",
+              "line_start": 1,
+              "line_end": 1
+            },
+            {
+              "path": "Dockerfile",
+              "line_start": 73,
+              "line_end": 73
+            }
+          ]
+        },
+        {
+          "value": "npm",
+          "evidence": [
+            {
+              "path": "package-lock.json",
+              "line_start": 1,
+              "line_end": 1
+            },
+            {
+              "path": "Dockerfile",
+              "line_start": 19,
+              "line_end": 19
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "uv.lock",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 73,
+          "line_end": 73
+        },
+        {
+          "path": "package-lock.json",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 19,
+          "line_end": 19
+        }
+      ],
+      "reason": "conflicting_tools"
+    },
+    "build_command": {
+      "status": "confirmed",
+      "value": "npm run build",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 24,
+          "line_end": 24
+        }
+      ],
+      "reason": null
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "gunicorn",
+          "config.wsgi:application",
+          "--bind",
+          "0.0.0.0:8000",
+          "--workers",
+          "3",
+          "--access-logfile",
+          "-",
+          "--error-logfile",
+          "-"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 86,
+          "line_end": 90
+        }
+      ],
+      "reason": null
+    }
+  }
+}

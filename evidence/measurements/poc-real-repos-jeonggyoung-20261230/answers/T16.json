@@ -1,0 +1,233 @@
+{
+  "case_id": "T16",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 31,
+          "line_end": 31
+        },
+        {
+          "path": "src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java",
+          "line_start": 6,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 3,
+          "line_end": 3
+        },
+        {
+          "path": "src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "1.11",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 14,
+          "line_end": 14
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "spring",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 31,
+          "line_end": 31
+        },
+        {
+          "path": "src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java",
+          "line_start": 6,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_declared"
+    },
+    "env_names": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_signal"
+    },
+    "db_candidates": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "src/main/resources/application.properties",
+              "line_start": 1,
+              "line_end": 1
+            },
+            {
+              "path": "build.gradle",
+              "line_start": 39,
+              "line_end": 39
+            }
+          ]
+        },
+        {
+          "value": "h2",
+          "evidence": [
+            {
+              "path": "src/main/resources/application-local.properties",
+              "line_start": 1,
+              "line_end": 1
+            },
+            {
+              "path": "build.gradle",
+              "line_start": 40,
+              "line_end": 40
+            },
+            {
+              "path": "build.gradle",
+              "line_start": 51,
+              "line_end": 51
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "build.gradle",
+          "line_start": 39,
+          "line_end": 39
+        },
+        {
+          "path": "src/main/resources/application-local.properties",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "build.gradle",
+          "line_start": 40,
+          "line_end": 40
+        },
+        {
+          "path": "build.gradle",
+          "line_start": 51,
+          "line_end": 51
+        }
+      ],
+      "reason": "environment_dependent"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "gradle",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": ".circleci/config.yml",
+          "line_start": 18,
+          "line_end": 18
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "./gradlew build -x test",
+          "evidence": [
+            {
+              "path": ".circleci/config.yml",
+              "line_start": 18,
+              "line_end": 18
+            }
+          ]
+        },
+        {
+          "value": "./gradlew assemble",
+          "evidence": [
+            {
+              "path": ".circleci/config.yml",
+              "line_start": 80,
+              "line_end": 80
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": ".circleci/config.yml",
+          "line_start": 18,
+          "line_end": 18
+        },
+        {
+          "path": ".circleci/config.yml",
+          "line_start": 80,
+          "line_end": 80
+        }
+      ],
+      "reason": "ci_only"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_run_command"
+    }
+  }
+}
