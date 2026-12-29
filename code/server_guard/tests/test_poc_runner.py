@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from server_guard import poc_runner
-from server_guard.poc_fields import FIELD_NAMES, field
+from server_guard.poc_fields import FIELD_NAMES, SKIPPED_DIRS, field
 
 
 class FakeChat:
@@ -325,6 +325,16 @@ def test_a_manifest_in_a_test_folder_is_not_another_runtime(tmp_path, folder):
         (root / name).write_text(text, encoding="utf-8")
     fields = poc_runner.run_arm0(root, case_id="01", commit="0000000")["fields"]
     assert (fields["language"]["status"], fields["language"]["value"]) == ("confirmed", "python"), fields["language"]
+
+
+@pytest.mark.parametrize("folder", sorted(SKIPPED_DIRS))
+def test_the_built_in_rules_skip_the_same_folders_as_the_other_analyses(tmp_path, folder):
+    root = tmp_path / "case"
+    (root / folder).mkdir(parents=True)
+    (root / folder / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
+    (root / folder / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
+    fields = poc_runner.run_arm0(root, case_id="01", commit="0000000")["fields"]
+    assert {fields[name]["status"] for name in ("is_server", "language", "framework")} == {"unknown"}, fields
 
 
 def test_arm0_on_a_linked_root_records_every_field(tmp_path):
@@ -917,6 +927,22 @@ def test_not_applicable_is_taken_only_for_the_build_command(tmp_path, name):
         assert {"code": "llm_field_rejected", "path": None, "field": name} in record["errors"]
 
 
+def test_a_record_that_utf8_cannot_hold_is_still_saved(tmp_path):
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000") | {"commit": "끝\ud800"}
+    assert json.loads(poc_runner.write_record(tmp_path / "out", record).read_text(encoding="utf-8")) == record
+
+
+def test_the_prompt_explains_only_the_asked_fields(tmp_path):
+    (tmp_path / "Dockerfile").write_text("FROM python:3.12\nEXPOSE 8000\n", encoding="utf-8")
+    base = poc_runner.run_arm0(tmp_path, case_id="x", commit="c")
+    base["fields"]["port"] = {"status": "confirmed", "value": 8000, "candidates": [], "evidence": [], "reason": None}
+    chat = FakeChat({"fields": {}})
+    poc_runner.run_arm1(base, tmp_path, chat, synthetic_case=True)
+    rules = chat.prompts[0].split("\n필드 기준\n")[1].split("\n\n=== ")[0]
+    assert "- db_candidates: " in rules and "PostgreSQL은 postgres로 적는다" in rules
+    assert "- port: " not in rules                                       # 규칙이 확정한 필드는 묻지 않는다
+
+
 def test_the_prompt_allows_not_applicable_only_for_the_build_command(tmp_path):
     chat = FakeChat()
     _arm1(tmp_path, chat)
@@ -1188,7 +1214,10 @@ def test_no_request_is_sent_past_the_cap_when_the_file_is_emptied_during_a_retry
     assert record["usage"]["calls"] is None
 
 
-@pytest.mark.parametrize("earlier", ['{"status": "reserved", "call_id": "earlier"}\n', '{"status": "ok"}\n', "{broken\n"], ids=["reserved", "old_format", "broken"])
+EARLIER = '{"status": "reserved", "call_id": "earlier", "ts": "2026-01-01T00:00:00+00:00", "prompt_sha256": "' + "a" * 64 + '"}\n'     # 이전 실행의 예약 줄
+
+
+@pytest.mark.parametrize("earlier", [EARLIER, EARLIER.replace('"reserved", "call_id": "earlier"', '"ok"'), "{broken\n"], ids=["reserved", "old_format", "broken"])
 def test_calls_of_earlier_runs_may_not_vanish_from_the_file_either(tmp_path, monkeypatch, earlier):
     """승인 2회 중 1회는 이전 실행이 썼다. 그 줄이 이번 첫 요청 중에 사라져도 셋째 요청을 보내지 않는다."""
     chat = _real_chat(tmp_path, monkeypatch, 429, max_calls=2)
@@ -1257,7 +1286,7 @@ def test_calls_read_when_the_cap_was_reached_are_remembered_too(tmp_path, monkey
     """상한에 닿아 멈춘 뒤 이전 실행의 줄이 사라져도 그 자리를 다시 쓰지 않는다."""
     from server_guard import llm_arm
     chat = _real_chat(tmp_path, monkeypatch, max_calls=1)
-    Path(chat.audit_path).write_text('{"status": "reserved", "call_id": "earlier"}\n', encoding="utf-8")
+    Path(chat.audit_path).write_text(EARLIER, encoding="utf-8")
     with pytest.raises(llm_arm.CallCapReached):
         chat.json_call("a")
     os.truncate(chat.audit_path, 0)
@@ -1283,7 +1312,7 @@ def test_an_audit_file_swapped_between_opening_and_locking_sends_nothing(tmp_pat
     """승인 1회는 이전 실행이 썼다. 파일을 연 직후 같은 경로가 빈 파일을 가리켜도 0회로 세지 않는다."""
     from server_guard import llm_arm
     path, old, new = tmp_path / "audit.jsonl", tmp_path / "old.jsonl", tmp_path / "new.jsonl"
-    earlier = '{"status": "reserved", "call_id": "earlier"}\n'
+    earlier = EARLIER
     (old if how == "link" else path).write_text(earlier, encoding="utf-8")
     new.touch()
     if how == "link":

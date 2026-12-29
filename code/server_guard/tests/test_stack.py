@@ -8,9 +8,13 @@ from pathlib import Path
 import pytest
 
 from server_guard.build_run_mock import TOOL as BUILD_TOOL
+from server_guard.poc_fields import SKIPPED_DIRS
 from server_guard.poc_runner import STACK_FIELDS, run_arm0
 from server_guard.poc_scoring import score_field
-from server_guard.stack import MAX_THEN_FILES, TOOL, _Files, _node_serve_line, analyze_stack
+from server_guard.stack import TOOL, analyze_stack
+from server_guard.stack_base import _Files
+from server_guard.stack_js_web import MAX_THEN_FILES
+from server_guard.stack_node import _node_serve_line
 
 POC = Path(__file__).parent / "data" / "poc"
 FASTAPI = "from fastapi import FastAPI\n\napp = FastAPI()\n"
@@ -1488,3 +1492,30 @@ def test_a_long_comment_does_not_slow_the_timer_check(tmp_path):
     started = time.perf_counter()
     found, _ = _plain_node(tmp_path, f'import {{ app }} from "./h.js";\n{source}\n', 'import { Server } from "http";\nexport const app = new Server();\n')
     assert found == "confirmed" and time.perf_counter() - started < 1
+
+
+# ---- 건너뛸 폴더(#487 1번) ----
+@pytest.mark.parametrize("folder", sorted(SKIPPED_DIRS))
+def test_an_app_only_in_a_skipped_folder_is_not_a_confirmed_server(tmp_path, folder):
+    (tmp_path / folder).mkdir()
+    (tmp_path / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
+    (tmp_path / folder / "main.py").write_text(FASTAPI, encoding="utf-8")
+    server = analyze_stack(tmp_path)["fields"]["is_server"]
+    assert server["status"] == "candidate" and all(e["path"] == "requirements.txt" for c in server["candidates"] for e in c["evidence"]), server
+
+
+@pytest.mark.parametrize("folder", sorted(SKIPPED_DIRS))
+def test_a_function_only_in_a_skipped_folder_does_not_decide_the_runtime(tmp_path, folder):
+    (tmp_path / folder).mkdir()
+    (tmp_path / folder / "lambda_function.py").write_text("def lambda_handler(event, context):\n    return 1\n", encoding="utf-8")
+    fields = analyze_stack(tmp_path)["fields"]
+    assert {(field["status"], field["reason"]) for field in fields.values()} == {("unknown", "no_runtime_evidence")}, fields
+
+
+def test_a_start_command_still_reads_the_file_it_names_in_a_skipped_folder(tmp_path):
+    (tmp_path / "build").mkdir()
+    (tmp_path / "requirements.txt").write_text("fastapi\nuvicorn\n", encoding="utf-8")
+    (tmp_path / "build" / "main.py").write_text(FASTAPI + "\nif __name__ == \"__main__\":\n    import uvicorn\n    uvicorn.run(app)\n", encoding="utf-8")
+    (tmp_path / "Dockerfile").write_text('FROM python:3.12\nWORKDIR /app\nCOPY . .\nCMD ["python", "build/main.py"]\n', encoding="utf-8")
+    server = analyze_stack(tmp_path)["fields"]["is_server"]
+    assert server["value"] is True and "build/main.py" in {e["path"] for e in server["evidence"]}, server

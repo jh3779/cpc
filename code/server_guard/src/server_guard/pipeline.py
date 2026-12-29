@@ -25,7 +25,7 @@ from .provider_profile import AWS, ProviderProfile
 from .proposals import contains_instruction_like, review_functions
 from .reproposal import MAX_ROUNDS, enabled, normalize_duplicates, refine
 from .safety_nets import PROTECTION_UNKNOWN, destroyed_volumes, protection_hold, recycle_bin_coverage, recycle_bin_hold, volume_safety_hold
-from .stop_proof import backup_after_stop_hold, stop_proof_tags
+from .stop_proof import backup_after_stop_hold, has_stop_tags, stop_proof_tags
 
 
 # ---------- 제안 ----------
@@ -264,6 +264,9 @@ class Pipeline:
     approvers: frozenset[str] = frozenset({"owner"})
     policy_version: str = "v1"
     max_backup_age: timedelta = timedelta(hours=24)
+    # 오래된 백업을 승인을 묻기 전에 새로 만들지. 사람이 백업을 보고 **먼저 승인한 뒤** 돌리는 경로(웹)는 끈다 — 승인 뒤에 백업을 바꾸면
+    # 그 사이 달라진 원본까지 이전 승인으로 지울 수 있다. 끄면 게이트가 보류하고, 사람이 백업을 다시 만들어 새로 승인한다
+    refresh_stale_backup: bool = True
     required_restore_depth: str = "content"       # 삭제가 요구하는 복원 검사 깊이(D-067 ②). 낮추려면 새 결정이 필요하다
     profile: ProviderProfile = AWS                # 클라우드별 규칙 묶음. 사전 보류와 최종 게이트가 같은 묶음을 본다(`volume_safety_nets`가 꺼진 클라우드는 Recycle Bin·붙임 기록을 묻지 않는다)
     approval_ttl: timedelta = timedelta(hours=3)
@@ -415,6 +418,8 @@ class Pipeline:
     def _prepare_backup(self, item: Item) -> str | None:
         """삭제 전: 백업이 없으면 만들고, 복원 검사를 요청해 끝날 때까지 기다린다(조건 대기). 서버 삭제는 **멈춘 뒤의 백업**이 필요하다(D-099 ④) —
         지금은 증명할 수 없으면(실행 중·기록 없음) 아무것도 만들지 않고 그 이유를 돌려주고, 증명 태그가 없는 백업만 있으면 새로 뜬다.
+        게이트가 받지 않을 만큼 오래된 백업(`max_backup_age` 초과)만 있어도 새로 뜬다 — 그대로 두면 승인을 받아도 매번 `backup_stale`로 보류된다.
+        준비하는 사이에 한도를 넘긴 백업은 한 번만 더 새로 뜨고, 그래도 넘으면 `backup_stale`을 돌려준다(승인을 묻지 않는다).
         보호를 켠 서버·DB는 아무것도 만들지 않고 보존한다(D-099 3번)."""
         if (code := self._protection_hold(item)) is not None:
             return code
@@ -426,17 +431,44 @@ class Pipeline:
                 return code
         if (code := self._recycle_hold(item)) is not None:
             return code
-        for vid in self._volumes_of(item.resource_id, item.kind):
+        code = self._back_up(self._volumes_of(item.resource_id, item.kind), server)
+        if code is None and self.refresh_stale_backup and (expired := self._stale_backups(item)):
+            code = self._back_up(expired, server) or ("backup_stale" if self._stale_backups(item) else None)
+        return code
+
+    def _stale_backups(self, item: Item) -> list[str]:
+        """가장 최근 백업이 `max_backup_age`를 넘긴 볼륨 ID. 백업이 없는 볼륨은 세지 않는다(게이트가 `no_backup`으로 판정)."""
+        return [v for v in self._volumes_of(item.resource_id, item.kind)
+                if (st := self.verifier.status(v)) is not None and st.age > self.max_backup_age]
+
+    def _snapshot_in_progress(self, vid: str, server: Instance | None) -> str | None:
+        """앞 실행이 만들기 시작해 아직 끝나지 않은 스냅샷 ID. 요청 ID는 실행마다 달라질 수 있어 볼륨으로 찾는다 — 다시 돌릴 때마다 스냅샷이 늘지 않게.
+        완료되면 검증기가 고를 **가장 새** 스냅샷만 본다. 한도를 넘겼거나, 서버인데 지금 멈춘 뒤의 백업이라는 증명(D-099 ④)이 없으면 쓰지 않는다."""
+        newest = max((s for s in self.cloud.list_snapshots(vid) if s.state != "error"), key=lambda s: s.created_at, default=None)
+        if newest is None or newest.state != "pending" or self.clock.now() - newest.created_at > self.max_backup_age:
+            return None
+        return newest.id if server is None or has_stop_tags(newest, server) else None
+
+    def _back_up(self, volume_ids: list[str], server: Instance | None) -> str | None:
+        """볼륨마다 쓸 백업을 마련하고 복원 검사가 끝나기를 기다린다. 오래된 백업을 대신할 것이 제때 끝나지 않으면 `backup_stale`."""
+        for vid in volume_ids:
+            sid = self._snapshot_in_progress(vid, server)      # 백업 상태보다 먼저 읽는다 — 그 사이 완료되면 아래 상태에 새 백업으로 나온다
             st = self.verifier.status(vid)
-            if st is None or (server is not None and backup_after_stop_hold(self.cloud, server, {vid: st.snapshot_id}) == "backup_not_after_stop"):
-                self.request_seq += 1
-                rid = f"bk{self.request_prefix[3:]}-{self.request_seq}"
-                if server is not None:      # 서버 백업은 기동 시각까지 넣는다 — 지난 실행의 같은 번호를 「이미 만든 스냅샷」으로 집지 않게
-                    rid += f"-s{int(server.last_started_at.timestamp())}"
-                self.audit.append(INTENT_EVENT, request_id=rid, resource_id=vid, code=BACKUP_SNAPSHOT_CODE)   # 호출 전 기록(D-123 ④) — 저장하지 못하면 예외로 멈춰 만들지 않는다
-                sid = ensure_snapshot(self.cloud, vid, rid, extra_tags=stop_proof_tags(server) if server is not None else None)
-                self._await(lambda: (x := self.verifier.status(vid)) is not None and (server is None or x.snapshot_id == sid),
-                            self.backup_max_wait)                                                  # 스냅샷 완료
+            stale = self.refresh_stale_backup and st is not None and st.age > self.max_backup_age
+            if st is None or stale or (server is not None and backup_after_stop_hold(self.cloud, server, {vid: st.snapshot_id}) == "backup_not_after_stop"):
+                if sid is None:
+                    self.request_seq += 1
+                    rid = f"bk{self.request_prefix[3:]}-{self.request_seq}"
+                    if server is not None:  # 서버 백업은 기동 시각까지 넣는다 — 지난 실행의 같은 번호를 「이미 만든 스냅샷」으로 집지 않게
+                        rid += f"-s{int(server.last_started_at.timestamp())}"
+                    if stale:               # 대신할 백업 ID를 넣는다 — 요청 번호가 처음부터 다시 시작해도 그 오래된 스냅샷을 「이미 만든 스냅샷」으로 집지 않게
+                        rid += f"-r{st.snapshot_id}"
+                    self.audit.append(INTENT_EVENT, request_id=rid, resource_id=vid, code=BACKUP_SNAPSHOT_CODE)   # 호출 전 기록(D-123 ④) — 저장하지 못하면 예외로 멈춰 만들지 않는다
+                    sid = ensure_snapshot(self.cloud, vid, rid, extra_tags=stop_proof_tags(server) if server is not None else None)
+                self._await(lambda: (x := self.verifier.status(vid)) is not None
+                            and (x.snapshot_id == sid or (server is None and x.age <= self.max_backup_age)), self.backup_max_wait)   # 스냅샷 완료
+                if stale and ((now_st := self.verifier.status(vid)) is None or now_st.age > self.max_backup_age):
+                    return "backup_stale"   # 새 백업이 제때 끝나지 않았다 — 오래된 백업으로 복원 검사를 하거나 승인을 묻지 않는다
             if (pre := self.verifier.status(vid)) is not None:
                 if pre.check is None:                                                                # 아직 검사하지 않은 스냅샷 → 아래 요청이 임시 볼륨을 만드는 호출이다
                     self.audit.append(INTENT_EVENT, request_id=f"rc-{pre.snapshot_id}", resource_id=pre.snapshot_id,
@@ -541,6 +573,9 @@ class Pipeline:
             except (CloudTimeout, CloudUnavailable):                                         # 백업 준비 결과 불명 → 성공으로 세지 않고 보류
                 self.audit.append("held", resource_id=it.resource_id, code="collection_failed")
                 self._rec(it, "HELD", "collection_failed"); return
+            if unready is not None:                                                           # 준비가 끝나지 않았다 — 옛 백업의 검사 결과로 판정하지 않는다
+                self.audit.append("held", resource_id=it.resource_id, code=unready)
+                self._rec(it, "HELD", unready); return
             failed = [v for v in self._volumes_of(it.resource_id, it.kind)
                       if (st := self.verifier.status(v)) and st.check and st.check.status == "FAILED"]
             if failed:                                                                        # 복원 실패면 승인을 묻지 않고 거부
@@ -552,7 +587,7 @@ class Pipeline:
             if (pending := self._restore_unreadable(it)):                                     # 상한 도달 같은 성공도 실패도 아닌 결과 — 게이트가 보류할 것이 확실하다
                 self.audit.append("held", resource_id=it.resource_id, code="restore_pending", details={"volumes": pending})
                 self._rec(it, "HELD", "restore_pending"); return
-            if (unready := unready or self._delete_hold(it)) is not None:             # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
+            if (unready := self._delete_hold(it)) is not None:             # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
                 self.audit.append("held", resource_id=it.resource_id, code=unready)
                 self._rec(it, "HELD", unready); return
         decision, who, req = self._ask_and_wait(it)                                          # 4. 승인
