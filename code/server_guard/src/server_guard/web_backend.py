@@ -1037,6 +1037,7 @@ class CleanupSession:
     approved_at: datetime | None = None
     approved_by: str = ""                 # 화면에 보일 승인자 이름
     backup_holds: dict[str, tuple[Item, str]] = field(default_factory=dict)  # 잠근 백업을 마련하지 못해 이번 승인에서 뺀 삭제 대상: ID → (원래 항목, 이유 코드)
+    replaced_backups: dict[str, str] = field(default_factory=dict)  # 잠글 수 없어 새로 뜬 볼륨 → 앞 백업의 스냅샷 ID. 앞 백업도 남아 저장 비용이 생긴다
     targets: frozenset[str] = frozenset()  # 지금(또는 마지막) 실행이 다루는 승인 대상 — 실행 중에는 예전 결과 대신 「실행 중」으로 보인다
     results: dict[str, StepResult] = field(default_factory=dict)
     ops_results: dict[str, StepResult] = field(default_factory=dict)   # 운영 화면 조치의 서버별 마지막 결과(D-089) — 위의 정리 승인 상태와 따로 둔다
@@ -1330,9 +1331,9 @@ class CleanupBackend:
         후보(삭제) 집합이 달라졌으면 끝난 백업을 처음으로 되돌린다(이전 백업이 새 후보를 덮는다고 보지 않는다). 읽은 결과(`ExtraAssessment`)를 돌려준다."""
         a = self._assess_raw(s)
         before = {it.resource_id for it in self.deletes(s)}
-        codes = {rid: code for rid, (_, code) in s.backup_holds.items()}
+        codes = {rid: code for rid, (_, code) in s.backup_holds.items()}   # 이번에 읽지 못한 대상의 보류도 지우지 않는다 — 다음에 읽히면 다시 보류한다
         items = [s.backup_holds[it.resource_id][0] if it.resource_id in s.backup_holds else it for it in s.items]
-        s.items, s.backup_holds = [it for it in items if it.reason not in EXTRA_REASONS] + list(a.items), {}
+        s.items = [it for it in items if it.reason not in EXTRA_REASONS] + list(a.items)
         self._hold_items(s, codes)                                     # 다시 읽어도 보류한 대상은 승인 대상으로 돌아오지 않는다
         if {it.resource_id for it in self.deletes(s)} != before and s.backup != "idle":
             s.backup = "idle"
@@ -1420,19 +1421,27 @@ class CleanupBackend:
             return False, None
         for vid in vids:
             try:
-                if not (self._snapshot(s, vid) and self._restore_check(s, vid)):
+                if not (self._snapshot(s, vid) and self._restore_check(s, vid)) and not (vid in s.replaced_backups and self._check_rejected(s, vid)):
                     ok = False
             except CloudError:                            # 권한 거부·응답 유실·수집 실패 모두 — 백업이 됐다고 보지 않는다
                 ok = False
         try:
             for vid in s.pipeline._unlockable_backups(it):     # 새로 떠야 잠글 수 있는 백업 — 승인 전인 지금 한 번만 새로 뜬다
-                if not (self._snapshot(s, vid, replace=True) and self._restore_check(s, vid)):
-                    st = s.pipeline.verifier.status(vid)
-                    if st is None or st.check is None or st.check.status != "FAILED":
-                        ok = False                         # 아직 끝나지 않았다 — 다른 백업이 늦을 때처럼 승인 전에 다시 시도한다
+                if (old := s.pipeline.verifier.status(vid)) is not None:
+                    s.replaced_backups[vid] = old.snapshot_id
+                if not self._snapshot(s, vid, replace=True) or not (self._restore_check(s, vid) or self._check_rejected(s, vid)):
+                    ok = False                             # 아직 끝나지 않았다 — 다른 백업이 늦을 때처럼 승인 전에 다시 시도한다
         except CloudError:                                 # 새로 뜨지 못했으면 바로 아래에서 보류된다
             pass
         return ok, self._backup_hold(s, it)
+
+    @staticmethod
+    def _check_rejected(s: CleanupSession, vid: str) -> bool:
+        """가장 새 백업의 복원 검사가 **끝났고** 삭제에 쓸 수 없는가(실패했거나 내용까지 보지 못했다). 다시 물어도 같으므로, 새로 뜬 백업이면 기다리지 않고 그 볼륨만 뺀다."""
+        st = s.pipeline.verifier.status(vid)
+        check = st.check if st is not None else None
+        return check is not None and (check.status == "FAILED" or (
+            check.status == "SUCCEEDED" and not restore_depth_ok(check.level, s.pipeline.required_restore_depth)))
 
     @staticmethod
     def _hold_items(s: CleanupSession, codes: Mapping[str, str]) -> None:
@@ -1519,7 +1528,7 @@ class CleanupBackend:
                 and restore_depth_ok(st.check.level, s.pipeline.required_restore_depth))   # 게이트가 보류할 깊이면 승인 단계로 보내지 않는다(D-067 ②)
 
     def snapshot_ids(self, s: CleanupSession) -> list[str]:
-        """삭제 대상과 승인에서 뺀 대상(백업은 남아 있다)의 백업(복원 검사에 쓴 가장 최근 완료 스냅샷) ID. 읽지 못한 것은 빼고 지어내지 않는다."""
+        """삭제 대상과 승인에서 뺀 대상(백업은 남아 있다)의 백업 ID: 복원 검사에 쓴 가장 최근 완료 스냅샷과, 새로 떠서 바꾼 앞 백업 가운데 아직 있는 것. 읽지 못한 것은 빼고 지어내지 않는다."""
         ids: set[str] = set()
         for it in [*self.deletes(s), *(it for it, _ in s.backup_holds.values())]:
             try:
@@ -1529,10 +1538,12 @@ class CleanupBackend:
             for vid in vids:
                 try:
                     st = s.pipeline.verifier.status(vid)
+                    if st is not None:
+                        ids.add(st.snapshot_id)
+                    if vid in s.replaced_backups:
+                        ids.update({x.id for x in s.cloud.list_snapshots(vid)} & {s.replaced_backups[vid]})
                 except CloudError:
                     continue
-                if st is not None:
-                    ids.add(st.snapshot_id)
         return sorted(ids)
 
     # -- 승인 --
@@ -1644,7 +1655,7 @@ class CleanupBackend:
             elif r is None and it.resource_id in stopped:
                 status, detail = self._confirm_stopped(s, it)
                 detail = f"{detail} · {OPS_STOPPED_OUTSIDE_APPROVAL}"
-            elif it.resource_id in s.backup_holds:
+            elif BACKUP_HOLD_FLAG in it.flags:
                 status, detail = "보류 · 실행 안 함", f"사유 코드 {s.backup_holds[it.resource_id][1]}"
             elif r is None:
                 status, detail = "실행 전", "아직 결과가 없어요"
@@ -1705,7 +1716,7 @@ class CleanupBackend:
         if s.running:                                          # 실행 중에는 남은 자원·비용을 단정하지 않는다
             return ["실행 중이에요 — 끝나면 남은 자원과 비용을 보여 줘요."]
         stopped = self.stopped_by_us(s)
-        left = [it for it in s.items if (it.label == "cleanup" or it.resource_id in s.backup_holds) and it.resource_id not in stopped and not (
+        left = [it for it in s.items if (it.label == "cleanup" or BACKUP_HOLD_FLAG in it.flags) and it.resource_id not in stopped and not (
             (r := s.results.get(it.resource_id)) is not None and r.outcome == "EXECUTED")]
         lines = []
         if left:

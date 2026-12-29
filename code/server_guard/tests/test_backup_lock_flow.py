@@ -12,6 +12,7 @@ from server_guard.audit import AuditLog
 from server_guard.backup import BackupStatus
 from server_guard.backup_lock import LOCK_DAYS, MIN_REMAINING
 from server_guard.executor import IntentLog, execute_delete
+from server_guard.extra_resources import EXTRA_CONFIRMED, EXTRA_KEPT, EXTRA_UNREADABLE
 from server_guard.gate import Verdict, evaluate_delete
 from server_guard.gcp_cloud import GCP
 from server_guard.model import RestoreCheck, SnapshotLock
@@ -310,8 +311,7 @@ def test_the_web_waits_for_a_replacement_backup_before_taking_an_approval():
     """교체 백업이 대기 시간 안에 끝나지 않으면 다른 백업이 늦을 때처럼 승인을 받지 않고, 다시 누르면 그 백업의 검사부터 이어 간다."""
     backend, session, by_kind = _web(lambda: False)
     fake, volume, clock = session.cloud._inner, by_kind["volume"].resource_id, session.pipeline.clock
-    sid = fake.seed_snapshot(volume, age=timedelta(hours=1), tags={"env": "test"})
-    fake._locks[sid] = SnapshotLock("governance", clock.now() + timedelta(days=3))
+    _web_short_lock(session, volume)
     backend._backup_max_wait, delay = timedelta(minutes=25), fake.snapshot_delay
     fake.snapshot_delay = timedelta(minutes=60)
     backend.backup("p1")
@@ -373,8 +373,7 @@ def test_the_web_holds_only_the_volume_whose_replacement_backup_is_corrupted():
     """잠글 수 없어 새로 뜬 백업이 손상됐으면 그 볼륨만 빠진다."""
     backend, session, by_kind = _web(lambda: False)
     fake, volume = session.cloud._inner, by_kind["volume"].resource_id
-    sid = fake.seed_snapshot(volume, age=timedelta(hours=1), tags={"env": "test"})
-    fake._locks[sid] = SnapshotLock("governance", session.pipeline.clock.now() + timedelta(days=3))
+    sid = _web_short_lock(session, volume)
     status = session.pipeline.verifier.status
 
     def corrupted(volume_id):
@@ -386,6 +385,75 @@ def test_the_web_holds_only_the_volume_whose_replacement_backup_is_corrupted():
     backend.submit("p1", "approve", True, "initial")
     assert volume not in session.results and _row(backend, session, volume) == ("보류 · 실행 안 함", "사유 코드 restore_failed")
     assert session.results[by_kind["instance"].resource_id].outcome == "EXECUTED" and session.cloud.get(volume).id == volume
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_replacement_backup_too_shallow_to_delete_holds_only_its_volume(late):
+    """교체 백업의 검사가 끝났는데 내용까지 보지 못했으면(shallow) 다시 눌러도 결과가 같다. 그 볼륨만 빼고 나머지는 승인할 수 있어야 한다."""
+    backend, session, by_kind = _web(lambda: False)
+    fake, volume, clock = session.cloud._inner, by_kind["volume"].resource_id, session.pipeline.clock
+    _web_short_lock(session, volume)
+    fake._resources[volume].data_manifest = None                                        # 새 백업에는 비교할 원본 목록이 없다
+    if late:
+        backend._backup_max_wait, delay = timedelta(minutes=25), fake.snapshot_delay
+        fake.snapshot_delay = timedelta(minutes=60)
+        backend.backup("p1")
+        assert session.backup == "failed" and session.backup_holds == {}
+        fake.snapshot_delay = delay
+        clock.advance(timedelta(minutes=60))
+    backend.backup("p1")
+    assert session.backup == "done" and session.backup_holds[volume][1] == "restore_depth_insufficient"
+    backend.submit("p1", "approve", True, "initial")
+    assert session.results[by_kind["instance"].resource_id].outcome == "EXECUTED"
+    assert volume not in session.results and session.cloud.get(volume).id == volume
+
+
+def test_a_first_backup_too_shallow_to_delete_still_blocks_the_whole_cleanup():
+    """교체가 아닌 첫 백업의 검사가 얕으면 지금까지처럼 승인하지 않는다."""
+    backend, session, by_kind = _web(lambda: False)
+    session.cloud._inner._resources[by_kind["volume"].resource_id].data_manifest = None
+    backend.backup("p1")
+    assert session.backup == "failed" and session.backup_holds == {}
+
+
+def test_the_web_counts_the_backup_before_and_after_the_replacement():
+    """교체해도 앞 백업은 남아 저장 비용이 생긴다. 지워진 뒤에는 세지 않는다."""
+    backend, session, by_kind = _web()
+    fake, volume = session.cloud._inner, by_kind["volume"].resource_id
+    old = _web_short_lock(session, volume)
+    backend.backup("p1")
+    both = sorted(s.id for s in fake.list_snapshots(volume))
+    assert len(both) == 2 and backend.snapshot_ids(session) == both
+    assert "스냅샷 2개" in backend.remaining_lines(session)[-1]
+    del fake._resources[old]
+    assert backend.snapshot_ids(session) == [sid for sid in both if sid != old]
+
+
+def test_a_held_extra_volume_stays_held_after_one_unreadable_listing(monkeypatch):
+    """추가 자원을 한 번 읽지 못해 목록에서 빠졌다가 돌아와도 보류는 그대로다."""
+    backend, session, by_kind = _web()
+    volume = replace(by_kind["volume"], reason=EXTRA_CONFIRMED)
+    session.items = [by_kind["instance"], volume]
+    backend.backup("p1")
+    assert volume.resource_id in session.backup_holds
+    for items in ((Item(volume.resource_id, "volume", "ask_owner", "none", EXTRA_UNREADABLE),), (volume,)):
+        monkeypatch.setattr(backend, "_assess_raw", lambda _, items=items: SimpleNamespace(items=items))
+        backend._refresh_extras(session)
+        assert backend.deletes(session) == []
+    assert _row(backend, session, volume.resource_id) == ("보류 · 실행 안 함", "사유 코드 backup_not_locked")
+    kept = Item(volume.resource_id, "volume", "keep", "none", EXTRA_KEPT)                # 사람이 보존으로 바꾸면 정리하지 못한 대상으로 세지 않는다
+    monkeypatch.setattr(backend, "_assess_raw", lambda _: SimpleNamespace(items=(kept,)))
+    backend._refresh_extras(session)
+    assert "1개가 남아" in backend.remaining_lines(session)[0]                           # 서버 중지 하나뿐이다
+    assert _row(backend, session, volume.resource_id)[0] == "실행 전"
+
+
+def _web_short_lock(session, volume):
+    """3일 뒤 풀리는 잠금이 이미 걸린 백업 — 늘리지 않으므로 새로 떠야 한다."""
+    fake = session.cloud._inner
+    sid = fake.seed_snapshot(volume, age=timedelta(hours=1), tags={"env": "test"})
+    fake._locks[sid] = SnapshotLock("governance", session.pipeline.clock.now() + timedelta(days=3))
+    return sid
 
 
 def test_the_web_still_blocks_everything_when_a_backup_itself_fails():
