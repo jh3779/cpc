@@ -15,6 +15,7 @@ import pytest
 
 from server_guard import poc_runner
 from server_guard.poc_fields import FIELD_NAMES, SKIPPED_DIRS, field
+from server_guard.stack import analyze_stack
 
 
 class FakeChat:
@@ -1191,11 +1192,11 @@ def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, arg
     ("/tmp/a%20b", "PATH=file:/tmp/a%20b:/usr/bin node boot.mjs", True), ("/tmp/a%41", "PATH=file:/tmp/a%41:/usr/bin node boot.mjs", True),      # 목록에서는 `file`도 폴더 이름이다
     ("/tmp/a%20b", "NODE_PATH=\"/x y:file:/tmp/a%20b\" node boot.mjs", True), ("/tmp/a%20b", "PATH=\"$PATH\":file:/tmp/a%20b node boot.mjs", True),
     ("/tmp/a%20b", "PATH=/bin node --import=file:///tmp/a%20b/boot.mjs", False), ("/tmp/a%20b", "PATH=/bin node --import=file:///tmp/a%2520b/boot.mjs", True),
-    ("/tmp/my case", "PATH=/bin node --import=file:///tmp/my%20case/boot.mjs", True), ("/tmp/my case", "PATH=file:/tmp/my%20case:/bin node boot.mjs", False),
+    ("/tmp/my case", "PATH=/bin node --import=file:///tmp/my%20case/boot.mjs", True), ("/tmp/my case", "PATH=file:/tmp/my%20case:/bin node boot.mjs", True),
     ("/tmp/a%20b", "PATH=/usr/bin:\"file:/tmp/a%20b\" node boot.mjs", True), ("/tmp/a%20b", "PATH=/usr/bin:'file:/tmp/a%20b' node boot.mjs", True),      # 값의 일부만 감싸도 셸에서는 한 값이다
     ("/tmp/a%20b", "sh -c 'PATH=/bin:\"file:/tmp/a%20b\" node boot.mjs'", True), ("/tmp/a%20b", "sh -c \"PATH=/bin:'file:/tmp/a%20b' node boot.mjs\"", True),
     ("/tmp/a%20b", "env 'PATH=/bin:file:/tmp/a%20b' node boot.mjs", True), ("/tmp/a%20b", "env 'PATH=/bin:'\"file:/tmp/a%20b\" node boot.mjs", True),
-    ("/tmp/a%20b", "PATH=$(echo /bin):file:/tmp/a%20b node boot.mjs", True), ("/tmp/my case", "PATH=/bin:\"file:/tmp/my%20case\" node boot.mjs", False),
+    ("/tmp/a%20b", "PATH=$(echo /bin):file:/tmp/a%20b node boot.mjs", True), ("/tmp/my case", "PATH=/bin:\"file:/tmp/my%20case\" node boot.mjs", True),
     ("/tmp/a%20b", "env 'PATH=/bin' node '--import=file:///tmp/a%20b/boot.mjs'", False), ("/tmp/a%20b", "PATH=\"/bin\" node \"--import=file:///tmp/a%20b/boot.mjs\"", False),
     ("/tmp/my case", "env 'PATH=/bin' node '--import=file:///tmp/my%20case/boot.mjs'", True), ("/tmp/my case", "PATH=\"/bin\" node \"--import=file:///tmp/my%20case/boot.mjs\"", True),
     ("/tmp/poc-case", "PATH=$(node --import=file://localhost/tmp/poc-case/setup.mjs -p process.env.PATH) node boot.mjs", True),      # 목록 안의 명령은 따로 실행된다
@@ -1204,15 +1205,23 @@ def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, arg
     ("/tmp/my case", "PATH=$(node --import=file:///tmp/my%20case/setup.mjs):/bin node boot.mjs", True),
     ("/tmp/poc-case", "PATH=$(node --import=file://localhost/tmp/poc-case-old/setup.mjs) node boot.mjs", False),
     ("/tmp/a%20b", "PATH=$(node --import=file:///srv/setup.mjs):\"file:/tmp/a%20b\" node boot.mjs", True),                       # 명령 밖의 `file:`은 그대로 목록이다
-    ("/tmp/my case", "PATH=$(node --import=file:///srv/setup.mjs):\"file:/tmp/my%20case\" node boot.mjs", False),
-    ("/tmp/a%20b", "PATH=`node -p 1`:file:/tmp/a%20b node boot.mjs", True), ("/tmp/my case", "PATH=`node -p 1`:file:/tmp/my%20case node boot.mjs", False),
+    ("/tmp/my case", "PATH=$(node --import=file:///srv/setup.mjs):\"file:/tmp/my%20case\" node boot.mjs", True),
+    ("/tmp/a%20b", "PATH=`node -p 1`:file:/tmp/a%20b node boot.mjs", True), ("/tmp/my case", "PATH=`node -p 1`:file:/tmp/my%20case node boot.mjs", True),
+    ("/tmp/poc-case", "PATH=\"$(node -p 'process.env.PATH.replace(/[)]/g, String())' --import=file://localhost/tmp/poc-case/setup.mjs)\" node boot.mjs", True),      # 따옴표나 `\` 뒤의 괄호는 명령의 끝이 아니다
+    ("/tmp/poc-case", "PATH=$(node -p \")\" --import=file://localhost/tmp/poc-case/setup.mjs) node boot.mjs", True),
+    ("/tmp/poc-case", "PATH=$(echo \\) --import=file://localhost/tmp/poc-case/setup.mjs) node boot.mjs", True),
+    ("/tmp/my case", "PATH=$(node -p '(' ):\"file:/tmp/my%20case\" node boot.mjs", True),
+    ("/tmp/poc-case", "PATH=\"$(node -p \"$(echo \")\")\" --import=file://localhost/tmp/poc-case/s.mjs)\" node b", True),      # 셸 문법을 해석하지 않아도 찾는다
+    ("/tmp/poc-case", "PATH=\"$(case x in x) node --import=file://localhost/tmp/poc-case/s.mjs;; esac)\" node b", True),
+    ("/tmp/poc-case", "PATH=\"$(node -p 1 # :)\n node --import=file://localhost/tmp/poc-case/s.mjs)\" node b", True),
     ("/tmp/my case", "CONFIG_PATH=file:///tmp/my%20case/config.json", True),                 # 이름이 비슷해도 목록이 아닌 변수는 주소로 읽는다
 ])
 def test_a_case_folder_with_letters_a_file_url_must_escape_is_found(folder, argument, found):
     assert poc_runner.names_case_folder({"argv": ["node", argument], "condition": "docker"}, {folder}) is found
 
 
-@pytest.mark.parametrize("value, status", [("typescript", "confirmed"), ("kotlin", "confirmed"), ("go", "unknown"), ("Python", "unknown")])
+@pytest.mark.parametrize("value, status", [("typescript", "confirmed"), ("kotlin", "confirmed"), ("go", "unknown"), ("Python", "unknown"),
+                                           ("Kotlin", "unknown"), ("C++", "unknown"), ("Rust", "unknown"), ("cpp", "unknown")])
 def test_only_a_supported_language_is_taken_from_the_model(tmp_path, value, status):
     """지시문에 적은 언어만 받는다. 후보도 거기에 든 것만 남긴다."""
     root = _case(tmp_path)
@@ -1235,15 +1244,43 @@ def test_a_candidate_only_language_is_never_confirmed(tmp_path, value):
         assert "llm_field_rejected" not in [error["code"] for error in record["errors"]]
 
 
+@pytest.mark.parametrize("value, manifest, text", [("rust", "Cargo.toml", "[package]\nname = 'a'\n"), ("c++", "CMakeLists.txt", "project(a CXX)\n")])
+def test_the_model_can_prove_a_candidate_only_language(tmp_path, value, manifest, text):
+    """0안이 근거를 내지 못하는 저장소에서도 그 언어의 설정 파일을 보내, 모델이 근거 줄을 댈 수 있게 한다."""
+    (tmp_path / manifest).write_text(text, encoding="utf-8")
+    base = poc_runner.run_arm0(tmp_path, case_id="01", commit="0000000", inspect_stack=analyze_stack)
+    assert base["fields"]["language"]["status"] == "unknown"
+    chat = FakeChat(_reply("language", {"status": "candidate", "candidates": [{"value": value}],
+                                        "evidence": [{"path": manifest, "line_start": 1, "line_end": 1}]}))
+    record = poc_runner.run_arm1(base, tmp_path, chat, synthetic_case=True)
+    assert f"=== {manifest} ===" in chat.prompts[0] and _values(record, "language") == [value]
+
+
+def test_other_languages_the_tool_offered_are_dropped(tmp_path):
+    """도구가 `go`를 후보로 내도 0안과 1안의 결과에는 남기지 않는다. 모델이 답하지 않거나 호출이 실패해도 같다."""
+    root = _case(tmp_path)
+    options = [{"value": name, "evidence": _PROOF} for name in ("go", "python", "rust")]
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000",
+                               inspect_stack=_stack(language=field("candidate", candidates=options, reason="mixed_runtimes")))
+    assert base["fields"]["language"] == field("candidate", candidates=options[1:], reason="mixed_runtimes")
+    chats = [FakeChat(), FakeChat(_reply("language", {"status": "unknown"})), FakeChat(_reply("language", {"status": "candidate", "candidates": options})),
+             FakeChat(error=SystemExit("x"))]
+    for chat in chats:
+        record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+        assert record["fields"]["language"]["status"] == "candidate" and _values(record, "language") == ["python", "rust"]
+    alone = poc_runner.without_other_languages("language", field("candidate", candidates=options[:1], reason="mixed_runtimes"))
+    assert alone == field("unknown", reason="mixed_runtimes")
+
+
 def test_kotlin_the_tool_only_offered_can_be_confirmed(tmp_path):
     """도구는 `java`와 `kotlin`을 후보로만 낸다. 모델은 근거를 들어 그중 하나로 확정할 수 있다."""
     root = _case(tmp_path)
     options = [{"value": name, "evidence": _PROOF} for name in ("java", "kotlin")]
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000",
                                inspect_stack=_stack(language=field("candidate", candidates=options, evidence=_PROOF, reason="kotlin_present")))
-    given = options + [{"value": "go", "evidence": _PROOF}]
+    given = options + [{"value": name, "evidence": _PROOF} for name in ("go", "c++")]
     record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", {"status": "candidate", "candidates": given})), synthetic_case=True)
-    assert _values(record, "language") == ["java", "kotlin"] and "llm_field_rejected" not in [error["code"] for error in record["errors"]]
+    assert _values(record, "language") == ["java", "kotlin", "c++"] and "llm_field_rejected" not in [error["code"] for error in record["errors"]]
     record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", {"status": "confirmed", "value": "kotlin", "evidence": _PROOF})), synthetic_case=True)
     assert (record["fields"]["language"]["status"], record["fields"]["language"]["value"]) == ("confirmed", "kotlin")
     assert "llm_field_rejected" not in [error["code"] for error in record["errors"]]

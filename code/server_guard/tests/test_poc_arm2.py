@@ -145,7 +145,7 @@ def test_the_first_arm_is_told_the_same_field_rules():
     assert (poc_field_rules.STACK_DUTY, poc_field_rules.ENV_DB_DUTY) == (STACK_DUTY, ENV_DB_DUTY)
 
 
-def test_only_the_four_supported_languages_may_be_named():
+def test_only_the_agreed_languages_may_be_named():
     line = next(line for line in STACK_DUTY.splitlines() if line.startswith("- language:"))
     assert "python, javascript, typescript, java, kotlin 중 하나" in line and "c++와 rust는 confirmed로 적지 않고" in line and "이 일곱이 아니면 unknown" in line
 

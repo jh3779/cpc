@@ -24,7 +24,7 @@ from .agent_loop import FILE_CALLS_PER_CASE, FILE_CALLS_PER_ROLE, LoopResult, To
 from .llm_arm import Chat, load_key
 from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES, field
 from .poc_runner import (NOT_APPLICABLE_FIELDS, audit_attempts, audit_end, audit_usage, lower_to_candidate, names_case_folder, option_value, usable,
-                         valid_value)
+                         valid_value, without_other_languages)
 from .service_root import service_root_in
 
 __all__ = ["run_agent"]
@@ -116,13 +116,13 @@ def _usage(calls: list[dict[str, Any]], bad_lines: int | None, uncounted: bool, 
 
 # ---- 답 검사 (명세 4절) ----
 def _analyzed(runs: list[ToolRun], names: set[str], fields: Sequence[str]) -> dict[str, dict[str, Any]]:
-    """분석 도구가 낸 담당 필드."""
+    """분석 도구가 낸 담당 필드. 받지 않는 언어의 후보는 뺀다."""
     found: dict[str, dict[str, Any]] = {}
     for run in runs:
         given = run.response.get("fields") if run.tool in names else None
         for name, item in given.items() if isinstance(given, dict) else ():
             if name in fields and name not in found and _well_formed(item):
-                found[name] = deepcopy(item)
+                found[name] = without_other_languages(name, deepcopy(item))
     return found
 
 
