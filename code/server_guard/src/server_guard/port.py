@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Callable, Iterable, Protocol
 
-from .model import DbSnapshot, Event, OldestLogEvent, ResourceSpec, RestoreCheck, Resource, Snapshot
+from .model import DbSnapshot, Event, OldestLogEvent, ResourceSpec, RestoreCheck, Resource, Snapshot, SnapshotLock
 
 
 class CloudError(Exception):
@@ -89,6 +89,8 @@ class CloudPort(Protocol):
     def set_tag(self, resource_id: str, key: str, value: str) -> None: ...
     def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str: ...
     def list_snapshots(self, volume_id: str | None = None) -> list[Snapshot]: ...
+    def lock_snapshot(self, snapshot_id: str, days: int) -> None: ...   # 지금부터 `days`일 동안 지울 수 없게 한다(D-149 ①). 푸는 메서드는 두지 않는다
+    def snapshot_lock(self, snapshot_id: str) -> SnapshotLock | None: ...   # None = 잠기지 않았다고 확인함. 읽지 못하면 예외
     def start_restore_check(self, snapshot_id: str) -> str: ...
     def restore_check_status(self, task_id: str) -> RestoreCheck: ...
     def create_db_snapshot(self, db_instance_id: str, tags: dict[str, str] | None = None) -> str: ...
@@ -106,5 +108,5 @@ METHODS = (
     "list_inventory", "get", "lookup_events", "stop", "start", "set_tag",
     "create_snapshot", "list_snapshots", "start_restore_check", "restore_check_status",
     "create_db_snapshot", "list_db_snapshots", "start_db_restore_check", "db_restore_check_status",
-    "delete", "create", "oldest_log_event", "set_log_retention",
+    "delete", "create", "oldest_log_event", "set_log_retention", "lock_snapshot", "snapshot_lock",
 )

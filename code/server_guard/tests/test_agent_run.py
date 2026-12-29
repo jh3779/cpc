@@ -129,10 +129,17 @@ def test_a_value_the_tool_confirmed_is_not_changed(run, item):
     assert result["fields"]["build_tool"] == TOOLED["build_tool"] and result["errors"] == []
 
 
-def test_a_field_the_agent_left_out_is_unknown(run):
-    fields = run(ask(analyze), answer())["fields"]
-    assert fields["build_command"] == TOOLED["build_command"]                  # 상태가 도구와 같으면 이유를 옮긴다
-    assert fields["start_command"] == field("unknown")
+@pytest.mark.parametrize("item, rejected", [(None, False), (said("unknown"), False), (said("confirmed", "node server.js", [("Dockerfile", 4)]), True)],
+                         ids=["left_out", "unknown", "refused"])
+def test_the_tool_candidates_stay_when_the_agent_gives_nothing_usable(run, item, rejected):
+    result = run(ask(analyze), answer(**({} if item is None else {"start_command": item})))
+    assert result["fields"]["build_command"] == TOOLED["build_command"]        # 도구도 모르면 `unknown`이고 도구가 적은 이유를 옮긴다
+    assert result["fields"]["start_command"] == TOOLED["start_command"]
+    assert codes(result) == ["llm_field_rejected"] * rejected
+
+
+def test_a_field_neither_the_tool_nor_the_agent_answered_is_unknown(run):
+    assert run(ask(analyze), answer(), tooled={})["fields"] == {name: field("unknown") for name in NAMES}
 
 
 def test_a_field_of_another_role_is_not_taken(run):
@@ -170,8 +177,8 @@ def test_a_lock_file_that_exists_only_proves_its_own_tool(run, name, value, ok, 
     calls = (analyze,) if known == "tool" else (analyze, ("list_files", {}))
     for item in (said("confirmed", value, proof), said("candidate", None, proof, [{"value": value}])):
         got = judge(run, name, item, *calls, tooled=tooled)
-        assert (got["status"], bool(got["evidence"])) == ((item["status"], True) if ok else ("unknown", False))
-    assert judge(run, name, said("not_applicable", None, proof), *calls, tooled=tooled)["status"] == "unknown"
+        assert (got["status"], bool(got["evidence"])) == (item["status"], True) if ok else got == tooled[name]
+    assert judge(run, name, said("not_applicable", None, proof), *calls, tooled=tooled) == tooled[name]
 
 
 def test_a_lock_file_line_that_was_read_is_ordinary_evidence(run):
@@ -209,28 +216,67 @@ def test_candidates_lose_only_the_ones_that_fail(run):
     ("port", 80, True), ("port", "80", False), ("port", True, False), ("port", 0, False), ("is_server", "true", False), ("is_server", False, True),
     ("env_names", ["PORT"], True), ("env_names", "PORT", False), ("env_names", ["PORT", 1], False), ("version", "3.12", True), ("version", None, False),
     ("entry", "/srv/app.js", False), ("entry", "src/app.js", True), ("build_command", "cat ~/x", False), ("language", "AKIA" + "Q" * 16, False),
+    ("language", "java", True), ("language", "kotlin", True), ("language", "go", False),
+    ("language", "Kotlin", False), ("language", "C++", False), ("language", "Rust", False), ("language", "cpp", False),
     ("start_command", START | {"argv": ["node", "/app/server.js"]}, True), ("start_command", START | {"argv": ["node", "/Users/me/server.js"]}, False),
     ("start_command", ["node"], False), ("start_command", START | {"argv": []}, False)])
 def test_values_must_have_the_right_shape_and_no_local_path(run, name, value, ok):
     assert (judge(run, name, said("confirmed", value, [("a.js", 1)]))["status"] == "confirmed") is ok
 
 
+@pytest.mark.parametrize("value", ["c++", "rust"])
+def test_a_candidate_only_language_is_never_confirmed(run, value):
+    """확정으로 답해도 버리지 않고 후보로 낮춘다. 근거가 없으면 받지 않는다."""
+    got = judge(run, "language", said("confirmed", value, [("a.js", 1)]), tooled={})
+    assert (got["status"], [option["value"] for option in got["candidates"]]) == ("candidate", [value])
+    assert judge(run, "language", said("confirmed", value), tooled={})["status"] == "unknown"
+
+
+def test_kotlin_the_tool_only_offered_can_be_confirmed(run):
+    """도구는 `java`와 `kotlin`을 후보로만 낸다. 모델은 근거를 들어 그중 하나로 확정할 수 있다."""
+    options = [{"value": name, "evidence": [evidence("a.js", 1)]} for name in ("java", "kotlin")]
+    tooled = {"language": field("candidate", candidates=options, evidence=[evidence("a.js", 1)], reason="kotlin_present")}
+    given = options + [{"value": name, "evidence": [evidence("a.js", 1)]} for name in ("go", "c++")]
+    got = judge(run, "language", {"status": "candidate", "candidates": given}, tooled=tooled)
+    assert (got["status"], [option["value"] for option in got["candidates"]]) == ("candidate", ["java", "kotlin", "c++"])
+    got = judge(run, "language", said("confirmed", "kotlin", [("a.js", 1)]), tooled=tooled)
+    assert (got["status"], got["value"]) == ("confirmed", "kotlin")
+
+
 def test_the_case_folder_is_never_in_a_new_value(run):
     value = START | {"argv": ["node", f"--dir={(run.path / 'case').resolve()}/svc"]}
-    assert judge(run, "start_command", said("confirmed", value, [("a.js", 1)]))["status"] == "unknown"
+    assert judge(run, "start_command", said("confirmed", value, [("a.js", 1)])) == TOOLED["start_command"]
+
+
+@pytest.mark.parametrize("argument, taken", [("{case}-old/boot.js", True), ("/srv{case}/boot.js", True), ("{case}/boot.js", False), ("{case}", False),
+                                             ("file://localhost{case}/boot.js", False), ("file://localhost{case}-old/boot.js", True),
+                                             ("file://local%68ost{case}/boot.js", False), ("file://local%68ost{case}-old/boot.js", True)])
+def test_a_folder_whose_name_only_continues_the_case_folder_is_another_folder(run, argument, taken):
+    """1안과 같은 기준이다. 자세한 경우는 `test_poc_runner.py`가 본다."""
+    value = START | {"argv": ["run", argument.format(case=(run.path / "case").resolve())]}
+    got = judge(run, "start_command", said("confirmed", value, [("a.js", 1)]), tooled={})
+    assert (got["status"] == "confirmed") is taken
 
 
 def test_a_path_the_tool_gave_is_kept(run):
     value = START | {"argv": ["node", "/home/node/server.js", str(run.path / "case")]}
     tooled = {"start_command": field("candidate", candidates=[{**value, "evidence": [evidence("Dockerfile", 4)]}])}
     assert judge(run, "start_command", said("confirmed", value, [("Dockerfile", 4)]), tooled=tooled)["value"] == value
-    assert judge(run, "start_command", said("confirmed", value, [("a.js", 1)]))["status"] == "unknown"         # 에이전트가 새로 낸 값
+    assert judge(run, "start_command", said("confirmed", value, [("a.js", 1)])) == TOOLED["start_command"]      # 에이전트가 새로 낸 값
 
 
 @pytest.mark.parametrize("status", ["confirmed", "candidate"])
 def test_databases_are_kept_in_candidates(run, status):
     options = [{"value": "postgres", "evidence": [evidence("a.js", 1)]}]
     assert judge(run, "db_candidates", said(status, None, [("a.js", 1)], options)) == field(status, candidates=options, evidence=[evidence("a.js", 1)])
+
+
+def test_confirmed_databases_written_as_a_value_are_moved_to_candidates(run):
+    proof = [evidence("a.js", 1)]
+    got = judge(run, "db_candidates", said("confirmed", ["postgres", "redis"], [("a.js", 1)]))
+    assert got == field("confirmed", candidates=[{"value": name, "evidence": proof} for name in ("postgres", "redis")], evidence=proof)
+    assert judge(run, "db_candidates", said("confirmed", "postgres", [("a.js", 1)]))["status"] == "unknown"     # 목록이 아니다
+    assert judge(run, "db_candidates", said("candidate", ["postgres"], [("a.js", 1)]))["status"] == "unknown"   # 확정일 때만 옮긴다
 
 
 @pytest.mark.parametrize("name, ok", [("build_command", True), ("build_tool", False), ("db_candidates", False)])
