@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -22,7 +22,8 @@ from typing import Any
 from .agent_loop import FILE_CALLS_PER_CASE, FILE_CALLS_PER_ROLE, LoopResult, Tool, ToolRun, run_loop
 from .llm_arm import Chat, load_key
 from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES, field
-from .poc_runner import NOT_APPLICABLE_FIELDS, audit_attempts, audit_end, audit_usage, option_value, usable, valid_value
+from .poc_runner import (NOT_APPLICABLE_FIELDS, audit_attempts, audit_end, audit_usage, lower_to_candidate, names_case_folder, option_value, usable,
+                         valid_value)
 from .service_root import service_root_in
 
 __all__ = ["run_agent"]
@@ -176,7 +177,9 @@ def _answer(result: LoopResult) -> dict[str, Any] | None:
 
 def _checked(answer: dict[str, Any], fields: Sequence[str], found: dict[str, dict[str, Any]], seen: tuple[Lines, set[str]],
              case_paths: set[str], result: LoopResult) -> dict[str, dict[str, Any]]:
-    """담당 필드만 검사해 담는다. 받지 못한 답은 `errors`에 어느 필드인지 남긴다(1안과 같은 코드)."""
+    """담당 필드만 검사해 담는다. 받지 못한 답은 `errors`에 어느 필드인지 남긴다(1안과 같은 코드).
+
+    모델이 모른다고 하거나, 답하지 않거나, 받지 못할 답을 내면 도구가 낸 후보를 남긴다. 1안도 그렇다."""
     checked = {}
     for name in fields:
         tooled, item = found.get(name), answer.get(name)
@@ -186,7 +189,8 @@ def _checked(answer: dict[str, Any], fields: Sequence[str], found: dict[str, dic
         accepted = _accept(name, item, tooled, *seen, case_paths)
         if accepted is None and item is not None and not (isinstance(item, dict) and item.get("status") == "unknown"):
             result.errors.append({"code": "llm_field_rejected", "field": name})
-        checked[name] = accepted or field("unknown")
+        kept = tooled if tooled and tooled["status"] == "candidate" else field("unknown")
+        checked[name] = accepted or kept
         if tooled and tooled["status"] == checked[name]["status"]:       # 상태가 바뀌었으면 도구가 적은 이유는 맞지 않는다
             checked[name]["reason"] = tooled.get("reason")
     if set(answer) - set(fields):
@@ -196,6 +200,7 @@ def _checked(answer: dict[str, Any], fields: Sequence[str], found: dict[str, dic
 
 def _accept(name: str, item: Any, tooled: dict[str, Any] | None, seen: Lines, locks: set[str], case_paths: set[str]) -> dict[str, Any] | None:
     """받을 수 있는 답이면 결과 모양으로 옮긴다. 아니면 None. 후보는 받을 수 없는 것만 뺀다."""
+    item = lower_to_candidate(name, item)
     status = item.get("status") if isinstance(item, dict) else None
     given = item.get("evidence") if isinstance(item, dict) else None
     if status == "not_applicable":
@@ -204,18 +209,20 @@ def _accept(name: str, item: Any, tooled: dict[str, Any] | None, seen: Lines, lo
     known = [option_value(name, option) for option in tooled["candidates"]] if tooled else []
 
     def fits(values: list) -> bool:                              # 도구가 낸 값은 경로를 보지 않는다(0안의 후보가 여기서만 빠지지 않게)
-        return usable(name, values, known) and not any(path in text for value in values if value not in known
-                                                       for text in _texts(value) for path in case_paths)
+        return usable(name, values, known) and not any(names_case_folder(value, case_paths) for value in values if value not in known)
 
     if status == "confirmed" and name != "db_candidates":
         value = item.get("value")
         values = value if name in SET_FIELDS else [value]
         proof = _proof(given, _shown(name, [value], seen, locks))
         return field(status, value, proof) if proof and valid_value(name, value) and fits(values) else None
-    if status not in ("confirmed", "candidate") or not isinstance(item.get("candidates"), list):
+    if status not in ("confirmed", "candidate"):
         return None
+    listed = item.get("candidates")
+    if status == "confirmed" and not listed and isinstance(item.get("value"), list):     # DB를 `value`에 적은 답도 `candidates`로 옮긴다(1안과 같게)
+        listed = [{"value": found} for found in item["value"]]
     options = []
-    for option in item["candidates"]:
+    for option in listed if isinstance(listed, list) else ():
         if not isinstance(option, dict):
             continue
         value = option_value(name, option)
@@ -238,10 +245,3 @@ def _proof(given: Any, seen: Lines) -> list[dict[str, Any]]:
         if type(start) is int and type(end) is int and 0 <= end - start < len(lines) and lines.issuperset(range(start, end + 1)):
             kept.append({"path": entry["path"], "line_start": start, "line_end": end})
     return kept
-
-
-def _texts(value: Any) -> Iterator[str]:
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        yield from value["argv"]
