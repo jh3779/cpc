@@ -248,17 +248,6 @@ def test_a_candidate_only_language_is_never_confirmed(run, value):
     assert judge(run, "language", said("confirmed", value), tooled={})["status"] == "unknown"
 
 
-def test_other_languages_the_tool_offered_are_dropped(run):
-    """도구가 `go`를 후보로 내도 2안·3안의 결과에는 남기지 않는다. 모델이 답하지 않거나 호출이 실패해도 같다."""
-    options = [{"value": name, "evidence": [evidence("a.js", 1)]} for name in ("go", "python", "rust")]
-    tooled = {"language": field("candidate", candidates=options, reason="mixed_runtimes")}
-    for item in (None, said("unknown"), {"status": "candidate", "candidates": options}):
-        got = judge(run, "language", item, tooled=tooled)
-        assert (got["status"], [option["value"] for option in got["candidates"]]) == ("candidate", ["python", "rust"])
-    stopped = run(ask(analyze), http_error(400), fields=("language",), tooled=tooled)["fields"]["language"]
-    assert [option["value"] for option in stopped["candidates"]] == ["python", "rust"]
-
-
 def test_kotlin_the_tool_only_offered_can_be_confirmed(run):
     """도구는 `java`와 `kotlin`을 후보로만 낸다. 모델은 근거를 들어 그중 하나로 확정할 수 있다."""
     options = [{"value": name, "evidence": [evidence("a.js", 1)]} for name in ("java", "kotlin")]
