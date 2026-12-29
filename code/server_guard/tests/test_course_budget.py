@@ -127,6 +127,22 @@ def test_another_courses_plans_and_calls_are_left_out(course):
     assert course.budgets().of("c2").cloud.total == HOURLY * 6
 
 
+def test_a_disk_registered_to_a_plan_outside_the_course_is_left_out(course):
+    """함께 생긴 디스크라도 과정 밖의 계획에 등록돼 있으면, 지금까지와 앞으로의 비용 어디에도 넣지 않는다. 과정 안의 다른 계획이면 한 번만 센다."""
+    disk = replace(SERVER, kind=uc.VOLUME, resource_id="vol-1")
+    course.own(SERVER)
+    course.save(created_server(SERVER, at(9), AUDIT, instance_type="t3.micro", public_ip=True, volumes=[AttachedVolume("vol-1", True)]),
+                changed(SERVER, uc.STARTED, at(9), AUDIT), created_volume(disk, at(9), AUDIT, size_gb=8, volume_type="gp3"))
+    alone = course.of()
+    assert alone.cloud.storage > 0 and alone.cloud.resources == 2
+    course.own(disk, "p2")
+    found = course.of()
+    assert (found.cloud.total, found.cloud.resources, found.planned) == (HOURLY * 6, 1, HOURLY * 96)
+    course.set("plan_owners", team_id="t1")
+    again = course.of()
+    assert (again.cloud, again.planned) == (alone.cloud, alone.planned)
+
+
 def test_only_what_was_used_inside_the_course_counts(course):
     course.set("courses", starts_on="2026-12-28", ends_on="2026-12-28")
     course.running(since=at(9))                                       # 12/28 0시(한국)는 12/27 15시(UTC)다

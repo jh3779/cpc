@@ -582,14 +582,6 @@ def _with_app(profile: dict[str, Any], design_text: str, source: str, commit: st
     return json.dumps(design, ensure_ascii=False, indent=2)
 
 
-def _course_budget(request: Request) -> Any:
-    """승인 요청문에 붙일 과정 예산 판정. 로그인하지 않았거나 공용 DB를 연결하지 않은 서버는 붙이지 않는다."""
-    uid, source = _uid(request), COURSE_BUDGETS
-    if source is None or uid is None:
-        return None
-    return lambda specs, region, days: source.request_line(uid, specs, region=region, days=days)
-
-
 @app.post("/api/design/prepare", response_model=PrepareResponse)
 def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
     if BACKEND.mode == "aws-start":                              # 게이트도 막지만, 승인 화면까지 가기 전에 이유를 알린다
@@ -606,8 +598,7 @@ def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
     prepared, err = prepare_preview(
         req.profile, design_text, owner=req.owner, purpose=req.purpose, now=datetime.now(timezone.utc),
         plan_prefix=START_PLAN_PREFIX if BACKEND.mode == "aws-start" else "",   # 실제 배포 모드: 계획 ID(=세션 태그)가 시작용 역할 신뢰 정책의 `plan-start-check-*`를 맞춘다
-        region=START_TEMPLATE_REGION,                            # 승인한 리전은 시드니 하나뿐이다 — 예상 비용도 그 리전의 단가로 낸다
-        budget=_course_budget(request),
+        region=START_TEMPLATE_REGION, budget=_course_budget(request),   # 승인한 리전은 시드니 하나뿐이다 — 예상 비용도 그 리전의 단가로 낸다
     )
     if prepared is None:
         raise HTTPException(400, err)
@@ -1865,6 +1856,14 @@ COURSE_BUDGETS: course_budget_api.CourseBudgets | None = None
 app.include_router(course_budget_api.router(lambda: COURSE_BUDGETS, lambda: MANAGES_ORG, _uid, _require_current))
 
 
-# ---- 담당 기관이 교육 과정의 기간·예산을 정하는 경로(`course_settings_api`). 위와 같은 이유로 409로 답한다 ----
+def _course_budget(request: Request) -> Any:
+    """승인 요청문에 붙일 과정 예산 판정. 로그인하지 않았거나 공용 DB를 연결하지 않은 서버는 붙이지 않는다."""
+    uid, source = _uid(request), COURSE_BUDGETS
+    if source is None or uid is None:
+        return None
+    return lambda specs, region, days: source.request_line(uid, specs, region=region, days=days)
+
+
+# ---- 담당 기관이 교육 과정의 기간·예산을 정하는 경로(`course_settings_api`). 공용 DB를 아직 연결하지 않아 409로 답한다 ----
 COURSE_SETTINGS: course_settings_api.CourseSettings | None = None
 app.include_router(course_settings_api.router(lambda: COURSE_SETTINGS, lambda: MANAGES_ORG, _uid, _require_current))
