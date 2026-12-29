@@ -109,7 +109,7 @@
       "value": null,
       "candidates": [],
       "evidence": [],
-      "reason": "DB 없음을 나타낼 상태 이름 확정 전"
+      "reason": "no_database"
     },
     "build_tool": {
       "status": "confirmed",

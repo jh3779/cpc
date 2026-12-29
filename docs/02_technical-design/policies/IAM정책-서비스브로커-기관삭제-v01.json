@@ -1,0 +1,49 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "BecomeTheReadOrDeleteRoleOfOneOrganization",
+      "Effect": "Allow",
+      "Action": [
+        "sts:AssumeRole",
+        "sts:SetSourceIdentity"
+      ],
+      "Resource": [
+        "arn:aws:iam::<기관 계정>:role/<접두어>read",
+        "arn:aws:iam::<기관 계정>:role/<접두어>delete"
+      ]
+    },
+    {
+      "Sid": "TagTheDeleteSessionWithOnePlanAndItsOwnerOnly",
+      "Effect": "Allow",
+      "Action": [
+        "sts:TagSession"
+      ],
+      "Resource": "arn:aws:iam::<기관 계정>:role/<접두어>delete",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/provision-id": "<계획 ID>"
+        },
+        "Null": {
+          "aws:RequestTag/<접두어>owner": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "provision-id",
+            "<접두어>owner"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyDeployRolesUntilTheDeployPathExists",
+      "Effect": "Deny",
+      "Action": [
+        "sts:AssumeRole",
+        "sts:TagSession",
+        "sts:SetSourceIdentity"
+      ],
+      "Resource": "arn:aws:iam::*:role/*-deploy"
+    }
+  ]
+}

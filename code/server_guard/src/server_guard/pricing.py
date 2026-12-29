@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import csv
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -97,6 +97,43 @@ def display(amount: Decimal) -> str:
     return f"{amount.quantize(Decimal('0.0001'), ROUND_HALF_UP)}"
 
 
+def usd2(amount: Decimal) -> str:
+    """승인 요청문 표시용: 소수점 둘째 자리까지 반올림한 USD 금액. 계산 중에는 반올림하지 않는다."""
+    return f"{amount.quantize(Decimal('0.01'), ROUND_HALF_UP)}"
+
+
+KIND_KO = {"instance": "서버", "volume": "디스크", "log_group": "로그", "function": "함수", "db_instance": "DB"}
+
+
+def _uncosted_names(result: Estimate) -> str:
+    """계산하지 못한 항목의 이름(중복 없이, 처음 나온 순서). 서버는 금액을 냈어도 부트 디스크만 못 구했을 수 있어 따로 쓴다."""
+    names: list[str] = []
+    for u in result.uncosted:
+        name = "서버의 부트 디스크" if (u.kind, u.reason) == ("instance", "boot_disk_unknown") else KIND_KO.get(u.kind, u.kind)
+        if name not in names:
+            names.append(name)
+    return "·".join(names)
+
+
+def request_text(result: Estimate) -> str:
+    """승인 요청문에 들어갈 「예상 비용: …」 문구(K-77: 실제 청구와 다를 수 있다).
+    - 계산하지 못한 항목이 있으면 금액 앞에 「계산된 항목 소계」를 쓰고 빠진 항목의 이름을 적는다(전체 금액으로 읽히지 않게).
+    - 계산된 항목이 하나도 없으면 금액을 쓰지 않는다. 계산에 실패했으면 「계산 못 함」, 과금 대상이 없는 계획이면 「과금 대상 항목 없음」."""
+    notes = [f"{result.days}일 계속 운영"]
+    if result.price_dates:
+        notes.append("단가 수집 " + "·".join(result.price_dates))
+    notes.append("세금·데이터 전송비 제외")
+    if result.unverified:
+        notes.append("확인 전 단가 포함")
+    if result.uncosted:
+        notes.append("계산 못 한 항목: " + _uncosted_names(result))
+    notes.append("실제 청구와 다를 수 있음")
+    tail = "(" + ", ".join(notes) + ")"
+    if not result.items:
+        return ("예상 비용: 계산 못 함" if result.uncosted else "예상 비용: 과금 대상 항목 없음") + tail
+    return f"예상 비용: {'계산된 항목 소계 ' if result.uncosted else ''}{usd2(result.subtotal)} USD{tail}"
+
+
 def _squash(value: str) -> str:
     """공백과 보이지 않는 서식 문자(폭 없는 공백 U+200B 등)를 뺀다."""
     return "".join(c for c in value if not c.isspace() and unicodedata.category(c) != "Cf")
@@ -159,8 +196,33 @@ def server_cost(hourly: Decimal, seconds: int) -> Decimal:
     return hourly * max(seconds, MINIMUM_SECONDS) / Decimal(3600)
 
 
+def instance_hourly(cloud: str | None, itype: str | None, price: Callable[[str], Decimal | None]) -> Decimal | None:
+    """서버 사양의 시간당 단가. `price`는 항목 이름으로 단가를 찾는다. 지원하지 않는 사양이나 단가 누락은 None."""
+    if cloud == "aws" and itype == "t3.micro":
+        return price("t3.micro")
+    if cloud == "gcp" and itype in E2_SHAPES:
+        vcpu, memory = price("e2_vcpu"), price("e2_memory")
+        if vcpu is not None and memory is not None:
+            return E2_SHAPES[itype][0] * vcpu + E2_SHAPES[itype][1] * memory
+    return None
+
+
 def _size(value: object) -> int | None:
     return value if type(value) is int and value > 0 else None
+
+
+def _unreadable(specs: Iterable[ResourceSpec], region: str, days: int) -> Estimate:
+    missing = tuple(Uncosted(s.kind, "price_table_unreadable") for s in specs if s.kind not in NO_CHARGE_KINDS)
+    return Estimate(region, days, (), missing, ASSUMPTIONS, (), ())
+
+
+def estimate_all(plans: Iterable[Iterable[ResourceSpec]], *, region: str, days: int) -> list[Estimate]:
+    """여러 계획의 견적. 단가표를 한 번만 읽어 모두 같은 단가로 계산한다(읽는 사이 단가표가 바뀌어도 차이에 섞이지 않는다)."""
+    try:
+        prices = load_prices()
+    except PriceTableError:
+        return [_unreadable(specs, region, days) for specs in plans]
+    return [estimate(specs, region=region, days=days, prices=prices) for specs in plans]
 
 
 def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: dict[tuple[str, str], Price] | None = None) -> Estimate:
@@ -180,8 +242,7 @@ def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: d
         try:
             prices = load_prices()
         except PriceTableError:
-            uncosted.extend(Uncosted(s.kind, "price_table_unreadable") for s in specs if s.kind not in NO_CHARGE_KINDS)
-            return result()
+            return _unreadable(specs, region, days)
     cloud = next((p.cloud for p in prices.values() if p.region == region), None)
     hours = Decimal(days * 24)
 
@@ -208,13 +269,7 @@ def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: d
         itype = params.get("instance_type", DEFAULT_INSTANCE_TYPE.get(cloud))
         if not isinstance(itype, str):
             itype = None
-        hourly = None
-        if cloud == "aws" and itype == "t3.micro":
-            hourly = price("t3.micro")
-        elif cloud == "gcp" and itype in E2_SHAPES:
-            vcpu, memory = price("e2_vcpu"), price("e2_memory")
-            if vcpu is not None and memory is not None:
-                hourly = E2_SHAPES[itype][0] * vcpu + E2_SHAPES[itype][1] * memory
+        hourly = instance_hourly(cloud, itype, price)
         if hourly is None:
             uncosted.append(Uncosted("instance", "no_price"))
         else:

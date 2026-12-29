@@ -49,7 +49,7 @@ class _AccessMixin:
     def security_group_users(self, group_id: str) -> list[str]:
         """이 보안 그룹을 아직 쓰는 곳 — 이 그룹을 붙인 네트워크 인터페이스(`eni:<ID>`, 서버·함수·로드 밸런서 등이 모두 인터페이스로 보인다)와
         이 그룹을 규칙(인바운드·아웃바운드)의 원본으로 가리키는 **다른** 그룹(`rule:<ID>`). 정렬. 어느 조회든 실패하면 일부만 돌려주지 않고 예외를 낸다.
-        필요한 읽기 권한 `ec2:DescribeNetworkInterfaces`는 정리용 정책 v03·v04·v05에 아직 없다 — 없으면 `AccessDenied`가 되어 게이트가 보류한다(소유자 ⬜)."""
+        필요한 읽기 권한 `ec2:DescribeNetworkInterfaces`는 정리용 정책 v03·v04·v05에 아직 없다(기관 설정 템플릿은 v05부터 있다) — 없으면 `AccessDenied`가 되어 게이트가 보류한다(소유자 ⬜)."""
         out: list[str] = []
         try:
             for page in self.ec2.get_paginator("describe_network_interfaces").paginate(Filters=[{"Name": "group-id", "Values": [group_id]}]):

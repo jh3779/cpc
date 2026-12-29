@@ -8,8 +8,9 @@ from server_guard import api, web_backend
 from test_web_auth import A, B, browser, design, login, site  # noqa: F401
 
 
+@pytest.mark.parametrize("held_in", ["initial", "retry"])
 @pytest.mark.parametrize("mode", ["mock", "engine"])
-def test_parallel_confirmation_cannot_change_a_held_request(site, monkeypatch, mode):
+def test_parallel_confirmation_cannot_change_a_held_request(site, monkeypatch, mode, held_in):
     gh, _ = site
     clients = [browser() for _ in range(3)]
     for c, uid in zip(clients, (A, A, B)):
@@ -18,7 +19,8 @@ def test_parallel_confirmation_cannot_change_a_held_request(site, monkeypatch, m
     server = web_backend.make_backend({"SERVER_GUARD_WEB_BACKEND": mode})
     monkeypatch.setattr(api, "BACKEND", server)
     url = f"/api/cleanup/{plan}/approval"
-    assert clients[0].post(url, json={"action": "hold"}).status_code == 200
+    assert not clients[0].get(url, params={"context": held_in}).json()["held"]
+    assert clients[0].post(url, params={"context": held_in}, json={"action": "hold"}).status_code == 200
     if server.cleanup:
         monkeypatch.setattr(server.cleanup, "submit", lambda *_a, **_kw: pytest.fail("unexpected execution"))
 
@@ -50,7 +52,9 @@ def test_parallel_confirmation_cannot_change_a_held_request(site, monkeypatch, m
             jobs = list(zip(clients, ("approve", "resume", "approve"), [context] * 3))
             assert list(pool.map(post, jobs)) == [403, 403, 404]
             assert len(entered) == 3 and not overlap.broken
-    assert clients[0].get(url).json()["held"]
+            scope.setattr(api.AUTH, "owns", owns)
+            assert clients[0].get(url, params={"context": held_in}).json()["held"], context
+            scope.setattr(api.AUTH, "owns", check_inside_endpoint)
     if server.cleanup:
         session = server.cleanup.session(plan)
         assert not session.approved_at

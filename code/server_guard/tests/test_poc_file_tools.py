@@ -1,0 +1,346 @@
+"""에이전트의 파일 도구(#417 PoC). 파일과 비밀값은 모두 지어낸 것이다."""
+from __future__ import annotations
+
+import json
+import os
+
+import time
+
+import pytest
+
+from server_guard import poc_file_tools
+from server_guard.poc_file_tools import FILE_TOOLS, MAX_LINES, MAX_MATCHES, list_files, read_file, search_files
+from server_guard.poc_masking import mask_values
+
+EMPTY = {"list_files": lambda root, path: list_files(root, path), "search_files": lambda root, path: search_files(root, "x", path), "read_file": read_file}
+
+
+@pytest.fixture
+def root(tmp_path):
+    root = (tmp_path / "service").resolve()
+    for name, text in {"main.py": "import os\nx = 1\n", "app/web.py": "x = 2\n", "app/.env.local": "TOKEN=x\n", "node_modules/a/index.js": "x\n",
+                       "dist/server.js": "x\n", "tests/test_a.py": "x\n", ".git/config": "x\n", "README.md": "x"}.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "x.txt").write_text("x", encoding="utf-8")
+    return root
+
+
+def code(response):
+    return [(item["code"], item["path"]) for item in response["errors"]]
+
+
+def test_the_shapes_the_model_sees():
+    names = [spec["name"] for spec, _ in FILE_TOOLS]
+    assert names == ["list_files", "search_files", "read_file"]
+    for spec, call in FILE_TOOLS:
+        parameters = spec["parameters"]
+        assert parameters["required"][0] == "project_root" and parameters["additionalProperties"] is False
+        assert set(parameters["properties"]) - {"project_root"} == set(call.__code__.co_varnames[1:call.__code__.co_argcount])
+        assert {item["type"] for item in parameters["properties"].values()} <= {"string", "integer"}
+
+
+def test_the_list_shows_secret_files_and_names_skipped_folders(root):
+    result = list_files(root)
+    assert result == {"run_status": "success", "errors": [], "data": {
+        "files": ["main.py", "README.md", "app/.env.local", "app/web.py"], "skipped_dirs": [".git", "dist", "node_modules", "tests"]}}
+    assert list_files(root, "app")["data"]["files"] == ["app/.env.local", "app/web.py"]
+    assert list_files(root, "dist")["data"] == {"files": [], "skipped_dirs": ["dist"]}
+
+
+def test_git_is_skipped_in_any_case(tmp_path):
+    root = tmp_path.resolve()
+    (root / "app" / ".GIT").mkdir(parents=True)
+    (root / "app" / ".GIT" / "config").write_text("needle", encoding="utf-8")
+    assert list_files(root)["data"] == {"files": [], "skipped_dirs": ["app/.GIT"]}
+    assert search_files(root, "needle")["data"]["matches"] == []
+    assert code(read_file(root, "app/.GIT/config")) == code(search_files(root, "needle", "app/.GIT")) == [("unsafe_file", None)]
+
+
+def test_a_folder_with_too_many_entries_is_dropped_whole(root, monkeypatch):
+    monkeypatch.setattr(poc_file_tools, "MAX_SCAN_ENTRIES", 10)
+    (root / "app" / "deep").mkdir()                                            # 루트 7개, app 3개
+    assert code(list_files(root)) == []
+    (root / "app" / "one.py").write_text("x", encoding="utf-8")
+    assert code(list_files(root)) == [("explore_limit", None)] and list_files(root)["data"]["files"] == ["main.py", "README.md"]
+
+
+def test_search_is_literal_and_skips_what_the_list_skips(root):
+    assert search_files(root, "x = ")["data"]["matches"] == [{"path": "main.py", "line": 2, "text": "x = 1"}, {"path": "app/web.py", "line": 1, "text": "x = 2"}]
+    assert search_files(root, "x.=")["data"]["matches"] == [] and search_files(root, "X = ")["data"]["matches"] == []
+    assert search_files(root, "x", "app/web.py")["data"]["matches"] == [{"path": "app/web.py", "line": 1, "text": "x = 2"}]
+    assert search_files(root, "TOKEN")["data"]["matches"] == []                # 비밀 파일은 검색하지 않는다
+
+
+def test_read_gives_numbered_lines(root):
+    assert read_file(root, "main.py")["data"] == {"path": "main.py", "line_start": 1, "line_end": 3, "total_lines": 3, "content": "1: import os\n2: x = 1\n3: "}
+    assert read_file(root, "./app//web.py", 1, 1)["data"]["content"] == "1: x = 2"
+    assert read_file(root, "main.py", 2, 99)["data"]["line_end"] == 3
+    assert read_file(root, "dist/server.js")["run_status"] == "success"        # 직접 지정하면 읽는다
+
+
+@pytest.mark.parametrize("tool", EMPTY)
+@pytest.mark.parametrize("path, expected", [
+    ("../outside/x.txt", "path_outside_root"), ("app/../main.py", "path_outside_root"), ("/etc/passwd", "path_outside_root"), ("~/x", "path_outside_root"),
+    ("none.py", "not_found"), ("main.py/x", "not_found"), ("app/.env.local", "secret_file"), (".ENV", "secret_file"), (".git/config", "unsafe_file"),
+    ("", "invalid_arguments"), ("a\0b", "invalid_arguments"), ("app\\web.py", "invalid_arguments"), ("a" * 5000, "unreadable"),
+])
+def test_paths_that_are_refused(root, tool, path, expected):
+    result = EMPTY[tool](root, path)
+    assert (result["run_status"], code(result), result["data"]) == ("failure", [(expected, None)], {})
+
+
+def test_other_bad_arguments(root):
+    for bad in ("", "  ", "a\nb", "a" * 201):
+        assert code(search_files(root, bad)) == [("invalid_arguments", None)]
+    for start, end in ((0, 1), (-1, 1), (2, 1), (4, 9), (99, None)):
+        assert code(read_file(root, "main.py", start, end)) == [("invalid_arguments", None)]
+    assert code(read_file(root, "app")) == code(list_files(root, "main.py")) == [("invalid_arguments", None)]
+
+
+def test_links_and_hard_links_are_never_opened(root, tmp_path):
+    outside = tmp_path / "outside"
+    (root / "out").symlink_to(outside, target_is_directory=True)
+    (root / "in").symlink_to(root / "app", target_is_directory=True)
+    (root / "gone").symlink_to(root / "nothing")
+    (root / "loop").symlink_to(root / "loop")
+    os.link(outside / "x.txt", root / "plain.txt")
+    unsafe = {("unsafe_file", name) for name in ("gone", "in", "loop", "out", "plain.txt")}
+    for result in (list_files(root), search_files(root, "x")):
+        assert result["run_status"] == "partial_failure" and set(code(result)) == unsafe
+        assert not [path for path in result["data"].get("files", [m["path"] for m in result["data"].get("matches", [])]) if path in ("plain.txt",) or path.startswith(("in/", "out/"))]
+    for path, expected in {"out/x.txt": "path_outside_root", "in/web.py": "unsafe_file", "plain.txt": "unsafe_file", "gone": "unsafe_file"}.items():
+        assert code(read_file(root, path)) == [(expected, None)]
+    assert code(search_files(root, "x", "plain.txt")) == [("unsafe_file", "plain.txt")] and search_files(root, "x", "plain.txt")["data"]["matches"] == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="파이프 파일이 없는 환경")
+def test_a_pipe_does_not_hang(root):
+    os.mkfifo(root / "pipe")
+    assert ("unsafe_file", "pipe") in code(list_files(root)) and code(read_file(root, "pipe")) == [("unsafe_file", None)]
+
+
+def test_large_and_binary_files(root):
+    (root / "big.txt").write_text("x" * 20_001, encoding="utf-8")
+    (root / "bin").write_bytes(b"x\0")
+    (root / "bad.txt").write_bytes(b"\xff x\n")
+    assert "big.txt" in list_files(root)["data"]["files"]
+    assert code(read_file(root, "big.txt")) == [("too_large", None)] and code(read_file(root, "bin")) == [("unreadable", None)]
+    result = search_files(root, "x")
+    assert set(code(result)) == {("too_large", "big.txt"), ("unreadable", "bin")} and "bad.txt" in [m["path"] for m in result["data"]["matches"]]
+
+
+def test_the_limits_are_reported(root, monkeypatch):
+    (root / "many.txt").write_text("hit\n" * 260, encoding="utf-8")
+    result = search_files(root, "hit")
+    assert len(result["data"]["matches"]) == MAX_MATCHES and code(result) == [("explore_limit", None)]
+    (root / "many.txt").write_text("hit\n" * MAX_MATCHES, encoding="utf-8")
+    assert code(search_files(root, "hit")) == []                               # 딱 상한이면 잘린 것이 아니다
+    (root / "many.txt").write_text("hit\n" * 260, encoding="utf-8")
+    first = read_file(root, "many.txt")["data"]
+    assert (first["line_end"], first["total_lines"], first["content"].count("\n")) == (MAX_LINES, 261, MAX_LINES - 1)
+    assert read_file(root, "many.txt", 201)["data"]["line_end"] == 261
+    monkeypatch.setattr(poc_file_tools, "MAX_FILES", 5)
+    assert list_files(root)["run_status"] == "success"                         # 파일이 딱 다섯 개다
+    monkeypatch.setattr(poc_file_tools, "MAX_FILES", 4)
+    assert code(list_files(root)) == [("explore_limit", None)] and len(list_files(root)["data"]["files"]) == 4
+    monkeypatch.setattr(poc_file_tools, "MAX_DIRS", 1)
+    assert ("explore_limit", None) in code(list_files(root))
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="관리자는 권한에 막히지 않는다")
+def test_a_folder_that_cannot_be_read(root):
+    (root / "app").chmod(0)
+    try:
+        assert code(list_files(root)) == [("unreadable", "app")] and code(read_file(root, "app/web.py")) == [("unreadable", None)]
+    finally:
+        (root / "app").chmod(0o755)
+
+
+def test_a_long_line_is_cut_around_the_match(root):
+    (root / "min.js").write_text("a" * 9000 + "needle" + "b" * 9000, encoding="utf-8")
+    text = search_files(root, "needle")["data"]["matches"][0]["text"]
+    assert len(text) == 400 and "needle" in text
+
+
+MASKED = [
+    ("a.py", 'DB_PASSWORD = "hunter2"', "hunter2", "DB_PASSWORD"), ("a.py", 'x = os.getenv("AUTH_TOKEN", "hunter2")', "hunter2", '"AUTH_TOKEN"'),
+    ("a.py", 'SECRET = """\nhunter2\nmore\n"""\nnext = 1', "hunter2", "next = 1"), ("a.js", "const key = process.env.API_KEY || 'hunter2';", "hunter2", "process.env.API_KEY"),
+    ("a.js", 'connect({ password: "hunter2", host: "db" })', "hunter2", "password:"), ("b.yml", "db_password: hunter2", "hunter2", "db_password"),
+    ("b.yml", "password: two words hunter2", "words", "password"), ("b.yml", "password: |\n  hunter2\nport: 80", "hunter2", "port: 80"),
+    ("b.yml", "- name: DB_PASSWORD\n  value: hunter2\n- name: PORT\n  value: 80", "hunter2", "value: 80"), ("b.yml", "url: ${DB_PASSWORD:hunter2}", "hunter2", "${DB_PASSWORD:"),
+    ("Dockerfile", "ENV PORT=80 AUTH_TOKEN=hunter2", "hunter2", "PORT=80 AUTH_TOKEN="), ("Dockerfile", "ENV AUTH_TOKEN hunter2", "hunter2", "AUTH_TOKEN"),
+    ("Dockerfile", "RUN tool --token hunter2 run", "hunter2", "run"), ("a.properties", "spring.datasource.password=hunter2", "hunter2", "spring.datasource.password="),
+    ("a.xml", "<password>hunter2</password>", "hunter2", "</password>"), ("a.xml", "<name>db.password</name>\n<value>hunter2</value>", "hunter2", "db.password"),
+    ("a.json", '{"apiKey": "hunter2", "port": "80"}', "hunter2", '"apiKey"'), ("a.txt", "postgres://user:hunter2@db/app", "hunter2", "postgres://user:"),
+    ("a.txt", "Authorization: Bearer hunter2hunter2", "hunter2", "Authorization"), ("a.txt", "AKIA" + "Q" * 16, "AKIA", ""),
+    ("a.py", 'AUTH_TOKEN = "SOME_TOKEN_VALUE"', "SOME_TOKEN_VALUE", "AUTH_TOKEN"), ("a.py", 'auth_token: str = "SOME_VALUE"', "SOME_VALUE", "auth_token"),
+    ("a.py", 'os.environ["AUTH_TOKEN"] = "SOME_VALUE"', "SOME_VALUE", '"AUTH_TOKEN"'), ("a.py", 'os.getenv("AUTH_TOKEN", "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'),
+    ("a.js", 'const key = process.env.API_KEY || "SOME_VALUE";', "SOME_VALUE", "API_KEY"), ("a.js", 'login({ password: "HUNTER" })', "HUNTER", "password"),
+    ("a.py", 'set_password("SOME_VALUE")', "SOME_VALUE", "set_password"), ("a.js", 'user.setPassword(id, "SOME_VALUE");', "SOME_VALUE", "setPassword"),
+    ("a.py", 'x = os.getenv("AUTH_TOKEN") or "SOME_VALUE"', "SOME_VALUE", '"AUTH_TOKEN"'), ("a.js", 'f(process.env["AUTH_TOKEN"] ?? "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'),
+    ("a.py", 'os.getenv(name or "AUTH_TOKEN", "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'), ("a.py", 'os.getenv(name or "AUTH_TOKEN", other or "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'),
+    ("a.py", 'os.getenv((name or "AUTH_TOKEN"), (other or "SOME_VALUE"))', "SOME_VALUE", '"AUTH_TOKEN"'),
+    ("a.py", 'os.getenv("AUTH_TOKEN", default="SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'), ("a.py", 'os.getenv(pick("a,(b"), "SOME_VALUE") + token', "SOME_VALUE", "pick"),
+    ("a.py", 'os.getenv(default="SOME_VALUE", key="AUTH_TOKEN")', "SOME_VALUE", 'key="AUTH_TOKEN"'),
+    ("a.py", 'os.getenv(key="AUTH_TOKEN", default=(x or "SOME_VALUE"))', "SOME_VALUE", 'key="AUTH_TOKEN"'),
+    ("a.py", 'os.getenv("A_TOKEN", "SOME_VALUE" if "B_TOKEN" in os.environ else None)', "SOME_VALUE", '"B_TOKEN" in'),
+    ("a.py", 'os.getenv("ADMIN_TOKEN" if login(password="SOME_VALUE") else "USER_TOKEN")', "SOME_VALUE", 'else "USER_TOKEN"'),
+    ("a.js", 'process.env[login({ password: "SOME_VALUE" }) || "USER_TOKEN"]', "SOME_VALUE", '"USER_TOKEN"'),
+    ("a.py", 'os.getenv("A_TOKEN", "SOME_VALUE" if ("B_TOKEN") in os.environ else None)', "SOME_VALUE", '("B_TOKEN") in'),
+    ("a.py", 'os.getenv("A_TOKEN", str("SOME_VALUE"))', "SOME_VALUE", '"A_TOKEN"'), ("a.js", 'getenv("A_TOKEN", String(x || "SOME_VALUE"))', "SOME_VALUE", '"A_TOKEN"'),
+    ("a.py", 'ok = derive(password="SOME_VALUE") in os.environ', "SOME_VALUE", "in os.environ"),
+    ("a.py", 'ok = (derive(password=("SOME_VALUE"))) in os.environ', "SOME_VALUE", "in os.environ"),
+    ("a.js", 'process.env[c ? customToken : login({ password: "SOME_VALUE" })]', "SOME_VALUE", "customToken"),
+    ("a.js", 'process.env[login({ password: c ? customToken : "SOME_VALUE" })]', "SOME_VALUE", "customToken"),
+    ("a.py", 'ok = os.getenv("TOKEN_NAME", login(password="SOME_VALUE")) in os.environ', "SOME_VALUE", '"TOKEN_NAME"'), ("a.py", 'password = (("SOME_VALUE"))', "SOME_VALUE", "password"),
+    ("a.py", 'password = (str("SOME_VALUE").strip())', "SOME_VALUE", "password"), ("a.py", 'password = ("SOME_VALUE" + suffix(a, b))', "SOME_VALUE", "password"),
+    ("a.py", 'login(user, password=(("SOME_VALUE").strip()), port=1)', "SOME_VALUE", "port=1"), ("a.py", 'ok = os.getenv("A_TOKEN", "SOME_VALUE") in os.environ.copy()["B"]', "SOME_VALUE", '"A_TOKEN"'),
+    ("a.py", 'ok = derive(password="SOME_VALUE".strip()) in os.environ', "SOME_VALUE", "in os.environ"), ("a.py", 'ok = os.getenv("A_TOKEN", "SOME_VALUE".strip()) in os.environ.values()', "SOME_VALUE", '"A_TOKEN"'),
+    ("a.py", 'ok = derive(password=("SOME_VALUE" + x)) in os.environ', "SOME_VALUE", "in os.environ"), ("a.py", 'password = ("SOME_VALUE" + x) if "B" in os.environ else y', "SOME_VALUE", "else y"),
+    ("a.js", 'const password = "SOME_VALUE", user = "x";', "SOME_VALUE", "user"), ("a.js", 'const password = "SOME_VALUE"; f(a, "x");', "SOME_VALUE", "f(a"),
+    ("a.py", 'login(password="SOME_VALUE", "x")', "SOME_VALUE", "login"),
+    ("a.py", 'password = "SOME_VALUE"  # 예: a, "x"', "SOME_VALUE", "예:"), ("a.py", 'password = ("SOME_VALUE")  # (a), "x"', "SOME_VALUE", "(a)"),
+    ("a.js", 'password = "SOME_VALUE", " x ".trim();', "SOME_VALUE", "trim"), ("a.ts", 'password = ("SOME_VALUE"), "x";', "SOME_VALUE", "password"),
+    ("a.py", 'ok = os.getenv("A_TOKEN", "SOME_VALUE").join(parts) in os.environ', "SOME_VALUE", '"A_TOKEN"'),
+    ("a.py", 'ok = (os.getenv("A_TOKEN", "SOME_VALUE").join(parts)) in os.environ', "SOME_VALUE", '"A_TOKEN"'),
+    ("a.py", 'ok = ((os.getenv("A_TOKEN", "SOME_VALUE")).strip().join(f(parts))).strip() in os.environ', "SOME_VALUE", '"A_TOKEN"'),
+    ("a.py", 'ok = (os.getenv("A_TOKEN", "SOME_VALUE").split(x)[0].join(parts)) in os.environ', "SOME_VALUE", '"A_TOKEN"'),
+    *[(name, f'ok = {shape} in {env}', "SOME_VALUE", '"A_TOKEN"') for name, env, lookup, calls in (
+        ("a.js", "process.env", "getenv", ("split(x).map(f)[0]", "split(x).map(y => 'AUTH_TOKEN')[0]", "match(x)[0]")), ("a.py", "os.environ", "os.getenv", ("encode().hex()", "rsplit(x, 1)[0].join(y)")))
+      for call in calls for shape in (f'{lookup}("A_TOKEN", "SOME_VALUE").{call}', f'({lookup}("A_TOKEN", "SOME_VALUE").{call})')],
+    ("a.js", 'ok = ((getenv("MODE_TOKEN", "SOME_VALUE") ?? x) ? "AUTH_TOKEN" : "OLD_TOKEN") in process.env', "SOME_VALUE", '? "AUTH_TOKEN" : "OLD_TOKEN"'),
+    ("a.py", 'ok = ("AUTH_TOKEN" if os.getenv("MODE_TOKEN", "SOME_VALUE") else "OLD_TOKEN") in os.environ', "SOME_VALUE", '"OLD_TOKEN") in'),
+    ("a.py", 'ok = ("AUTH_TOKEN" if os.getenv("MODE_TOKEN", "SOME_VALUE") == x else "OLD_TOKEN") in os.environ', "SOME_VALUE", 'if os.getenv("MODE_TOKEN"'),
+    ("a.js", 'ok = (getenv("MODE_TOKEN", "SOME_VALUE") ? "AUTH_TOKEN" : "OLD_TOKEN") in process.env', "SOME_VALUE", '? "AUTH_TOKEN" : "OLD_TOKEN"'),
+    ("a.py", 'password = str ("SOME_VALUE")', "SOME_VALUE", "password"), ("a.js", 'const password = String ("SOME_VALUE");', "SOME_VALUE", "password"),
+    ("a.py", 'x = os.getenv("A_TOKEN") or str ("SOME_VALUE")', "SOME_VALUE", '"A_TOKEN"'), ("a.py", 'x = os.getenv("A_TOKEN", str ("SOME_VALUE"))', "SOME_VALUE", '"A_TOKEN"'),
+    ("a.py", 'ok = os.getenv("A_TOKEN", "SOME_VALUE") in os.environ.values()', "SOME_VALUE", '"A_TOKEN"'),
+    ("a.py", 'ok = os.getenv("A_TOKEN", "SOME_VALUE") in os.environ["B_TOKENS"].split(",")', "SOME_VALUE", '"B_TOKENS"'),
+    ("a.py", 'ok = os.getenv("A_TOKEN", "SOME_VALUE") in os.environ.copy().values()', "SOME_VALUE", '"A_TOKEN"'),
+    ("a.js", 'ok = getenv("A_TOKEN", "SOME_VALUE") in process.env.TOKENS', "SOME_VALUE", '"A_TOKEN"'),
+    ("a.py", 'password = str("SOME_VALUE")', "SOME_VALUE", "password"), ("a.py", 'x = os.getenv("A_TOKEN") or ("SOME_VALUE")', "SOME_VALUE", '"A_TOKEN"'),
+    ("a.java", 'env.getOrDefault("A_TOKEN", String.valueOf("SOME_VALUE"));', "SOME_VALUE", '"A_TOKEN"'), ("a.js", 'process.env[a ? b : pick({ x: c ? d : 1, password: "SOME_VALUE" })]', "SOME_VALUE", "pick"),
+    ("a.java", 'env.getOrDefault("AUTH_TOKEN", "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'),
+    ("a.py", 'set_password("HUNTER")', "HUNTER", "set_password"), ("Dockerfile", 'ENV AUTH_TOKEN "SOME_VALUE"', "SOME_VALUE", "AUTH_TOKEN"),
+    ("Dockerfile", 'RUN tool --token "SOME_VALUE"', "SOME_VALUE", "--token"), ("a.json", '{"apiKey": "SOME_VALUE"}', "SOME_VALUE", "apiKey"),
+    ("a.txt", "a\n-----BEGIN " + "PRIVATE KEY-----\nhunter2\n-----END " + "PRIVATE KEY-----\nb", "hunter2", "b"),
+]
+
+
+@pytest.mark.parametrize("name, text, secret, kept", MASKED)
+def test_values_are_masked_and_names_stay(root, name, text, secret, kept):
+    (root / name).write_text(text, encoding="utf-8")
+    result = read_file(root, name)["data"]
+    assert secret not in result["content"] and kept in result["content"]
+    assert result["total_lines"] == text.count("\n") + 1                       # 근거 줄 번호가 원본과 같다
+    assert search_files(root, secret, name)["data"]["matches"] == []           # 검색으로도 있는지 알 수 없다
+
+
+@pytest.mark.parametrize("name, line", [
+    ("a.py", 'token = os.environ["AUTH_TOKEN"]'), ("a.py", 'names = ["DB_PASSWORD", "AUTH_TOKEN"]'), ("a.js", 'const jwt = require("jsonwebtoken");'),
+    ("a.js", 'import NextAuth from "next-auth";'), ("a.js", 'app.use("/auth", router);'), ("package.json", '"jsonwebtoken": "^9.0.2",'),
+    ("a.yml", "password: ${DB_PASSWORD}"), ("a.py", "app.run(port=9000)"), ("Dockerfile", 'CMD ["uvicorn", "app.main:app", "--port", "9000"]'),
+    ("requirements.txt", "psycopg2==2.9.9"), ("a.py", 'names = ["PORT", "DB_HOST", "AUTH_TOKEN"]'), ("a.js", 'requireEnv("PORT", "DB_HOST", "AUTH_TOKEN");'),
+    ("a.json", '{"env": ["PORT", "DB_HOST", "AUTH_TOKEN"]}'), ("a.py", 'port, token = os.getenv("PORT"), os.getenv("AUTH_TOKEN")'),
+    ("a.py", 'TOKEN_ENV = "AUTH_TOKEN"'), ("a.py", 'password: str = Field(alias="DB_PASSWORD")'), ("a.py", 'x = get_secret("DB_HOST")'),
+    ("a.py", 'has_token = "AUTH_TOKEN" in os.environ'), ("a.py", 'no_token = "AUTH_TOKEN" not in environ'), ("a.js", 'const hasToken = "AUTH_TOKEN" in process.env;'),
+    ("a.py", 'os.getenv("A_TOKEN", get_secret("B_TOKEN"))'), ("a.java", 'System.getenv().getOrDefault("A_TOKEN", System.getenv().get("B_TOKEN"));'),
+    ("a.py", 'os.getenv("A_TOKEN", os.environ["B_TOKEN"])'), ("a.py", 'os.getenv("A_TOKEN", x if "B_TOKEN" in os.environ else None)'),
+    ("a.py", 'settings.set_password_env("DB_PASSWORD")'), ("a.js", 'config.setTokenName("AUTH_TOKEN");'),
+    ("a.py", 'os.getenv((configured_name or "AUTH_TOKEN"))'), ("a.py", 'os.environ[((name or "AUTH_TOKEN"))]'), ("a.py", 'os.getenv(pick(a, b) or "AUTH_TOKEN")'),
+    ("a.js", 'x = process.env[(name ?? (other || "AUTH_TOKEN"))];'), ("a.py", 'os.getenv(configured_name or "AUTH_TOKEN")'), ("a.py", 'os.environ[names.get(key) or "AUTH_TOKEN"]'), ("a.js", 'x = process.env[name || "AUTH_TOKEN"];'),
+    ("a.js", 'process.env[useCustom ? customToken : "FALLBACK_TOKEN"]'), ("a.js", 'process.env[c ? "A_TOKEN" : (d ? customToken : "B_TOKEN")]'),
+    ("a.py", 'ok = (name or "AUTH_TOKEN") in os.environ'), ("a.py", 'ok = (("AUTH_TOKEN")) in os.environ'),
+    ("a.js", 'process.env[useCustom ? config?.authToken : "FALLBACK_TOKEN"]'), ("a.js", 'process.env[a ? b ? "A_TOKEN" : c.token : d ?? authToken ? authToken : "B_TOKEN"]'),
+    ("a.java", 'env.getOrDefault("A_TOKEN", env.get(String.valueOf("B_TOKEN")));'),
+    ("a.py", 'ok = os.getenv("TOKEN_NAME", "AUTH_TOKEN") in os.environ'), ("a.py", 'ok = os.getenv("TOKEN_NAME", str("AUTH_TOKEN")) in os.environ'),
+    ("a.py", 'ok = os.getenv("TOKEN_NAME", "AUTH_TOKEN") in os.environ.keys()'), ("a.py", 'ok = os.getenv("TOKEN_NAME", "AUTH_TOKEN") in os.environ.copy()'), ("a.py", 'ok = "AUTH_TOKEN" in os.environ and token'),
+    ("a.py", 'SECRET_KEYS = (("AUTH_TOKEN".strip()), "B_TOKEN")'), ("a.py", 'SECRET_KEYS = ("AUTH_TOKEN".strip(), other)'),
+    ("a.py", 'has_token = ("AUTH_TOKEN".strip()) in os.environ'), ("a.py", 'has_token = "A_TOKEN".upper().strip() in os.environ and "AUTH_TOKEN".strip() not in os.environ'),
+    ("a.py", 'ok = str(("AUTH_TOKEN").strip()) in os.environ.keys()'),
+    ("a.py", 'has_token = ("AUTH_TOKEN" + suffix(a, b)) in os.environ'), ("a.py", 'has_token = (("AUTH_TOKEN" if a else b)) not in os.environ.copy()'),
+    ("a.py", 'SECRET_KEYS = ("AUTH_TOKEN".strip()), "B_TOKEN"'), ("a.py", 'SECRET_KEYS: tuple = "AUTH_TOKEN", "B_TOKEN"'),
+    ("a.py", 'ok = os.getenv("TOKEN_NAME", "AUTH_TOKEN") in os.environ.copy().keys()'),
+    ("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN") if f(a, b) else "OLD_TOKEN") in os.environ'),
+    ("a.js", 'ok = (getenv("MODE_TOKEN", "AUTH_TOKEN") ?? fallbackName) in process.env'), ("a.js", 'ok = (getenv("A_TOKEN", "AUTH_TOKEN") ?? "OLD_TOKEN") in process.env'),
+    ("a.py", 'SECRET_KEYS = "A_TOKEN", "B_TOKEN"  # 이름, "C_TOKEN"'),
+    ("a.js", 'ok = "AUTH_TOKEN".toUpperCase().trim() in process.env'),
+    *[("a.js", f'ok = {shape} in process.env') for call in ("normalize()", "concat(suffix)", "padEnd(20)", "slice(0, 4)", "toLocaleUpperCase()", "valueOf()",
+                                                                                       "toWellFormed()", "split(sep)[0]", "split(sep)[0].trim()", "split(/,/).at(0)")
+      for shape in (f'getenv("TOKEN_NAME", "AUTH_TOKEN").{call}', f'(getenv("TOKEN_NAME", "AUTH_TOKEN").{call})')],
+    *[("a.py", f'ok = {shape} in os.environ') for call in ("title()", "format(env)", "translate(table)", "replace(f(a), b).strip()", "split(sep)[0]", "partition(sep)[0].strip()",
+                                                                 "rsplit(sep, 1)[-1]", "rpartition(sep)[2]", "splitlines()[0]")
+      for shape in (f'(os.getenv("TOKEN_NAME", "AUTH_TOKEN").{call})',)],
+    ("a.py", 'SECRET_KEYS = (("AUTH_TOKEN"),)'), ("a.py", 'SECRET_KEYS = ((("AUTH_TOKEN")), "B_TOKEN")'),
+    ("a.py", 'SECRET_KEYS = ("A_TOKEN", "B_TOKEN")'), ("a.js", 'process.env[c ? customToken : ("B_TOKEN")]'),
+    ("a.js", 'x = process.env[name ?? "PORT"] + token;'), ("a.py", 'setToken(os.environ["AUTH_TOKEN"])'),
+])
+def test_lines_without_a_value_are_left_alone(root, name, line):
+    (root / name).write_text(line, encoding="utf-8")
+    assert read_file(root, name)["data"]["content"] == "1: " + line
+    assert search_files(root, line, name)["data"]["matches"] == [{"path": name, "line": 1, "text": line}]
+
+
+@pytest.mark.parametrize("name, line", [("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").split(",")[0]) in os.environ'),
+                                        ("a.py", 'ok = os.getenv("TOKEN_NAME", "AUTH_TOKEN").rsplit(",", 1)[-1] in os.environ'),
+                                        ("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").rpartition(",")[2]) in os.environ'),
+                                        ("a.js", 'ok = getenv("TOKEN_NAME", "AUTH_TOKEN").split(",")[0] in process.env')])
+def test_a_name_picked_from_a_split_is_kept(root, name, line):
+    """구분자는 이름이 아니라서 가려질 수 있다. 이름은 읽기와 검색에 남는다."""
+    (root / name).write_text(line, encoding="utf-8")
+    assert '"TOKEN_NAME", "AUTH_TOKEN"' in read_file(root, name)["data"]["content"]
+    assert len(search_files(root, "AUTH_TOKEN", name)["data"]["matches"]) == 1
+
+
+def test_every_string_method_that_returns_the_text_keeps_the_name(root):
+    """파이썬 `str`에서 글자나 그 조각을 돌려주는 메서드는 모두 이름을 남긴다. `join`의 문자열은 구분자다."""
+    others = {"join", "encode", "maketrans", "count", "find", "rfind", "index", "rindex", "startswith", "endswith"}
+    for method in (name for name in dir(str) if not name.startswith(("_", "is")) and name not in others):
+        line = f'ok = os.getenv("TOKEN_NAME", "AUTH_TOKEN").{method}(x) in os.environ'
+        (root / "a.py").write_text(line, encoding="utf-8")
+        assert read_file(root, "a.py")["data"]["content"] == "1: " + line
+
+
+def test_a_name_that_is_not_text_does_not_break_the_answer(root):
+    try:
+        (root / "줄\n바꿈.txt").write_text("x", encoding="utf-8")
+    except OSError:
+        pytest.skip("이런 이름을 만들 수 없는 파일 시스템")
+    for result in (list_files(root), search_files(root, "x")):
+        assert ("unreadable", None) in code(result)
+        json.dumps(result, ensure_ascii=False).encode("utf-8")
+
+
+@pytest.mark.parametrize("unit", ["-", "token_", "secret ", "`token", "://", "a"])
+def test_very_long_line_is_masked_quickly(unit: str) -> None:
+    line = "password=" + unit * (19_000 // len(unit))
+    started = time.perf_counter()
+    shown = mask_values(f"{line}\nPORT=3000", "a.yml")
+    assert time.perf_counter() - started < 1
+    assert shown == "<redacted>\nPORT=3000"
+
+
+@pytest.mark.parametrize("unit", ["token.", "token-", "token_", 'token"a"', "--token ", '"A_B" token='])
+def test_many_lines_just_under_the_limit_are_masked_quickly(unit: str) -> None:
+    text = "\n".join([(unit * 200)[:990] + ' "X"'] * 20)
+    started = time.perf_counter()
+    mask_values(text, "a.yml")
+    mask_values(text, "a.py")
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize("opened", ["( ", "(  ", "str( ", "String.valueOf( ", "(\t"])
+def test_nested_parentheses_in_a_short_line_are_masked_quickly(root, opened) -> None:
+    line = "token = " + opened * 45 + 'x, "B_TOKEN")'             # 나열한 이름이라 남긴다
+    (root / "a.py").write_text(line, encoding="utf-8")
+    started = time.perf_counter()
+    assert read_file(root, "a.py")["data"]["content"] == "1: " + line
+    assert len(search_files(root, "x,", "a.py")["data"]["matches"]) == 1
+    assert time.perf_counter() - started < 1
+
+
+def test_long_line_inside_a_multi_line_string_keeps_the_state() -> None:
+    text = 'password = """\n' + "x" * 3000 + '\nabc\n"""\nport = 3000'
+    assert mask_values(text, "a.py") == 'password = """<redacted>\n<redacted>\n<redacted>\n<redacted>"""\nport = 3000'

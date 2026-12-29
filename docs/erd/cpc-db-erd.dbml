@@ -1,10 +1,8 @@
-// CPC 공용 DB ERD — D-128의 27개 표 + D-139·D-141 추가 (설계 단계, 구현 전)
-// 모든 표와 칼럼은 초안 기준이며, 제안/미확정 칼럼도 포함합니다.
-// 점선 논리 연결은 실제 FK로 만들지 않았으며, 아래 주석으로 보존했습니다.
-// 2026-12-25: llm_usage_records 표, institutions·courses·usage_records 칼럼 추가(D-139, 팀 합의 미확인).
-// 2026-12-25: usage_events 표, llm_usage_records.adjusted_cost_usd, usage_records.location 추가(D-141, 팀 합의 미확인).
-// audit_view의 기관 ID는 D-131 ③에 따라 actor_org_id·subject_org_id 둘입니다.
-// audit_view의 schema_version과 자원 식별 네 칸은 D-136 ①, cloud_accounts.external_id(institutions에서 옮김)는 D-137 ⑥을 따릅니다.
+// CPC 공용 DB ERD — 표 41개, 외래 키 62개 (설계 단계, 구현 전)
+// D-128의 27개 표, D-139·D-141 추가분에 D-144(코드와 ERD 정합)·D-145(팀별 첫 연결 대기)를 반영했습니다. 팀 합의 미확인.
+// 새 표·칸의 이름은 DDL에서 바뀔 수 있습니다. 승인·허가·삭제 요청 표는 소유자 리뷰 뒤 확정합니다(D-131 ⑥).
+// 시각은 UTC ISO 8601 글자로 적었고 MySQL 자료형은 DDL에서 정합니다.
+// audit_view의 기관 ID는 D-131 ③, schema_version과 자원 식별 네 칸은 D-136 ①, cloud_accounts.external_id는 D-137 ⑥을 따릅니다.
 
 Table institutions {
   institution_id text [pk]
@@ -24,7 +22,7 @@ Table institutions {
 
 Table cloud_accounts {
   cloud_account_id text [pk]
-  institution_id text
+  institution_id text [not null]
   provider text [note: 'aws 또는 gcp']
   account_ref text [note: 'provider와 함께 고유']
   external_id text [unique, note: '연결마다 서비스가 새로 발급, 다시 연결하면 새 값(D-137 ⑥), provider가 aws이면 필수(DDL 조건), 해당 연결의 관리자에게만 보여 주고, 로그·오류 문구·다른 기관의 응답에는 싣지 않는 값. 원래 값 저장(해시 아님)']
@@ -32,8 +30,11 @@ Table cloud_accounts {
   delete_role_ref text
   tag_role_ref text
   template_version text
-  checked_at text
-  check_result text
+  checked_at text [note: '마지막 점검 시각. 등록 점검을 통과할 때 처음 적음, 비어 있으면 등록 대기. 다시 열면 비움']
+  check_result text [note: '통과 또는 미검증(D-117 ②), 등록할 때는 통과만 저장. 다시 연결하면 checked_at과 함께 비움']
+  connection_version integer [not null, note: '연결이 바뀔 때마다 오름(등록, 끊기, 다시 열기)']
+  region text [note: '이 연결로 조회하는 리전 하나, 허용 리전 목록은 미정']
+  disconnected_at text [note: '연결을 끊은 시각. 값이 있으면 조회·삭제에 쓰지 않음. 비어 있어도 checked_at이 비어 있으면 등록 대기라 쓰지 않음. 다시 열면 비우고 connection_version을 올림']
 
   indexes {
     (provider, account_ref) [unique]
@@ -42,7 +43,7 @@ Table cloud_accounts {
 
 Table courses {
   course_id text [pk, note: '기수 = 과정']
-  institution_id text
+  institution_id text [not null]
   name text
   course_tag text [note: '접두어course 값']
   starts_on text
@@ -52,52 +53,61 @@ Table courses {
 
 Table teams {
   team_id text [pk]
-  institution_id text
-  course_id text [note: '개인 모드는 NULL']
+  institution_id text [not null]
+  course_id text [note: '개인 모드는 NULL. 팀을 만든 뒤 바꾸지 않음']
   name text
-  group_tag text [note: '대응 미정']
+  admin_enrollment_id text [unique, note: '팀 관리자 한 명(D-120 ①), 팀 생성 트랜잭션에서 채움']
+  admin_generation integer [not null, note: '관리자가 바뀔 때마다 오름']
+  approver_channel_id text [note: '승인자 채널']
+  team_channel_id text [note: '팀 채널']
+  approver_set_version integer [not null, note: '승인자가 바뀔 때마다 오름']
 }
 
 Table members {
   member_id text [pk, note: '학생 ID = 접두어owner 값']
-  institution_id text
+  institution_id text [not null]
   github_id integer
   role text [note: '교육생, 담당 기관, 개인 모드 사용자(이름 미정)']
   status text
   joined_at text
+  membership_version integer [not null, note: '소속·역할·상태가 바뀔 때마다 오름']
+
+  indexes {
+    (institution_id, github_id) [unique]
+  }
 }
 
 Table enrollments {
   enrollment_id text [pk]
-  member_id text
-  course_id text [note: '개인 모드는 NULL']
+  member_id text [not null]
   team_id text [not null]
   team_role text [note: '팀원 또는 승인자']
-  is_team_admin integer [note: '팀 관리자 여부 0 또는 1']
-  status text
   enrolled_at text
+  active_member_id text [unique, note: '활동 중이면 member_id, 끝나면 NULL. 한 기관 안에서 한 사람은 한 팀(D-121 ③)']
+  link_notice_confirmed_at text [note: '이 팀의 첫 연결 경고를 확인한 시각, 24시간(설정값) 뒤 삭제 승인을 엶']
+  link_notice_version integer [note: 'users.first_link_version과 다르면 무효']
 }
 
 Table invites {
   invite_id text [pk]
-  institution_id text
+  institution_id text [not null]
   course_id text
   team_id text
-  grant_role text
-  token_hash text [unique]
+  grant_role text [note: 'members.role에 적을 기관 안의 역할만']
+  token_hash text [unique, not null]
   created_by text [not null]
-  expires_at text
+  expires_at text [not null]
   used_at text
   used_by_github_id integer
 }
 
 Table consents {
   consent_id text [pk]
-  member_id text
+  member_id text [not null]
   kind text [note: 'stop_at_90']
   text_version text
   agreed_at text
-  withdrawn_at text
+  withdrawn_at text [note: '동의를 철회한 시각, 비어 있으면 동의한 상태']
 }
 
 Table usage_records {
@@ -129,7 +139,7 @@ Table usage_events {
   occurred_at text [not null, note: '사건이 일어난 시각, UTC 소수 여섯 자리까지 YYYY-MM-DDTHH:MM:SS.ffffffZ, 초 단위 출처는 .000000으로 채움']
   collected_at text [note: '수집 시각']
   event_source text [note: 'cloud_audit, resource_read, cpc_record']
-  details text [note: '함께 생긴 디스크 ID, 서버 삭제 때 같이 지워지는지']
+  details text [note: '함께 생긴 디스크 ID, 서버 삭제 때 같이 지워지는지, 서버 사양, 디스크·스냅샷 크기(GB), 공인 IPv4']
 
   Note: '과금의 원본 사건, 사건 하나가 한 행. usage_records는 이 사건으로 계산한 결과. 보관 기간 미정'
 
@@ -143,8 +153,7 @@ Table llm_usage_records {
   request_id text [unique, not null, note: '호출 하나마다의 ID(같은 호출 중복 합산 방지), 다른 표의 request_id와 연결하지 않음']
   github_id integer [note: '호출한 사람']
   member_id text [note: '소속 없으면 NULL']
-  team_id text [note: '호출 시점의 값']
-  course_id text [note: '호출 시점의 값, 개인 모드는 NULL']
+  team_id text [note: '호출 시점의 값. 과정은 teams.course_id에서 읽음']
   model text
   input_tokens integer [note: '미확정이면 NULL']
   output_tokens integer [note: '미확정이면 NULL']
@@ -152,7 +161,8 @@ Table llm_usage_records {
   pricing_version text
   reserved_cost_usd text [not null, note: '호출 전에 잡은 최대 비용']
   adjusted_cost_usd text [note: '월 대조에서 OpenAI 청구액이 기록보다 적을 때 줄인 뒤의 금액. 「미확정」 호출에서만, 줄이기만 함. 줄이지 않았으면 NULL']
-  state text [not null, note: '확정 또는 미확정']
+  state text [not null, note: '예약, 미확정, 확정, 취소(D-144 ⑥)']
+  slot_released_at text [note: '운영자가 처리 중 자리만 비운 시각, 예약액은 남음. 예약·미확정이고 이 칸이 NULL이면 자리를 차지함']
   called_at text [not null]
 }
 
@@ -185,6 +195,9 @@ Table users {
   login text
   first_seen text
   last_seen text
+  revoke_epoch integer [not null, note: '오르면 이전 로그인 세션을 모두 무효로 함']
+  link_version integer [not null, note: 'Discord 연결이 바뀔 때마다 오름']
+  first_link_version integer [note: '첫 연결 때의 link_version, 연결이 0개가 된 뒤 다시 연결하면 새 값']
 }
 
 Table oauth_states {
@@ -194,9 +207,12 @@ Table oauth_states {
 
 Table sessions {
   token_hash text [pk]
-  github_id integer
-  expires_at text
-  member_id text [note: '제안, 고르기 전 NULL']
+  github_id integer [not null]
+  expires_at text [not null]
+  member_id text [note: '지금 쓰는 소속, 고르기 전 NULL']
+  issued_at text [not null]
+  last_seen_at text
+  revoke_epoch integer [note: '발급할 때의 users.revoke_epoch']
 }
 
 Table plan_owners {
@@ -204,20 +220,30 @@ Table plan_owners {
   github_id integer
   created_at text
   member_id text [note: '추가, 옛 행 NULL']
-  team_id text [note: '추가, 만들 때 값']
-  course_id text [note: '추가, 만들 때 값']
+  team_id text [note: '추가, 만들 때 값. 과정은 teams.course_id에서 읽음']
   cloud_account_id text [note: '추가']
+  is_migrated integer [not null, note: '이전 행 표시(D-131 ⑤), 1이면 새 칸이 비어 있을 수 있음']
 }
 
-Table resource_responsibilities {
-  cloud_account_id text [pk]
-  region text [pk]
-  resource_type text [pk]
-  resource_id text [pk]
+Table resources {
+  resource_no integer [pk, note: '다른 표가 자원을 가리키는 번호']
+  cloud_account_id text [not null]
+  location text [not null, note: 'AWS는 리전, GCP 서버·디스크는 zone, 전역이면 global']
+  resource_type text [not null]
+  resource_id text [not null, note: '클라우드의 자원 ID 또는 이름']
   plan_id text [note: '기록 없으면 NULL']
-  current_responsible_account text [note: '기록 없으면 NULL']
+  responsible_github_id integer [note: '현재 담당(만든 사람), 기록 없으면 NULL']
   responsibility_seq integer [note: '담당 변경 때 증가']
   assigned_at text
+  response_gen integer [not null, note: '현재 응답 세대']
+  first_seen_at text [note: '생성 시각이 없는 Lambda의 만료 기준(D-117 ⑤)']
+  ask_again_at text [note: '7일 뒤 다시 묻기 기한']
+  expires_at text [note: '운영 만료 시각. 유지 중이거나 아직 모르면 NULL. 원본은 클라우드 expires 태그']
+  kept_at text [note: '유지를 고른 시각(모르면 CPC가 keep 태그를 처음 확인한 시각), 유지 중이 아니면 NULL. expires_at과 함께 차 있을 수 없음(DDL 조건)']
+
+  indexes {
+    (cloud_account_id, location, resource_type, resource_id) [unique]
+  }
 }
 
 Table history {
@@ -234,109 +260,150 @@ Table history {
 
 Table account_links {
   discord_user_id text [pk]
-  cpc_account text [note: 'github:숫자 또는 owner']
   verify_method text
   verified_at text
-  link_version integer
+  github_id integer [not null, note: '한 사람이 여러 Discord 계정을 연결할 수 있음']
 }
 
 Table link_attempts {
   link_attempt_id text [pk]
-  cpc_account text
-  github_id integer [note: '로그인 끈 모드는 NULL 제안']
+  github_id integer [not null]
   kind text
   discord_user_id text
   expires_at text
   status text
   confirmed_at text
+  active_github_id integer [unique, note: '진행 중이면 github_id, 끝나면 NULL. 한 사람의 진행 중 시도는 하나']
+  old_discord_user_id text [note: '추가·교체 때 확인받을 기존 계정']
+  old_confirmed_at text
+  new_confirmed_at text
+  session_hash text [note: '시작한 브라우저 세션의 해시']
+  state_hash text [note: '재로그인 확인값의 해시']
+}
+
+Table cleanup_requests {
+  request_id text [pk, note: '삭제 요청 한 건(부모 요청, D-130 ①), 소유자 리뷰 전']
+  plan_id text [not null, note: '팀은 plan_owners에서 읽음']
+  requester_github_id integer [not null]
+  policy_version text [not null, note: '요청할 때의 정책 버전']
+  state text [not null, note: 'active, closing, closed']
+  version integer [not null, note: '승인과 취소가 겹치면 하나만 성공하게 비교']
+  requested_at text [not null]
+  expires_at text
+}
+
+Table cleanup_request_resources {
+  request_id text [pk]
+  resource_no integer [pk]
+  active_resource_no integer [unique, note: '진행 중이면 resource_no, 요청이 closed면 NULL. 자원당 진행 중 요청은 하나']
 }
 
 Table decisions {
-  request_id text [pk]
-  requester_account text
-  cloud_account_id text
-  region text [note: '리전 없는 자원은 NULL']
-  resource_type text [note: '자원 종류']
-  resource_id text [note: '실제 자원 ID']
-  action text [note: '요청한 동작']
-  expires_at text
-  decision text [note: 'NULL은 결정 없음']
+  decision_id text [pk, note: '승인 한 번에 한 행']
+  request_id text [not null]
+  round integer [not null, note: '이 요청의 몇 번째 승인인지']
+  decision text [not null, note: '승인, 보류, 거부']
+  decider_github_id integer [not null]
+  decided_at text [not null]
+  approval_kind text [note: '일반, 본인 승인, 관리자 결정']
+  source text [not null, note: 'discord 또는 emergency_code(D-130 ②)']
+  response_id integer [unique, note: 'Discord 응답 근거, 응답 하나는 승인 하나만 만듦. 비상 코드의 근거 자리는 미정']
+  targets text [note: 'JSON: 대상 자원마다 자식 요청 ID, 승인 때 읽은 시작 시각·태그 지문, 발급·만료 시각']
+
+  indexes {
+    (request_id, round) [unique]
+  }
 }
 
 Table permits {
   permit_id text [pk]
-  kind text [note: 'gate_pass rollback_review expiry_silence']
-  state text
-  resource_ids text [note: '튜플']
-  action text
-  request_id text
-  requester text [note: 'NULL은 미상']
-  approver text
-  policy_version text
-  issued_at text
-  expires_at text
-  bound text [note: '종류별 묶음 한 칸']
-  retry_mark integer [note: 'mark_retry 표시']
+  kind text [not null, note: 'gate_pass rollback_review expiry_silence']
+  state text [not null]
+  action text [not null]
+  requester_github_id integer [note: 'NULL은 미상']
+  approver_github_id integer [note: '자동 삭제 허가는 NULL']
+  policy_version text [not null]
+  issued_at text [not null]
+  expires_at text [not null]
+  bound text [not null, note: '종류별 묶음 한 칸(JSON)']
+  retry_mark integer [not null, note: 'mark_retry 표시']
+  confirmed_by text [note: '실행 확정한 서버의 의도 기록 번호. 발급됨이면 NULL. 이 서버만 허가의 상태를 바꿈']
+  intent_log text [note: '삭제를 시작한 실행본과 그 의도 기록 파일을 가리키는 값, 시작 전은 NULL. 같은 값일 때만 복구가 삭제 표시를 푼다']
+  decision_id text [note: '게이트 통과 허가를 만든 승인, 다른 허가는 NULL']
+  expiry_alert_id text [note: '만료 삭제의 허가만(무응답·승인 모두), 근거가 된 전달된 알림. 허가를 만들 때 적음, 그 밖은 NULL']
+  expiry_response_gen integer [note: '만료 삭제의 허가만(무응답·승인 모두), 허가를 만들 때의 응답 세대, 그 밖은 NULL']
 }
 
-Table late_responses {
-  late_id text [pk]
-  permit_id text
-  responder text
-  response_kind text
-  responded_at text
+Table permit_resources {
+  permit_id text [pk]
+  resource_no integer [pk]
+  active_resource_no integer [unique, note: '실행 확정·삭제 시작·결과 불명이면 resource_no, 아니면 NULL. 자원당 실행 확정은 하나']
+}
+
+Table db_restores {
+  restored_at text [pk, note: '백업을 복원하고 허가를 정리한 시각. 이 시각까지의 승인으로는 새 허가를 발급하지 않음(D-123 ⑩ ㉡)']
 }
 
 Table bot_deliveries {
   alert_id text [pk]
-  alert_key text [unique]
+  alert_key text [unique, not null]
+  team_id text [note: '계정 연결 DM은 NULL']
+  resource_no integer [note: '알림 하나에 자원 하나. 연결 알림과 종류 전체 확인 못 함은 NULL']
+  resource_kind text [note: '종류 전체를 확인하지 못한 알림에만']
   creator_seq integer
-  state text [note: '대기 포함']
-  kind text
-  plan_id text
+  state text [not null, note: '대기 포함']
+  kind text [not null]
   expires_on text
   channel_id text
-  message_id text
-  requester_account text
+  message_id text [note: '유일 제약 없음, 여러 알림이 메시지 하나를 가리킬 수 있음']
   discord_user_id text
   link_version integer
   response_gen integer
-  claim_owner text
+  approver_set_version integer [note: '보낼 때의 값']
+  claim_owner text [note: '선점할 때마다 새로 만든 값']
   claimed_at text
-  lease_expires_at text
+  first_claimed_at text [note: '다시 선점해도 덮어쓰지 않음']
+  available_at text [note: '이 시각 전에는 아무도 보내지 않음(옛 lease_expires_at)']
   sent_at text
   response_code integer
+  verified_at text [note: '서비스가 Discord에서 확인한 시각']
+  check_started_at text [note: '결과를 모르는 전송의 확인을 시작한 시각']
+  escalated_at text [note: '사람에게 넘긴 시각']
 }
 
-Table bot_delivery_resources {
-  alert_id text [pk]
-  resource_id text [pk]
-  cloud_account_id text [note: '추가 제안']
+Table bot_delivery_reports {
+  report_id text [pk]
+  notice_id text [not null, note: 'bot_deliveries.alert_id 또는 ops_notices.notice_id. 봇이 보낸 값 그대로라 외래 키 없음']
+  channel_id text [not null]
+  message_id text [not null, note: '봇의 보고일 뿐 전달 증거가 아님. bot_deliveries.message_id를 덮지 않음']
+  reported_at text [not null]
 }
 
 Table bot_buttons {
   token text [pk]
   request_id text
+  request_version integer [note: '2차 승인 버튼만, 버튼을 만들 때의 cleanup_requests.version. 다르면 거절해 앞 회차의 버튼이 새 회차에 쓰이지 않음']
   alert_id text
   link_attempt_id text
-  resource_id text
-  cloud_account_id text [note: '추가 제안']
-  choice text
-  expires_at text
+  choice text [not null, note: '연결 버튼은 역할(첫 연결·새 계정·기존 계정)도 이 값으로 구분']
+  expires_at text [not null]
 }
 
 Table responses {
   response_id integer [pk]
+  interaction_id text [unique, note: 'Discord가 누름마다 붙이는 ID, 같은 누름을 두 번 적지 않음. 대시보드 응답은 NULL']
   channel text [note: 'discord 또는 dashboard']
-  alert_id text [note: '하나만']
-  link_attempt_id text [note: '하나만']
-  resource_id text
+  alert_id text
   token text [note: 'Discord만']
-  responder_account text
   discord_user_id text [note: 'Discord만']
-  choice text
-  applied integer
-  responded_at text
+  choice text [not null]
+  applied integer [not null]
+  responded_at text [not null]
+  resource_no integer
+  github_id integer [not null]
+  permit_id text [note: '늦은 응답일 때만']
+  blocks_auto_delete integer [note: '승인자의 응답이라 자동 삭제를 막는지']
+  responsibility_seq integer [note: '응답할 때의 담당 번호']
 }
 
 Table bot_heartbeat {
@@ -346,25 +413,113 @@ Table bot_heartbeat {
 
 Table bot_lease {
   lease_name text [pk]
-  holder_bot_id text
-  renewed_at text
+  holder_token text [note: '임대를 잡을 때마다 새로 만든 값']
   lease_expires_at text
 }
 
-// Physical FK relationships from the Mermaid ERD
+Table access_revocations {
+  revocation_id text [pk, note: '표·칸 이름과 회수할 권한은 미정(D-124 ③)']
+  team_id text [not null]
+  github_id integer [not null, note: '권한을 회수할 옛 관리자']
+  cloud_account_id text [not null]
+  state text [not null, note: '회수 중, 완료, 취소']
+  attempts integer [not null, note: 'state가 회수 중일 때만 올리고, 저장한 뒤 호출. 0이면 호출한 적 없음. 재지정은 이 값이 읽은 그대로일 때만 확정']
+  created_at text [not null]
+  verified_at text [note: '제공자에서 권한이 없어진 것을 확인한 시각']
+}
+
+Table guard_epoch {
+  scope text [pk, note: '공급자·계정·리전을 포함한 서버 발급 키']
+  generation integer [not null]
+  tail integer [not null]
+  ready integer [not null]
+}
+
+Table guard_request {
+  scope text [pk]
+  request_id text [pk]
+  generation integer [not null]
+}
+
+Table guard_claim {
+  scope text [pk]
+  resource text [pk]
+  request_id text [not null]
+}
+
+Table guard_inflight {
+  scope text [pk]
+  claim_id text [pk]
+  resource text [not null]
+  state text [not null]
+}
+
+Table web_slots {
+  token text [pk]
+  category text [not null]
+  issued real [not null]
+  active integer [not null]
+
+  indexes {
+    (category, issued)
+  }
+}
+
+Table ops_watches {
+  watch_id text [pk]
+  plan_id text [not null, unique, note: '만든 사람은 plan_owners에서 읽음']
+  repo text [not null]
+  branch text [not null]
+  state text [not null, note: 'active, unreachable, closed. 봇 창구 PR(#538)에서 추가']
+  is_public integer [not null, note: '공개 저장소면 1, 모르면 0. 1인 저장소만 봇의 확인 목록에 나감. 봇 창구 PR(#538)에서 추가']
+  pending_sha text [note: '10분 대기 중인 커밋, 봇 창구 PR(#538)에서 추가']
+  pending_since text [note: '대기 시작 시각(서버 시계), 봇 창구 PR(#538)에서 추가']
+  last_seen_sha text [not null]
+  last_checked_at text
+  head_observed_at text [note: '마지막으로 받은 커밋 보고에서 봇이 그 커밋을 본 시각, 봇 창구 PR(#538)에서 추가']
+  deployed_sha text [not null, note: '처음 배포한 커밋. 등록할 때 한 번 적고 바꾸지 않음(baseline_sha는 「확인」하면 옮겨짐)']
+  backend text [note: '등록한 서버의 실행 방식(engine, aws-start 등). 모르면 빈 값. #557에서 추가']
+  baseline_sha text [not null]
+  baseline_result text [not null]
+  latest_sha text
+  latest_result text
+  revision integer [not null]
+}
+
+Table ops_notices {
+  notice_id text [pk]
+  watch_id text [not null]
+  kind text [not null]
+  change_key text [not null]
+  fields text [not null]
+  baseline_sha text [not null]
+  created_at text [not null]
+  status text [not null]
+  superseded_at text [note: '새 내용으로 대체된 시각, 봇 창구 PR(#538)에서 추가']
+  delivered_at text
+  response text
+  reason text
+  responded_by_github_id integer
+  responded_at text
+}
+
+Table ops_history {
+  seq integer [pk]
+  watch_id text [not null]
+  baseline_sha text [not null]
+  sha text [not null]
+  observed_at text [not null]
+  changes text [not null]
+}
+
 Ref: users.github_id < sessions.github_id
 Ref: users.github_id < plan_owners.github_id
 Ref: users.github_id < history.github_id
 Ref: users.github_id < link_attempts.github_id
-Ref: cloud_accounts.cloud_account_id < decisions.cloud_account_id
-Ref: permits.permit_id < late_responses.permit_id
-Ref: decisions.request_id < bot_buttons.request_id
 Ref: link_attempts.link_attempt_id < bot_buttons.link_attempt_id
 Ref: bot_deliveries.alert_id < bot_buttons.alert_id
-Ref: bot_deliveries.alert_id < bot_delivery_resources.alert_id
 Ref: bot_buttons.token < responses.token
 Ref: bot_deliveries.alert_id < responses.alert_id
-Ref: link_attempts.link_attempt_id < responses.link_attempt_id
 Ref: institutions.institution_id < cloud_accounts.institution_id
 Ref: institutions.institution_id < courses.institution_id
 Ref: institutions.institution_id < teams.institution_id
@@ -372,7 +527,6 @@ Ref: courses.course_id < teams.course_id
 Ref: institutions.institution_id < members.institution_id
 Ref: users.github_id < members.github_id
 Ref: members.member_id < enrollments.member_id
-Ref: courses.course_id < enrollments.course_id
 Ref: teams.team_id < enrollments.team_id
 Ref: institutions.institution_id < invites.institution_id
 Ref: courses.course_id < invites.course_id
@@ -386,20 +540,37 @@ Ref: cloud_accounts.cloud_account_id < usage_events.cloud_account_id
 Ref: users.github_id < llm_usage_records.github_id
 Ref: members.member_id < llm_usage_records.member_id
 Ref: teams.team_id < llm_usage_records.team_id
-Ref: courses.course_id < llm_usage_records.course_id
 Ref: members.member_id < plan_owners.member_id
 Ref: cloud_accounts.cloud_account_id < plan_owners.cloud_account_id
 Ref: teams.team_id < plan_owners.team_id
-Ref: courses.course_id < plan_owners.course_id
-Ref: plan_owners.plan_id < resource_responsibilities.plan_id
-Ref: cloud_accounts.cloud_account_id < resource_responsibilities.cloud_account_id
-Ref: cloud_accounts.cloud_account_id < bot_delivery_resources.cloud_account_id
-Ref: cloud_accounts.cloud_account_id < bot_buttons.cloud_account_id
-
-// Logical links (not enforced by FK in the draft)
-// users .. account_links : cpc_account 논리
-// decisions .. permits : request_id 논리
-// bot_deliveries .. permits : bound 안 alert_id 논리
-// account_links .. bot_deliveries : discord_user_id 논리
-// members .. audit_view : actor_id 논리
-// usage_events .. usage_records : cloud_account_id·location·resource_kind·resource_id 논리 (이 네 칸이 같은 사건끼리 묶어 계산)
+Ref: plan_owners.plan_id < resources.plan_id
+Ref: cloud_accounts.cloud_account_id < resources.cloud_account_id
+Ref: plan_owners.plan_id < cleanup_requests.plan_id
+Ref: decisions.decision_id < permits.decision_id
+Ref: users.github_id < account_links.github_id
+Ref: users.github_id < resources.responsible_github_id
+Ref: users.github_id < cleanup_requests.requester_github_id
+Ref: cleanup_requests.request_id < cleanup_request_resources.request_id
+Ref: resources.resource_no < cleanup_request_resources.resource_no
+Ref: cleanup_requests.request_id < decisions.request_id
+Ref: users.github_id < decisions.decider_github_id
+Ref: responses.response_id < decisions.response_id
+Ref: cleanup_requests.request_id < bot_buttons.request_id
+Ref: users.github_id < permits.requester_github_id
+Ref: users.github_id < permits.approver_github_id
+Ref: bot_deliveries.alert_id < permits.expiry_alert_id
+Ref: permits.permit_id < permit_resources.permit_id
+Ref: resources.resource_no < permit_resources.resource_no
+Ref: teams.team_id < bot_deliveries.team_id
+Ref: resources.resource_no < bot_deliveries.resource_no
+Ref: resources.resource_no < responses.resource_no
+Ref: users.github_id < responses.github_id
+Ref: permits.permit_id < responses.permit_id
+Ref: enrollments.enrollment_id < teams.admin_enrollment_id
+Ref: teams.team_id < access_revocations.team_id
+Ref: users.github_id < access_revocations.github_id
+Ref: cloud_accounts.cloud_account_id < access_revocations.cloud_account_id
+Ref: plan_owners.plan_id < ops_watches.plan_id
+Ref: ops_watches.watch_id < ops_notices.watch_id
+Ref: ops_watches.watch_id < ops_history.watch_id
+Ref: users.github_id < ops_notices.responded_by_github_id

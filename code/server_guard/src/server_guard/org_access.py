@@ -189,12 +189,14 @@ class OrgStore:
 
     @contextmanager
     def lease(self, expected, plan_id, alive):
-        """읽기 임대: 공유 잠금을 쥔 동안 회수·연결 변경의 커밋이 기다린다."""
+        """읽기 임대: 공유 잠금을 쥔 동안 회수·연결 변경의 커밋이 기다린다. 아직 유효한지 다시 확인하는 함수를 준다."""
         with self._db("BEGIN") as db:
-            current = self._binding(db, expected.member, expected.org, expected.account.account_id, plan_id)
-            if current != expected or not alive():
-                raise PermissionError("inactive binding")
-            yield
+            def still_held():
+                current = self._binding(db, expected.member, expected.org, expected.account.account_id, plan_id)
+                if current != expected or not alive():
+                    raise PermissionError("inactive binding")
+            still_held()
+            yield still_held
 
     def admin_record(self, member, org, team):
         """한 트랜잭션에서 읽은 (현재 역할·소속 세대, 최신 사건, 이력 문서). 소속이 없거나 이력이 없으면 None."""
@@ -332,7 +334,7 @@ def build_router(store, *, auth, rows_for, sts=None, on_page=None):
         try:
             if org is None:
                 raise PermissionError("unknown plan")
-            expected = store.binding(member, org, None, plan_id)
+            expected = _plan_binding(store, member, org, plan_id)
         except PermissionError:
             raise HTTPException(404, "그 계획을 찾을 수 없어요.") from None
 
@@ -438,6 +440,7 @@ def main(argv=None, env=None):
         if name == "add-member":
             command.add_argument("--role", choices=ROLES, default="member")
     sub.add_parser("disconnect").add_argument("--org", required=True)
+    sub.add_parser("upgrade-template", help="연결된 기관의 옛 템플릿 버전을 지금 버전으로 올린다. 끊은 기관은 다시 열지 않고 실패한다").add_argument("--org", required=True)
     plan = sub.add_parser("add-plan")
     plan.add_argument("--org", required=True)
     plan.add_argument("--plan", required=True)
@@ -464,6 +467,8 @@ def main(argv=None, env=None):
             store.set_member(args.org, args.member, None, False)
         elif args.command == "disconnect":
             store.disconnect(args.org)
+        elif args.command == "upgrade-template":
+            _upgrade_template(store, args.org)
         elif args.command == "add-plan":
             store.add_plan(args.org, args.plan)
         elif args.command == "set-admin-head":
@@ -476,6 +481,31 @@ def main(argv=None, env=None):
         return 1
     print("ok")
     return 0
+
+
+OLD_TEMPLATES, NEW_TEMPLATE = ("org-setup-v02", "org-setup-v03", "org-setup-v04", "org-setup-v05"), "org-setup-v06"
+
+
+def _upgrade_template(store, org):
+    """지금 연결된 기관의 `OLD_TEMPLATES` 기록만 `NEW_TEMPLATE`로 올린다. 대상 확인과 저장이 한 트랜잭션이라, 먼저 들어온 연결 끊기를 덮어쓰지 않는다.
+    계정·접두어·External ID·리전은 저장된 값을 그대로 쓰고, 연결 세대를 올려 진행 중이던 조회를 거절시킨다."""
+    marks = ", ".join("?" * len(OLD_TEMPLATES))
+    with store._db("BEGIN IMMEDIATE") as db:
+        row = db.execute(f"SELECT account_id, tag_prefix, external_id FROM orgs WHERE org=? AND active=1 AND template IN ({marks})",
+                         (org, *OLD_TEMPLATES)).fetchone()
+        if row is None:
+            raise ValueError("no connected organization with the previous template")
+        _account(org, *row, NEW_TEMPLATE)                                   # 지금 규칙에 맞지 않으면 올리지 않는다
+        db.execute("UPDATE orgs SET template=?, connection_version=connection_version+1 WHERE org=?", (NEW_TEMPLATE, org))
+
+
+def _plan_binding(store, member, org, plan_id):
+    """회원의 연결 정보. 소속은 맞는데 저장된 연결을 지금 규칙으로 읽지 못하면(옛 템플릿 버전 등) 503으로 다시 연결하라고 알린다."""
+    try:
+        return store.binding(member, org, None, plan_id)
+    except OrgAwsError as exc:
+        _log.warning("저장된 기관 연결을 쓸 수 없다: %s", exc)
+        raise HTTPException(503, "기관의 AWS 연결을 다시 연결해야 해요. 운영자에게 알려 주세요.") from None
 
 
 if __name__ == "__main__":

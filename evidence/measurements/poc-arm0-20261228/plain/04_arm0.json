@@ -1,0 +1,131 @@
+{
+  "schema_version": "draft-1",
+  "case_id": "04",
+  "arm": 0,
+  "commit": "9bd7fcb9591d56866c05bd747f6a88c5e1a08bcd",
+  "service_root": ".",
+  "rule_version": "9bd7fcb9591d56866c05bd747f6a88c5e1a08bcd",
+  "model_config": null,
+  "run_status": "success",
+  "stop_reason": null,
+  "errors": [],
+  "fields": {
+    "is_server": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "rule_no_evidence"
+    },
+    "language": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "rule_no_evidence"
+    },
+    "version": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_implemented"
+    },
+    "framework": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "rule_no_evidence"
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/server/boot.js",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 4100,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/server/boot.js",
+          "line_start": 8,
+          "line_end": 8
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_implemented"
+    },
+    "db_candidates": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_implemented"
+    },
+    "build_tool": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_implemented"
+    },
+    "build_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_implemented"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "node",
+          "src/server/boot.js"
+        ],
+        "condition": "package_script"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    }
+  },
+  "measurements": {
+    "elapsed_ms": 1,
+    "cpu_ms": 1,
+    "max_memory_mb": 34.7,
+    "github_api_calls": 0
+  },
+  "usage": {
+    "calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cost_usd": 0,
+    "unmeasured_calls": 0,
+    "tool_calls": 0,
+    "tool_calls_rejected": 0
+  },
+  "llm_calls": []
+}

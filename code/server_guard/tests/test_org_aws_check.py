@@ -1,14 +1,17 @@
-"""기관 AWS 계정 연결 점검(`org_aws.check_connection`, D-137 ① 1.1.2, 템플릿 v02) 시험.
+"""기관 AWS 계정 연결 점검(`org_aws.check_connection`, D-137 ① 1.1.2, 템플릿 v04) 시험.
 
 지키는 것:
 - 점검은 **읽기 역할만** 맡는다(삭제·태그 역할은 맡지 않는다). 맡기에 실패하면 IAM을 부르지 않고 그 사실만 결과로 낸다.
-- 세 역할을 조회해 템플릿 v01이 만든 모양인지 대조한다 — 역할 존재·ARN, `<접두어>template-version` 태그, 신뢰 정책(브로커 하나만·
-  `sts:AssumeRole`은 External ID 조건이 있어야·삭제·태그 역할의 `sts:TagSession`은 `provision-id`·`<접두어>owner` 두 키만).
+- 세 역할을 조회해 템플릿이 만든 모양인지 대조한다 — 역할 존재·ARN, `<접두어>template-version` 태그, 신뢰 정책(브로커 하나만·
+  `sts:AssumeRole`은 External ID 조건이 있어야·삭제·태그 역할의 `sts:TagSession`은 `provision-id`·`<접두어>owner` 두 키만·
+  세 역할 모두 브로커의 `sts:SetSourceIdentity`를 조건 없이 허용(v03)).
 - 권한 정책(v02부터): 역할마다 인라인 정책은 템플릿의 그 하나뿐이고 본문이 템플릿과 같아야 하며, 관리형 정책은 붙어 있지 않아야 한다.
 - **실제 템플릿 JSON으로 만든 역할은 통과한다**(점검 규칙이 템플릿과 어긋나면 이 시험이 깨진다).
 - 태그 키 충돌(D-117 ②, 소유자 선택 2026-12-22·12-23): 점검 지역에서 감시 키(`env`·`provision-id`·`expires`·`keep`·`delete-lock`·
   `<접두어>owner`, 대소문자 무시)가 붙었는데 `<접두어>owner`가 없거나 그 값이 서비스가 그 기관에 발급한 owner ID가 아닌 자원이 있으면
   충돌이다(첫 연결은 발급 목록이 비어 감시 키가 붙은 자원이 모두 충돌). 태그 조회를 끝까지 못 하면 미검증이다.
+- 배포 부분(v04 선택 항목): 켜져 있으면 배포 역할·서버용 역할·인스턴스 프로파일도 템플릿 그대로여야 하고, 둘 다 없으면 꺼진 것으로 통과한다.
+  켜졌는지 끝까지 알아내지 못하면 통과하지 않는다.
 - 하나라도 어긋나면 `ok`가 거짓이다(실패-폐쇄). 결과 메시지에 계정 번호·External ID를 싣지 않는다.
 """
 from __future__ import annotations
@@ -32,8 +35,9 @@ BROKER_ACCT = "999988887777"
 OTHER = "444455556666"
 BROKER = f"arn:aws:iam::{BROKER_ACCT}:role/cpc-broker"
 PREFIX = "cpc-"
-TEMPLATE = Path(__file__).resolve().parents[3] / "docs/02_technical-design/policies/CFN템플릿-기관설정-v02.json"
+TEMPLATE = Path(__file__).resolve().parents[3] / "docs/02_technical-design/policies/CFN템플릿-기관설정-v06.json"
 ROLE_RESOURCES = {"read": "ReadRole", "delete": "DeleteRole", "tag": "TagRole"}
+DEPLOY_ROLE_RESOURCES = {"deploy": "DeployRole", "server": "ServerRole"}       # 배포를 켰을 때만 생기는 역할
 
 
 def _account(**over) -> OrgCloudAccount:
@@ -41,7 +45,7 @@ def _account(**over) -> OrgCloudAccount:
                   read_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}read",
                   delete_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}delete",
                   tag_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}tag",
-                  template_version="org-setup-v02")
+                  template_version="org-setup-v06")
     fields.update(over)
     return OrgCloudAccount(**fields)
 
@@ -63,11 +67,11 @@ def _resolve(node, params):
     return node
 
 
-def _template_roles(*, prefix=PREFIX, external_id=EXT, broker=BROKER) -> dict[str, dict]:
+def _template_roles(*, prefix=PREFIX, external_id=EXT, broker=BROKER, deploy=False) -> dict[str, dict]:
     template = json.loads(TEMPLATE.read_text(encoding="utf-8"))
     params = {"TagPrefix": prefix, "ExternalId": external_id, "BrokerPrincipalArn": broker, "AWS::AccountId": ACCT}
     roles = {}
-    for resource in ROLE_RESOURCES.values():
+    for resource in [*ROLE_RESOURCES.values(), *(DEPLOY_ROLE_RESOURCES.values() if deploy else ())]:
         props = template["Resources"][resource]["Properties"]
         name = _resolve(props["RoleName"], params)
         roles[name] = {
@@ -103,7 +107,8 @@ class FakeSts:
 class FakeIam:
     def __init__(self, roles: dict[str, dict], *, errors: dict[str, Exception] | None = None,
                  inline: dict[str, dict[str, object]] | None = None, attached: dict[str, list[dict]] | None = None,
-                 op_errors: dict[tuple[str, str], Exception] | None = None, page_size: int = 100):
+                 op_errors: dict[tuple[str, str], Exception] | None = None, page_size: int = 100,
+                 profile: dict | None = None):
         self.roles = roles
         self.errors = errors or {}
         self.inline = copy.deepcopy(INLINE) if inline is None else inline
@@ -112,6 +117,13 @@ class FakeIam:
         self.page_size = page_size
         self.calls: list[str] = []
         self.op_calls: list[tuple[str, str]] = []
+        self.profile = profile
+
+    def get_instance_profile(self, *, InstanceProfileName):
+        self._op("get_instance_profile", InstanceProfileName)
+        if self.profile is None:
+            raise ClientError({"Error": {"Code": "NoSuchEntity", "Message": f"profile in {ACCT}"}}, "GetInstanceProfile")
+        return copy.deepcopy(self.profile)
 
     def _op(self, op, role):
         self.op_calls.append((op, role))
@@ -223,7 +235,8 @@ def test_roles_built_from_the_real_template_pass():
     assert result.ok, result.findings
     assert result.findings == ()
     assert result.checked_roles == ("read", "delete", "tag")
-    assert iam.calls == ["cpc-read", "cpc-delete", "cpc-tag"]
+    assert iam.calls == ["cpc-read", "cpc-delete", "cpc-tag", "cpc-deploy", "cpc-server"]
+    assert result.deploy_enabled is False
     # 읽기 역할 하나만, 세션 태그 없이 맡는다
     assert [c["RoleArn"].rsplit("/", 1)[-1] for c in sts.calls] == ["cpc-read"]
     assert "Tags" not in sts.calls[0] and sts.calls[0]["ExternalId"] == EXT
@@ -329,7 +342,7 @@ def test_role_arn_must_match_the_stored_link():
     ([], "version_tag_missing"),
     (None, "version_tag_missing"),
     ([{"Key": "cpc-template-version", "Value": "org-setup-v00"}], "version_mismatch"),
-    ([{"Key": "other-template-version", "Value": "org-setup-v02"}], "version_tag_missing"),
+    ([{"Key": "other-template-version", "Value": "org-setup-v06"}], "version_tag_missing"),
 ])
 def test_template_version_tag_is_checked_on_each_role(tags, code):
     roles = _template_roles()
@@ -413,8 +426,8 @@ def test_condition_key_case_does_not_hide_the_external_id():
     assert result.ok, result.findings
 
 
-@pytest.mark.parametrize("action", ["sts:*", "*", ["sts:AssumeRole", "sts:SetSourceIdentity"], "sts:AssumeRoleWithWebIdentity"])
-def test_actions_beyond_assume_and_tag_session_are_rejected(action):
+@pytest.mark.parametrize("action", ["sts:*", "*", ["sts:AssumeRole", "sts:SetContext"], "sts:AssumeRoleWithWebIdentity"])
+def test_actions_beyond_the_three_template_actions_are_rejected(action):
     roles = _template_roles()
     _statements(roles, "read")[0]["Action"] = action
     result, _ = _check(FakeIam(roles))
@@ -473,14 +486,14 @@ def test_unreadable_trust_document_is_a_finding():
 # ---- 결과 ----
 
 def test_ok_requires_all_three_roles_checked_even_without_findings():
-    result = org_aws.ConnectionCheck(findings=(), checked_roles=("read", "delete"), tags_checked=True)
+    result = org_aws.ConnectionCheck(findings=(), checked_roles=("read", "delete"), tags_checked=True, deploy_enabled=False)
     assert not result.ok
-    assert org_aws.ConnectionCheck(findings=(), checked_roles=org_aws.PURPOSES, tags_checked=True).ok
+    assert org_aws.ConnectionCheck(findings=(), checked_roles=org_aws.PURPOSES, tags_checked=True, deploy_enabled=False).ok
 
 
 def test_ok_requires_the_tag_key_check_to_finish():
-    assert not org_aws.ConnectionCheck(findings=(), checked_roles=org_aws.PURPOSES).ok
-    assert not org_aws.ConnectionCheck(findings=(), checked_roles=org_aws.PURPOSES, tags_checked=False).ok
+    assert not org_aws.ConnectionCheck(findings=(), checked_roles=org_aws.PURPOSES, deploy_enabled=False).ok
+    assert not org_aws.ConnectionCheck(findings=(), checked_roles=org_aws.PURPOSES, tags_checked=False, deploy_enabled=False).ok
 
 
 def test_every_finding_code_is_declared_and_details_hide_secrets():
@@ -498,9 +511,10 @@ def test_every_finding_code_is_declared_and_details_hide_secrets():
 
 # ---- 권한 정책(v02) ----
 
-def test_old_template_version_is_no_longer_accepted():
+@pytest.mark.parametrize("version", ["org-setup-v01", "org-setup-v02", "org-setup-v03", "org-setup-v04", "org-setup-v05"])
+def test_old_template_version_is_no_longer_accepted(version):
     with pytest.raises(OrgAwsError):
-        _account(template_version="org-setup-v01")         # v01은 배포 전 초안 — 정책 조회 권한이 없어 점검을 마칠 수 없다
+        _account(template_version=version)         # v01은 정책 조회 권한이, v02는 소스 신원 허용이, v03은 배포 부분을 점검할 권한이, v04는 보안 그룹의 사용처를 볼 권한이, v05는 CloudTrail 기록과 휴지통 규칙을 볼 권한이 없다
 
 
 def test_policies_are_read_for_each_role_after_get_role():
@@ -535,7 +549,7 @@ def test_extra_inline_policy_is_rejected():
 def test_renamed_inline_policy_is_rejected_without_reading_it():
     roles = _template_roles()
     inline = copy.deepcopy(INLINE)
-    inline["cpc-read"] = {"renamed": inline["cpc-read"].pop("org-read-v02")}
+    inline["cpc-read"] = {"renamed": inline["cpc-read"].pop("org-read-v05")}
     iam = FakeIam(roles, inline=inline)
     result, _ = _check(iam)
     assert _codes(result) == {("policy_inline_mismatch", "read")}
@@ -581,7 +595,7 @@ def test_denied_policy_read_means_that_role_is_not_checked(op):
 
 
 def test_missing_template_reference_stops_before_any_call(monkeypatch, tmp_path):
-    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v02", tmp_path / "없음.json")
+    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v06", tmp_path / "없음.json")
     org_aws._load_template.cache_clear()
     sts, iam = FakeSts(), FakeIam(_template_roles())
     try:
@@ -807,3 +821,203 @@ def test_issued_owner_ids_is_required():
     with pytest.raises(TypeError):
         check_connection(_account(), sts=FakeSts(), broker_principal_arn=BROKER, session_name="cpc-connect-check",
                          region="ap-northeast-2")
+
+
+# ---- 소스 신원(v03) ----
+# 인증서로 얻은 브로커 세션에는 소스 신원이 붙어 있어, 역할의 신뢰 정책이 `sts:SetSourceIdentity`를 허용하지 않으면 맡기가 거부된다.
+# 점검은 읽기 역할만 맡으므로 삭제·태그 역할에서 빠진 것은 신뢰 정책 대조로만 알 수 있다.
+
+def _source_identity(roles, purpose):
+    st = _statements(roles, purpose)[-1]
+    assert st["Action"] == "sts:SetSourceIdentity"
+    return st
+
+
+@pytest.mark.parametrize("purpose", ["read", "delete", "tag"])
+def test_each_role_must_let_the_broker_set_a_source_identity(purpose):
+    roles = _template_roles()
+    _source_identity(roles, purpose)
+    _statements(roles, purpose).pop()
+    result, _ = _check(FakeIam(roles))
+    assert _codes(result) == {("trust_no_source_identity", purpose)}
+    assert not result.ok
+    assert {f.code for f in result.findings} <= org_aws.CHECK_CODES
+
+
+@pytest.mark.parametrize("condition", [
+    {"StringEquals": {"sts:SourceIdentity": "someone-else"}},
+    {"StringEquals": {"sts:ExternalId": EXT}},
+    {"Bool": {"aws:MultiFactorAuthPresent": "true"}},
+])
+def test_conditional_source_identity_does_not_count_as_allowed(condition):
+    """조건이 붙으면 브로커에게 실제로 열리는지 이 점검으로 알 수 없다 — 템플릿에는 조건이 없으므로 어긋남이다."""
+    roles = _template_roles()
+    _source_identity(roles, "delete")["Condition"] = condition
+    result, _ = _check(FakeIam(roles))
+    assert _codes(result) == {("trust_no_source_identity", "delete")}
+
+
+def test_source_identity_must_be_open_to_the_broker_only():
+    roles = _template_roles()
+    _source_identity(roles, "tag")["Principal"] = {"AWS": f"arn:aws:iam::{OTHER}:role/someone"}
+    result, _ = _check(FakeIam(roles))
+    assert _codes(result) == {("trust_extra_principal", "tag"), ("trust_no_source_identity", "tag")}
+
+
+def test_action_name_case_does_not_hide_the_source_identity_statement():
+    roles = _template_roles()
+    _source_identity(roles, "read")["Action"] = ["STS:setsourceidentity"]
+    result, _ = _check(FakeIam(roles))
+    assert result.ok, result.findings
+
+
+@pytest.mark.parametrize("deny", [
+    {"Action": "sts:SetSourceIdentity"},
+    {"Action": "sts:Set*"},
+    {"NotAction": ["sts:AssumeRole", "sts:TagSession"]},
+])
+def test_deny_that_hits_only_the_source_identity_is_reported(deny):
+    roles = _template_roles()
+    _statements(roles, "delete").append({"Effect": "Deny", "Principal": "*", **deny})
+    result, _ = _check(FakeIam(roles))
+    assert _codes(result) == {("trust_deny_blocks", "delete")}
+
+
+# ---- 배포 부분(v04 선택 항목) ----
+
+PROFILE = {"InstanceProfile": {"InstanceProfileName": "cpc-server", "Arn": f"arn:aws:iam::{ACCT}:instance-profile/cpc-server",
+                               "Roles": [{"RoleName": "cpc-server", "Arn": f"arn:aws:iam::{ACCT}:role/cpc-server"}]}}
+
+
+def _deploy_iam(roles=None, *, profile=PROFILE, **over) -> FakeIam:
+    return FakeIam(_template_roles(deploy=True) if roles is None else roles, profile=profile, **over)
+
+
+def test_a_connection_with_the_deploy_part_from_the_real_template_passes():
+    sts = FakeSts()
+    result, _ = _check(_deploy_iam(), sts=sts)
+    assert result.ok, result.findings
+    assert result.deploy_enabled is True and result.checked_roles == org_aws.PURPOSES
+    assert [c["RoleArn"].rsplit("/", 1)[-1] for c in sts.calls] == ["cpc-read"]          # 배포 역할을 맡아 보지 않는다
+
+
+def test_without_the_deploy_part_the_profile_is_not_looked_up():
+    iam = FakeIam(_template_roles())
+    result, _ = _check(iam)
+    assert result.ok and result.deploy_enabled is False
+    assert not [op for op, _ in iam.op_calls if op == "get_instance_profile"]
+
+
+@pytest.mark.parametrize("missing", ["deploy", "server"])
+def test_half_of_the_deploy_part_is_not_a_pass(missing):
+    roles = _template_roles(deploy=True)
+    del roles[f"cpc-{missing}"]
+    result, _ = _check(_deploy_iam(roles))
+    assert _codes(result) == {("role_missing", missing)}
+    assert not result.ok and result.deploy_enabled is None
+
+
+@pytest.mark.parametrize("name", ["deploy", "server"])
+@pytest.mark.parametrize("error, code", [("AccessDenied", "read_denied"), ("Throttling", "iam_error")])
+def test_not_knowing_whether_the_deploy_part_exists_is_not_a_pass(name, error, code):
+    """조회 오류를 「꺼짐」으로 읽으면 점검하지 않은 배포 권한이 남는다."""
+    failure = {f"cpc-{name}": ClientError({"Error": {"Code": error, "Message": ACCT}}, "GetRole")}
+    for roles in (_template_roles(), _template_roles(deploy=True)):
+        result, _ = _check(_deploy_iam(roles, errors=failure))
+        assert (code, name) in _codes(result) and not result.ok and result.deploy_enabled is None
+        assert all(ACCT not in f.detail for f in result.findings)
+
+
+@pytest.mark.parametrize("name", ["deploy", "server"])
+def test_widened_deploy_or_server_policy_is_rejected(name):
+    roles = _template_roles(deploy=True)
+    wide = {"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": "*"}
+    inline = copy.deepcopy(INLINE)
+    next(iter(inline[f"cpc-{name}"].values()))["Statement"].append(wide)
+    assert _codes(_check(_deploy_iam(roles, inline=inline))[0]) == {("policy_mismatch", name)}
+    managed = {f"cpc-{name}": [{"PolicyName": "AmazonSSMManagedInstanceCore", "PolicyArn": "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"}]}
+    assert _codes(_check(_deploy_iam(roles, attached=managed))[0]) == {("policy_attached", name)}
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda st: st.append({"Effect": "Allow", "Principal": {"AWS": BROKER}, "Action": "sts:AssumeRole"}),
+    lambda st: st.__setitem__(slice(None), copy.deepcopy(_statements(_template_roles(), "delete"))),   # 잠그기 전 모양(다른 역할과 같은 신뢰 정책)
+    lambda st: st[0].update(Principal={"AWS": f"arn:aws:iam::{OTHER}:root"}),
+    lambda st: st[0].update(Action="sts:TagSession"),
+    lambda st: st[0].update(Condition={"Bool": {"aws:SecureTransport": "false"}}),
+    lambda st: st[0].update(Effect="Allow"),
+])
+def test_a_deploy_role_that_anyone_may_assume_is_rejected(mutate):
+    """이 버전의 배포 역할은 잠겨 있다 — 거부 문장이 약해졌거나 허용이 붙으면 점검이 통과하지 않는다."""
+    roles = _template_roles(deploy=True)
+    mutate(_statements(roles, "deploy"))
+    result, _ = _check(_deploy_iam(roles))
+    assert _codes(result) == {("trust_deploy_open", "deploy")} and not result.ok
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda st: st.append({"Effect": "Allow", "Principal": {"AWS": BROKER}, "Action": "sts:AssumeRole"}),
+    lambda st: st[0].update(Principal={"Service": ["ec2.amazonaws.com", "lambda.amazonaws.com"]}),
+    lambda st: st[0].update(Principal="*"),
+    lambda st: st[0].update(Action="sts:*"),
+    lambda st: st[0].update(Condition={"StringEquals": {"aws:SourceAccount": OTHER}}),
+    lambda st: st[0].update(Effect="Deny"),
+])
+def test_only_ec2_may_use_the_server_role(mutate):
+    roles = _template_roles(deploy=True)
+    mutate(_statements(roles, "server"))
+    assert _codes(_check(_deploy_iam(roles))[0]) == {("trust_server_mismatch", "server")}
+
+
+@pytest.mark.parametrize("profile, code", [
+    (None, "profile_missing"),
+    ({"InstanceProfile": {**PROFILE["InstanceProfile"], "Roles": []}}, "profile_mismatch"),
+    ({"InstanceProfile": {**PROFILE["InstanceProfile"], "Roles": [{"RoleName": "admin", "Arn": f"arn:aws:iam::{ACCT}:role/admin"}]}}, "profile_mismatch"),
+    ({"InstanceProfile": {**PROFILE["InstanceProfile"], "Arn": f"arn:aws:iam::{ACCT}:instance-profile/team/cpc-server"}}, "profile_mismatch"),
+    ({"InstanceProfile": "odd"}, "profile_mismatch"),
+    ({"InstanceProfile": {**PROFILE["InstanceProfile"], "Roles": ["cpc-server"]}}, "profile_mismatch"),
+])
+def test_the_instance_profile_must_hold_exactly_the_server_role(profile, code):
+    result, _ = _check(_deploy_iam(profile=profile))
+    assert _codes(result) == {(code, "server")} and result.deploy_enabled is None and not result.ok
+    assert all(ACCT not in f.detail and f.code in org_aws.CHECK_CODES for f in result.findings)
+
+
+def test_profile_lookup_errors_are_findings():
+    denied = ClientError({"Error": {"Code": "AccessDenied", "Message": ACCT}}, "GetInstanceProfile")
+    for error, code in ((denied, "read_denied"), (EndpointConnectionError(endpoint_url="https://iam.amazonaws.com"), "iam_error")):
+        result, _ = _check(_deploy_iam(op_errors={("get_instance_profile", "cpc-server"): error}))
+        assert _codes(result) == {(code, "server")} and result.deploy_enabled is None
+
+
+def test_ok_requires_knowing_whether_the_deploy_part_is_on():
+    assert not org_aws.ConnectionCheck(findings=(), checked_roles=org_aws.PURPOSES, tags_checked=True).ok
+    assert org_aws.ConnectionCheck(findings=(), checked_roles=org_aws.PURPOSES, tags_checked=True, deploy_enabled=True).ok
+
+
+def test_the_record_still_holds_three_roles_and_the_deploy_role_cannot_be_assumed_yet():
+    """배포 역할을 맡는 경로는 아직 없다 — 점검이 켜짐을 알아내는 것까지가 이 버전의 몫이다."""
+    assert org_aws.PURPOSES == ("read", "delete", "tag")
+    sts = FakeSts()
+    with pytest.raises(OrgAwsError):
+        org_aws.assume_org_role(_account(), "deploy", sts=sts, session_name="cpc-deploy", region="ap-northeast-2",
+                                plan_id="plan-web-1", owner_ref="student-0001")
+    assert sts.calls == []
+
+
+@pytest.mark.parametrize("error", ["AccessDenied", "AccessDeniedException", "RegionDisabled", "RegionDisabledException"])
+def test_a_refusal_by_the_organizations_account_is_a_finding(error):
+    result, _ = _check(FakeIam(_template_roles()), sts=FakeSts(error=error))
+    assert _codes(result) == {("assume_failed", "read")} and not result.ok
+
+
+@pytest.mark.parametrize("error", ["ExpiredToken", "ExpiredTokenException", "InvalidClientTokenId", "SignatureDoesNotMatch", "Throttling", "ServiceUnavailable", "SomethingNew",
+                                   EndpointConnectionError(endpoint_url="https://sts.amazonaws.com")])
+def test_a_failure_of_our_own_identity_is_not_reported_as_the_organizations_fault(error):
+    """접근 거부가 아니면 기관의 역할이 틀렸다는 근거가 없다 — 관리자가 멀쩡한 스택을 고치지 않게 점검 결과로 내지 않는다."""
+    class Down(FakeSts):
+        def assume_role(self, **kwargs):
+            raise error
+    with pytest.raises(org_aws.ServiceIdentityError) as raised:
+        _check(FakeIam(_template_roles()), sts=FakeSts(error=error) if isinstance(error, str) else Down())
+    assert not any(secret in str(raised.value) for secret in (ACCT, EXT)) and raised.value.__cause__ is None

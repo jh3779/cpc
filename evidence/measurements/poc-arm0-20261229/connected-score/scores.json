@@ -1,0 +1,495 @@
+{
+  "rows": [
+    {
+      "case": "01",
+      "arm": 0,
+      "run_status": "success",
+      "stop_reason": null,
+      "totals": {
+        "correct": 9,
+        "wrong_confirmed": 0,
+        "missed": 1,
+        "correct_abstain": 0,
+        "needs_review": 0,
+        "execution_error": 0
+      },
+      "version": "needs_review",
+      "fields": {
+        "is_server": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "language": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "version": {
+          "outcome": "needs_review",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "framework": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "entry": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "port": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "env_names": {
+          "outcome": "correct",
+          "tp": 1,
+          "fp": 0,
+          "fn": 0
+        },
+        "db_candidates": {
+          "outcome": "missed",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "build_tool": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "build_command": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "start_command": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        }
+      },
+      "shown": {
+        "is_server": "confirmed: true",
+        "language": "confirmed: \"python\"",
+        "version": "candidate: [\"3.12\"]",
+        "framework": "confirmed: \"fastapi\"",
+        "entry": "confirmed: \"app.main:app\"",
+        "port": "confirmed: 8000",
+        "env_names": "confirmed: [\"LOG_LEVEL\"]",
+        "db_candidates": "unknown",
+        "build_tool": "confirmed: \"pip\"",
+        "build_command": "not_applicable",
+        "start_command": "confirmed: {\"argv\": [\"uvicorn\", \"app.main:app\", \"--host\", \"0.0.0.0\", \"--port\", \"8000\"], \"condition\": \"docker\"}"
+      },
+      "calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cost_usd": 0,
+      "unmeasured_calls": 0,
+      "elapsed_ms": 5,
+      "cpu_ms": 5,
+      "max_memory_mb": 40.7
+    },
+    {
+      "case": "02",
+      "arm": 0,
+      "run_status": "success",
+      "stop_reason": null,
+      "totals": {
+        "correct": 9,
+        "wrong_confirmed": 0,
+        "missed": 1,
+        "correct_abstain": 0,
+        "needs_review": 0,
+        "execution_error": 0
+      },
+      "version": "correct",
+      "fields": {
+        "is_server": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "language": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "version": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "framework": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "entry": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "port": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "env_names": {
+          "outcome": "correct",
+          "tp": 2,
+          "fp": 0,
+          "fn": 0
+        },
+        "db_candidates": {
+          "outcome": "missed",
+          "tp": 2,
+          "fp": 0,
+          "fn": 0
+        },
+        "build_tool": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "build_command": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "start_command": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        }
+      },
+      "shown": {
+        "is_server": "confirmed: true",
+        "language": "confirmed: \"python\"",
+        "version": "confirmed: \"3.12\"",
+        "framework": "confirmed: \"fastapi\"",
+        "entry": "confirmed: \"app.main:app\"",
+        "port": "confirmed: 8000",
+        "env_names": "confirmed: [\"DATABASE_URL\", \"REDIS_URL\"]",
+        "db_candidates": "candidate: [\"postgres\", \"redis\"]",
+        "build_tool": "confirmed: \"pip\"",
+        "build_command": "not_applicable",
+        "start_command": "confirmed: {\"argv\": [\"uvicorn\", \"app.main:app\", \"--host\", \"0.0.0.0\", \"--port\", \"8000\"], \"condition\": \"docker\"}"
+      },
+      "calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cost_usd": 0,
+      "unmeasured_calls": 0,
+      "elapsed_ms": 6,
+      "cpu_ms": 6,
+      "max_memory_mb": 40.7
+    },
+    {
+      "case": "04",
+      "arm": 0,
+      "run_status": "success",
+      "stop_reason": null,
+      "totals": {
+        "correct": 8,
+        "wrong_confirmed": 0,
+        "missed": 1,
+        "correct_abstain": 1,
+        "needs_review": 0,
+        "execution_error": 0
+      },
+      "version": "correct_abstain",
+      "fields": {
+        "is_server": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "language": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "version": {
+          "outcome": "correct_abstain",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "framework": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "entry": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "port": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "env_names": {
+          "outcome": "correct",
+          "tp": 1,
+          "fp": 0,
+          "fn": 0
+        },
+        "db_candidates": {
+          "outcome": "missed",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "build_tool": {
+          "outcome": "correct_abstain",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "build_command": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "start_command": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        }
+      },
+      "shown": {
+        "is_server": "confirmed: true",
+        "language": "confirmed: \"javascript\"",
+        "version": "unknown",
+        "framework": "confirmed: \"express\"",
+        "entry": "confirmed: \"src/server/boot.js\"",
+        "port": "confirmed: 4100",
+        "env_names": "confirmed: [\"LOG_LEVEL\"]",
+        "db_candidates": "unknown",
+        "build_tool": "unknown",
+        "build_command": "not_applicable",
+        "start_command": "confirmed: {\"argv\": [\"node\", \"src/server/boot.js\"], \"condition\": \"package_script\"}"
+      },
+      "calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cost_usd": 0,
+      "unmeasured_calls": 0,
+      "elapsed_ms": 5,
+      "cpu_ms": 5,
+      "max_memory_mb": 40.7
+    },
+    {
+      "case": "05",
+      "arm": 0,
+      "run_status": "success",
+      "stop_reason": null,
+      "totals": {
+        "correct": 9,
+        "wrong_confirmed": 0,
+        "missed": 1,
+        "correct_abstain": 0,
+        "needs_review": 0,
+        "execution_error": 0
+      },
+      "version": "correct",
+      "fields": {
+        "is_server": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "language": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "version": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "framework": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "entry": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "port": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "env_names": {
+          "outcome": "correct",
+          "tp": 3,
+          "fp": 0,
+          "fn": 0
+        },
+        "db_candidates": {
+          "outcome": "missed",
+          "tp": 1,
+          "fp": 0,
+          "fn": 0
+        },
+        "build_tool": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "build_command": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "start_command": {
+          "outcome": "correct",
+          "tp": 0,
+          "fp": 0,
+          "fn": 0
+        }
+      },
+      "shown": {
+        "is_server": "confirmed: true",
+        "language": "confirmed: \"java\"",
+        "version": "confirmed: \"21\"",
+        "framework": "confirmed: \"spring\"",
+        "entry": "confirmed: \"src/main/java/com/example/inventory/InventoryLauncher.java\"",
+        "port": "confirmed: 8081",
+        "env_names": "confirmed: [\"DB_HOST\", \"DB_PASSWORD\", \"DB_USER\"]",
+        "db_candidates": "candidate: [\"postgres\"]",
+        "build_tool": "confirmed: \"gradle\"",
+        "build_command": "confirmed: \"./gradlew bootJar\"",
+        "start_command": "confirmed: {\"argv\": [\"java\", \"-jar\", \"build/libs/app.jar\"], \"condition\": \"docker\"}"
+      },
+      "calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cost_usd": 0,
+      "unmeasured_calls": 0,
+      "elapsed_ms": 9,
+      "cpu_ms": 9,
+      "max_memory_mb": 40.8
+    }
+  ],
+  "excluded": [],
+  "changes": [
+    {
+      "before": 0,
+      "after": 1,
+      "cases": [],
+      "same": 0,
+      "changed": []
+    },
+    {
+      "before": 1,
+      "after": 2,
+      "cases": [],
+      "same": 0,
+      "changed": []
+    },
+    {
+      "before": 2,
+      "after": 3,
+      "cases": [],
+      "same": 0,
+      "changed": []
+    }
+  ],
+  "missing": [
+    {
+      "case": "01",
+      "arm": 1
+    },
+    {
+      "case": "01",
+      "arm": 2
+    },
+    {
+      "case": "01",
+      "arm": 3
+    },
+    {
+      "case": "02",
+      "arm": 1
+    },
+    {
+      "case": "02",
+      "arm": 2
+    },
+    {
+      "case": "02",
+      "arm": 3
+    },
+    {
+      "case": "04",
+      "arm": 1
+    },
+    {
+      "case": "04",
+      "arm": 2
+    },
+    {
+      "case": "04",
+      "arm": 3
+    },
+    {
+      "case": "05",
+      "arm": 1
+    },
+    {
+      "case": "05",
+      "arm": 2
+    },
+    {
+      "case": "05",
+      "arm": 3
+    }
+  ],
+  "problems": []
+}

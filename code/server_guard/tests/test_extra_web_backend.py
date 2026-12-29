@@ -172,6 +172,24 @@ def test_a_tag_change_before_the_approval_makes_the_proposer_ask_the_owner_again
     assert cb.session("p").cloud.get(box["human_volume"], "volume")
 
 
+def test_a_confirmed_extra_that_cannot_be_read_stops_the_approval(monkeypatch):
+    """확인한 추가 자원을 승인 직전에 읽지 못했다 — 사라진 것으로 보고 목록에서 빼지 않고, 승인하지도 않는다."""
+    cb, box = make(cpc_volume=False)
+    s = cb.session("p")
+    cb.confirm_extra("p", box["human_volume"], "volume", "cleanup", row(cb.extra_status("p"), box["human_volume"]).digest, "owner")
+    cb.backup("p")
+    before, get = list(s.items), s.cloud.get
+
+    def failing(resource_id, *args):
+        if resource_id == box["human_volume"]:
+            raise AccessDenied(resource_id)
+        return get(resource_id, *args)
+    monkeypatch.setattr(s.cloud, "get", failing)
+    with pytest.raises(WebActionError) as refused:
+        cb.submit("p", "approve", True, "initial")
+    assert refused.value.status == 503 and s.approval == "pending" and s.items == before
+
+
 def test_a_tag_change_while_the_approval_is_pending_is_refused_by_the_gate_and_the_resource_stays():
     """제안자를 지난 **뒤**(승인 요청을 받아 사람이 답하는 동안) 바뀐 태그는 최종 게이트가 거부한다(`tags_changed_after_approval`, 명세 7절 5번)."""
     cb, box = make(cpc_volume=False)

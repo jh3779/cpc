@@ -18,7 +18,7 @@ def _account(org: str, number: str, external_id: str) -> OrgCloudAccount:
     return OrgCloudAccount(org_ref=org, account_id=number, tag_prefix="cpc-", external_id=external_id,
                            read_role_arn=f"arn:aws:iam::{number}:role/cpc-read",
                            delete_role_arn=f"arn:aws:iam::{number}:role/cpc-delete",
-                           tag_role_arn=f"arn:aws:iam::{number}:role/cpc-tag", template_version="org-setup-v02")
+                           tag_role_arn=f"arn:aws:iam::{number}:role/cpc-tag", template_version="org-setup-v06")
 
 
 class Accounts(InMemoryCloudAccountStore):

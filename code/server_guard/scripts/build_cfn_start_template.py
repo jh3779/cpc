@@ -10,7 +10,7 @@
     python3 code/server_guard/scripts/build_cfn_start_template.py --write   # 정책 JSON이 바뀐 뒤 템플릿을 다시 만든다
     python3 code/server_guard/scripts/build_cfn_start_template.py --check   # 파일이 최신인지 확인(다르면 종료 코드 1)
 
-**기관 설정 템플릿(D-117 ②)**: 같은 도구가 `--target org`로 기관 설정용 템플릿(`CFN템플릿-기관설정-v02.json` — v01은 배포 전 초안으로 남겨 둔 기록이고 생성기는 v02만 만든다)도 만든다 — 읽기·삭제·태그 역할 3개와 학생 권한 정책 1개.
+**기관 설정 템플릿(D-117 ②)**: 같은 도구가 `--target org`로 기관 설정용 템플릿(`CFN템플릿-기관설정-v06.json` — v01~v05는 기록으로 남겨 두고 생성기는 v06만 만든다)도 만든다 — 읽기·삭제·태그 역할 3개와 학생 권한 정책 1개, 선택 항목(기본 꺼짐)으로 배포 역할과 서버용 역할.
 `--target`을 쓰지 않으면 지금까지처럼 시작용 템플릿만 만든다(동작·출력 그대로). 기관 설정용 정책 본문도 `policies/`의 정책 JSON이 단일 원본이다.
 정책 JSON 안의 `${TagPrefix}`·`${ExternalId}`·`${BrokerPrincipalArn}`·`${AWS::AccountId}`만 템플릿 매개변수로 바뀌고, `${aws:...}`는 IAM 정책 변수라 그대로 둔다.
     python3 code/server_guard/scripts/build_cfn_start_template.py --target org --write
@@ -140,14 +140,19 @@ def build() -> dict[str, Any]:
 
 
 # ---------- 기관 설정 템플릿 (D-117 ②, 정책 본문은 policies/의 JSON이 단일 원본) ----------
-ORG_OUT_FILE = POLICY_DIR / "CFN템플릿-기관설정-v02.json"
-ORG_TEMPLATE_VERSION = "org-setup-v02"      # 출력 TemplateVersion과 역할 태그의 값 — 템플릿 내용이 바뀌면 새 파일(-v03)로 올린다. v02: 연결 점검용 정책 조회 권한(읽기 역할, 12-22 소유자 지시)
+ORG_OUT_FILE = POLICY_DIR / "CFN템플릿-기관설정-v06.json"
+ORG_TEMPLATE_VERSION = "org-setup-v06"      # 출력 TemplateVersion과 역할 태그의 값 — 템플릿 내용이 바뀌면 새 파일(-v07)로 올린다. v02: 연결 점검용 정책 조회 권한(읽기 역할, 12-22 소유자 지시), v03: 브로커의 소스 신원 허용(세 역할 신뢰 정책, 12-26 소유자 승인), v04: 배포 역할·서버용 역할을 선택 항목으로 추가(12-27 소유자 결정), v05: 보안 그룹의 사용처를 보는 읽기 권한 하나(12-27 소유자 결정), v06: CloudTrail 기록과 휴지통 규칙을 보는 읽기 권한 셋(12-28 소유자 결정)
 ORG_DOC = "docs/02_technical-design/기관-설정-템플릿-초안-20261219.md"
 ORG_POLICY_FILES = {                         # 자원 → (정책 JSON, 종류). 신뢰 정책은 읽기 역할과 세션 태그를 쓰는 역할(삭제·태그)이 다르다
-    "ReadRole": ("IAM정책-기관설정-읽기-v02.json", "IAM신뢰정책-기관설정-읽기-v01.json"),
-    "DeleteRole": ("IAM정책-기관설정-삭제-v01.json", "IAM신뢰정책-기관설정-세션태그-v01.json"),
-    "TagRole": ("IAM정책-기관설정-태그-v01.json", "IAM신뢰정책-기관설정-세션태그-v01.json"),
+    "ReadRole": ("IAM정책-기관설정-읽기-v05.json", "IAM신뢰정책-기관설정-읽기-v02.json"),
+    "DeleteRole": ("IAM정책-기관설정-삭제-v01.json", "IAM신뢰정책-기관설정-세션태그-v02.json"),
+    "TagRole": ("IAM정책-기관설정-태그-v01.json", "IAM신뢰정책-기관설정-세션태그-v02.json"),
 }
+ORG_DEPLOY_FILES = {                         # 선택 항목(EnableDeploy=true일 때만 만든다). 서버용 역할은 브로커가 아니라 EC2가 맡는다
+    "DeployRole": ("IAM정책-기관설정-배포-v01.json", "IAM신뢰정책-기관설정-배포잠금-v01.json"),   # 배포 코드가 준비될 때까지 아무도 맡지 못한다
+    "ServerRole": ("IAM정책-기관설정-서버-v01.json", "IAM신뢰정책-기관설정-서버-v01.json"),
+}
+ORG_DEPLOY_CONDITION = "DeployEnabled"
 ORG_STUDENT_FILE = "IAM정책-기관설정-학생-v01.json"
 ORG_PARAMS = ("TagPrefix", "ExternalId", "BrokerPrincipalArn")
 _ORG_PLACEHOLDER = re.compile(r"\$\{(TagPrefix|ExternalId|BrokerPrincipalArn|AWS::AccountId)\}")
@@ -237,9 +242,50 @@ def _file_version(policy_file: str) -> str:
     return m[1]
 
 
+def _org_role(name: str, files: tuple[str, str], *, description: str, why: str, trust_note: str) -> dict[str, Any]:
+    """역할 하나 — 이름은 `<접두어><name>`, 인라인 정책은 정책 JSON 하나뿐이다."""
+    policy_file, trust_file = files
+    return {
+        "Type": "AWS::IAM::Role",
+        "Metadata": {CONTEXT: {"why": why, "must": [
+            f"정책 본문 = 저장소 정책 JSON({policy_file}·{trust_file}) — 이 파일을 직접 고치지 말고 정책 JSON을 고친 뒤 `--target org --write`",
+            trust_note,
+            "다른 인라인·관리형 정책을 붙이지 말 것 — 권한 설명서(후속 PR)의 표와 어긋난다",
+        ]}},
+        "Properties": {
+            "RoleName": {"Fn::Sub": "${TagPrefix}" + name},
+            "Description": description,                                              # IAM은 라틴 문자만 받는다(E3031)
+            "MaxSessionDuration": 3600,                                              # 역할 연쇄 세션은 1시간이 상한이다 — 연쇄 상한은 시험으로 정한다 ⬜(D-118 ②)
+            "AssumeRolePolicyDocument": _org_document(trust_file),
+            "Policies": [{"PolicyName": f"org-{name}-{_file_version(policy_file)}", "PolicyDocument": _org_document(policy_file)}],
+            "Tags": [{"Key": {"Fn::Sub": "${TagPrefix}template-version"}, "Value": ORG_TEMPLATE_VERSION}],
+        },
+    }
+
+
+_BROKER_TRUST_NOTE = "신뢰 정책은 서비스 브로커 주체 + External ID 조건(대리인 혼동 방지). 학생별 권한 구분이 아니다(D-118 ④)"
+
+
+def _org_deploy_resources() -> dict[str, Any]:
+    """배포 부분(선택 항목) — 배포 역할, 서버가 쓰는 역할, 그 인스턴스 프로파일. 서비스가 배포마다 IAM 자원을 만들지 않게 미리 만들어 둔다."""
+    resources = {
+        "DeployRole": _org_role("deploy", ORG_DEPLOY_FILES["DeployRole"], description="CPC deploy role (small tagged servers only, optional)",
+                                why="소형 서버와 그 보안 그룹만 만드는 역할(선택 항목) — 계획·owner 태그를 붙인 것만 만들고, 지우기·서버 안 명령 실행·인바운드 열기·IAM 자원 만들기는 못 한다",
+                                trust_note="이 버전에서는 아무도 맡지 못한다 — 배포 코드가 준비되면 새 템플릿 버전이 연다"),
+        "ServerRole": _org_role("server", ORG_DEPLOY_FILES["ServerRole"], description="CPC server role for EC2 (register with Systems Manager only, optional)",
+                                why="배포한 서버가 쓰는 공용 역할(선택 항목) — Systems Manager 등록에 필요한 동작 다섯뿐이라 서버 안 앱이 기관의 다른 자원을 읽지 못한다",
+                                trust_note="EC2만 맡는다 — 브로커·사람은 맡지 못한다"),
+        "ServerInstanceProfile": {
+            "Type": "AWS::IAM::InstanceProfile",
+            "Metadata": {CONTEXT: {"why": "서버용 역할을 EC2에 붙이는 통로(선택 항목)", "must": ["역할은 서버용 역할 하나뿐이다 — 연결 점검이 대조한다"]}},
+            "Properties": {"InstanceProfileName": {"Fn::Sub": "${TagPrefix}server"}, "Roles": [_ref("ServerRole")]},
+        },
+    }
+    return {rid: {"Condition": ORG_DEPLOY_CONDITION, **resource} for rid, resource in resources.items()}
+
+
 def build_org() -> dict[str, Any]:
-    """기관 설정 템플릿 — 읽기·삭제·태그 역할 3개 + 학생 권한 정책 1개. 입력은 External ID·태그 접두어·브로커 주체 세 가지뿐이다."""
-    version_tag = [{"Key": {"Fn::Sub": "${TagPrefix}template-version"}, "Value": ORG_TEMPLATE_VERSION}]
+    """기관 설정 템플릿 — 읽기·삭제·태그 역할 3개 + 학생 권한 정책 1개, 선택하면 배포 부분. 입력은 External ID·태그 접두어·브로커 주체와 배포 켜기다."""
     descriptions = {"ReadRole": "CPC read-only role for the service broker", "DeleteRole": "CPC delete role (assumed only after approval)",
                     "TagRole": "CPC tag role (extend, keep and lock keys only)"}
     why = {
@@ -250,22 +296,7 @@ def build_org() -> dict[str, Any]:
     names = {"ReadRole": "read", "DeleteRole": "delete", "TagRole": "tag"}
     resources: dict[str, Any] = {}
     for rid, (policy_file, trust_file) in ORG_POLICY_FILES.items():
-        resources[rid] = {
-            "Type": "AWS::IAM::Role",
-            "Metadata": {CONTEXT: {"why": why[rid], "must": [
-                f"정책 본문 = 저장소 정책 JSON({policy_file}·{trust_file}) — 이 파일을 직접 고치지 말고 정책 JSON을 고친 뒤 `--target org --write`",
-                "신뢰 정책은 서비스 브로커 주체 + External ID 조건(대리인 혼동 방지). 학생별 권한 구분이 아니다(D-118 ④)",
-                "다른 인라인·관리형 정책을 붙이지 말 것 — 권한 설명서(후속 PR)의 표와 어긋난다",
-            ]}},
-            "Properties": {
-                "RoleName": {"Fn::Sub": "${TagPrefix}" + names[rid]},
-                "Description": descriptions[rid],                                         # IAM은 라틴 문자만 받는다(E3031)
-                "MaxSessionDuration": 3600,                                              # 역할 연쇄 세션은 1시간이 상한이다 — 연쇄 상한은 시험으로 정한다 ⬜(D-118 ②)
-                "AssumeRolePolicyDocument": _org_document(trust_file),
-                "Policies": [{"PolicyName": f"org-{names[rid]}-{_file_version(policy_file)}", "PolicyDocument": _org_document(policy_file)}],
-                "Tags": version_tag,
-            },
-        }
+        resources[rid] = _org_role(names[rid], (policy_file, trust_file), description=descriptions[rid], why=why[rid], trust_note=_BROKER_TRUST_NOTE)
     resources["StudentPolicy"] = {
         "Type": "AWS::IAM::ManagedPolicy",
         "Metadata": {CONTEXT: {
@@ -279,15 +310,17 @@ def build_org() -> dict[str, Any]:
             "PolicyDocument": _org_document(ORG_STUDENT_FILE),
         },
     }
+    resources.update(_org_deploy_resources())
+    policy_files = {f for files in (ORG_POLICY_FILES, ORG_DEPLOY_FILES) for pair in files.values() for f in pair} | {ORG_STUDENT_FILE}
     return {
         "AWSTemplateFormatVersion": "2010-09-09",
-        "Description": f"CPC 기관 설정 템플릿({ORG_TEMPLATE_VERSION}) — 읽기·삭제·태그 역할과 학생 권한 정책. 정책 본문은 저장소 정책 JSON과 같다.",
+        "Description": f"CPC 기관 설정 템플릿({ORG_TEMPLATE_VERSION}) — 읽기·삭제·태그 역할과 학생 권한 정책, 선택하면 배포 역할. 정책 본문은 저장소 정책 JSON과 같다.",
         "Metadata": {CONTEXT: {
-            "arch": "역할 3개(읽기·삭제·태그, 서비스 브로커 주체가 External ID로 맡음) + 학생 권한 정책 1개. 기관 관리자가 자기 콘솔에서 직접 승인한다(CAPABILITY_NAMED_IAM)",
+            "arch": "역할 3개(읽기·삭제·태그, 서비스 브로커 주체가 External ID로 맡음) + 학생 권한 정책 1개 + 선택 항목(EnableDeploy, 기본 꺼짐): 배포 역할·서버용 역할·인스턴스 프로파일. 기관 관리자가 자기 콘솔에서 직접 승인한다(CAPABILITY_NAMED_IAM)",
             "must": ["정책 본문 = 저장소 정책 JSON(생성기가 복사) — 정책 JSON을 고친 뒤 --target org --write",
                      "계정당 스택 1개(역할·정책 이름이 접두어로 고정) — 같은 계정에 서비스 인스턴스를 하나만 연결한다(D-117 ④)",
                      "이 템플릿은 AWS가 받아들이는지 확인하지 않았다 — 실제 배포 전 승인된 시험이 필요하다"],
-            "ref": [ORG_DOC] + [f"docs/02_technical-design/policies/{f}" for f in sorted({*(x for pair in ORG_POLICY_FILES.values() for x in pair), ORG_STUDENT_FILE})]
+            "ref": [ORG_DOC] + [f"docs/02_technical-design/policies/{f}" for f in sorted(policy_files)]
                    + ["code/server_guard/scripts/build_cfn_start_template.py"],
         }},
         "Parameters": {
@@ -300,19 +333,25 @@ def build_org() -> dict[str, Any]:
             "BrokerPrincipalArn": {"Type": "String", "AllowedPattern": "^arn:aws:iam::[0-9]{12}:role/([A-Za-z0-9+=,.@_-]{1,64}/)*[A-Za-z0-9+=,.@_-]{1,64}$",   # 역할 ARN만 — `:root`는 그 계정 전체를 신뢰한다(자동 리뷰 #397)
                                    "Description": f"서비스 브로커 주체 ARN — 서비스 화면이 알려 주는 값. 모양: {BROKER_PRINCIPAL_PLACEHOLDER}",
                                    "ConstraintDescription": "arn:aws:iam::<12자리 계정 번호>:role/<역할 이름>(경로 가능) 모양의 역할 ARN만 — 계정 root는 받지 않는다"},
+            "EnableDeploy": {"Type": "String", "Default": "false", "AllowedValues": ["false", "true"],
+                             "Description": "소형 서버 배포용 역할을 미리 만들려면 true. 이 버전의 배포 역할은 잠겨 있다(새 버전이 연다). false면 만들지 않는다."},
         },
+        "Conditions": {ORG_DEPLOY_CONDITION: {"Fn::Equals": [_ref("EnableDeploy"), "true"]}},
         "Resources": resources,
         "Outputs": {
             "ReadRoleArn": {"Description": "서비스에 등록할 읽기 역할 ARN(cloud_accounts.read_role_ref)", "Value": {"Fn::GetAtt": ["ReadRole", "Arn"]}},
             "DeleteRoleArn": {"Description": "서비스에 등록할 삭제 역할 ARN(cloud_accounts.delete_role_ref)", "Value": {"Fn::GetAtt": ["DeleteRole", "Arn"]}},
             "TagRoleArn": {"Description": "서비스에 등록할 태그 역할 ARN(cloud_accounts.tag_role_ref)", "Value": {"Fn::GetAtt": ["TagRole", "Arn"]}},
+            "DeployRoleArn": {"Condition": ORG_DEPLOY_CONDITION, "Description": "배포 역할 ARN(배포를 켰을 때만) — 이름이 정해져 있어 서비스에 따로 등록하지 않는다",
+                              "Value": {"Fn::GetAtt": ["DeployRole", "Arn"]}},
             "TemplateVersion": {"Description": "이 템플릿의 버전(cloud_accounts.template_version)", "Value": ORG_TEMPLATE_VERSION},
         },
     }
 
 
 def render_org() -> str:
-    return json.dumps(build_org(), ensure_ascii=False, indent=2) + "\n"
+    """한 칸 들여쓰기 — 두 칸이면 명령으로 스택을 만들 때의 한도(51,200바이트)를 넘는다."""
+    return json.dumps(build_org(), ensure_ascii=False, indent=1) + "\n"
 
 
 def render() -> str:

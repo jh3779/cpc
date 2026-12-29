@@ -978,12 +978,12 @@ def test_the_web_channel_approves_only_the_targets_shown_at_approval():
     """두 번째 방어선: 승인 뒤 실행은 승인 대상만 제안하지만(`_OnlyTargets`), 채널도 승인 대상이 아니면 보류로 답한다."""
     from server_guard.pipeline import ApprovalRequest
     ch = wb._WebChannel()
-    ch.approved = frozenset({"vol-a"})
+    ch.approved = frozenset({("vol-a", "delete"), ("i-a", "stop")})
     now = SimClock().now()
-    for rid, res in (("r1", "vol-a"), ("r2", "vol-b")):
-        ch.ask(ApprovalRequest(rid, res, "delete", "r", (), False, "-", now, now, False))
-    assert ch.answer("r1") == ("approve", wb.WEB_APPROVER)
-    assert ch.answer("r2")[0] == "hold" and ch.answer("unknown")[0] == "hold"
+    for rid, res, action in (("r1", "vol-a", "delete"), ("r2", "vol-b", "delete"), ("r3", "i-a", "delete"), ("r4", "i-a", "stop")):
+        ch.ask(ApprovalRequest(rid, res, action, "r", (), False, "-", now, now, False))
+    assert ch.answer("r1") == ch.answer("r4") == ("approve", wb.WEB_APPROVER)
+    assert {ch.answer(rid)[0] for rid in ("r2", "r3", "unknown")} == {"hold"}      # 다른 자원, 같은 자원의 다른 조치, 모르는 요청
 
 
 def test_the_approved_run_makes_no_unrecorded_backup_for_a_late_candidate(tmp_path):

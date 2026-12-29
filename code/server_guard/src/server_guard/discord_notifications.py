@@ -14,6 +14,11 @@ from uuid import uuid4
 from .discord_channel import MAX_CONTENT, SNOWFLAKE, Transport, TransportError
 
 
+def resource_ref(resource_no: int) -> str:
+    """공용 DB에 등록한 자원의 알림에서 `ExpiryNotice.resource_id`에 적는 값(ERD 9-6절). 알림 키와 알림 ID에 함께 쓴다."""
+    return f"resource:{resource_no}"
+
+
 class DeliveryState(StrEnum):
     SENDING = "sending"
     DELIVERED = "delivered"
@@ -71,6 +76,11 @@ class Destination:
         return f"dm:{self.recipient_id}" if self.is_dm else f"channel:{self.channel_id}"
 
 
+def told_link_version(notice: ExpiryNotice, destination: Destination, link_version: int | None) -> int | None:
+    """전달 기록에 남길 연결 버전. 채널 알림은 담당자를 멘션할 때만 남긴다. DM은 받는 사람이 정해져 있어 그대로 남긴다."""
+    return link_version if destination.is_dm or notice.creator_discord_id is not None else None
+
+
 @dataclass(frozen=True)
 class DeliveryRecord:
     notice_id: str
@@ -107,7 +117,7 @@ class HistoryLookup(Protocol):
         """
 
 
-_REVIEW_OFFSETS = tuple(timedelta(minutes=minutes) for minutes in (5, 15, 30))
+REVIEW_OFFSETS = tuple(timedelta(minutes=minutes) for minutes in (5, 15, 30))
 
 
 def rename_legacy_column(db: sqlite3.Connection, table: str, old: str, new: str) -> None:
@@ -299,7 +309,7 @@ class DeliveryStore:
         review = db.execute("""SELECT started_at FROM notification_review
             WHERE channel_id=? AND notice_id=?""", key).fetchone()
         started = datetime.fromtimestamp(review["started_at"], timezone.utc)
-        next_check = next((started + offset for offset in _REVIEW_OFFSETS if started + offset > now), None)
+        next_check = next((started + offset for offset in REVIEW_OFFSETS if started + offset > now), None)
         if next_check is None or now >= deadline:
             db.execute("""UPDATE notification_review SET operator_at=?
                 WHERE channel_id=? AND notice_id=? AND operator_at IS NULL""", (now.timestamp(), *key))
@@ -347,13 +357,21 @@ class NotificationDelivery:
 
     def deliver(
         self, notice: ExpiryNotice, destination: Destination, *, retry_on_history_miss: bool = True,
-        review_deadline: datetime | None = None,
+        review_deadline: datetime | None = None, team_id: str | None = None, resource_no: int | None = None,
+        link_version: int | None = None, response_gen: int | None = None,
     ) -> DeliveryRecord:
+        """team_id·resource_no·link_version·response_gen은 공용 DB 저장소만 받는다. 넘긴 것만 저장소에 전달한다."""
+        if resource_no is not None and notice.resource_id != resource_ref(resource_no):
+            raise ValueError("등록한 자원의 알림은 resource_id가 resource:<resource_no>여야 합니다")
+        shared = {key: value for key, value in (("team_id", team_id), ("resource_no", resource_no),
+                                                ("link_version", link_version), ("response_gen", response_gen))
+                  if value is not None}
         if not notice.notice_id.strip() or notice.notice_id.splitlines() != [notice.notice_id]:
             raise ValueError("알림 ID는 비어 있지 않은 한 줄이어야 합니다")
         notice.render(notice.notice_id)
         claim = self.store.claim(
             notice, destination, self.now(), self.lease, self.confirmation_delay, review_deadline=review_deadline,
+            **shared,
         )
         token = claim.token
         if token is None:
@@ -390,7 +408,9 @@ class NotificationDelivery:
             content = notice.render(claim.record.notice_id)
         except ValueError:
             return self._finish(notice, destination, token, DeliveryState.FAILED)
-        if not self.store.start_send(token, self.now(), self.lease, self.confirmation_delay):
+        sent_version = told_link_version(notice, destination, link_version)
+        if not self.store.start_send(token, self.now(), self.lease, self.confirmation_delay,
+                                     **({} if sent_version is None else {"link_version": sent_version})):
             return self.store.get(notice, destination) or claim.record
 
         try:

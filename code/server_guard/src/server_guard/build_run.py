@@ -27,7 +27,7 @@ __all__ = ["BUILD_FIELDS", "TOOL", "analyze_build_run", "run_part"]
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.+-]{0,99}")
 # 선언된 버전: `3.12`, `21-ea`, `>=3.11,<3.13`, `~=3.12`, `^20 || ^22`, `lts/iron`. 닫힌 글자 집합과 길이로만 받는다.
 _VERSION = re.compile(r"[0-9A-Za-z^~<>=!*][0-9A-Za-z.+_^~<>=!*,|/ -]{0,31}")
-_VERSION_PATH = re.compile(r"(?<![0-9A-Za-z])/|/(?![0-9A-Za-z*])")   # `/`는 `lts/iron`처럼 글자 사이에만. `~/…`는 경로다
+VERSION_PATH = re.compile(r"(?<![0-9A-Za-z])/|/(?![0-9A-Za-z*])")   # `/`는 `lts/iron`처럼 글자 사이에만. `~/…`는 경로다
 # 절대 경로·홈 경로·드라이브 경로. 한 글자 옵션에 바로 붙인 절대 경로(`-I/opt/include`, `"-I/opt/include"`, `CFLAGS=-I/opt`)도 잡는다.
 # 여러 글자 옵션(`--out-dir/dist`)과 옵션에 붙인 상대 경로(`-Isrc/include`)는 저장소 안 경로일 수 있어 여기서 막지 않는다.
 _LOCAL_PATH = re.compile(
@@ -46,7 +46,7 @@ _BARE_FLAG = re.compile(r"--(?:[A-Za-z][A-Za-z-]*)?")          # 값을 품지 �
 
 
 def _relative(path: Any) -> str | None:
-    if not isinstance(path, str) or os.path.isabs(path) or path.startswith(("~", "\\")) or _local_path(path) or ".." in Path(path).parts:
+    if not isinstance(path, str) or os.path.isabs(path) or path.startswith(("~", "\\")) or has_local_path(path) or ".." in Path(path).parts:
         return None
     return path
 
@@ -94,7 +94,7 @@ def _without_names(tokens: list[str]) -> list[str]:
     return ["name" if i in names and not SECRET_VALUE.search(token) else token for i, token in enumerate(tokens)]
 
 
-def _local_path(text: str) -> bool:
+def has_local_path(text: str) -> bool:
     """절대 경로·홈 경로·드라이브 경로가 들어 있는가."""
     return _LOCAL_PATH.search(text) is not None or any(
         _RELATIVE_HEAD.search(text, 0, found.start()) is None for found in _HOME_LIKE.finditer(text))
@@ -102,12 +102,12 @@ def _local_path(text: str) -> bool:
 
 def _text(value: Any) -> bool:
     return (isinstance(value, str) and 0 < len(value.strip()) <= 200 and value.isprintable()
-            and not _local_path(value) and not has_secret_sign(_without_names(value.split())))
+            and not has_local_path(value) and not has_secret_sign(_without_names(value.split())))
 
 
 def _version(value: Any) -> bool:
     return (isinstance(value, str) and _VERSION.fullmatch(value) is not None and value == value.strip()
-            and not _VERSION_PATH.search(value) and not SECRET_VALUE.search(value))
+            and not VERSION_PATH.search(value) and not SECRET_VALUE.search(value))
 
 
 def _safe(name: str, value: Any) -> bool:
@@ -217,3 +217,7 @@ def analyze_build_run(project_root: str | Path, *, build: Callable[[Path], dict[
     errors = start["errors"] + [e for e in errors if e not in start["errors"]]
     return {"run_status": "partial_failure" if errors else "success",
             "fields": {**fields, "start_command": start["field"]}, "errors": errors}
+
+
+# ---- 다른 모듈(`stack`)이 같은 규칙을 쓰기 위한 공개 이름. 동작은 위와 같다. ----
+valid_version = _version

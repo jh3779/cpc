@@ -149,7 +149,12 @@ def approve_with_keep_added_after_the_proposal(build, add_keep):
     s = cb.session("p1")
     cloud, _, ids = worlds["p1"]
     if add_keep:
-        s.pipeline.proposer = _KeepAfterProposal(s.pipeline.proposer, cloud._inner, "true" if add_keep is True else add_keep)      # 사람이 콘솔에서 붙이는 것이라 정책 래퍼 밖(FakeCloud)에 직접 붙인다
+        run = s.pipeline.run
+
+        def run_with_keep():                       # 승인 직전의 확인이 아니라 **실행**이 다시 제안한 뒤에 붙인다
+            s.pipeline.proposer = _KeepAfterProposal(s.pipeline.proposer, cloud._inner, "true" if add_keep is True else add_keep)  # 사람이 콘솔에서 붙이는 것이라 정책 래퍼 밖(FakeCloud)에 직접 붙인다
+            return run()
+        s.pipeline.run = run_with_keep
     cb.submit("p1", "approve", True, "initial")
     return cb.session("p1"), cloud, ids
 

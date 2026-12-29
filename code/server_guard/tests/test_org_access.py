@@ -33,7 +33,7 @@ def org(site, tmp_path, monkeypatch):
     store = oa.OrgStore(tmp_path / "org.db")
     store.init()
     for ref in (ORG, OTHER):
-        store.connect(ref, ACCOUNT, "cpc-", EXTERNAL, "org-setup-v02", "ap-northeast-2")
+        store.connect(ref, ACCOUNT, "cpc-", EXTERNAL, "org-setup-v06", "ap-northeast-2")
     store.set_member(ORG, str(A[0]), "admin", True)
     store.set_member(OTHER, str(B[0]), "member", True)
     store.add_plan(ORG, PLAN)
@@ -91,7 +91,7 @@ def test_a_change_while_reading_blocks_the_whole_answer(org, change):
         elif change == "disconnect":
             store.disconnect(ORG)
         elif change == "reconnect":
-            store.connect(ORG, ACCOUNT, "cpc-", EXTERNAL, "org-setup-v02", "ap-northeast-2")
+            store.connect(ORG, ACCOUNT, "cpc-", EXTERNAL, "org-setup-v06", "ap-northeast-2")
         elif change == "logout":
             api.AUTH.logout(token)
         else:
@@ -130,7 +130,7 @@ def test_an_admin_removed_and_added_again_needs_a_newer_history(org):
 def test_a_lease_refuses_a_binding_from_an_older_connection(org):
     store, _, _, _ = org
     expected = store.binding(str(A[0]), ORG, ACCOUNT, PLAN)
-    store.connect(ORG, ACCOUNT, "cpc-", EXTERNAL, "org-setup-v02", "ap-northeast-2")
+    store.connect(ORG, ACCOUNT, "cpc-", EXTERNAL, "org-setup-v06", "ap-northeast-2")
     with pytest.raises(PermissionError):
         with store.lease(expected, PLAN, lambda: True):
             pytest.fail("older connection generation must not be leased")
@@ -213,7 +213,7 @@ def test_operator_commands(tmp_path):
     env = {oa.ENV_DB: str(tmp_path / "org.db"), "SERVER_GUARD_ORG_EXTERNAL_ID": EXTERNAL}
     document = tmp_path / "history.json"
     document.write_text(json.dumps(_history()))
-    connect = ["connect", "--org", ORG, "--account", ACCOUNT, "--tag-prefix", "cpc-", "--template", "org-setup-v02", "--region", "ap-northeast-2"]
+    connect = ["connect", "--org", ORG, "--account", ACCOUNT, "--tag-prefix", "cpc-", "--template", "org-setup-v06", "--region", "ap-northeast-2"]
     for command in (["init"], connect, ["add-plan", "--org", ORG, "--plan", PLAN], ["add-member", "--org", ORG, "--member", "101"],
                     ["load-admin", "--org", ORG, "--team", TEAM, "--file", str(document)],
                     ["set-admin-head", "--org", ORG, "--team", TEAM, "--event", EVENT, "--generation", "1", "--membership-version", "1"],
@@ -349,3 +349,86 @@ def test_a_system_without_posix_file_locks_refuses_the_setting_instead_of_failin
                           env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")})
     assert done.returncode == 0, done.stderr
     assert "refused" in done.stdout and "POSIX" in done.stdout and "off False" in done.stdout
+
+
+OLD_VERSIONS = pytest.mark.parametrize("old", ["org-setup-v02", "org-setup-v03", "org-setup-v04", "org-setup-v05"])
+
+
+def _saved_as(store, version):
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE orgs SET template=? WHERE org=?", (version, ORG))
+
+
+def _org_row(store, org=ORG):
+    with sqlite3.connect(store.path) as db:
+        return db.execute("SELECT account_id, tag_prefix, external_id, region, template, connection_version, active FROM orgs WHERE org=?",
+                          (org,)).fetchone()
+
+
+def _upgrade(store, org=ORG):
+    return oa.main(["upgrade-template", "--org", org], {oa.ENV_DB: store.path})
+
+
+@OLD_VERSIONS
+def test_a_connection_saved_with_an_older_template_asks_the_operator_to_reconnect(org, old):
+    """템플릿 버전이 오르기 전에 저장한 연결은 오류로 끊기지 않고 재연결 안내를 받는다. 회원이 아니면 그 사실도 알 수 없다."""
+    store, gh, _, _ = org
+    _saved_as(store, old)
+    member, outsider = signed_in(gh, A), signed_in(gh, B)
+    response = member.get(f"/api/org/plans/{PLAN}")
+    assert response.status_code == 503 and "다시 연결" in response.json()["detail"], response.text
+    assert ACCOUNT not in response.text and EXTERNAL not in response.text and "rows" not in response.json()
+    assert outsider.get(f"/api/org/plans/{PLAN}").status_code == 404
+    before = _org_row(store)
+    assert _upgrade(store) == 0                                     # README의 전환 절차 — 버전과 연결 세대만 바뀌고 회원·계획은 그대로다
+    assert _org_row(store) == (*before[:4], "org-setup-v06", before[5] + 1, 1)
+    assert member.get(f"/api/org/plans/{PLAN}").status_code == 200
+    assert outsider.get(f"/api/org/plans/{PLAN}").status_code == 404
+
+
+@OLD_VERSIONS
+def test_upgrading_the_template_never_reopens_a_disconnected_organization(org, capsys, old):
+    """전환할 기관 목록을 뽑은 뒤 다른 운영자가 연결을 끊어도, 전환 명령은 그 기관을 다시 열지 않는다."""
+    store, gh, _, _ = org
+    _saved_as(store, old)
+    member = signed_in(gh, A)
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    targets = "SELECT org FROM orgs WHERE active=1 AND template IN ('org-setup-v02', 'org-setup-v03', 'org-setup-v04', 'org-setup-v05')"
+    assert targets in readme and "upgrade-template --org" in readme
+    with sqlite3.connect(store.path) as db:
+        assert db.execute(targets).fetchall() == [(ORG,)]
+    store.disconnect(ORG)
+    closed = _org_row(store)
+    assert _upgrade(store) == 1 and "ok" not in capsys.readouterr().out
+    assert _org_row(store) == closed and closed[-1] == 0
+    assert member.get(f"/api/org/plans/{PLAN}").status_code == 404
+
+
+@pytest.mark.parametrize("template", ["org-setup-v06", "org-setup-v01", "org-setup-v07"])
+def test_only_known_previous_template_versions_are_upgraded(org, template):
+    """이미 올린 연결을 또 올려 세대만 바꾸거나, 모르는 버전을 v06이라고 적지 않는다."""
+    store, *_ = org
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE orgs SET template=? WHERE org=?", (template, ORG))
+    before = _org_row(store)
+    assert _upgrade(store) == 1 and _org_row(store) == before
+
+
+def test_upgrading_one_organization_leaves_the_others_alone(org):
+    store, *_ = org
+    store.connect("org_other999", "2" * 12, "cpc-", "e" * 24, "org-setup-v06", "ap-northeast-2")
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE orgs SET template='org-setup-v02'")
+    before = _org_row(store, "org_other999")
+    assert _upgrade(store, "org_missing1") == 1 and _upgrade(store) == 0
+    assert _org_row(store, "org_other999") == before
+
+
+def test_an_unreadable_saved_connection_is_not_marked_as_upgraded(org):
+    """저장된 값이 지금 규칙에 맞지 않으면 버전만 올려 두지 않는다."""
+    store, *_ = org
+    _saved_as(store, "org-setup-v03")
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE orgs SET external_id='short' WHERE org=?", (ORG,))
+    before = _org_row(store)
+    assert _upgrade(store) == 1 and _org_row(store) == before

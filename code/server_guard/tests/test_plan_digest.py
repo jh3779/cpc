@@ -49,9 +49,9 @@ def test_digest_is_sha256_hex_and_stable():
 
 
 def _plan():
-    from datetime import datetime
+    from datetime import datetime, timezone
     return provision.build_plan(provision.ProvisionRequest("web_app_server", "booking-app", owner="a-ssi", purpose="예약 서비스", ttl_days=7),
-                                datetime(2026, 11, 26, 9, 0))
+                                datetime(2026, 11, 26, 9, 0, tzinfo=timezone.utc))
 
 
 def test_key_order_does_not_change_digest():

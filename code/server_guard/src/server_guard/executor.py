@@ -21,7 +21,7 @@ except ImportError:                                               # pragma: no c
 from .detectors import function_of_log_group
 from .gate import Approval, Decision, Ledger, Verdict, decide_delete, delete_permit, evaluate_delete, in_scope
 from .model import LogGroup, OldestLogEvent
-from .permit import DurablePermitStore, MemoryPermitStore, Permit, PermitCode, PermitKind, PermitRecord, PermitState, PermitStore, ReconcileAction, reconcile_action
+from .permit import DELETE_CAP, DELETE_CAP_WINDOW, DELETE_SPENT_STATES, DurablePermitStore, MemoryPermitStore, Permit, PermitCode, PermitKind, PermitRecord, PermitState, PermitStore, ReconcileAction, reconcile_action
 from .port import AccessDenied, ClaimingDeletePort, CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported, ResourceInUse
 from .provider_profile import AWS, ProviderProfile
 from .safety_nets import DeletePlan, is_going_away, is_pending_check, plan_delete, protection_hold, recheck_after_delete
@@ -168,6 +168,21 @@ class IntentLog:
         """이 대상에 대해 호출이 나갔을 수 있는데 결과를 아직 모르는(열린) 삭제 요청 ID들."""
         return [e["request_id"] for e in self.entries
                 if e["phase"] in ("intent", "resolving", "recovering") and e["action"] == "delete" and e.get("dispatching") and e["resource_id"] == resource_id]   # 해제·확정 중인 것도 대상을 계속 막는다
+
+    def deletes_without_permit(self, now: datetime) -> int:
+        """호출이 나갔을 수 있는데 허가 저장소가 삭제로 세지 않는 최근 삭제 수 — 허가 파일을 잃었거나 백업으로 되돌려 허가가 `발급됨`·`만료됨`일 때도 상한이 이어진다(D-149 ③).
+        호출 시각을 읽을 수 없으면 계속 센다."""
+        def recent(entry: dict[str, str]) -> bool:
+            try:
+                return datetime.fromisoformat(entry["dispatched_at"]) > now - DELETE_CAP_WINDOW
+            except (KeyError, TypeError, ValueError):
+                return True
+
+        sent = [e for e in self.to_list() if e["action"] == "delete" and e.get("dispatching") and recent(e)]
+        if not sent:
+            return 0
+        counted = {r.permit.permit_id for r in self.permits.records() if r.state in DELETE_SPENT_STATES}
+        return sum(e["request_id"] not in counted for e in sent)
 
     # ---- 승인 선점(D-067 ①) ----------------------------------------------------------------------------
     # 「이 승인이 아직 쓰이지 않았는지 확인 + 선점 저장」을 한 번에 한다. 같은 요청 ID의 항목이 이미 있으면(진행 중 intent·
@@ -857,6 +872,20 @@ def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, dispatch_n
     return execute_permit(cloud=cloud, ledger=ledger, intents=intents, permit=permit, audit=audit, decision=decision, dispatch_now=dispatch_now, **gate)
 
 
+def delete_cap() -> int:
+    """이 실행의 24시간 삭제 상한. `SG_DELETE_CAP`은 기본값보다 낮출 때만 쓴다 — 그 밖의 값은 ValueError."""
+    raw = os.environ.get("SG_DELETE_CAP", "").strip()
+    if not raw:
+        return DELETE_CAP
+    if not (raw.isascii() and raw.isdigit() and 1 <= int(raw) <= DELETE_CAP):
+        raise ValueError(f"SG_DELETE_CAP은 1~{DELETE_CAP}의 정수여야 한다")
+    return int(raw)
+
+
+def _held(code: str) -> ExecResult:
+    return ExecResult("HELD", Decision(Verdict.HOLD, code, (code,)))
+
+
 def _denied(code: str) -> ExecResult:
     reason = "approval_claimed" if code == "approval_reused" else code
     return ExecResult("DENIED", Decision(Verdict.DENY, code, (reason,)))
@@ -938,8 +967,14 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, permit: P
         if checked.code is PermitCode.EXPIRED:
             store.expire(req, now)
         return _denied("approval_reused" if checked.code is PermitCode.NOT_ISSUED else checked.code.value)
-    confirmed = store.confirm(req, now, expected=permit)
+    try:
+        cap = delete_cap()
+    except ValueError:
+        return _held("delete_cap_invalid")
+    confirmed = store.confirm(req, now, expected=permit, delete_cap=cap, unrecorded=intents.deletes_without_permit(now))
     if not confirmed.ok:
+        if confirmed.code is PermitCode.DELETE_CAP_REACHED:
+            return _held(confirmed.code.value)                    # 표는 `발급됨` 그대로다 — 승인이 유효한 동안 다시 할 수 있다
         if confirmed.code is PermitCode.RESOURCE_BUSY:
             return _denied("call_outcome_unknown" if intents.unresolved_dispatch(rid) else "resource_busy")
         return _denied("approval_reused" if confirmed.code is PermitCode.NOT_ISSUED else confirmed.code.value)
@@ -1262,7 +1297,7 @@ def _reconcile(intents: IntentLog, ledger: Ledger, audit: Any, outcome: dict[str
     """설계 3-5. 저장소 사이에서 중단된 경우에도 의도 선점 없이 허가만 풀지 않는다."""
     store = intents.permits
     for rec in store.records():
-        if rec.state not in (PermitState.CONFIRMED, PermitState.UNKNOWN) or rec.retry_marked != marked:
+        if rec.state not in (PermitState.CONFIRMED, PermitState.UNKNOWN) or rec.retry_marked != marked or store.held_elsewhere(rec):
             continue
         p = rec.permit
         if p.kind is not PermitKind.GATE_PASS:
@@ -1325,6 +1360,9 @@ def _resume_intents(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any, 
         if _defer_dispatch(intents, e):
             continue
         rid = e["request_id"]
+        permit = intents.permits.get(rid) if e["action"] == "delete" and not e.get("dispatching") else None
+        if permit is not None and intents.permits.held_elsewhere(permit):
+            continue                                               # 다른 서버가 처리 중일 수 있다 — 「호출 전 중단」이라고 적지 않는다(K-97)
         if e["phase"] == "closing":                                # 앞선 복구가 「호출 전 중단」으로 닫는 도중 멈췄다 — 실행 쪽 표시는 이미 막혔으니 기록(이미 있으면 다시 쓰지 않음)을 마치고 닫는다
             _record_closed_before_dispatch(audit, rid, e["resource_id"])
             ledger.spent.add(rid)
@@ -1339,7 +1377,7 @@ def _resume_intents(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any, 
             continue
         confirm = _resume_retention if e["action"] == RETENTION_ACTION else _resume_delete   # 보존 기간 의도는 「사라졌는가」가 아니라 「값이 목표인가」로 본다
         # 1-b 표와 함께 남은 표시 없는 의도는 삭제가 나간 적이 없다. 옛 의도의 복구 계약은 유지한다.
-        if e["action"] == "delete" and not e.get("dispatching") and intents.permits.get(rid) is not None:
+        if permit is not None:
             result = "NEW_APPROVAL_REQUIRED"
         else:
             result = confirm(cloud, e["resource_id"])
@@ -1429,7 +1467,10 @@ def _power_state(cloud: Any, instance_id: str, plan_id: str | None) -> str:
 
 
 def rollback_targets_match(cloud: Any, permit: Permit, plan_id: str, selected: tuple[str, ...]) -> bool:
-    """1-c의 실행 직전 읽기 검사. 검토 표 자체에는 삭제 실행 권한이 없다."""
+    """1-c의 실행 직전 읽기 검사. 검토 표 자체에는 삭제 실행 권한이 없다.
+
+    건네받은 `permit`을 그대로 믿는다 — 저장소의 기록·만료·상태는 다시 읽지 않는다. 4단계에서 실행에 연결할 때는 `permit_id`로
+    저장소를 다시 읽어 대조하는 검사가 따로 필요하며, 이 함수만으로는 충분하지 않다."""
     if (permit.kind is not PermitKind.ROLLBACK_REVIEW or permit.action != "delete"
             or permit.bound["plan_id"] != plan_id or sorted(selected) != sorted(permit.resource_ids)):
         return False

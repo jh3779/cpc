@@ -8,7 +8,7 @@ from typing import Any, Callable
 from server_guard.audit import AuditLog
 
 CHANGES = ("stop", "start", "set_tag", "create_snapshot", "start_restore_check", "create_db_snapshot", "start_db_restore_check",
-           "delete", "create", "set_log_retention")
+           "delete", "create", "set_log_retention", "lock_snapshot")
 PRE_EVENTS = ("approval_issued", "intent")          # + 허용(ALLOW) 판정의 `gate_decision`
 
 

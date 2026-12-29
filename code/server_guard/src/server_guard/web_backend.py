@@ -32,7 +32,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Literal, Mapping, TypeVar
+from typing import Any, Callable, Iterable, Literal, Mapping, TypeVar
 
 from .audit import AuditLog, AuditLogCorrupt
 from .backup import BackupVerifier
@@ -390,6 +390,7 @@ class DeployBackend:
         self.expected_role_arn = expected_role_arn   # aws-start: 이 서버가 맡는 시작용 역할 — 화면에 붙여 넣은 ARN을 이것과 대조한다
         self._reader_for = reader_for                # aws-start: 이미 만든 세션으로만 읽는다(새 MFA를 묻지 않는다)
         self._sleep, self._monotonic = sleep, monotonic
+        self._on_removed: Callable[[str], None] | None = None   # 되돌리기가 끝난 계획을 알린다(운영 변경 알림을 멈춘다)
         self._now = now or (lambda: datetime.now(timezone.utc))
         self.disabled_reason = disabled_reason       # 배포를 닫은 이유(화면에 그대로 보인다)
         self._plans: OrderedDict[str, Deployment] = OrderedDict()
@@ -777,9 +778,35 @@ class DeployBackend:
                               details={"left": len(result["left"])})
             if self.run_ledger is not None:
                 self._ledger_quiet("teardown", plan_id, outcome=result["status"], left=len(result["left"]))
+            if result["status"] == "done":
+                self._tell_removed(plan_id)
         # 지우는 일은 데몬이 아니다 — 서버를 정상 종료(Ctrl-C)하면 끝날 때까지 기다린다. 강제로 죽으면 「지우는 중」 기록으로 다시 켤 때 이어서 지운다
         threading.Thread(target=work, name=f"teardown-{plan_id}", daemon=False).start()
         return self.teardown_status(plan_id)
+
+    def follow_removals(self, callback: Callable[[str], None]) -> None:
+        """되돌리기가 끝날 때마다 계획 ID를 알린다. 서버를 다시 켜며 이어 지운 것이 먼저 끝났을 수 있어 이미 끝난 계획도 알린다."""
+        self._on_removed = callback
+        with self._lock:
+            done = [pid for pid, st in self._state.items() if (st.get("teardown") or {}).get("status") == "done"]
+        for plan_id in done:
+            self._tell_removed(plan_id)
+
+    def tell_if_removed(self, plan_id: str) -> None:
+        """이미 되돌린 계획이면 한 번 더 알린다(등록이 되돌리기보다 늦게 끝나 앞의 알림을 놓쳤을 때)."""
+        if self.teardown_status(plan_id)["status"] == "done":
+            self._tell_removed(plan_id)
+
+    def _tell_removed(self, plan_id: str, *, retrying: bool = False) -> None:
+        """알리지 못해도 되돌리기 결과는 그대로 두고, 알리는 일만 성공할 때까지 다시 한다. 감사 기록은 처음 실패만 남긴다."""
+        if self._on_removed is None:
+            return
+        try:
+            self._on_removed(plan_id)
+        except Exception as exc:
+            self._schedule(REMOVED_NOTIFY_RETRY_SECONDS, lambda: self._tell_removed(plan_id, retrying=True))
+            if not retrying:
+                self.audit.append("held", resource_id=plan_id, code="deploy_removed_notify_failed", details={"reason": type(exc).__name__})
 
     def teardown_status(self, plan_id: str) -> dict[str, Any]:
         with self._lock:
@@ -803,6 +830,13 @@ class DeployBackend:
         dep = self._plans.get(plan_id)
         server = next((s for s in dep.plan.specs if s.kind == "instance"), None) if dep is not None else None
         return server.params.get("app") if server is not None else None
+
+    def deployed_app(self, plan_id: str) -> dict[str, Any] | None:
+        """끝까지 만들었고 아직 지우지 않은 배포의 앱(저장소 주소·커밋). 앱이 없거나 일부만 만들었거나 지웠으면 None."""
+        with self._lock:
+            st = self._state.get(plan_id) or {}
+            whole = st.get("approval") == "executed" and bool(st.get("created")) and len(st["created"]) == len(st.get("kinds") or [])
+            return dict(st["app"]) if whole and st.get("app") and not st.get("teardown") else None
 
     # ---- 앱 응답 확인(R2): 서버 안에서 서비스 상태와 HTTP 응답을 한 번 본다(읽기만) ----
     def app_check(self, plan_id: str) -> dict[str, Any]:
@@ -855,21 +889,21 @@ class DeployBackend:
 
 # ---------------------------------------------------------------- 정리
 class _WebChannel:
-    """웹 승인 채널: **승인할 때 화면에 보인 대상**(`approved`)이면 승인, 아니면 보류로 **즉시** 답한다(실제 시계에서 무응답 대기로 잠들지 않게)."""
+    """웹 승인 채널: **승인할 때 화면에 보인 (대상, 조치)**(`approved`)이면 승인, 아니면 보류로 **즉시** 답한다(실제 시계에서 무응답 대기로 잠들지 않게)."""
 
     def __init__(self) -> None:
-        self.approved: frozenset[str] = frozenset()
+        self.approved: frozenset[tuple[str, str]] = frozenset()   # (자원 ID, 조치)
         self.approver = WEB_APPROVER                       # 승인한 사람(로그인을 켠 서버는 로그인 사용자)
         self.asked: list[ApprovalRequest] = []
-        self._rid: dict[str, str] = {}
+        self._requests: dict[str, ApprovalRequest] = {}
 
     def ask(self, req: ApprovalRequest) -> None:
         self.asked.append(req)
-        self._rid[req.request_id] = req.resource_id
+        self._requests[req.request_id] = req
 
     def answer(self, request_id: str) -> tuple[str, str] | None:
-        rid = self._rid.get(request_id)
-        return ("approve", self.approver) if rid is not None and rid in self.approved else ("hold", self.approver)
+        req = self._requests.get(request_id)
+        return ("approve", self.approver) if req is not None and (req.resource_id, req.action) in self.approved else ("hold", self.approver)
 
 
 def v03_allows(item: Item, resource: Any) -> bool:
@@ -915,15 +949,71 @@ class _ScopedProposer:
         return out
 
 
-class _OnlyTargets:
-    """승인 뒤 실행에서 쓰는 제안자: 바탕 제안자의 결과 중 **승인한 대상**만 넘긴다."""
+ShownActions = Mapping[tuple[str, str], str]     # 승인 화면에 보인 (자원 ID, 종류) → 조치
+ACTION_CHANGED = "action_changed_since_approval"
+NO_LONGER_PROPOSED = "no_longer_proposed"
+TARGET_UNAVAILABLE = "target_unavailable"
 
-    def __init__(self, inner: Any, targets: frozenset[str] | set[str]) -> None:
-        self.inner, self.targets = inner, frozenset(targets)
+
+def _action_changed(it: Item, shown: ShownActions) -> bool:
+    """화면에 보인 대상의 정리 제안인데 조치가 달라졌는가(만료된 서버는 멈추면 제안이 「중지」에서 「삭제」로 바뀐다)."""
+    return it.label == "cleanup" and shown.get((it.resource_id, it.kind), it.action) != it.action
+
+
+class _ReadWatch:
+    """제안을 만드는 동안 실패한 클라우드 조회를 적어 둔다. 제안자들은 조회 실패를 「묻기」나 「빼기」로 바꾸므로 결과만 보면 상태가 달라진 것과 구별되지 않는다.
+    제안자가 쓰는 조회는 `get`과 `list_inventory`다. 없어진 자원(`NotFound`)은 실패가 아니다."""
+
+    def __init__(self, cloud: Any) -> None:
+        self._cloud = cloud
+        self._ids: set[str] = set()                    # 상태를 읽지 못한 자원
+        self._kinds: set[str | None] = set()           # 목록을 읽지 못한 종류(None은 전체 목록)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cloud, name)
+
+    def get(self, resource_id: str, *args: Any) -> Any:
+        try:
+            return self._cloud.get(resource_id, *args)
+        except NotFound:
+            raise
+        except CloudError:
+            self._ids.add(resource_id)
+            raise
+
+    def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Any]:
+        wanted = None if kinds is None else list(kinds)
+        try:
+            return self._cloud.list_inventory(wanted)
+        except CloudError:
+            self._kinds.update([None] if wanted is None else wanted)
+            raise
+
+    def unread(self, resource_id: str, kind: str, *, proposed: bool) -> bool:
+        """이 자원의 판단이 조회 실패 때문일 수 있는가. 제안에 없으면(`proposed`) 그 종류의 목록을 읽지 못해 빠졌을 수도 있다."""
+        return resource_id in self._ids or (not proposed and not self._kinds.isdisjoint((kind, None)))
+
+
+class _OnlyTargets:
+    """승인 뒤 실행에서 쓰는 제안자: 바탕 제안자의 결과 중 **승인한 대상**만 넘긴다.
+    조치가 승인 때와 달라졌거나 상태를 읽지 못한 대상은 사람 확인으로 낮춘다 — 실행은 물론 백업도 승인 요청도 만들지 않는다."""
+
+    def __init__(self, inner: Any, targets: ShownActions) -> None:
+        self.inner, self.targets = inner, dict(targets)
         self.idle_for = getattr(inner, "idle_for", None)
+        self.error: Exception | None = None              # 제안을 만들다가 난, 클라우드 조회 실패(`CloudError`)가 아닌 예외
 
     def propose(self, cloud: Any, now: datetime, active: set[str]) -> list[Item]:
-        return [it for it in self.inner.propose(cloud, now, active) if it.resource_id in self.targets]
+        watch = _ReadWatch(cloud)
+        try:
+            found = {key: it for it in self.inner.propose(watch, now, active) if (key := (it.resource_id, it.kind)) in self.targets}
+            unread = [key for key in self.targets if watch.unread(*key, proposed=key in found)]
+        except Exception as exc:                             # 제안을 만들지 못했다 — 아무 대상도 판단하지 못했고, 아직 아무것도 실행하지 않았다
+            found, unread = {}, list(self.targets)
+            self.error = None if isinstance(exc, CloudError) else exc
+        return [*(Item(rid, kind, "ask_owner", "none", TARGET_UNAVAILABLE) for rid, kind in unread),
+                *(dataclasses.replace(it, label="ask_owner", action="none", reason=ACTION_CHANGED) if _action_changed(it, self.targets) else it
+                  for key, it in found.items() if key not in unread)]
 
 
 KIND_KO = {"instance": "서버 (EC2)", "volume": "디스크 (EBS)", "log_group": "로그 그룹", "db_instance": "DB (RDS)",
@@ -1159,6 +1249,7 @@ class CleanupBackend:
                                 ledger=self.ledger, intents=self._intents(),
                                 proposer=_ScopedProposer(RuleAndExpiryProposer(RuleProposer()), allow=self.allow, extra=extra), approvers=frozenset({WEB_APPROVER}), policy_version=POLICY_VERSION,
                                 backup_poll=self._backup_poll, backup_max_wait=self._backup_max_wait, auto_stop_on_timeout=False,
+                                refresh_stale_backup=False,     # 이 파이프라인은 승인 뒤에만 돈다 — 새 백업은 「백업 만들기」로 만들고 다시 승인받는다
                                 request_prefix=f"web-{tag}{plan_id}")
             s = CleanupSession(plan_id, cloud, pipeline, channel, extra=extra)
             try:
@@ -1419,16 +1510,20 @@ class CleanupBackend:
             blocked = self.blocked_reason()
             if blocked:
                 raise WebActionError(409, f"{blocked} — 확정한 뒤 다시 승인해 주세요.")
+            shown = {(it.resource_id, it.kind): it.action for it in s.items if it.label == "cleanup"}
             if context == "retry":
-                targets = {rid for rid, r in s.results.items() if r.outcome != "EXECUTED"}
+                targets = {rid for rid, _ in shown if (r := s.results.get(rid)) is not None and r.outcome != "EXECUTED"}
                 if not targets:
                     raise WebActionError(409, "다시 시도할 항목이 없어요.")
             else:
                 if s.approval == "approved":
                     raise WebActionError(409, "이미 승인한 정리예요 — 실패 항목은 재검토에서 다시 승인해 주세요.")
-                targets = {it.resource_id for it in s.items if it.label == "cleanup"} - self.stopped_by_us(s)   # 운영 화면 등에서 이미 멈춘 서버는 다시 다루지 않는다
+                targets = {rid for rid, _ in shown} - self.stopped_by_us(s)   # 운영 화면 등에서 이미 멈춘 서버는 다시 다루지 않는다
+            shown = {key: act for key, act in shown.items() if key[0] in targets}
             self._guard()
-            s.channel.approved = frozenset(targets)
+            if context != "retry":                               # 재시도는 목록을 바꾸지 않는다 — 조치가 달라진 대상은 실행이 보류한다
+                self._refuse_changed_targets(s, shown)
+            s.channel.approved = frozenset((rid, act) for (rid, _), act in shown.items())
             s.channel.approver = approver
             s.pipeline.approvers = frozenset({approver})     # 게이트가 확인하는 승인자도 같은 사람
             s.approved_by = approver_label
@@ -1439,17 +1534,46 @@ class CleanupBackend:
                 # 이번 실행은 **승인한 대상만** 다룬다: 그 사이 새로 나타난 후보는 제안하지도 않는다. 파이프라인은 승인을 묻기 전에
                 # 삭제 후보의 백업부터 만들므로, 새 후보를 넘기면 기록 없는 스냅샷(과금 호출)이 생긴다(#200 2차 리뷰 ①).
                 base = s.pipeline.proposer
-                s.pipeline.proposer = _OnlyTargets(base, targets)
+                s.pipeline.proposer = only = _OnlyTargets(base, shown)
                 start = len(s.pipeline.results)
                 try:
                     s.pipeline.run()
                 finally:
                     s.pipeline.proposer = base
-                for r in s.pipeline.results[start:]:
-                    if r.resource_id in targets or r.resource_id not in s.results:
-                        s.results[r.resource_id] = r
+                    for r in s.pipeline.results[start:]:     # 도중에 예외로 끝나도 이미 처리한 대상의 결과는 남긴다
+                        if r.resource_id in targets or r.resource_id not in s.results:
+                            s.results[r.resource_id] = r
+                for (rid, kind), act in shown.items():       # 승인했는데 실행 직전 제안에서 빠졌다 — 결과로 남겨야 재시도할 수 있다
+                    if rid not in s.results:
+                        s.results[rid] = StepResult(rid, kind, "cleanup", act, "HELD", NO_LONGER_PROPOSED)
+                if only.error is not None:                   # 대상별 결과는 남겼다. 오류의 종류도 화면에 보이게 넘긴다(`_run`)
+                    raise only.error
             self._run(s, work)
         return s
+
+    def _refuse_changed_targets(self, s: CleanupSession, shown: ShownActions) -> None:
+        """승인 직전에 다시 제안해 화면에 보인 대상과 대조한다. 하나라도 읽지 못했으면 승인하지 않는다(503, 목록은 그대로).
+        달라진 대상은 이번 정리에서 빼고 거절한다(409). **조치가 바뀐 대상을 새 조치로 목록에 올리지 않는다** — 승인 요청에는 어느 목록을 보았는지가 없어서,
+        올리면 「중지」를 보던 옛 화면의 승인이 「삭제」에 쓰인다(D-099, K-98). 새 조치는 세션을 새로 만들 때 다시 제안된다."""
+        watch = _ReadWatch(s.cloud)
+        try:
+            now = {(it.resource_id, it.kind): it for it in s.pipeline.proposer.propose(watch, s.pipeline.clock.now(), s.pipeline.active_functions)}
+        except CloudError as exc:
+            raise WebActionError(503, f"대상을 다시 읽지 못했어요({type(exc).__name__}) — 승인하지 않았어요.") from None
+        if any(watch.unread(*key, proposed=key in now) for key in shown):
+            raise WebActionError(503, "상태를 읽지 못한 대상이 있어요 — 승인하지 않았어요. 잠시 뒤 다시 승인해 주세요.")
+        items: list[Item] = []
+        for it in s.items:
+            key = (it.resource_id, it.kind)
+            current = now.get(key)
+            if key not in shown:
+                items.append(it)
+            elif current is not None:
+                items.append(dataclasses.replace(it, label="ask_owner", action="none", reason=ACTION_CHANGED) if _action_changed(current, shown) else it)
+        if items == s.items:
+            return
+        s.items = items
+        raise WebActionError(409, "화면을 연 뒤 바뀐 대상이 있어 이번 정리에서 뺐어요 — 화면을 새로 고쳐 남은 목록을 확인한 뒤 다시 승인해 주세요.")
 
     # -- 결과 --
     def is_running(self, s: CleanupSession) -> bool:
@@ -1476,7 +1600,7 @@ class CleanupBackend:
                 status, detail = self._confirm_deleted(s, r)
             elif r.outcome == "EXECUTED" and r.action == "stop":
                 status, detail = self._confirm_stopped(s, r)
-            elif r.outcome in FAILED_OUTCOMES:
+            elif r.outcome in FAILED_OUTCOMES or r.code == TARGET_UNAVAILABLE:     # 읽지 못해 실행하지 못한 대상도 다시 시도할 수 있게 보인다
                 status, detail = "실행 실패 · 자원 남아 있음", f"사유 코드 {r.code or r.outcome}"   # 화면의 「실패 항목 재검토」로 이어진다
             else:
                 status, detail = "보류 · 실행 안 함", f"사유 코드 {r.code or r.outcome}"
@@ -1610,7 +1734,7 @@ class CleanupBackend:
             if resource_id in self.stopped_by_us(s):
                 raise WebActionError(409, OPS_ALREADY_STOPPED)
             self._guard()
-            r = self._run_ops(s, resource_id, approver, lambda p: next((x for x in p.run() if x.resource_id == resource_id), None))
+            r = self._run_ops(s, resource_id, "instance", "stop", approver, lambda p: next((x for x in p.run() if x.resource_id == resource_id), None))
             if r is None:                                       # 실행 직전 다시 제안했을 때 빠졌다(다시 쓰기 시작함 등) — 아무것도 바꾸지 않았다
                 raise WebActionError(409, OPS_NO_LONGER_PROPOSED)
             return self._ops_outcome(s, r)
@@ -1626,7 +1750,7 @@ class CleanupBackend:
             if code is not None:
                 raise WebActionError(409, f"{OPS_NOT_RESTART_TARGET} ({ops_reason(code)})")
             self._guard()
-            return self._ops_outcome(s, self._run_ops(s, resource_id, approver, lambda p: p.run_start(resource_id)))
+            return self._ops_outcome(s, self._run_ops(s, resource_id, "instance", "start", approver, lambda p: p.run_start(resource_id)))
 
     def retention_targets(self, s: CleanupSession) -> list[Item]:
         """보존 기간을 정할 수 있는 로그 그룹(되돌릴 수 없는 조치, D-089 ④): `_retention_refusal`을 통과한 이 세션의 정리 제안."""
@@ -1662,23 +1786,26 @@ class CleanupBackend:
             if code is not None:
                 raise WebActionError(409, OPS_NOT_RETENTION_TARGET)
             self._guard()
-            return self._ops_outcome(s, self._run_ops(s, resource_id, approver, lambda p: p.run_retention(resource_id)))
+            return self._ops_outcome(s, self._run_ops(s, resource_id, "log_group", RETENTION_ACTION, approver, lambda p: p.run_retention(resource_id)))
 
     def _refuse_if_blocked(self, s: CleanupSession, action: OpsAction) -> None:
         reason = self.ops_blocked_reason(s, action)
         if reason:
             raise WebActionError(409, reason)
 
-    def _run_ops(self, s: CleanupSession, resource_id: str, approver: str, run: Callable[[Pipeline], _Result]) -> _Result:
-        """세션 파이프라인의 사본으로 **이 서버 하나만** 다룬다: 제안은 이 서버만(`_OnlyTargets`), 채널은 이 서버만 승인한다.
+    def _run_ops(self, s: CleanupSession, resource_id: str, kind: str, action: str, approver: str, run: Callable[[Pipeline], _Result]) -> _Result:
+        """세션 파이프라인의 사본으로 **이 자원의 이 조치 하나만** 다룬다: 제안은 이 자원만(`_OnlyTargets`), 채널은 이 조치만 승인한다.
         클라우드·감사·의도 기록·장부는 세션 것을 그대로 써(감사 체인이 하나로 이어진다) 세션의 채널·제안자·승인 상태는 건드리지 않는다."""
         channel = _WebChannel()
-        channel.approved, channel.approver = frozenset({resource_id}), approver
-        p = dataclasses.replace(s.pipeline, channel=channel, proposer=_OnlyTargets(s.pipeline.proposer, {resource_id}),
+        channel.approved, channel.approver = frozenset({(resource_id, action)}), approver
+        only = _OnlyTargets(s.pipeline.proposer, {(resource_id, kind): action})
+        p = dataclasses.replace(s.pipeline, channel=channel, proposer=only,
                                 expected_plan_id=s.plan_id,
                                 approvers=frozenset({approver}), results=[])
         try:
             r = run(p)
+            if only.error is not None:                         # 이 화면에는 오류 종류를 보일 행이 없다 — 삼키지 않는다
+                raise only.error
         except CloudError as exc:
             raise WebActionError(503, f"클라우드를 읽지 못했어요({type(exc).__name__}) — 결과를 확정하지 못했어요. 운영 현황을 다시 조회해 주세요.") from None
         except OSError:                                        # 감사 기록 저장 실패(aws 모드 `FileAuditLog`) — 호출 전이면 실행하지 않았고, 뒤라면 결과를 확정하지 못했다
@@ -1726,6 +1853,7 @@ OPS_CODE_KO = {                                        # 거부·보류 사유 �
     "unauthorized_approver": "승인한 사람이 허용된 승인자가 아니에요.",
     "resource_mismatch": "승인한 대상과 실행 대상이 달라요.",
     "action_mismatch": "승인한 조치와 실행할 조치가 달라요.",
+    ACTION_CHANGED: "그사이 서버 상태가 바뀌어 필요한 조치가 달라졌어요 — 실행하지 않았어요.",
     "approval_expired": "승인이 만료됐어요.",
     "target_unavailable": "대상을 다시 읽지 못했어요 — 상태를 모르니 실행하지 않았어요.",
     "out_of_scope": "시험 태그(env=test) 범위의 자원이 아니에요.",
@@ -1804,6 +1932,9 @@ class WebBackend:
     # 서버 인스턴스 ID(시작할 때마다 새로). 화면은 위험 작업 직전에 모드·인스턴스를 다시 받아 함께 보내고, 서버는 자기 것과 다르면 거부한다 —
     # 화면을 열어 둔 채 서버를 다른 모드로 다시 띄웠을 때 옛 표기를 믿고 승인하는 것을 막는다.
     instance: str = field(default_factory=lambda: secrets.token_hex(8))
+    # 배포 이후 지속 조회: 기관 계정에 배포한 계획이면 그때마다 새로 만든 읽기 어댑터를 돌려주고, 그런 계획이 아니면 None.
+    # 연결이 끊겼거나 읽기 세션을 만들지 못하면 None이 아니라 예외를 낸다(다른 자료로 대신 답하지 않는다). 실제 제공자는 아직 연결하지 않았다.
+    org_reader: Callable[[str], Any] | None = None
 
     @property
     def label(self) -> str:
@@ -1830,6 +1961,16 @@ class WebBackend:
     def ops_report(self, plan_id: str) -> OpsReport:
         """운영 현황(D-049, 읽기 전용). mock은 보여 줄 실제 값이 없으므로 지어내지 않고 거절한다.
         aws-start는 그 계획을 배포할 때 만든 세션으로만 읽는다(새 MFA를 묻지 않는다, 세션이 끝났으면 거절)."""
+        if self.org_reader is not None:
+            try:
+                cloud = self.org_reader(plan_id)
+                report = None if cloud is None else collect_ops_status(cloud, datetime.now(timezone.utc), scope=SCOPE_TAG, plan_id=plan_id)
+            except Exception as exc:                                # 마지막 성공 결과를 대신 보여 주지 않는다 — 실패와 이유 종류만
+                raise WebActionError(502, f"운영 현황을 읽지 못했어요({type(exc).__name__}).") from None
+            if report is not None:
+                if set(OPS_KINDS) <= {kind for kind, _why in report.unchecked}:      # 하나도 못 읽었다 — 빈 목록을 성공으로 답하지 않는다
+                    raise WebActionError(502, "운영 현황을 읽지 못했어요(모든 자원 종류를 확인하지 못함).")
+                return report
         if self.mode == "aws-start" and self.deploy is not None:
             cloud = self.deploy.reader(plan_id)
             try:
@@ -1924,7 +2065,10 @@ def make_backend(env: Mapping[str, str] | None = None, *, token_provider: Callab
                  deploy_options: Mapping[str, Any] | None = None, restore_port_factory: Callable[[], Any] | None = None) -> WebBackend:
     """서버 시작 때 한 번 부른다. 알 수 없는 모드는 `WebBackendConfigError`, aws 모드의 승인·설정 문제는 `aws_session`의 예외로 **세션을 만들기 전에** 멈춘다.
     `token_provider`·`sts`·`recovery_cloud`는 시험용(가짜 MFA 입력·가짜 STS·가짜 읽기 클라우드)이다."""
+    from .web_auth import require_login_for_public_address
+
     env = os.environ if env is None else env
+    require_login_for_public_address(env)                # 뜨지 못할 서버가 인증 코드를 묻거나 자동 정리를 예약하지 않게 맨 먼저 본다
     mode = resolve_mode(env)
     restore_check = env.get(ENV_WEB_RESTORE_CHECK, "")
     if restore_check and mode != "engine":
@@ -2078,6 +2222,7 @@ AUTO_TEARDOWN_AFTER = timedelta(minutes=50)   # 만든 뒤 50분: 배포 세션(
 DEPLOY_STATE_FILE = "web_deploy_state.json"
 APP_SETUP_GRACE = timedelta(minutes=10)        # 앱 설치에 넉넉히 주는 시간 — 지나도 꺼져 있으면 「준비 중」이 아니라 실패로 본다
 SELF_TERMINATE_MINUTES = 50                     # 실제 배포 모드의 서버는 켜진 뒤 50분에 **스스로 꺼지고 종료된다**(AWS 쪽 안전장치 — 이 서버가 멈춰도 요금이 이어지지 않게)
+REMOVED_NOTIFY_RETRY_SECONDS = 60              # 되돌린 것을 알리지 못했으면 1분마다 다시 알린다
 TEARDOWN_RETRY_SECONDS = 120                    # 다 지우지 못한 정리는 2분마다 다시 시도한다
 TEARDOWN_MAX_RETRIES = 30                       # 최대 30번(약 1시간) — 그 뒤에는 감사 기록에 「포기」를 남기고 사람이 확인한다
 

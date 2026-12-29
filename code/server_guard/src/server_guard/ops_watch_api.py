@@ -8,6 +8,7 @@ from typing import Callable, Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from .ops_connect import ConnectError
 from .ops_watch import Conflict, NotFound, OpsWatchStore
 from .web_history import ENV_WEB_DB
 
@@ -36,7 +37,7 @@ class RespondIn(_Body):
 
 
 def router(get_store: Callable[[], OpsWatchStore | None], own: Callable[[Request, str], None],
-           actor: Callable[[Request], str]) -> APIRouter:
+           actor: Callable[[Request], str], check: Callable[[Request, OpsWatchStore, str], dict], analysis: Callable[[], str]) -> APIRouter:
     r = APIRouter(prefix="/api/ops/changes")
 
     def opened(request: Request, plan_id: str) -> OpsWatchStore:
@@ -45,6 +46,9 @@ def router(get_store: Callable[[], OpsWatchStore | None], own: Callable[[Request
         if store is None:
             raise HTTPException(409, "저장소가 설정되지 않아 변경 알림을 쓸 수 없어요.")
         return store
+
+    def shown(store: OpsWatchStore, plan_id: str) -> dict:
+        return {**store.view(plan_id), "analysis": analysis()}     # `mock`이면 화면이 모의 분석임을 밝힌다
 
     def watch_id(store: OpsWatchStore, plan_id: str) -> str:
         watch = store.view(plan_id)["watch"]
@@ -64,7 +68,17 @@ def router(get_store: Callable[[], OpsWatchStore | None], own: Callable[[Request
 
     @r.get("")
     def changes(request: Request, plan_id: str) -> dict:
-        return opened(request, plan_id).view(plan_id)
+        return shown(opened(request, plan_id), plan_id)
+
+    @r.post("/check")
+    def check_now(body: _Body, request: Request) -> dict:
+        """「새 커밋 확인」: 저장소의 지금 커밋을 한 번 보고, 코드가 바뀌었으면 분석해 알림까지 반영한다."""
+        store = opened(request, body.plan_id)
+        try:
+            found = check(request, store, body.plan_id)
+        except ConnectError as exc:
+            raise HTTPException(exc.status, exc.message) from None
+        return {**shown(store, body.plan_id), "check": found}
 
     @r.post("/confirm")
     def confirm(body: ConfirmIn, request: Request) -> dict:
@@ -73,13 +87,13 @@ def router(get_store: Callable[[], OpsWatchStore | None], own: Callable[[Request
         if body.watch_id != watch:
             raise HTTPException(409, "그사이 내용이 바뀌었어요. 다시 확인해 주세요.")
         apply(lambda: store.acknowledge(watch, body.seen_sha, body.seen_revision))
-        return store.view(body.plan_id)
+        return shown(store, body.plan_id)
 
     @r.post("/respond")
     def respond(body: RespondIn, request: Request) -> dict:
         store = opened(request, body.plan_id)
         watch = watch_id(store, body.plan_id)
         apply(lambda: store.respond(watch, body.notice_id, body.action, body.reason, actor(request)))
-        return store.view(body.plan_id)
+        return shown(store, body.plan_id)
 
     return r

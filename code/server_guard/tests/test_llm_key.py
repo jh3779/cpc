@@ -198,6 +198,68 @@ def test_each_call_records_utc_time_models_and_prompt_hash(monkeypatch, fresh_co
     assert chat.calls == 1 and KEY not in json.dumps(chat.record)             # 키는 기록에 남지 않는다
 
 
+@pytest.mark.parametrize("choice,recorded,fails", [
+    ({"finish_reason": "stop", "message": {"content": "{}"}}, "stop", False),
+    ({"message": {"content": "{}"}}, None, False),                             # 알려 주지 않는 서버
+    ({"finish_reason": "length", "message": {"content": '{"fields": {'}}, "length", True),
+    ({"finish_reason": "length", "message": {"content": ""}}, "length", True),  # 출력 상한을 생각하는 데 다 썼다
+    ({"finish_reason": "content_filter", "message": {"content": None}}, "content_filter", True),
+    ({"finish_reason": {"a": 1}, "message": {"content": ""}}, None, True),
+    (None, None, True),
+    ("x", None, True),
+])
+def test_the_audit_line_tells_a_cut_off_answer_from_a_bad_one(tmp_path, monkeypatch, fresh_counter, choice, recorded, fails):
+    body = {"model": "m-1", "usage": {"total_tokens": 3}, "choices": [] if choice is None else [choice]}
+    monkeypatch.setattr(llm_arm, "_open", lambda req, timeout=0: _FakeResp(json.dumps(body).encode()))
+    audit = tmp_path / "audit.jsonl"
+    chat = llm_arm.Chat(KEY, "m", audit_path=str(audit))
+    if fails:
+        with pytest.raises((ValueError, LookupError, TypeError)):
+            chat.json_call("문장")
+    else:
+        chat.json_call("문장")
+    line = json.loads(audit.read_text(encoding="utf-8").splitlines()[-1])
+    assert (line["status"], line["finish_reason"], line["usage"]) == ("error" if fails else "ok", recorded, {"total_tokens": 3})
+
+
+@pytest.mark.parametrize("place", ["finish_reason", "model", "content", "unreadable"])
+def test_a_reply_that_utf8_cannot_hold_still_leaves_its_usage(tmp_path, monkeypatch, fresh_counter, place):
+    odd = "끝\ud800"                                                        # 짝이 없는 대리 문자
+    body = {"model": odd if place == "model" else "m-1", "usage": {"total_tokens": 3}, "choices": [{
+        "finish_reason": odd if place in ("finish_reason", "unreadable") else "stop",
+        "message": {"content": "" if place == "unreadable" else json.dumps({"v": odd if place == "content" else 1})}}]}
+    monkeypatch.setattr(llm_arm, "_open", lambda req, timeout=0: _FakeResp(json.dumps(body).encode()))
+    audit = tmp_path / "audit.jsonl"
+    chat = llm_arm.Chat(KEY, "m", audit_path=str(audit))
+    if place == "unreadable":
+        with pytest.raises(ValueError):
+            chat.json_call("문장", strict=True)
+    else:
+        chat.json_call("문장", strict=True)
+    lines = audit.read_text(encoding="utf-8").splitlines()
+    line = json.loads(lines[-1])
+    assert len(lines) == 2 and line["status"] == ("error" if place == "unreadable" else "ok")
+    assert line["usage"] == {"total_tokens": 3}
+    assert (line["model_actual"], line["finish_reason"]) == (body["model"], body["choices"][0]["finish_reason"])
+    assert place == "unreadable" or line["output"] == json.loads(body["choices"][0]["message"]["content"])
+
+
+def test_the_replay_and_result_files_are_complete_when_utf8_cannot_hold_a_reply(tmp_path, monkeypatch, fresh_counter, capsys):
+    odd = "끝\ud800"
+    body = {"model": "m-1", "usage": {"total_tokens": 3}, "choices": [{"finish_reason": odd, "message": {"content": json.dumps({"v": odd})}}]}
+    monkeypatch.setattr(llm_arm, "_open", lambda req, timeout=0: _FakeResp(json.dumps(body).encode()))
+    monkeypatch.setattr(llm_arm, "load_key", lambda: KEY)
+    monkeypatch.setattr(llm_arm, "experiment_s05", lambda chat: chat.json_call("문장"))
+    monkeypatch.setattr(llm_arm, "experiment_judgement", lambda chat: {})
+    monkeypatch.setattr("sys.argv", ["llm_arm", "--out", str(tmp_path / "arm.json"), "--audit-log", str(tmp_path / "audit.jsonl")])
+    llm_arm.main()
+    saved, replay = (json.loads((tmp_path / name).read_text(encoding="utf-8")) for name in ("arm.json", "record.json"))
+    assert saved["s05"] == {"v": odd} and [r["output"] for r in replay] == [{"v": odd}]
+    assert "finish_reason" not in replay[0]                                    # 끝난 이유는 감사 기록에만 남긴다
+    assert json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])["finish_reason"] == odd
+    assert json.loads(capsys.readouterr().out)["s05"] == {"v": odd}
+
+
 def test_call_limit_stops_before_the_next_call_and_counts_across_chats(monkeypatch, fresh_counter):
     sent = []
     monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))
@@ -363,10 +425,13 @@ def test_the_cap_continues_from_the_calls_already_in_the_audit_file(monkeypatch,
     assert "누적 5회" in str(e.value.code) and len(sent) == 5                     # 456회 상한이 재실행마다 0에서 다시 시작하지 않는다
 
 
+OLD = {"ts": "2026-01-01T00:00:00+00:00", "prompt_sha256": "a" * 64}               # 예약 줄이 없던 예전 형식에도 있는 칸
+
+
 def test_prior_calls_count_successes_billed_errors_and_broken_lines_but_not_unbilled_errors(monkeypatch, tmp_path, fresh_counter):
     log = tmp_path / "mix.jsonl"
     log.write_text("\n".join([
-        json.dumps({"status": "ok", "prompt": "a"}),
+        json.dumps({"status": "ok", "prompt": "a", **OLD}),
         json.dumps({"status": "error", "billed": False, "detail": "API 오류 400"}),      # 응답이 없던 호출 — 세지 않는다
         json.dumps({"status": "error", "billed": True, "usage": {"total_tokens": 9}}),    # 과금된 오류 — 센다
         '{"status": "ok", "prompt": "쓰다가 끊긴 줄',                                   # 깨진 줄 — 호출이 있었다고 보고 센다(보수적)
@@ -383,7 +448,7 @@ def test_prior_calls_count_successes_billed_errors_and_broken_lines_but_not_unbi
 
 def test_the_existing_calls_are_added_once_per_file_even_with_several_chats(monkeypatch, tmp_path, fresh_counter):
     log = tmp_path / "two.jsonl"
-    log.write_text("\n".join(json.dumps({"status": "ok"}) for _ in range(2)) + "\n", encoding="utf-8")
+    log.write_text("\n".join(json.dumps({"status": "ok", **OLD}) for _ in range(2)) + "\n", encoding="utf-8")
     monkeypatch.setattr(llm_arm, "_open", _fake_urlopen([]))
     a, b = llm_arm.Chat(KEY, "m", max_calls=4, audit_path=str(log)), llm_arm.Chat(KEY, "m", max_calls=4, audit_path=str(log))
     a.json_call("1"); b.json_call("2")                                           # 2 + 1 + 1 = 4 (기존 2회를 두 번 더하지 않는다)
@@ -403,7 +468,7 @@ def test_an_audit_file_that_cannot_be_read_stops_the_run_instead_of_guessing(mon
 
 def test_without_a_cap_prior_calls_are_not_counted(monkeypatch, tmp_path, fresh_counter):
     log = tmp_path / "many.jsonl"
-    log.write_text("\n".join(json.dumps({"status": "ok"}) for _ in range(500)) + "\n", encoding="utf-8")
+    log.write_text("\n".join(json.dumps({"status": "ok", **OLD}) for _ in range(500)) + "\n", encoding="utf-8")
     monkeypatch.setattr(llm_arm, "_open", _fake_urlopen([]))
     chat = llm_arm.Chat(KEY, "m", audit_path=str(log))                           # 상한이 없으면 기록 수와 무관하다
     assert chat.json_call("x") == {"ok": True}
@@ -466,10 +531,10 @@ def test_w1_if_the_reservation_cannot_be_written_no_request_is_sent(monkeypatch,
 def test_w2_an_audit_write_failure_after_the_answer_keeps_the_call_counted_after_restart(monkeypatch, tmp_path, fresh_counter):
     log, sent, real = tmp_path / "w2.jsonl", [], llm_arm._append_audit
 
-    def fail_ok(path, entry):
+    def fail_ok(path, entry, reserved_in):
         if entry.get("status") == "ok":
             raise OSError("디스크 가득 참")                                        # 응답은 받았는데(과금) 성공 줄을 못 씀
-        real(path, entry)
+        real(path, entry, reserved_in)
     monkeypatch.setattr(llm_arm, "_append_audit", fail_ok)
     monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))
     with pytest.raises(OSError):
@@ -612,7 +677,7 @@ BROKEN = '{"status": "ok", "prompt": "쓰다가 끊긴 줄'                     
 def test_n_a_reservation_after_a_truncated_line_is_counted_separately(tmp_path):
     log = tmp_path / "t.jsonl"
     log.write_text(BROKEN, encoding="utf-8")
-    with open(log, "a", encoding="utf-8") as f:
+    with open(log, "a+", encoding="utf-8") as f:
         llm_arm._append_line(f, {"status": "reserved", "call_id": "x1"})
     assert llm_arm._prior_calls(str(log)) == 2                                      # 깨진 줄 1 + 결과 없는 예약 1
     assert log.read_text(encoding="utf-8").splitlines()[1].startswith('{"status": "reserved"')
@@ -639,7 +704,7 @@ def test_n_a_killed_request_after_a_truncated_line_still_stops_at_the_cap(monkey
 def test_n_result_lines_are_also_kept_on_their_own_line(tmp_path):
     log = tmp_path / "t3.jsonl"
     log.write_text(BROKEN, encoding="utf-8")
-    llm_arm._append_audit(str(log), {"status": "ok", "call_id": "y"})
+    llm_arm._append_audit(str(log), {"status": "ok", "call_id": "y"}, log.stat())
     assert len(log.read_text(encoding="utf-8").splitlines()) == 2
 
 

@@ -1,6 +1,6 @@
 """기관 AWS 계정 연결의 자격 층(WBS 1.1.2, D-137 — 기관 모드 먼저).
 
-기관(기관 모드) 또는 사용자 본인(개인·소규모 팀 모드)이 자기 AWS 계정에 기관 설정 템플릿 v02
+기관(기관 모드) 또는 사용자 본인(개인·소규모 팀 모드)이 자기 AWS 계정에 기관 설정 템플릿 v06
 (`docs/02_technical-design/기관-설정-템플릿-초안-20261219.md`)로 역할 셋을 만들면, 서비스는 그 역할을 **AssumeRole + External ID**로 맡아
 일한다. 액세스 키는 받지도 저장하지도 않는다(D-117 ①, D-137 ③).
 
@@ -10,10 +10,12 @@
 - `assume_org_role`: 연결 기록의 한 역할을 맡아 임시 자격 세션(`AwsSession`)을 만든다. 읽기 역할은 세션 태그 없이, 삭제·태그 역할은
   `provision-id`(계획 ID)와 `<접두어>owner`(서비스가 발급한 불투명 ID) **둘 다**를 붙여 맡는다 — 템플릿 신뢰 정책이 이 두 키만 받고,
   삭제 정책이 둘 중 하나라도 없으면 거부한다(D-117 ①·④). 어긋난 입력은 STS를 부르기 **전에** 막는다.
-- `check_connection`: **읽기 역할만** 맡아 세 역할을 조회하고 템플릿 v02 모양과 대조한다(역할 존재·ARN, `<접두어>template-version` 태그,
-  신뢰 정책이 브로커 하나·External ID 조건·세션 태그 두 키로만 열려 있는지). 결과는 화면에 보여 줄 수 있는 `ConnectionCheck`이고
+- `check_connection`: **읽기 역할만** 맡아 세 역할을 조회하고 템플릿 v06 모양과 대조한다(역할 존재·ARN, `<접두어>template-version` 태그,
+  신뢰 정책이 브로커 하나·External ID 조건·세션 태그 두 키로만 열려 있고 브로커의 소스 신원을 받는지). 결과는 화면에 보여 줄 수 있는 `ConnectionCheck`이고
   어긋남이 하나라도 있으면 `ok`가 거짓이다. 권한 정책은 인라인 정책이 템플릿의 그 하나뿐이고 본문이 같은지, 관리형 정책이 붙지 않았는지까지 본다
-  (v02에서 읽기 역할에 세 역할의 정책 조회 권한을 더했다 — 12-22 소유자 지시).
+  (v02에서 읽기 역할에 세 역할의 정책 조회 권한을, v03에서 세 역할에 `sts:SetSourceIdentity` 허용을 더했다).
+  v04부터 있는 선택 항목(배포 역할·서버용 역할·인스턴스 프로파일)은 있으면 같은 방식으로 대조하고, 둘 다 없으면 꺼진 것으로 본다
+  (`ConnectionCheck.deploy_enabled`). 배포 역할은 이 버전에서 잠겨 있다 — 신뢰 정책이 모든 주체를 거부한다(후속이 연다).
 - `CloudAccountStore`: 연결 기록 저장의 약속. **한 기관의 요청은 그 기관에 연결된 계정으로만 풀리고**(`resolve`), **한 AWS 계정은 한
   기관에만 연결된다**(`put`). 공용 DB의 표·DDL은 `Moreumi` 님 담당(D-131 ①)이라 여기서는 메모리 구현만 두고, DB 쪽 구현이 같은 약속을 따른다.
 
@@ -46,15 +48,20 @@ from botocore.exceptions import BotoCoreError, ClientError
 from .aws_session import SESSION_TAG_KEY, AwsSession
 
 PURPOSES = ("read", "delete", "tag")                    # 템플릿의 역할 셋 — 이름은 `<접두어><목적>`
-TAGGED_PURPOSES = frozenset({"delete", "tag"})          # 세션 태그(계획·owner)를 붙여 맡는 역할(신뢰 정책에 `sts:TagSession`이 있는 쪽)
+TAGGED_PURPOSES = frozenset({"delete", "tag"})   # 세션 태그(계획·owner)를 붙여 맡는 역할(신뢰 정책에 `sts:TagSession`이 있는 쪽)
 REPO_ROOT = Path(__file__).resolve().parents[4]          # code/server_guard/src/server_guard/이 파일 → 저장소 루트
 ORG_TEMPLATE_FILES = {                                   # 이 코드가 아는 템플릿 버전 → 그 버전의 템플릿 원본(연결 점검이 권한 정책 본문을 여기서 만들어 대조한다)
-    "org-setup-v02": REPO_ROOT / "docs/02_technical-design/policies/CFN템플릿-기관설정-v02.json",
-}                                                        # v01은 배포 전 초안이고 읽기 역할에 정책 조회 권한이 없어 받지 않는다(12-22 소유자 지시로 v02)
+    "org-setup-v06": REPO_ROOT / "docs/02_technical-design/policies/CFN템플릿-기관설정-v06.json",
+}                                                        # v01(정책 조회 권한 없음)·v02(소스 신원 허용이 없어 인증서로 얻은 브로커 세션이 맡지 못한다)·v03(배포 부분을 점검할 권한 없음)·v04(보안 그룹의 사용처를 볼 권한 없음 — 삭제 게이트가 늘 보류한다)·v05(CloudTrail 기록과 휴지통 규칙을 볼 권한 없음 — 볼륨 삭제 게이트가 늘 보류한다)는 받지 않는다
 TEMPLATE_VERSIONS = frozenset(ORG_TEMPLATE_FILES)       # 템플릿 출력 `TemplateVersion` — 새 버전은 정책 대조를 갖춘 뒤 더한다
-_ROLE_RESOURCES = {"read": "ReadRole", "delete": "DeleteRole", "tag": "TagRole"}   # 템플릿 안의 역할 자원 이름
+_ROLE_RESOURCES = {"read": "ReadRole", "delete": "DeleteRole", "tag": "TagRole", "deploy": "DeployRole", "server": "ServerRole"}   # 템플릿 안의 역할 자원 이름
+_DEPLOY_ROLES = ("deploy", "server")                    # 선택 항목(EnableDeploy) — 켰을 때만 있다. `server`는 브로커가 아니라 EC2가 맡는다
 MIN_SESSION_SECONDS = 900                               # STS 하한
 MAX_SESSION_SECONDS = 3600                              # 템플릿 `MaxSessionDuration`, 역할 연쇄 상한(D-118 ②)
+
+# `AssumeRole` 실패 가운데 기관의 계정이 이유일 수 있는 것(역할이 없음·신뢰 정책·External ID, 그 리전의 STS를 끔). 나머지는 서비스 쪽 실패로 본다.
+# 접근 거부에는 브로커 역할의 권한이 모자란 경우도 섞이지만 AWS 응답으로는 가를 수 없다.
+_REFUSED_BY_ORG = frozenset({"AccessDenied", "AccessDeniedException", "RegionDisabled", "RegionDisabledException"})   # AWS 문서와 SDK의 표기가 달라 둘 다 받는다
 
 _ACCOUNT = re.compile(r"[0-9]{12}")
 PLAN_ID_PATTERN = re.compile(r"plan-[A-Za-z0-9_.-]{1,200}")        # 계획 ID(`provision-id` 세션 태그 값) — `aws_session`의 시작용 세션 태그와 같은 규칙(시험이 둘을 대조한다)
@@ -71,6 +78,10 @@ _BROKER_ARN = re.compile(r"arn:aws:iam::[0-9]{12}:(?:role|user)/(?:[A-Za-z0-9+=,
 
 class OrgAwsError(ValueError):
     """연결 기록·역할 맡기 요청이 약속과 어긋난다. 메시지에 계정 번호·External ID를 싣지 않는다."""
+
+
+class ServiceIdentityError(OrgAwsError):
+    """역할 맡기가 기관의 설정이 아닌 이유로 실패했다(서비스 자격 만료·네트워크·AWS 장애). 점검 결과로 내지 않는다."""
 
 
 class CloudAccountConflict(OrgAwsError):
@@ -170,9 +181,10 @@ def assume_org_role(account: OrgCloudAccount, purpose: str, *, sts: Any, session
         resp = sts.assume_role(RoleArn=role_arn, RoleSessionName=session_name, DurationSeconds=duration_seconds,
                                ExternalId=account.external_id, **extra)
     except ClientError as exc:
-        raise OrgAwsError(f"기관 역할 맡기 실패: {exc.response.get('Error', {}).get('Code', 'unknown')}") from None
+        code = exc.response.get("Error", {}).get("Code", "unknown")
+        raise (OrgAwsError if code in _REFUSED_BY_ORG else ServiceIdentityError)(f"기관 역할 맡기 실패: {code}") from None
     except BotoCoreError as exc:
-        raise OrgAwsError(f"기관 역할 맡기 실패: {type(exc).__name__}") from None
+        raise ServiceIdentityError(f"기관 역할 맡기 실패: {type(exc).__name__}") from None
 
     m = _ASSUMED_ARN.fullmatch(str(resp.get("AssumedRoleUser", {}).get("Arn", "")))
     if not m or m["account"] != account.account_id or m["name"] != f"{account.tag_prefix}{purpose}":
@@ -193,7 +205,7 @@ def assume_org_role(account: OrgCloudAccount, purpose: str, *, sts: Any, session
 CHECK_CODES = frozenset({
     "assume_failed",               # 읽기 역할을 맡지 못했다(신뢰 정책·External ID·브로커 신원 문제) — 나머지 점검은 하지 않는다
     "role_missing",                # 그 역할이 계정에 없다
-    "read_denied",                 # 읽기 역할로 역할·정책을 조회할 수 없다(템플릿의 `iam:GetRole`·v02 정책 조회 허용이 빠졌다)
+    "read_denied",                 # 읽기 역할로 역할·정책을 조회할 수 없다(템플릿의 `iam:GetRole`·정책 조회 허용이 빠졌다)
     "iam_error",                   # 그 밖의 조회 오류(오류 코드만 남긴다)
     "role_shape_unexpected",       # 조회 응답이 알던 모양이 아니다
     "role_arn_mismatch",           # 조회한 ARN이 연결 기록과 다르다(경로가 붙었거나 다른 역할)
@@ -207,8 +219,13 @@ CHECK_CODES = frozenset({
     "trust_external_id_mismatch",  # 그 조건 값이 연결 기록의 External ID와 다르다
     "trust_tag_session_on_read",   # 읽기 역할이 세션 태그를 받는다(템플릿과 다르다)
     "trust_no_tag_session",        # 삭제·태그 역할에 `sts:TagSession` 허용이 없다(계획·owner 태그를 붙일 수 없다)
-    "trust_deny_blocks",           # 거부 문장이 브로커의 역할 맡기·세션 태그를 막을 수 있다(명시적 거부가 허용보다 앞선다)
+    "trust_no_source_identity",    # 브로커의 `sts:SetSourceIdentity`를 조건 없이 허용하는 문장이 없다(브로커 세션에 붙은 소스 신원 때문에 맡기가 거부된다)
+    "trust_deny_blocks",           # 거부 문장이 브로커의 역할 맡기·세션 태그·소스 신원을 막을 수 있다(명시적 거부가 허용보다 앞선다)
     "trust_tag_keys_mismatch",     # `sts:TagSession` 허용이 `provision-id`·`<접두어>owner` 두 키로만 묶여 있지 않다
+    "trust_deploy_open",           # 배포 역할의 신뢰 정책이 모든 주체를 거부하는 모양이 아니다(이 버전은 아무도 맡지 못해야 한다)
+    "trust_server_mismatch",       # 서버용 역할의 신뢰 정책이 EC2 하나만 허용하는 모양이 아니다
+    "profile_missing",             # 배포를 켰는데 서버용 인스턴스 프로파일이 없다
+    "profile_mismatch",            # 그 프로파일에 서버용 역할 하나만 들어 있지 않거나 ARN이 다르다
     "policy_inline_mismatch",      # 인라인 정책이 템플릿의 그 하나(이름)뿐이 아니다 — 더 있거나 이름이 다르다
     "policy_attached",             # 관리형 정책이 붙어 있다(템플릿은 붙이지 않는다 — 권한이 넓어질 수 있다)
     "policy_mismatch",             # 인라인 정책 본문이 템플릿과 다르다
@@ -217,7 +234,7 @@ CHECK_CODES = frozenset({
 })
 _MAX_PAGES = 20                     # 정책·태그 목록 쪽 넘김 상한 — 넘으면 조회 오류로 본다(실패-폐쇄)
 WATCHED_TAG_KEYS = ("env", "provision-id", "expires", "keep", "delete-lock")   # 서비스가 뜻을 붙이는 키(학생 정책이 막는 키) — `<접두어>owner`와 함께 감시
-_ALLOWED_TRUST_ACTIONS = frozenset({"sts:assumerole", "sts:tagsession"})
+_ALLOWED_TRUST_ACTIONS = frozenset({"sts:assumerole", "sts:tagsession", "sts:setsourceidentity"})
 
 
 @dataclass(frozen=True)
@@ -231,15 +248,16 @@ class CheckFinding:
 
 @dataclass(frozen=True)
 class ConnectionCheck:
-    """연결 점검 결과. 어긋남이 하나도 없고 **세 역할을 모두 조회했고 태그 키 충돌 검사도 끝까지 했을 때만** `ok`다(실패-폐쇄)."""
+    """연결 점검 결과. 어긋남이 하나도 없고 **세 역할을 모두 조회했고 태그 키 충돌 검사도 끝까지 했고 배포 부분이 켜졌는지도 알 때만** `ok`다(실패-폐쇄)."""
 
     findings: tuple[CheckFinding, ...]
     checked_roles: tuple[str, ...]
     tags_checked: bool = False
+    deploy_enabled: bool | None = None                  # 배포 부분(선택 항목)이 켜졌는가 — None은 끝까지 알아내지 못함
 
     @property
     def ok(self) -> bool:
-        return not self.findings and self.checked_roles == PURPOSES and self.tags_checked is True
+        return not self.findings and self.checked_roles == PURPOSES and self.tags_checked is True and self.deploy_enabled is not None
 
 
 def _as_list(value: Any) -> list[Any]:
@@ -283,12 +301,12 @@ def _single_value(value: Any) -> Any:
     return values[0] if len(values) == 1 else None
 
 
-_BROKER_ACTIONS = ("sts:assumerole", "sts:tagsession")
+_BROKER_ACTIONS = ("sts:assumerole", "sts:tagsession", "sts:setsourceidentity")
 
 
 def _deny_may_block(st: dict[str, Any], broker: str) -> bool:
-    """이 거부 문장이 브로커의 `sts:AssumeRole`·`sts:TagSession`에 걸릴 수 있는가. 모르면 걸린다고 본다(실패-폐쇄).
-    걸리지 않는다고 보는 것: 다른 특정 주체만 대상(브로커 계정 전체를 가리키는 `:root`·계정 번호는 브로커를 포함한다), 두 동작과 무관한 동작만 대상, 조건이 「HTTPS가 아닐 때」(`Bool aws:SecureTransport=false`) 하나뿐."""
+    """이 거부 문장이 브로커의 `sts:AssumeRole`·`sts:TagSession`·`sts:SetSourceIdentity`에 걸릴 수 있는가. 모르면 걸린다고 본다(실패-폐쇄).
+    걸리지 않는다고 보는 것: 다른 특정 주체만 대상(브로커 계정 전체를 가리키는 `:root`·계정 번호는 브로커를 포함한다), 세 동작과 무관한 동작만 대상, 조건이 「HTTPS가 아닐 때」(`Bool aws:SecureTransport=false`) 하나뿐."""
     if "NotPrincipal" in st:
         excluded = st["NotPrincipal"].get("AWS") if isinstance(st["NotPrincipal"], dict) else None
         if broker in _as_list(excluded):
@@ -317,13 +335,13 @@ def _deny_may_block(st: dict[str, Any], broker: str) -> bool:
 
 def _trust_findings(statements: list[dict[str, Any]], account: OrgCloudAccount, purpose: str, broker: str) -> list[CheckFinding]:
     found: dict[str, str] = {}
-    grants_assume = grants_tag = False
+    grants_assume = grants_tag = grants_source_identity = False
     expected_keys = {SESSION_TAG_KEY, account.owner_tag_key}
     for st in statements:
         effect = st.get("Effect")
         if effect == "Deny":
-            if _deny_may_block(st, broker):             # 명시적 거부는 허용보다 앞선다 — 브로커의 맡기·세션 태그에 걸릴 수 있으면 실패로 본다
-                found.setdefault("trust_deny_blocks", "거부 문장이 서비스 브로커의 역할 맡기·세션 태그를 막을 수 있다")
+            if _deny_may_block(st, broker):             # 명시적 거부는 허용보다 앞선다 — 브로커의 맡기·세션 태그·소스 신원에 걸릴 수 있으면 실패로 본다
+                found.setdefault("trust_deny_blocks", "거부 문장이 서비스 브로커의 역할 맡기·세션 태그·소스 신원을 막을 수 있다")
             continue
         if effect != "Allow":
             found.setdefault("trust_unreadable", "신뢰 정책 문장의 Effect가 Allow·Deny가 아니다")
@@ -339,8 +357,10 @@ def _trust_findings(statements: list[dict[str, Any]], account: OrgCloudAccount, 
                 found.setdefault("trust_unreadable", "신뢰 정책 문장의 Action을 읽을 수 없다")
                 continue
             if any(a not in _ALLOWED_TRUST_ACTIONS for a in actions):
-                found.setdefault("trust_extra_action", "신뢰 정책이 역할 맡기·세션 태그 말고 다른 동작도 허용한다")
+                found.setdefault("trust_extra_action", "신뢰 정책이 역할 맡기·세션 태그·소스 신원 말고 다른 동작도 허용한다")
         condition = st.get("Condition") if isinstance(st.get("Condition"), dict) else {}
+        if "sts:setsourceidentity" in actions and "Condition" not in st and _only_broker(st.get("Principal"), broker):
+            grants_source_identity = True              # 조건이 붙으면 브로커에게 실제로 열리는지 알 수 없어 허용으로 세지 않는다(템플릿에는 조건이 없다)
         if any(fnmatchcase("sts:assumerole", a) for a in actions):
             grants_assume = True
             value = _single_value(_ci_get(condition.get("StringEquals"), "sts:ExternalId"))
@@ -360,7 +380,9 @@ def _trust_findings(statements: list[dict[str, Any]], account: OrgCloudAccount, 
     if not grants_assume:
         found.setdefault("trust_no_assume", "서비스 브로커가 이 역할을 맡을 허용 문장이 없다")
     if purpose in TAGGED_PURPOSES and not grants_tag:
-        found.setdefault("trust_no_tag_session", "삭제·태그 역할에 세션 태그 허용이 없다")
+        found.setdefault("trust_no_tag_session", "세션 태그를 받아야 하는 역할에 그 허용이 없다")
+    if not grants_source_identity:
+        found.setdefault("trust_no_source_identity", "서비스 브로커의 소스 신원(sts:SetSourceIdentity)을 조건 없이 허용하는 문장이 없다")
     return [CheckFinding(code, purpose, detail) for code, detail in found.items()]
 
 
@@ -384,7 +406,7 @@ def _role_findings(iam: Any, account: OrgCloudAccount, purpose: str, broker: str
         return [CheckFinding("role_shape_unexpected", purpose, "역할 조회 응답이 알던 모양이 아니다")], False
 
     findings: list[CheckFinding] = []
-    if role.get("Arn") != account.role_arn(purpose):
+    if role.get("Arn") != f"arn:aws:iam::{account.account_id}:role/{name}":     # 연결 기록의 세 ARN도 이 모양만 받는다(`OrgCloudAccount`)
         findings.append(CheckFinding("role_arn_mismatch", purpose, "조회한 역할 ARN이 연결 기록과 다르다"))
     tags = role.get("Tags") if isinstance(role.get("Tags"), list) else []   # 태그가 없는 역할은 `Tags` 키 자체가 없다
     version_key = f"{account.tag_prefix}template-version"
@@ -396,6 +418,10 @@ def _role_findings(iam: Any, account: OrgCloudAccount, purpose: str, broker: str
     statements = _trust_document(role.get("AssumeRolePolicyDocument"))
     if statements is None:
         findings.append(CheckFinding("trust_unreadable", purpose, "신뢰 정책 문서를 읽을 수 없다"))
+    elif purpose in _FIXED_TRUST:
+        statement, code, detail = _FIXED_TRUST[purpose]
+        if [{k: v for k, v in st.items() if k != "Sid"} for st in statements] != [statement]:
+            findings.append(CheckFinding(code, purpose, detail))
     else:
         findings.extend(_trust_findings(statements, account, purpose, broker))
     policy_findings, policies_examined = _policy_findings(iam, name, purpose, expected)
@@ -403,11 +429,52 @@ def _role_findings(iam: Any, account: OrgCloudAccount, purpose: str, broker: str
     return findings, policies_examined
 
 
+_FIXED_TRUST = {                                          # 브로커가 맡지 않는 역할 — 신뢰 정책이 이 문장 하나와 똑같아야 한다: (문장, 코드, 설명)
+    "deploy": ({"Effect": "Deny", "Principal": {"AWS": "*"}, "Action": "sts:AssumeRole"}, "trust_deploy_open",
+               "이 버전의 배포 역할은 아무도 맡을 수 없어야 한다 — 신뢰 정책이 템플릿과 다르다"),
+    "server": ({"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}, "trust_server_mismatch",
+               "서버용 역할은 EC2만 맡을 수 있어야 한다 — 신뢰 정책이 템플릿과 다르다"),
+}
+
+
+def _deploy_findings(iam: Any, account: OrgCloudAccount, broker: str,
+                     expected: dict[str, tuple[str, dict[str, Any]]]) -> tuple[list[CheckFinding], bool | None]:
+    """배포 부분(선택 항목) 대조. (어긋남, 켜졌는가). 두 역할이 **모두 「없음」으로 확인될 때만** 꺼짐이고, 조회 오류나 하나만 있는 상태는 `None`이다."""
+    results = {role: _role_findings(iam, account, role, broker, expected[role]) for role in _DEPLOY_ROLES}
+    if all([f.code for f in found] == ["role_missing"] for found, _ in results.values()):
+        return [], False
+    findings = [f for found, _ in results.values() for f in found]
+    if not all(examined for _, examined in results.values()):
+        return findings, None
+    profile_finding = _profile_finding(iam, account)
+    return (findings, True) if profile_finding is None else ([*findings, profile_finding], None)
+
+
+def _profile_finding(iam: Any, account: OrgCloudAccount) -> CheckFinding | None:
+    """서버용 인스턴스 프로파일에 서버용 역할 하나만 들어 있는지 본다."""
+    name = f"{account.tag_prefix}server"
+    try:
+        resp = iam.get_instance_profile(InstanceProfileName=name)
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "NoSuchEntity":
+            return CheckFinding("profile_missing", "server", "서버용 인스턴스 프로파일이 없다 — 템플릿 스택을 확인한다")
+        return _iam_call_finding(exc, "server", "인스턴스 프로파일을 조회")
+    except BotoCoreError as exc:
+        return _iam_call_finding(exc, "server", "인스턴스 프로파일을 조회")
+    profile = resp.get("InstanceProfile") if isinstance(resp, dict) else None
+    roles = profile.get("Roles") if isinstance(profile, dict) else None
+    arn = f"arn:aws:iam::{account.account_id}"
+    if (not isinstance(roles, list) or [r.get("Arn") if isinstance(r, dict) else None for r in roles] != [f"{arn}:role/{name}"]
+            or profile.get("Arn") != f"{arn}:instance-profile/{name}"):
+        return CheckFinding("profile_mismatch", "server", "인스턴스 프로파일에 서버용 역할 하나만 들어 있지 않다 — 스택을 템플릿 그대로 다시 만든다")
+    return None
+
+
 def _iam_call_finding(exc: Exception, purpose: str, what: str) -> CheckFinding:
     if isinstance(exc, ClientError):
         code = str(exc.response.get("Error", {}).get("Code", "unknown"))
         if code in ("AccessDenied", "AccessDeniedException"):
-            return CheckFinding("read_denied", purpose, f"읽기 역할로 {what}할 수 없다(템플릿 v02의 정책 조회 허용 확인)")
+            return CheckFinding("read_denied", purpose, f"읽기 역할로 {what}할 수 없다(템플릿의 정책 조회 허용 확인)")
         return CheckFinding("iam_error", purpose, f"{what} 실패: {code}")
     return CheckFinding("iam_error", purpose, f"{what} 실패: {type(exc).__name__}")
 
@@ -598,13 +665,14 @@ def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn
                      iam_factory: Callable[[AwsSession], Any] | None = None,
                      tagging_factory: Callable[[AwsSession], Any] | None = None,
                      issued_owner_ids: frozenset[str] | set[str]) -> ConnectionCheck:
-    """연결 기록이 실제 계정의 템플릿(v02) 역할과 맞는지 **읽기 역할만** 맡아 점검한다(D-137 ①, 1.1.2).
+    """연결 기록이 실제 계정의 템플릿(v06) 역할과 맞는지 **읽기 역할만** 맡아 점검한다(D-137 ①, 1.1.2).
 
-    ① 인자 검사(어긋나면 `OrgAwsError`, 아무것도 부르지 않는다) ② 읽기 역할을 External ID로 맡는다 — 실패하면 `assume_failed`
-    하나만 내고 끝낸다 ③ 그 세션의 IAM으로 세 역할을 `GetRole`해 ARN·`<접두어>template-version` 태그·신뢰 정책을 대조한다
+    ① 인자 검사(어긋나면 `OrgAwsError`, 아무것도 부르지 않는다) ② 읽기 역할을 External ID로 맡는다 — 기관 쪽이 거부하면 `assume_failed`
+    하나만 내고 끝낸다(서비스 자격 만료·네트워크처럼 기관 탓이 아닌 실패는 `ServiceIdentityError`) ③ 그 세션의 IAM으로 세 역할을 `GetRole`해 ARN·`<접두어>template-version` 태그·신뢰 정책을 대조한다
     ④ 역할마다 인라인 정책 목록·관리형 정책 목록(쪽 넘김 끝까지)과 인라인 정책 본문을 연결 기록의 템플릿 버전 원본(`ORG_TEMPLATE_FILES`)에서
     만든 본문과 비교한다. 원본을 못 읽으면 아무것도 부르기 전에 `OrgAwsError`다 ⑤ 같은 읽기 세션으로 `region`(한 지역)의 태그 키 충돌을
-    본다(`_tag_findings`, D-117 ②) — 역할이 어긋나도 이 검사는 한다. 끝까지 못 보면 미검증이라 `ok`가 나오지 않는다.
+    본다(`_tag_findings`, D-117 ②) — 역할이 어긋나도 이 검사는 한다. 끝까지 못 보면 미검증이라 `ok`가 나오지 않는다
+    ⑥ 배포 부분(선택 항목)이 있으면 ③·④와 같은 방식으로 대조한다(`_deploy_findings`) — 켜졌는지 모르면 `ok`가 나오지 않는다.
     `issued_owner_ids`는 서비스가 이 기관에 발급한 owner ID 집합이다(첫 연결은 빈 집합). 기본값이 없다 — 빠뜨려 검사가 넓어지지 않게.
 
     점검하지 않는 것: 권한 경계(좁히기만 한다), 서비스 제어 정책 등 계정 밖 정책, 다른 지역과 태그 API가 다루지 않는 자원의 태그,
@@ -615,6 +683,8 @@ def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn
     try:
         session = assume_org_role(account, "read", sts=sts, session_name=session_name, region=region,
                                   duration_seconds=MIN_SESSION_SECONDS)
+    except ServiceIdentityError:
+        raise
     except OrgAwsError as exc:
         return ConnectionCheck((CheckFinding("assume_failed", "read", str(exc)),), ())
     iam = (iam_factory or _default_iam)(session)
@@ -625,9 +695,11 @@ def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn
         findings.extend(role_findings)
         if examined:
             checked.append(purpose)
+    deploy_findings, deploy_enabled = _deploy_findings(iam, account, broker_principal_arn, expected)
+    findings.extend(deploy_findings)
     tag_findings, tags_checked = _tag_findings((tagging_factory or _default_tagging)(session), account.tag_prefix, issued)
     findings.extend(tag_findings)
-    return ConnectionCheck(tuple(findings), tuple(checked), tags_checked)
+    return ConnectionCheck(tuple(findings), tuple(checked), tags_checked, deploy_enabled)
 
 
 class CloudAccountStore(Protocol):

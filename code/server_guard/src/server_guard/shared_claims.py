@@ -267,11 +267,12 @@ class ClaimingCloud(ClaimingDeletePort):
 
                 def after_wait(final=False):
                     # 순서: 확정 표·대상·백업 재조회(시간이 걸린다) → 점유·세대·동결 대조(DB 대기) → 시계만 읽는 승인 만료 확인.
-                    # 재조회나 DB 대기 사이에 동결·만료가 일어나도 공급자 호출 전에 걸린다.
-                    recheck(final=final)
+                    # 재조회나 DB 대기 사이에 동결·만료가 일어나도 공급자 호출 전에 걸린다. 안쪽 어댑터가 재조회 뒤에 자기 확인을
+                    # 더 했으면 final로 다시 부르므로, 그때도 점유·동결부터 본다.
                     if not final:
-                        self._claims.ensure_current(claim, key)
-                        recheck(final=True)
+                        recheck(final=False)
+                    self._claims.ensure_current(claim, key)
+                    recheck(final=True)
 
                 if isinstance(self._inner, ClaimingDeletePort):
                     kwargs["recheck"] = after_wait                     # 안쪽 선점도 자기 대조 뒤에 final 검사로 끝낸다

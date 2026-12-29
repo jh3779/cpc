@@ -1,0 +1,352 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadForDeployAndRecheck",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeInstanceStatus",
+        "ec2:DescribeVolumes",
+        "ec2:DescribeSnapshots",
+        "ec2:DescribeTags",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcs",
+        "logs:DescribeLogGroups",
+        "iam:ListRoles",
+        "ssm:DescribeInstanceInformation"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadRoleTagsAndServerProfile",
+      "Effect": "Allow",
+      "Action": [
+        "iam:ListRoleTags",
+        "iam:GetRole",
+        "iam:GetInstanceProfile"
+      ],
+      "Resource": [
+        "arn:aws:iam::${AWS::AccountId}:role/*",
+        "arn:aws:iam::${AWS::AccountId}:instance-profile/${TagPrefix}server"
+      ]
+    },
+    {
+      "Sid": "ReadPublicImageParameter",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter"
+      ],
+      "Resource": "arn:aws:ssm:*::parameter/aws/service/ami-amazon-linux-latest/*"
+    },
+    {
+      "Sid": "CreateSecurityGroupWithPlanTags",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateSecurityGroup"
+      ],
+      "Resource": "arn:aws:ec2:*:${AWS::AccountId}:security-group/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/created-by": "agent",
+          "aws:RequestTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:RequestTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "owner",
+            "responsible",
+            "purpose",
+            "expires",
+            "created-by",
+            "provision-id",
+            "provision-spec",
+            "${TagPrefix}owner"
+          ]
+        },
+        "StringLike": {
+          "aws:RequestTag/expires": "20??-??-??"
+        }
+      }
+    },
+    {
+      "Sid": "CreateSecurityGroupInVpc",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateSecurityGroup"
+      ],
+      "Resource": "arn:aws:ec2:*:${AWS::AccountId}:vpc/*"
+    },
+    {
+      "Sid": "ChangeOutboundOfThisPlansSecurityGroups",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:AuthorizeSecurityGroupEgress"
+      ],
+      "Resource": "arn:aws:ec2:*:${AWS::AccountId}:security-group/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/created-by": "agent",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "TagOnlyWhileCreating",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateTags"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*:${AWS::AccountId}:security-group/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:instance/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:volume/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/created-by": "agent",
+          "aws:RequestTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:RequestTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}",
+          "ec2:CreateAction": [
+            "CreateSecurityGroup",
+            "RunInstances"
+          ]
+        },
+        "StringLike": {
+          "aws:RequestTag/expires": "20??-??-??"
+        }
+      }
+    },
+    {
+      "Sid": "RunSmallImdsV2InstancesWithPlanTags",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Resource": "arn:aws:ec2:*:${AWS::AccountId}:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/created-by": "agent",
+          "aws:RequestTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:RequestTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}",
+          "ec2:InstanceType": "t3.micro",
+          "ec2:MetadataHttpTokens": "required"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "owner",
+            "responsible",
+            "purpose",
+            "expires",
+            "created-by",
+            "provision-id",
+            "provision-spec",
+            "${TagPrefix}owner"
+          ]
+        },
+        "StringLike": {
+          "aws:RequestTag/expires": "20??-??-??"
+        },
+        "StringNotEquals": {
+          "ec2:InstanceMarketType": "spot"
+        }
+      }
+    },
+    {
+      "Sid": "RunInstancesSmallVolumesWithPlanTags",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Resource": "arn:aws:ec2:*:${AWS::AccountId}:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/created-by": "agent",
+          "aws:RequestTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:RequestTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "owner",
+            "responsible",
+            "purpose",
+            "expires",
+            "created-by",
+            "provision-id",
+            "provision-spec",
+            "${TagPrefix}owner"
+          ]
+        },
+        "NumericLessThanEquals": {
+          "ec2:VolumeSize": "30"
+        },
+        "StringLike": {
+          "aws:RequestTag/expires": "20??-??-??"
+        }
+      }
+    },
+    {
+      "Sid": "RunInstancesInThisPlansSecurityGroups",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Resource": "arn:aws:ec2:*:${AWS::AccountId}:security-group/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/created-by": "agent",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "RunInstancesNetwork",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*:${AWS::AccountId}:subnet/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:network-interface/*"
+      ]
+    },
+    {
+      "Sid": "RunInstancesAmazonImages",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Resource": "arn:aws:ec2:*::image/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:Owner": "amazon"
+        }
+      }
+    },
+    {
+      "Sid": "PassOnlyTheServerRoleToEc2",
+      "Effect": "Allow",
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Resource": "arn:aws:iam::${AWS::AccountId}:role/${TagPrefix}server",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "ec2.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "DenyChangesWithoutPlanSessionTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:RunInstances",
+        "ec2:CreateSecurityGroup",
+        "ec2:CreateTags",
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:AuthorizeSecurityGroupEgress",
+        "iam:PassRole"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:PrincipalTag/provision-id": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyChangesWithoutOwnerSessionTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:RunInstances",
+        "ec2:CreateSecurityGroup",
+        "ec2:CreateTags",
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:AuthorizeSecurityGroupEgress",
+        "iam:PassRole"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:PrincipalTag/${TagPrefix}owner": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyInboundAndRuleEdits",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:AuthorizeSecurityGroupIngress",
+        "ec2:ModifySecurityGroupRules",
+        "ec2:UpdateSecurityGroupRuleDescriptionsIngress"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyDeletionAndWeakening",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:TerminateInstances",
+        "ec2:DeleteVolume",
+        "ec2:DeleteSecurityGroup",
+        "ec2:CreateSnapshot",
+        "ec2:DeleteSnapshot",
+        "ec2:DeleteTags",
+        "ec2:ModifyInstanceMetadataOptions",
+        "ec2:ModifyInstanceAttribute",
+        "ec2:AssociateIamInstanceProfile",
+        "ec2:ReplaceIamInstanceProfileAssociation"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyCommandsInsideServers",
+      "Effect": "Deny",
+      "Action": [
+        "ssm:StartSession",
+        "ssm:ResumeSession",
+        "ssm:SendCommand"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyIdentityChanges",
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreateRole",
+        "iam:AttachRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:CreateInstanceProfile",
+        "iam:AddRoleToInstanceProfile",
+        "iam:CreateUser",
+        "iam:CreateAccessKey",
+        "iam:CreatePolicyVersion",
+        "iam:SetDefaultPolicyVersion"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

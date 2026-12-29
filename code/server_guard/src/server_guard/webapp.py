@@ -35,7 +35,7 @@ from .fake_cloud import FakeCloud
 from .gate import Ledger
 from .provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy, evaluate_provision, tags_not_read
 from .webapp_flow import (  # noqa: F401 — 분리 전 `webapp.<이름>`을 그대로 쓸 수 있게 다시 내보낸다
-    KIND_KO, MAX_PATH, MOCK_REGION, MockResult, POLICY_VERSION, Prepared, REJECT_KO, _DUMMY_ENV, _MotoIam, check_folder, explain_rejection, prepare_preview, run_mock, suggest_design,
+    ESTIMATE_REGION, KIND_KO, MAX_PATH, MOCK_REGION, MockResult, POLICY_VERSION, Prepared, REJECT_KO, _DUMMY_ENV, _MotoIam, check_folder, explain_rejection, prepare_preview, run_mock, suggest_design,
 )
 from .webapp_render import (  # noqa: F401 — 분리 전 `webapp.<이름>`을 그대로 쓸 수 있게 다시 내보낸다
     ACTION_KO, CODE_KO, CSS, REASON_KO, START_REGION, START_STACK_NAME, START_TEMPLATE_FILENAME, State, _asked, _outcome_ko, _render_mock, _render_prepared, _render_profile, _rows, esc, render_cleanup, render_page, render_start_template,
@@ -102,7 +102,7 @@ class WebApp:
             st.message = "먼저 프로젝트 폴더를 분석해 주세요."
             return
         st.design_text, st.owner, st.purpose, st.mock, st.message = design_text, owner, purpose, None, ""
-        prepared, err = prepare_preview(st.profile, design_text, owner=owner, purpose=purpose, now=datetime.now(timezone.utc))
+        prepared, err = prepare_preview(st.profile, design_text, owner=owner, purpose=purpose, now=datetime.now(timezone.utc), region=ESTIMATE_REGION)
         st.prepared = prepared
         st.message = err
 

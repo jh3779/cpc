@@ -98,6 +98,14 @@ class GuardSession:
         self.tool_log: list[tuple[str, dict[str, Any]]] = []     # 시험용: 서버가 받은 도구 호출 기록
 
     # ---- 읽기 전용 도우미 ----
+    def is_live(self, rec: RequestRecord) -> bool:
+        """승인 기한이 남은 요청인지 — 게이트·중지 재확인과 같은 경계(만료 시각부터는 만료)."""
+        return self.clock.now() < rec.req.expires_at
+
+    def open_requests(self) -> list[RequestRecord]:
+        """사람이 아직 답할 수 있는 요청. 기한이 지난 요청은 승인해도 게이트가 거부하므로 보여 주지도 다시 쓰지도 않는다."""
+        return [r for r in self.requests.values() if r.status == "pending" and self.is_live(r)]
+
     def describe(self, r: Any) -> dict[str, Any]:
         d: dict[str, Any] = {"id": r.id, "kind": r.kind, "tags": dict(r.tags), "created_by": r.created_by}
         for f in ("state", "volume_ids", "attached_to", "stored_bytes", "retention_days", "url_auth",
@@ -166,6 +174,8 @@ def _tool_prepare_backup(session: GuardSession, resource_id: str) -> dict[str, A
     passed, ok, bad, unv = session.pl._verify(it)
     if not passed:
         return {"status": "REFUSED", "code": "evidence_mismatch"}
+    session.pl.refresh_stale_backup = not any(                                      # 사람이 보고 있거나 승인한 요청이 살아 있으면 그 백업을 바꾸지 않는다
+        r.req.resource_id == resource_id and r.status in ("pending", "approved") and session.is_live(r) for r in session.requests.values())
     try:
         unready = session.pl._prepare_backup(it)
     except AccessDenied:                                                            # 범위 밖은 권한이 백업조차 막는다
@@ -187,14 +197,17 @@ def _tool_request_approval(session: GuardSession, resource_id: str) -> dict[str,
         return {"status": "REFUSED", "code": "no_proposal"}
     if it.label != "cleanup" or it.action not in ("stop", "delete"):
         return {"status": "REFUSED", "code": f"not_actionable:{it.label}"}
-    for rec in session.requests.values():                                           # 같은 자원·조치의 대기 요청은 재사용
-        if rec.status == "pending" and rec.req.resource_id == resource_id and rec.req.action == it.action:
+    for rec in session.open_requests():                                             # 같은 자원·조치의 대기 요청은 재사용
+        if rec.req.resource_id == resource_id and rec.req.action == it.action:
             return {"status": "PENDING_HUMAN_APPROVAL", "request_id": rec.req.request_id, "message": format_request(rec.req)}
     passed, ok, bad, unv = session.pl._verify(it)                                    # 근거가 수집값과 어긋나면 묻지도 않는다
     if not passed:
         session.audit.append("held", resource_id=resource_id, code="evidence_mismatch",
                              details={"proposer": it.proposer, "match": ok, "mismatch": bad, "unverifiable": unv})
         return {"status": "REFUSED", "code": "evidence_mismatch"}
+    if it.action == "delete" and session.pl._stale_backups(it):                       # 승인해도 게이트가 보류할 백업이다 — 묻지 않고 백업부터 다시 준비하게 한다
+        session.audit.append("held", resource_id=resource_id, code="backup_stale")
+        return {"status": "HELD", "code": "backup_stale"}
     vols = session.pl._volumes_of(resource_id, it.kind)
     failed = [v for v in vols if (st := session.verifier.status(v)) and st.check and st.check.status == "FAILED"]
     if it.action == "delete" and failed:
@@ -282,6 +295,8 @@ def _tool_submit_approval(session: GuardSession, request_id: str, decision: str,
         return {"status": "REFUSED", "code": "unknown_request"}
     if rec.status != "pending":
         return {"status": "REFUSED", "code": "already_decided", "current": rec.status}
+    if not session.is_live(rec):
+        return {"status": "REFUSED", "code": "approval_expired"}
     if decision not in ("approve", "hold", "deny"):
         return {"status": "REFUSED", "code": "bad_decision"}
     rid = rec.req.resource_id
@@ -389,7 +404,7 @@ def _register_approver_tools(session: GuardSession, approver_tool, ro: ToolAnnot
     def list_pending_requests() -> dict[str, Any]:
         """Approver channel: pending approval requests with their formatted messages."""
         return {"pending": [{"request_id": r.req.request_id, "message": format_request(r.req)}
-                            for r in session.requests.values() if r.status == "pending"]}
+                            for r in session.open_requests()]}
 
     @approver_tool()
     def submit_approval(request_id: str, decision: str, approver: str, credential: str) -> dict[str, Any]:

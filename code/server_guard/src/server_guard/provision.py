@@ -30,6 +30,7 @@ except ImportError:                             # pragma: no cover
 
 from .audit import AuditLog
 from .detectors import Finding  # noqa: F401  (만료 탐지가 `provision_expiry`로 옮겨 가도 `provision.Finding`은 그대로 접근된다)
+from .expiry_day import expiry_day
 from .gate import Approval, Decision, Ledger, Verdict
 from .model import ResourceSpec
 from .pipeline import Item  # noqa: F401  (위와 같다)
@@ -128,7 +129,7 @@ def build_plan(req: ProvisionRequest, now: datetime) -> ProvisionPlan:
     name = slug(req.project)
     plan_id = f"plan-{name}-{now:%Y%m%d%H%M}"
     tags = {"env": "test", responsible_tag_key(): req.owner, "purpose": req.purpose,
-            "expires": (now.date() + timedelta(days=req.ttl_days)).isoformat(),
+            "expires": (expiry_day(now) + timedelta(days=req.ttl_days)).isoformat(),
             "created-by": "agent", "provision-id": plan_id}
     if req.template_id == "web_app_server":
         specs = [ResourceSpec("instance", tags=dict(tags), params={"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": False}),
@@ -244,8 +245,10 @@ def digest_code(digest: str) -> str:
     return digest[:DIGEST_CODE_LEN]
 
 
-def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_at: datetime, digest: str | None = None) -> str:
-    """승인 요청 메시지: 무엇을 만들고 언제까지 쓰고 누가 책임지는가. 비용 금액은 단가를 확인하지 못해 싣지 않는다(⬜).
+def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_at: datetime, digest: str | None = None,
+                             cost_text: str | None = None) -> str:
+    """승인 요청 메시지: 무엇을 만들고 언제까지 쓰고 누가 책임지는가. 비용은 `cost_text`(예: 「예상 비용: 14.62 USD(…)」)를 받아 그대로 싣고,
+    주지 않으면 「확인 전(⬜)」이다(금액은 이 모듈이 계산하지 않는다 — 단가표를 읽는 쪽은 안전 핵심 밖이다).
     digest를 주면 확인 코드(앞 8자리)를 함께 보여 준다."""
     lines = []
     for s in plan.specs:
@@ -276,7 +279,7 @@ def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_a
             f"{code_line}"
             f"만들 것:\n" + "\n".join(lines) + "\n"
             f"책임: {next((k for k in (RESPONSIBLE_TAG, LEGACY_OWNER_TAG) if k in t), LEGACY_OWNER_TAG)}={responsible_of(t)} · 용도: {t.get('purpose')} · 사용 기한: {t.get('expires')}\n"
-            f"조치: 생성(기한이 지나면 정리 흐름이 삭제 승인을 다시 묻습니다) · 예상 비용: 확인 전(⬜) — 켜 두는 동안 비용이 발생할 수 있습니다\n"
+            f"조치: 생성(기한이 지나면 정리 흐름이 삭제 승인을 다시 묻습니다) · {cost_text or '예상 비용: 확인 전(⬜)'} — 켜 두는 동안 비용이 발생할 수 있습니다\n"
             f"응답: 승인 / 보류 / 거부  · 만료 {expires_at:%m-%d %H:%M}  · 응답이 없으면 아무것도 만들지 않습니다")
 
 
@@ -478,7 +481,7 @@ def _evaluate_on_snapshot(
         for s in plan.specs:
             if s.kind == "db_instance" or _is_access_spec(s):
                 return _deny("template_kind_mismatch", f"template_kind_mismatch:{s.kind}")
-    today = now.date()
+    today = expiry_day(now)
     for s in plan.specs:
         if s.kind not in policy.supported_kinds:
             return _deny("kind_not_supported", f"kind_not_supported:{s.kind}")

@@ -16,7 +16,7 @@ import tempfile
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
@@ -48,6 +48,14 @@ class PermitState(StrEnum):
 HOLDING_STATES = frozenset({PermitState.CONFIRMED, PermitState.DELETING, PermitState.UNKNOWN})
 
 
+# 삭제 상한(D-149 ③): 최근 24시간에 확정된 삭제가 이 수에 닿으면 새 확정을 거부한다. 올리는 설정은 없다(낮추기만).
+DELETE_CAP = 10
+DELETE_CAP_WINDOW = timedelta(hours=24)
+# 이미 지웠거나 지웠을 수 있는 상태. `발급됨`·`만료됨`과, 거부돼 `발급됨`으로 돌아온 표는 세지 않는다.
+# `호출 전 중단`도 센다: 의도 기록만 잃으면 복구가 이미 나간 호출도 이 상태로 닫는다(표만 보고는 구분하지 못한다).
+DELETE_SPENT_STATES = HOLDING_STATES | {PermitState.DONE, PermitState.ABORTED_BEFORE_CALL}
+
+
 class PermitCode(StrEnum):
     OK = "ok"
     NOT_ISSUED = "not_issued"                                     # 없거나 `발급됨`이 아니다
@@ -63,6 +71,7 @@ class PermitCode(StrEnum):
     PERMIT_MISMATCH = "permit_mismatch"                           # 넘겨받은 객체가 저장소의 기록과 다르다(위조·낡은 객체)
     RESOURCE_MISMATCH = "resource_mismatch"
     ACTION_MISMATCH = "action_mismatch"
+    DELETE_CAP_REACHED = "delete_cap_reached"                     # 최근 24시간 삭제가 상한에 닿았다. 표는 `발급됨` 그대로라 만료 전에 다시 할 수 있다
 
 
 class PermitStoreUnreadable(ValueError):
@@ -206,6 +215,7 @@ class PermitRecord:
     state: PermitState
     retry_marked: bool = False                                    # 「삭제가 일어나지 않았음이 확실해 같은 승인으로 다시 시도할 수 있다」는 표시(3-5). 상태는 그대로 `실행 확정`
     generation: int = 0                                           # 만료 무응답 표의 현재 응답 세대(처음 값은 묶음 칸의 `generation`). 올리는 쪽은 5단계
+    confirmed_by: str | None = None                               # 실행 확정한 서버의 의도 기록 번호. 공용 DB판만 채운다 — 파일판은 의도 기록과 같은 자리에 있어 가를 것이 없다
 
     def to_dict(self) -> dict[str, Any]:
         return {"permit": self.permit.to_dict(), "state": self.state.value, "retry_marked": self.retry_marked, "generation": self.generation}
@@ -254,8 +264,17 @@ def _issue(recs: Records, permit: Permit) -> Outcome:
     return _no(PermitCode.PERMIT_ID_CONFLICT, cur), False         # 끝났거나 진행 중이거나 내용이 다른 같은 ID는 되살리지 않는다
 
 
-def _confirm(recs: Records, permit_id: str, now: datetime, bound_generation: int | None) -> Outcome:
-    """설계 3-2의 네 조건을 **같은 잠금 안에서** 모두 본다. 순서: ① 상태 ② 만료 ③ 같은 자원의 다른 표 ④ 세대 번호."""
+def _deletes_in_window(recs: Records, now: datetime) -> int:
+    """최근 24시간에 확정된 삭제 수. 확정 시각 칸이 없어 만료 시각으로 센다.
+
+    확정은 만료 전에만 되므로 24시간 안에 확정된 표는 하나도 빠지지 않는다. 대신 승인 유효 시간만큼 더 오래 셀 수 있다(엄격한 쪽)."""
+    since = now - DELETE_CAP_WINDOW
+    return sum(len(r.permit.resource_ids) for r in recs.values()
+               if r.permit.action == "delete" and r.state in DELETE_SPENT_STATES and r.permit.expires_at > since)
+
+
+def _confirm(recs: Records, permit_id: str, now: datetime, bound_generation: int | None, delete_cap: int, unrecorded: int) -> Outcome:
+    """설계 3-2의 조건을 **같은 잠금 안에서** 모두 본다. 순서: ① 상태 ② 만료 ③ 같은 자원의 다른 표 ④ 세대 번호 ⑤ 삭제 상한(D-149 ③)."""
     cur = recs.get(permit_id)
     if cur is None or cur.state is not PermitState.ISSUED:
         return _no(PermitCode.NOT_ISSUED, cur), False
@@ -272,6 +291,8 @@ def _confirm(recs: Records, permit_id: str, now: datetime, bound_generation: int
         return _no(PermitCode.RESOURCE_BUSY, cur, busy), False
     if p.kind is PermitKind.EXPIRY_SILENCE and (type(bound_generation) is not int or bound_generation != cur.generation):
         return _no(PermitCode.GENERATION_CHANGED, cur), False
+    if p.action == "delete" and _deletes_in_window(recs, now) + unrecorded + len(p.resource_ids) > delete_cap:
+        return _no(PermitCode.DELETE_CAP_REACHED, cur), False
     recs[permit_id] = confirmed = replace(cur, state=PermitState.CONFIRMED)
     return _ok(confirmed), True
 
@@ -343,14 +364,19 @@ class PermitStore(ABC):
     def records(self) -> list[PermitRecord]:
         """모든 기록의 사본(`permit_id` 순). 복구 대조가 쓴다."""
 
+    def held_elsewhere(self, record: PermitRecord) -> bool:
+        """다른 서버가 실행을 쥔 허가인가. 복구는 이런 허가를 건드리지 않는다(K-97). 의도 기록과 함께 있는 저장소에는 없다."""
+        return False
+
     @abstractmethod
     def verify(self, permit: Permit, *, resource_ids: tuple[str, ...], action: str, now: datetime) -> StoreResult:
         """⑥이 호출 직전에 하는 읽기 대조: 저장소의 `발급됨` 기록과 넘겨받은 객체·자원·동작이 모두 같고 만료 전인가. 아무것도 바꾸지 않는다."""
 
     @abstractmethod
     def confirm(self, permit_id: str, now: datetime, bound_generation: int | None = None, *,
-                expected: Permit | None = None) -> StoreResult:
-        """`발급됨` → `실행 확정`. 한 잠금 안에서 실행기가 대조한 표(expected)·상태·만료·같은 자원의 다른 표·(만료 무응답 표의) 세대 번호를 모두 확인한다. 성공한 호출자만 클라우드를 부른다."""
+                expected: Permit | None = None, delete_cap: int = DELETE_CAP, unrecorded: int = 0) -> StoreResult:
+        """`발급됨` → `실행 확정`. 한 잠금 안에서 실행기가 대조한 표(expected)·상태·만료·같은 자원의 다른 표·(만료 무응답 표의) 세대 번호·삭제 상한을 모두 확인한다. 성공한 호출자만 클라우드를 부른다.
+        `unrecorded`는 이 저장소에 기록이 없는 최근 삭제 수다(`IntentLog.deletes_without_permit`) — 상한에 더한다."""
 
     @abstractmethod
     def mark_retry(self, permit_id: str) -> StoreResult:
@@ -388,8 +414,9 @@ class _MapStore(PermitStore):
     """기록 사전 위에서 규칙을 돌리는 공통 구현. 하위 클래스는 **트랜잭션**(`_transact`)만 정한다 — 잠금·읽기·저장이 거기에 있다."""
 
     @abstractmethod
-    def _transact(self, fn: Callable[[Records], tuple[T, bool]], *, write: bool) -> T:
-        """`fn(기록 사전)`을 한 번에 하나씩 돌린다. `fn`이 `(결과, 바뀌었나)`를 돌려주고 바뀌었을 때만 저장한다. 저장하지 못하면 예외가 그대로 나간다."""
+    def _transact(self, fn: Callable[[Records], tuple[T, bool]], *, write: bool, counting: bool = False) -> T:
+        """`fn(기록 사전)`을 한 번에 하나씩 돌린다. `fn`이 `(결과, 바뀌었나)`를 돌려주고 바뀌었을 때만 저장한다. 저장하지 못하면 예외가 그대로 나간다.
+        `counting`은 `fn`이 다른 표의 수를 근거로 쓴다는 뜻이다 — 그 사이 다른 확정이 끼어들지 못하게 해야 한다."""
 
     def issue_or_get(self, permit: Permit) -> StoreResult:
         return self._transact(lambda r: _issue(r, permit), write=True)
@@ -406,16 +433,18 @@ class _MapStore(PermitStore):
         return self._transact(lambda r: _verify(r, permit, ids, action, now), write=False)
 
     def confirm(self, permit_id: str, now: datetime, bound_generation: int | None = None, *,
-                expected: Permit | None = None) -> StoreResult:
+                expected: Permit | None = None, delete_cap: int = DELETE_CAP, unrecorded: int = 0) -> StoreResult:
         _aware("now", now)
+        if type(delete_cap) is not int or not 1 <= delete_cap <= DELETE_CAP or type(unrecorded) is not int or unrecorded < 0:
+            raise ValueError(f"삭제 상한은 1~{DELETE_CAP}, 기록 없는 삭제 수는 0 이상이어야 한다")
 
         def checked(records: Records) -> Outcome:
             cur = records.get(permit_id)
             if expected is not None and cur is not None and cur.permit != expected:
                 return _no(PermitCode.PERMIT_MISMATCH, cur), False
-            return _confirm(records, permit_id, now, bound_generation)
+            return _confirm(records, permit_id, now, bound_generation, delete_cap, unrecorded)
 
-        return self._transact(checked, write=True)
+        return self._transact(checked, write=True, counting=True)
 
     def mark_retry(self, permit_id: str) -> StoreResult:
         return self._transact(lambda r: _step(r, permit_id, frm=PermitState.CONFIRMED, to=PermitState.CONFIRMED, marked=False, set_mark=True), write=True)
@@ -450,7 +479,7 @@ class MemoryPermitStore(_MapStore):
         self._records: Records = {}
         self._lock = threading.Lock()
 
-    def _transact(self, fn: Callable[[Records], tuple[T, bool]], *, write: bool) -> T:
+    def _transact(self, fn: Callable[[Records], tuple[T, bool]], *, write: bool, counting: bool = False) -> T:
         with self._lock:
             result, _changed = fn(self._records)
             return result
@@ -518,7 +547,7 @@ class DurablePermitStore(_MapStore):
                 pass                                              # 이미 바뀐 뒤(디렉터리 fsync 실패)에는 임시 파일이 없다
             raise
 
-    def _transact(self, fn: Callable[[Records], tuple[T, bool]], *, write: bool) -> T:
+    def _transact(self, fn: Callable[[Records], tuple[T, bool]], *, write: bool, counting: bool = False) -> T:
         with self._locked(write):
             recs = self._load()
             result, changed = fn(recs)

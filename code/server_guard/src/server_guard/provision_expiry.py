@@ -8,15 +8,17 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from .detectors import Finding
+from .expiry_day import expiry_day
 from .pipeline import EXPIRED_REASON, Item
 from .port import DB_KINDS as _DB_KINDS
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
 
 
 def find_expired(cloud: Any, now: datetime, scope: tuple[str, str] = ("env", "test"), *, unchecked: list[str] | None = None) -> list[Finding]:
-    """사용 기한(expires 태그, 그날까지 포함)이 지난 자원. keep=true·태그가 읽히지 않는 환경의 자원은 대상이 아니다.
+    """사용 기한(expires 태그, 한국 시간으로 그날 끝까지 포함)이 지난 자원. keep=true·태그가 읽히지 않는 환경의 자원은 대상이 아니다.
     DB(`_DB_KINDS`)는 어댑터 기본 전체 조회에 없어(#114) 따로 읽는다. **DB를 못 읽으면 조용히 빼지 않는다**: `unchecked`를 넘기면 못 읽은 종류를 거기에 담고 DB 아닌
     만료는 그대로 돌려주며(RDS 읽기 권한이 없는 자격에서도 다른 만료를 찾는다), 넘기지 않으면 예외를 그대로 올린다."""
+    today = expiry_day(now)                                # 시각 오류를 아래의 태그 형식 오류로 삼키지 않는다
     out: list[Finding] = []
     resources = {(r.kind, r.id): r for r in cloud.list_inventory()}                 # (종류, ID)로 합친다 — 종류가 다르면 ID가 같을 수 있다(자동 리뷰 #124)
     try:
@@ -30,7 +32,7 @@ def find_expired(cloud: Any, now: datetime, scope: tuple[str, str] = ("env", "te
         if not raw or r.tags.get(scope[0]) != scope[1] or r.tags.get("keep") == "true":
             continue
         try:
-            if date.fromisoformat(raw) < now.date():
+            if date.fromisoformat(raw) < today:
                 out.append(Finding(r.id, r.kind, "expired", (("tags.expires", raw),)))
         except ValueError:
             continue

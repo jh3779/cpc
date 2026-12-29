@@ -40,6 +40,13 @@ ALLOWED_PRIVATE_IMPORTS = {
     # 그 원장이 손상으로 보는 파일을 따로 만든 읽기로 통과시키지 않는다). 읽기만 빌리고 쓰기 함수는 가져오지 않는다.
     ("budget_wiring", "natural_language_budget", "_locked_ledger"),
     ("budget_wiring", "natural_language_budget", "_read_ledger"),
+    # 공용 DB판 허가 저장소는 파일판과 같은 규칙을 물려받고 `_transact`만 정한다. MemoryPermitStore를 상속하면 재정의가 빠져도
+    # 오류 없이 메모리에만 저장된다(jh3779 검토, 2026-12-26).
+    ("permit_db", "permit", "_MapStore"),
+    # 기관 삭제 시험은 연결 점검과 같은 브로커 확인·결과 파일 방식을 쓴다. 두 벌로 두면 한쪽만 고쳐져 확인이 약해진다.
+    ("l2_org_delete", "l2_org_check", "_broker_sts"),
+    ("l2_org_delete", "l2_org_check", "_create"),
+    ("l2_org_delete", "l2_org_check", "_finish"),
 }
 
 
@@ -48,6 +55,7 @@ SPLIT_FAMILIES = (
     {"provision", "provision_recognition", "provision_plan", "provision_intent", "provision_audit_gap", "provision_expiry"},
     {"boto3_cloud", "boto3_common", "boto3_compute", "boto3_logs", "boto3_access", "boto3_db", "boto3_block_check"},
     {"webapp", "webapp_flow", "webapp_render"},
+    {"stack", "stack_base", "stack_fields", "stack_runtime", "stack_python", "stack_node", "stack_java", "stack_js", "stack_js_web"},
 )
 
 
@@ -155,6 +163,14 @@ def test_shared_helper_modules_do_not_depend_on_their_users(name):
     users = {s for s, d, _, _ in _imports() if d == name}
     deps = {d for s, d, _, _ in _imports() if s == name}
     assert not (deps & users), sorted(deps & users)
+
+
+def test_the_stack_field_module_does_not_know_which_languages_exist():
+    """언어를 더할 때 필드 판정을 고치지 않게 한다. 언어마다 다른 것은 `_Language`의 자리로 받는다."""
+    source = (PKG / "stack_fields.py").read_text(encoding="utf-8")
+    texts = {node.value for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    assert not texts & {"python", "node", "java"}
+    assert not {d for _, d, _, _ in _imports_in(source, "stack_fields")} & {"stack_python", "stack_node", "stack_java", "stack_js", "stack_js_web"}
 
 
 # ---- 불변 시험 자체의 시험(자동 리뷰 #139: 사각지대 방지) ----
