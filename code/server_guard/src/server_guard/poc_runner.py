@@ -44,7 +44,8 @@ from .web_auth import restrict_demo_tools
 
 ENV_FIELDS = ("env_names", "db_candidates")
 STACK_FIELDS = ("is_server", "language", "version", "framework")
-_LANGUAGES = ("python", "javascript", "typescript", "java")             # 서비스가 지원하는 언어. 지시문(`STACK_DUTY`)에도 같은 이름을 적는다
+_LANGUAGES = ("python", "javascript", "typescript", "java", "kotlin")   # 확정으로 받는 언어. 지시문(`STACK_DUTY`)에도 같은 이름을 적는다
+_CANDIDATE_LANGUAGES = ("c++", "rust")                               # 후보로만 받는 언어. 확정으로 답해도 후보로 낮춘다
 MAX_SENT_FILES = 12
 MAX_SENT_BYTES = 60_000
 _CONFIG_NAMES = ("Dockerfile", "package.json", "requirements.txt", "pyproject.toml", "pom.xml", "build.gradle",
@@ -283,7 +284,7 @@ def valid_value(name: str, value: Any) -> bool:
     if name == "port":
         return type(value) is int and 0 < value <= 65535
     if name == "language":
-        return value in _LANGUAGES
+        return value in _LANGUAGES + _CANDIDATE_LANGUAGES
     if name in ENV_FIELDS:
         return isinstance(value, list) and len(value) <= 100 and all(map(text, value))
     if name == "start_command":
@@ -291,6 +292,13 @@ def valid_value(name: str, value: Any) -> bool:
                 and isinstance(value["argv"], list) and bool(value["argv"]) and all(isinstance(a, str) for a in value["argv"])
                 and not has_secret_sign(value["argv"]))
     return text(value)
+
+
+def lower_to_candidate(name: str, item: Any) -> Any:
+    """후보로만 받는 언어를 확정으로 답했으면 후보로 낮춘 답을 돌려준다. 1~3안이 함께 쓴다."""
+    if name == "language" and isinstance(item, dict) and item.get("status") == "confirmed" and item.get("value") in _CANDIDATE_LANGUAGES:
+        return {**item, "status": "candidate", "value": None, "candidates": [{"value": item["value"]}]}
+    return item
 
 
 def _carries_local_path(name: str, value: Any) -> bool:
@@ -310,10 +318,8 @@ def _option_value(name: str, option: dict[str, Any]) -> Any:
 
 
 def _usable(name: str, values: list, known: list) -> bool:
-    """하나씩 본 값이 모두 받을 수 있는 것인지. 규칙이 이미 후보로 낸 값(`known`)은 경로를 보지 않는다 — 0안의 후보가 1안에서만 빠지지 않게.
-    규칙이 후보로 낸 언어(`kotlin`)도 후보로는 남긴다. 확정은 부르는 쪽이 `valid_value`로 먼저 봐서 네 언어만 된다."""
-    return all((name == "language" and value in known)
-               or valid_value(name, [value] if name in SET_FIELDS else value) and (value in known or not _carries_local_path(name, value))
+    """하나씩 본 값이 모두 받을 수 있는 것인지. 규칙이 이미 후보로 낸 값(`known`)은 경로를 보지 않는다 — 0안의 후보가 1안에서만 빠지지 않게."""
+    return all(valid_value(name, [value] if name in SET_FIELDS else value) and (value in known or not _carries_local_path(name, value))
                for value in values)
 
 
@@ -387,6 +393,7 @@ def _accept(name: str, item: Any, sent: dict[str, str], ruled: dict[str, Any], c
     """LLM이 낸 필드 하나를 검사한다. `ruled`는 같은 필드의 0안 결과다. 받아들일 수 없으면 None.
 
     근거와 후보는 틀린 것만 뺀다. 하나 때문에 필드를 버리면 2안·3안(#517 4절)보다 1안의 누락만 늘어난다."""
+    item = lower_to_candidate(name, item)
     status = item.get("status") if isinstance(item, dict) else None
     if status not in ("confirmed", "candidate", "not_applicable"):
         return None

@@ -33,7 +33,7 @@ def test_the_meaning_of_each_status_comes_from_the_role_prompts():
 
 def test_the_language_rule_keeps_every_line_and_names_the_four_languages():
     lines = field_rules(["language"]).split("필드 기준\n")[1].splitlines()
-    assert len(lines) == 3 and "이 넷이 아니면 unknown" in lines[0] and "서로 다른 런타임" in lines[1] and "tsconfig.json" in lines[2]
+    assert len(lines) == 3 and "이 일곱이 아니면 unknown" in lines[0] and "서로 다른 런타임" in lines[1] and "tsconfig.json" in lines[2]
 
 
 def test_the_database_names_match_the_answers():
