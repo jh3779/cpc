@@ -36,6 +36,7 @@ from a2a.types.a2a_pb2 import (
 )
 from a2a.utils.constants import PROTOCOL_VERSION_1_0, TransportProtocol
 
+from .backup_lock import LOCK_DAYS
 from .a2a_common import TaskDir, delete_task_file, read_task_file, read_task_files, write_task_file
 from .clock import UTC
 from .fake_cloud import FakeCloud
@@ -66,6 +67,7 @@ def build_world(clock: Any, restore_seconds: float) -> tuple[FakeCloud, str, str
     iid = fake.add_instance(tags={"env": "test"}, volume_ids=[vid], last_activity_ago=timedelta(days=2),
                             stopped_ago=timedelta(days=2))                       # 삭제는 멈춘 서버만(D-099)
     sid = fake.seed_snapshot(vid, age=timedelta(hours=1), tags=stop_proof_tags(fake.get(iid)))
+    fake.lock_snapshot(sid, LOCK_DAYS)   # 정리 흐름은 승인을 묻기 전에 백업을 잠근다(D-149 ①)
     return fake, vid, iid, sid
 
 

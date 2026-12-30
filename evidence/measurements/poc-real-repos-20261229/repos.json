@@ -1,0 +1,187 @@
+[
+  {
+    "id": "R01",
+    "repo": "lvthillo/python-flask-docker",
+    "commit": "e328c6e4426686c8ea8a9d92b3fb9bee490bac55",
+    "license": "MIT",
+    "services": {
+      "R01": "."
+    }
+  },
+  {
+    "id": "R02",
+    "repo": "testdrivenio/django-on-docker",
+    "commit": "26be9cd5f891734425e4fe754d6340b92180b471",
+    "license": "MIT",
+    "services": {
+      "R02": "app"
+    }
+  },
+  {
+    "id": "R03",
+    "repo": "rafsaf/minimal-fastapi-postgres-template",
+    "commit": "261109fb4e0b1cb0473d6487818d41b10acb3627",
+    "license": "MIT",
+    "services": {
+      "R03": "."
+    }
+  },
+  {
+    "id": "R04",
+    "repo": "renceInbox/fastapi-todo",
+    "commit": "62a71a9b0383c5d90f595cdd44754af61e4d2634",
+    "license": "MIT",
+    "services": {
+      "R04": "."
+    }
+  },
+  {
+    "id": "R05",
+    "repo": "alexOarga/docker-nginx-flask-celery-mysql-redis",
+    "commit": "6193820088bb01a1541ee7354c1769448547e506",
+    "license": "MIT",
+    "services": {
+      "R05": "."
+    }
+  },
+  {
+    "id": "R06",
+    "repo": "davidefiocco/streamlit-fastapi-model-serving",
+    "commit": "311c838ba8a974a43cc4c4ccf1b11e254c71c41e",
+    "license": "MIT",
+    "services": {
+      "R06a": "fastapi",
+      "R06b": "streamlit"
+    }
+  },
+  {
+    "id": "R07",
+    "repo": "AliBigdeli/FastApi-GRPC-Todo-Microservice-App",
+    "commit": "91d6621a3f2d6af45dba40da5bd463f11c7b96a6",
+    "license": "MIT",
+    "services": {
+      "R07a": "services/todo-api",
+      "R07b": "services/todo-grpc"
+    }
+  },
+  {
+    "id": "R08",
+    "repo": "geshan/nodejs-posgresql",
+    "commit": "3a2251f95efa96cc533dd9a20530ee157c31f2a6",
+    "license": "MIT",
+    "services": {
+      "R08": "."
+    }
+  },
+  {
+    "id": "R09",
+    "repo": "didinj/node-express-postgresql-sequelize",
+    "commit": "d65ad9447d1957b9e7efdf31c43b47a0907227a4",
+    "license": "MIT",
+    "services": {
+      "R09": "."
+    }
+  },
+  {
+    "id": "R10",
+    "repo": "danielfsousa/express-rest-boilerplate",
+    "commit": "b8bed6d7cfce3cf2ef89ec1b5e47b52dfc50e874",
+    "license": "MIT",
+    "services": {
+      "R10": "."
+    }
+  },
+  {
+    "id": "R11",
+    "repo": "YuLeven/nodejs-graphql-mysql-example",
+    "commit": "a40cdc193143bb6b3ca8df1eb6d718731ccb2d6f",
+    "license": "MIT",
+    "services": {
+      "R11": "."
+    }
+  },
+  {
+    "id": "R12",
+    "repo": "mongodb-developer/mern-stack-example",
+    "commit": "030c7a4e4f32c3f3db7688456552434634cfb14e",
+    "license": "Apache-2.0",
+    "services": {
+      "R12a": "mern/server",
+      "R12b": "mern/client"
+    }
+  },
+  {
+    "id": "R13",
+    "repo": "SafdarJamal/crud-app",
+    "commit": "6fbad40bd63375f23a89e927ec241d95aadfb676",
+    "license": "MIT",
+    "services": {
+      "R13": "."
+    }
+  },
+  {
+    "id": "R14",
+    "repo": "w3cj/express-api-starter-ts",
+    "commit": "c46ad4526400e0ae6640fdaa94d037aa7573600c",
+    "license": "MIT",
+    "services": {
+      "R14": "."
+    }
+  },
+  {
+    "id": "R15",
+    "repo": "antonio-lazaro/prisma-express-typescript-boilerplate",
+    "commit": "346d60f6eb21dcee98f9ad63794958283091f248",
+    "license": "MIT",
+    "services": {
+      "R15": "."
+    }
+  },
+  {
+    "id": "R16",
+    "repo": "msanvarov/nest-rest-typeorm-boilerplate",
+    "commit": "c528b47f91583a0017a8b388dfde405d700799fc",
+    "license": "MIT",
+    "services": {
+      "R16": "."
+    }
+  },
+  {
+    "id": "R17",
+    "repo": "robertlinde/next-nest-turbo-boilerplate",
+    "commit": "8b906821824c47d7cef8ae05b36768f7142e23f0",
+    "license": "MIT",
+    "services": {
+      "R17a": "apps/nestjs-backend",
+      "R17b": "apps/nextjs-frontend"
+    }
+  },
+  {
+    "id": "R18",
+    "repo": "khoubyari/spring-boot-rest-example",
+    "commit": "c10defe2d3f44327495ffde0b1ab05470a8f1453",
+    "license": "MIT",
+    "services": {
+      "R18": "."
+    }
+  },
+  {
+    "id": "R19",
+    "repo": "huseynovvusal/spring-blog-api",
+    "commit": "840d997872d5eeb9e60f1904fac6f11da8032822",
+    "license": "MIT",
+    "services": {
+      "R19": "."
+    }
+  },
+  {
+    "id": "R20",
+    "repo": "ivangfr/springboot-react-jwt-token",
+    "commit": "9a838b1fbb11f2438135c242048249aff35815e1",
+    "license": "MIT",
+    "services": {
+      "R20a": "order-api",
+      "R20b": "order-ui"
+    }
+  }
+]

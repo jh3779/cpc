@@ -483,7 +483,7 @@ def main(argv=None, env=None):
     return 0
 
 
-OLD_TEMPLATES, NEW_TEMPLATE = ("org-setup-v02", "org-setup-v03", "org-setup-v04", "org-setup-v05"), "org-setup-v06"
+OLD_TEMPLATES, NEW_TEMPLATE = ("org-setup-v02", "org-setup-v03", "org-setup-v04", "org-setup-v05", "org-setup-v06"), "org-setup-v07"
 
 
 def _upgrade_template(store, org):

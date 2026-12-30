@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .llm_arm import AuditFailed, CallCapReached
+from .poc_measure import Modules
 
 __all__ = ["FILE_CALLS_PER_CASE", "FILE_CALLS_PER_ROLE", "LoopResult", "Tool", "ToolRun", "run_left_out", "run_loop"]
 
@@ -66,6 +67,7 @@ class LoopResult:
     runs: list[ToolRun] = field(default_factory=list)            # 부른 순서대로
     tool_calls: int = 0                                          # 접수한 파일 도구 호출
     tool_calls_rejected: int = 0                                 # 상한 때문에 거절한 파일 도구 호출
+    modules: Modules = field(default_factory=Modules)            # 실제로 돌린 도구와 모델 호출에 걸린 시간. 거절한 호출은 넣지 않는다
 
     def add_error(self, code: str, path: Any = None) -> None:
         item = {"code": code, **({"path": path} if isinstance(path, str) else {})}
@@ -137,7 +139,7 @@ class _Tools:
                 response = _refused("invalid_root")
             else:
                 arguments = given
-                response = _call(tool, self.root, given)
+                response = self.result.modules.run(tool.name, _call, tool, self.root, given)
             if tool and tool.analysis and group not in self.retried and self._rejected(response):
                 self.retried.add(group)
                 self.left[group] = 1                             # 인자를 고쳐 한 번 더 부를 수 있다
@@ -186,7 +188,7 @@ def run_left_out(tools: Sequence[Tool], root: Path, result: LoopResult) -> list[
         if not tool.analysis or tool.name in ran:
             continue
         result.errors.append({"code": "tool_not_called", "tool": tool.name})
-        left.append(ToolRun(tool.name, {}, _call(tool, root, {})))
+        left.append(ToolRun(tool.name, {}, result.modules.run(tool.name, _call, tool, root, {})))
         for item in _errors(left[-1].response):
             result.add_error(item["code"], item.get("path"))
     return left
@@ -200,7 +202,7 @@ def run_loop(chat: Any, instructions: str, tools: Sequence[Tool], root: Path, *,
     messages: list[dict[str, Any]] = [{"role": "system", "content": instructions}, {"role": "user", "content": _START}]
     while True:
         try:
-            reply = chat.turn(messages, shown)
+            reply = result.modules.run("llm", chat.turn, messages, shown)
         except CallCapReached:
             return result.stop("calls", "llm_call_cap")
         except AuditFailed:

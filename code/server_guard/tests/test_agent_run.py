@@ -89,7 +89,7 @@ def judge(run, name, item, *calls, **kwargs):
 # ---- 끝까지 답한 실행 ----
 def test_a_finished_run_has_the_agreed_shape(run):
     result = run(ask(analyze), ask(("read_file", {"path": "a.js"})), answer(build_command=said("confirmed", "npm run build", [("a.js", 3)])))
-    assert list(result) == ["role", "run_status", "stop_reason", "errors", "fields", "usage", "llm_calls", "tool_log", "elapsed_ms"]
+    assert list(result) == ["role", "run_status", "stop_reason", "errors", "fields", "usage", "llm_calls", "tool_log", "modules", "elapsed_ms"]
     assert (result["role"], result["run_status"], result["stop_reason"], result["errors"]) == ("build_run", "success", None, [])
     assert list(result["fields"]) == list(NAMES)
     assert result["fields"]["build_command"] == field("confirmed", "npm run build", [evidence("a.js", 3)])
@@ -100,6 +100,22 @@ def test_a_finished_run_has_the_agreed_shape(run):
     assert not {"prompt", "output"} & set(result["llm_calls"][0])
     assert {row["role"] for row in lines(run.path / "a.jsonl") if row["status"] == "reserved"} == {"build_run"}
     json.dumps(result, allow_nan=False)
+
+
+def _spent(result):
+    return {row["module"]: row["calls"] for row in result["modules"]}
+
+
+def test_the_time_of_each_tool_and_of_the_model_is_kept(run):
+    result = run(ask(analyze), ask(("read_file", {"path": "a.js"}), ("read_file", {"path": "a.js"})), answer())
+    assert _spent(result) == {"llm": 3, "analyze_build_run": 1, "read_file": 2}
+    assert all(row["role"] == "build_run" and row["elapsed_ms"] >= 0 and row["cpu_ms"] >= 0 for row in result["modules"])
+    assert all(type(call["elapsed_ms"]) is int for call in result["llm_calls"])
+
+
+def test_a_refused_tool_takes_no_time_and_a_tool_the_code_ran_does(run):
+    assert _spent(run(ask(("analyze_build_run", {"nope": 1})), answer())) == {"llm": 2, "analyze_build_run": 1}      # 코드가 대신 실행한 한 번
+    assert _spent(run(ask(("no_such_tool", {})), http_error(400))) == {"llm": 2}                                       # 실패한 요청도 기다린 시간이 있다
 
 
 def test_the_whole_case_agent_has_no_role(run):
@@ -265,15 +281,31 @@ def test_a_path_the_tool_gave_is_kept(run):
     assert judge(run, "start_command", said("confirmed", value, [("a.js", 1)])) == TOOLED["start_command"]      # 에이전트가 새로 낸 값
 
 
+CONNECTED = "const { Client } = require('pg');\nconst { createClient } = require('redis');\nconst db = new Client();\nconst cache = createClient();\n"
+
+
 @pytest.mark.parametrize("status", ["confirmed", "candidate"])
 def test_databases_are_kept_in_candidates(run, status):
-    options = [{"value": "postgres", "evidence": [evidence("a.js", 1)]}]
-    assert judge(run, "db_candidates", said(status, None, [("a.js", 1)], options)) == field(status, candidates=options, evidence=[evidence("a.js", 1)])
+    (run.path / "case" / "svc" / "a.js").write_text(CONNECTED, encoding="utf-8")
+    options = [{"value": "postgres", "evidence": [evidence("a.js", 3)]}]
+    assert judge(run, "db_candidates", said(status, None, [("a.js", 3)], options)) == field(status, candidates=options, evidence=[evidence("a.js", 3)])
+
+
+@pytest.mark.parametrize("role", [None, "env_db"])
+def test_a_config_file_that_cannot_be_parsed_does_not_lose_the_other_fields(run, role):
+    """DB의 근거로 댄 파일을 해석하지 못해도 DB만 후보로 내려가고, 다른 필드와 호출 기록은 남는다."""
+    (run.path / "case" / "svc" / "a.ini").write_text("[cache]\nurl = redis://cache:6379/0\n[other]\nflag\n    more\n", encoding="utf-8")
+    options = [{"value": "redis", "evidence": [evidence("a.ini", 2)]}]
+    result = run(ask(analyze, ("read_file", {"path": "a.ini"})), answer(db_candidates=said("confirmed", None, [("a.ini", 2)], options)), role=role,
+                 fields=("build_tool", "db_candidates"), files={"read_file": {"path": "a.ini", "line_start": 1, "line_end": 5}})
+    assert result["fields"] == {"build_tool": TOOLED["build_tool"], "db_candidates": field("candidate", candidates=options, evidence=[evidence("a.ini", 2)])}
+    assert (result["run_status"], codes(result), len(result["llm_calls"])) == ("success", ["llm_field_rejected"], 2)
 
 
 def test_confirmed_databases_written_as_a_value_are_moved_to_candidates(run):
-    proof = [evidence("a.js", 1)]
-    got = judge(run, "db_candidates", said("confirmed", ["postgres", "redis"], [("a.js", 1)]))
+    (run.path / "case" / "svc" / "a.js").write_text(CONNECTED, encoding="utf-8")
+    proof = [evidence("a.js", 3, 4)]
+    got = judge(run, "db_candidates", said("confirmed", ["postgres", "redis"], [("a.js", 3, 4)]))
     assert got == field("confirmed", candidates=[{"value": name, "evidence": proof} for name in ("postgres", "redis")], evidence=proof)
     assert judge(run, "db_candidates", said("confirmed", "postgres", [("a.js", 1)]))["status"] == "unknown"     # 목록이 아니다
     assert judge(run, "db_candidates", said("candidate", ["postgres"], [("a.js", 1)]))["status"] == "unknown"   # 확정일 때만 옮긴다
