@@ -1,0 +1,588 @@
+"""③ 시작 명령이 가리키는 셸 스크립트와, 그 스크립트가 읽는 환경변수(#417 1차 고도화 C-01). 저장소 파일만 읽고 실행하지 않는다.
+
+find_start_scripts(root, read) -> [StartScript]      `Dockerfile`의 ENTRYPOINT·CMD가 가리키는 스크립트
+shell_env(text) -> ShellEnv                          스크립트가 밖에서 받아 읽는 환경변수 이름
+
+약속
+- **가리키는 근거가 있는 스크립트만 본다.** 저장소에 있을 뿐인 `.sh`는 시험·배포용일 수 있어 읽지 않는다. 어느 파일 몇째 줄이 가리켰는지를 함께 남긴다.
+- 컨테이너 경로는 마지막 단계(와 그 단계가 이어받은 단계)의 `WORKDIR`·`COPY`·`ADD`로 저장소의 파일에 잇는다. 잇지 못하면 `path`가 None이다.
+  다른 단계에서 가져온 파일(`--from`)과 `RUN`이 만들거나 옮긴 파일은 잇지 않는다. 빌드 폴더는 `Dockerfile`이 있는 폴더라고 본다.
+- 스크립트 안에서 만든 변수는 뺀다. 값을 주기 전에 읽은 이름(`PORT=${PORT:-8000}`)은 밖에서 받는 것이다.
+- 어느 길로 가도 값을 준 이름만 스크립트 안의 변수로 본다(`if`와 `else` 양쪽). 한쪽에서만 값을 준 이름을 뒤에서 읽으면 밖에서 받는지 알 수 없다(`unnamed`).
+- 함수 안에서만 읽는데 함수 밖이나 다른 함수가 값을 주는 이름도, 부르는 순서에 달려 있어 알 수 없다(`unnamed`).
+- `eval`·`${!이름}`·`envsubst`·`sh -c '…$…'`는 이름을 읽을 수 없고(`unnamed`), 다른 스크립트를 부르면 다 보지 못한 것이다(`calls_script`).
+- 셸이나 컨테이너가 스스로 주는 이름(`PWD`·`HOME`·`PATH`·`HOSTNAME` 등)은 뺀다.
+- 글자 모양으로 읽는 어림이다. `(( ))` 안에 `$` 없이 쓴 이름과, 같은 명령에만 준 값(`A=1 cmd $A`)의 바깥 이름은 놓친다.
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import posixpath
+import re
+import shlex
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .start_command import _exec_form, _final_stage, dockerfile_instructions
+
+_SHELLS = frozenset({"sh", "bash", "dash", "ash", "zsh", "ksh"})
+_INIT_WRAPPERS = frozenset({"tini", "dumb-init"})
+_SCRIPT_SUFFIXES = (".sh", ".bash")
+_SHELL_SHEBANG = re.compile(r"#![^\n]*\b(?:ba|da|a|z|k)?sh\b")
+_PROGRAM_DIRS = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
+_DOCKER_VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+
+_NAME = re.compile(r"[A-Za-z_]\w*")
+_ASSIGN = re.compile(r"([A-Za-z_]\w*)(?:\[[^\]\n]*\])?\+?=")
+_EMPTY_PARENS = re.compile(r"\([ \t]*\)")
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|(\\?)([\w.-]+))")
+_CLOSES = frozenset({"fi", "done", "esac", "}"})
+_LEADS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"})     # 뒤에 명령이 이어지는 말
+_DECLARES = frozenset({"export", "readonly", "declare", "typeset", "local"})
+_ONLY_NAMES_A_FILE = frozenset({"chmod", "chown", "echo", "printf", "cp", "mv", "ln", "rm", "ls", "cat", "touch", "sed", "test", "[", "[["})
+# 셸이나 컨테이너가 스스로 주는 이름
+_GIVEN = frozenset({"PWD", "OLDPWD", "IFS", "RANDOM", "SECONDS", "LINENO", "PPID", "UID", "EUID", "OPTARG", "OPTIND", "OPTERR", "REPLY",
+                    "HOSTNAME", "HOME", "PATH", "USER", "SHELL", "SHLVL", "FUNCNAME", "PIPESTATUS", "_"})
+
+
+@dataclass(frozen=True)
+class StartScript:
+    path: Path | None                                    # 저장소에서 찾지 못했으면 None
+    pointed_by: tuple[str, int, int]                     # (파일, 시작 줄, 끝 줄)
+
+
+@dataclass
+class ShellEnv:
+    hits: list[tuple[str, int]] = field(default_factory=list)          # (이름, 줄)
+    unnamed: bool = False                                               # 이름을 읽을 수 없거나 밖에서 받는지 알 수 없는 접근
+    calls_script: bool = False                                          # 다른 스크립트를 부른다
+
+
+_Instruction = tuple[str, str, int, int]                 # (명령, 인자, 시작 줄, 끝 줄)
+
+
+@dataclass(frozen=True)
+class _Start:
+    """ENTRYPOINT나 CMD 하나."""
+    args: str
+    items: list[str] | None                              # 배열 형식의 낱말들. 셸 형식이면 None
+    start: int
+    end: int
+
+
+@dataclass
+class _Branches:
+    """갈라지는 묶음 하나(`if`·`case`·반복문·함수·`{ }`). 갈래마다 값을 준 이름을 모아, 끝날 때 모든 갈래에 있는 것만 남긴다."""
+    kind: str
+    before: set[str]                                     # 갈라지기 전에 값을 준 이름
+    ends: list[set[str]] = field(default_factory=list)   # 갈래마다 끝났을 때의 이름. `exit`로 끝난 갈래는 넣지 않는다
+    covers_all: bool = False                             # `else`나 `*)`가 있어 반드시 한 갈래를 지난다
+    stopped: bool = False                                # 지금 갈래가 `exit`로 끝났다
+    in_pattern: bool = True                              # `case`에서 갈래의 이름표를 기다린다
+    number: int = 0                                      # 함수의 번호. 함수가 아니면 0
+
+
+# ---- `start_command`에서 빌려 쓰는 부분. 그 파일의 함수가 바뀌면 이 함수와 import만 고친다 ----
+
+def _read_dockerfile(text: str) -> tuple[list[_Instruction], _Start | None, _Start | None]:
+    """(명령 목록, 마지막 단계의 ENTRYPOINT, CMD)."""
+    entrypoint, command = (None if used is None else _Start(used[0], _exec_form(used[0]), used[1], used[2]) for used in _final_stage(text))
+    return dockerfile_instructions(text), entrypoint, command
+
+
+# ---- Dockerfile이 가리키는 스크립트 ----
+
+def find_start_scripts(root: Path, read: Callable[[Path], str], dockerfile: str = "Dockerfile") -> list[StartScript]:
+    """`dockerfile`의 마지막 단계가 시작할 때 띄우는 셸 스크립트. `read`는 읽지 못하면 빈 글을 돌려주는 안전 읽기 함수다."""
+    if not (root / dockerfile).exists():
+        return []
+    text = read(root / dockerfile).replace("\r\n", "\n")
+    instructions, entrypoint, command = _read_dockerfile(text)
+    files = _ImageFiles(root, instructions)
+    out: list[StartScript] = []
+    for args, start, end, program in _start_words(entrypoint, command):
+        named = args.endswith(_SCRIPT_SUFFIXES)
+        if not named and not program:
+            continue
+        path = files.find(args)
+        if not named and (path is None or not _SHELL_SHEBANG.match(read(path))):      # 확장자가 없는 프로그램은 첫 줄로 가린다
+            continue
+        script = StartScript(path, (dockerfile, start, end))
+        if script not in out:
+            out.append(script)
+    return out
+
+
+def _start_words(entrypoint: _Start | None, command: _Start | None) -> Iterator[tuple[str, int, int, bool]]:
+    """(낱말, 시작 줄, 끝 줄, 프로그램 자리인지). 셸 형식 ENTRYPOINT는 CMD를 무시한다."""
+    used = [item for item in (entrypoint, command) if item is not None]
+    if entrypoint is not None and entrypoint.args and entrypoint.items is None:
+        used = [entrypoint]
+    program_seen = False
+    for one in used:
+        for item in [one.args] if one.items is None else one.items:
+            for word in re.split(r"[\s;&|()\"']+", item):                          # `sh -c "./a.sh && ./b.sh"`도 낱말로 나눈다
+                if not word:
+                    continue
+                base = word.rsplit("/", 1)[-1]
+                wraps = word.startswith("-") or base in _SHELLS or base in _INIT_WRAPPERS or base == "exec"
+                yield word, one.start, one.end, not wraps and not program_seen
+                program_seen = program_seen or not wraps
+
+
+class _ImageFiles:
+    """마지막 단계의 이미지에 `COPY`·`ADD`로 들어간 파일이 저장소의 어느 파일인지."""
+
+    def __init__(self, root: Path, instructions: list[_Instruction]) -> None:
+        self.root = root
+        self.workdir = "/"
+        self.copies: list[tuple[list[str], str, bool]] = []              # (저장소 경로들, 컨테이너 경로, 폴더로 적었는지)
+        values: dict[str, str] = {}
+        for name, args, _, _ in _final_instructions(instructions):
+            if name in ("ENV", "ARG"):
+                values.update(_docker_values(_filled(args, values)))
+            elif name == "WORKDIR":
+                self.workdir = posixpath.normpath(posixpath.join(self.workdir, _filled(args, values)))
+            elif name in ("COPY", "ADD"):
+                self._copy(_filled(args, values))
+
+    def _copy(self, args: str) -> None:
+        while args.startswith("--"):
+            flag, _, args = args.partition(" ")
+            if flag.startswith("--from"):
+                return
+            args = args.lstrip()
+        try:
+            words = json.loads(args) if args.startswith("[") else shlex.split(args)
+        except (ValueError, RecursionError):
+            return
+        if not isinstance(words, list) or len(words) < 2 or not all(isinstance(word, str) for word in words):
+            return
+        *sources, target = words
+        folder = target.endswith(("/", "/.")) or target in (".", "..") or len(sources) > 1
+        self.copies.append((sources, posixpath.normpath(posixpath.join(self.workdir, target)), folder))
+
+    def find(self, word: str) -> Path | None:
+        if "$" in word:
+            return None
+        places = [posixpath.join(self.workdir, word)]
+        if "/" not in word:                                              # 경로 없이 적은 프로그램은 PATH에서 찾는다
+            places += [f"{folder}/{word}" for folder in _PROGRAM_DIRS]
+        for place in map(posixpath.normpath, places):
+            for sources, target, folder in reversed(self.copies):         # 같은 자리에 두 번 넣으면 뒤의 것이 남는다
+                for source in reversed(sources):
+                    if (found := self._match(place, source, target, folder)) is not None:
+                        return found
+        return None
+
+    def _match(self, place: str, source: str, target: str, folder: bool) -> Path | None:
+        source = posixpath.normpath(source.lstrip("/") or ".")
+        if source.startswith(".."):
+            return None
+        inside = posixpath.relpath(place, target)
+        if (self.root / source).is_dir():
+            wanted = None if inside.startswith("..") else posixpath.normpath(posixpath.join(source, inside))
+        elif place == target and not folder:
+            wanted = source
+        elif "/" not in inside and fnmatch.fnmatchcase(inside, posixpath.basename(source)):       # 폴더에 넣은 파일. `*.sh`도 여기서 맞춘다
+            wanted = posixpath.join(posixpath.dirname(source), inside)
+        else:
+            return None
+        return self.root / wanted if wanted and (self.root / wanted).is_file() else None
+
+
+def _final_instructions(instructions: list[_Instruction]) -> list[_Instruction]:
+    """마지막 단계의 명령. `FROM <앞 단계>`로 이어받았으면 그 단계의 명령을 앞에 붙인다."""
+    stages: dict[str, list[_Instruction]] = {}
+    current: list[_Instruction] = []
+    alias = None
+    for item in instructions:
+        if item[0] == "FROM":
+            if alias:
+                stages[alias] = current
+            tokens = [token for token in item[1].split() if not token.startswith("--")]
+            current = list(stages.get(tokens[0].lower() if tokens else "", []))
+            alias = tokens[2].lower() if len(tokens) >= 3 and tokens[1].upper() == "AS" else None
+        else:
+            current.append(item)
+    return current
+
+
+def _docker_values(args: str) -> dict[str, str]:
+    try:
+        words = shlex.split(args)
+    except ValueError:
+        return {}
+    if words and "=" not in words[0]:                                      # 옛 표기 `ENV 이름 값`
+        return {words[0]: " ".join(words[1:])} if len(words) > 1 else {}
+    return dict(word.split("=", 1) for word in words if "=" in word)
+
+
+def _filled(text: str, values: dict[str, str]) -> str:
+    return _DOCKER_VARIABLE.sub(lambda m: values.get(m.group(1) or m.group(2), m.group(0)), text)
+
+
+# ---- 스크립트가 읽는 환경변수 ----
+
+def shell_env(text: str) -> ShellEnv:
+    scanner = _Shell(text.lstrip("\ufeff").replace("\r\n", "\n"))
+    scanner.commands("")
+    return scanner.out
+
+
+class _Shell:
+    """셸 글을 앞에서부터 한 번 읽는다. 따옴표·주석·`$( )`·here-doc을 구분해, 셸이 펼치는 자리의 `$이름`만 본다."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.at = 0
+        self.out = ShellEnv()
+        self.own: set[str] = set()                       # 여기까지 어느 길로 와도 스크립트가 값을 준 이름
+        self.perhaps: set[str] = set()                   # 어떤 길에서만 값을 준 이름
+        self.outside: set[str] = set()                   # 밖에서 받는 이름
+        self.pending: list[str] = []                     # 지금 명령 앞에 적은 대입
+        self.blocks: list[_Branches] = []
+        self.functions = 0
+        self.defining = False                            # `이름()` 뒤라서 다음 `{`가 함수의 몸이다
+        self.given_in: dict[str, set[int]] = {}          # 이름마다 값을 준 함수(함수 밖이면 0)
+        self.read_in: dict[str, set[int]] = {}           # 이름마다 읽은 함수(함수 밖이면 0)
+        self.heredocs: list[tuple[bool, bool, str]] = [] # (앞 탭을 빼는지, 글자 그대로인지, 끝 표시)
+
+    # -- 명령
+
+    def commands(self, closer: str) -> None:
+        """`closer`(`)`나 `` ` ``)가 나오거나 글이 끝날 때까지 명령을 읽는다."""
+        words: list[str] = []
+        saved, self.pending = self.pending, []
+        own, blocks, self.blocks = set(self.own), self.blocks, list(self.blocks)
+        chained = False                                  # `&&`·`||` 뒤의 명령인지
+        while self.at < len(self.text):
+            char = self.text[self.at]
+            if char == closer and not (char == ")" and self._before_pattern(words, len(blocks))):
+                self.at += 1
+                break
+            if char in " \t":
+                self.at += 1
+            elif self.text.startswith("\\\n", self.at):
+                self.at += 2
+            elif char == "#":
+                self.at = self._line_end()
+            elif char == "\n":
+                self.at += 1
+                self._finish(words, chained)
+                words, chained = [], False
+                self._skip_heredocs()
+            elif char == ")":
+                self.at += 1
+                self._pattern(words)
+                words, chained = [], False
+            elif char in ";&|":
+                pair = self.text[self.at:self.at + 2]
+                self._finish(words, chained)
+                if pair in (";;", ";&"):
+                    self._next_branch(pattern=True)
+                words, chained = [], pair in ("&&", "||") or (chained and char == "|")
+                self.at += 2 if pair in ("&&", "||", ";;", ";&") else 1
+            elif char == "(" and words and (empty := _EMPTY_PARENS.match(self.text, self.at)):
+                self.at = empty.end()
+                words, self.defining = [], True
+            elif char == "(":
+                self.at += 1
+                self._finish(words, chained)
+                words = []
+                self.commands(")")
+            elif char in "<>":
+                self._redirect()
+            else:
+                word = self._word()
+                if word == "{" and words[:1] == ["function"]:
+                    words, self.defining = [], True
+                if not words and word in _LEADS:          # 뒤의 명령을 읽기 전에 알아야 그 안에서 읽는 이름의 자리를 안다
+                    self._lead(word, chained)
+                    chained = False
+                    continue
+                words.append(word)
+                assigned = _ASSIGN.match(word)
+                if assigned and all(map(_ASSIGN.match, words)):
+                    self.pending.append(assigned.group(1))
+        self._finish(words, chained)
+        self.pending = saved
+        if closer:                                       # `( )`와 `$( )` 안에서 준 값은 밖에 남지 않는다
+            self.own, self.blocks = own, blocks
+        else:
+            self._settle_functions()
+
+    _in_backticks = False
+
+    def _word(self) -> str:
+        start = self.at
+        while self.at < len(self.text):
+            char = self.text[self.at]
+            if char in " \t\n;&|()<>":
+                if char == "(" and _ASSIGN.fullmatch(self.text, start, self.at):       # 배열 `A=(…)`
+                    self.at += 1
+                    self.commands(")")
+                    continue
+                break
+            if char == "`" and self.at > start and self.text[start] != "`" and self._in_backticks:
+                break
+            self._piece(char)
+        if self.at == start:                              # 어떤 글자든 한 칸은 나아간다
+            self.at += 1
+        return self.text[start:self.at]
+
+    def _piece(self, char: str) -> None:
+        """낱말 안의 한 조각을 지나간다."""
+        if char == "\\":
+            self.at += 2
+        elif char == "'":
+            self._single()
+        elif char == '"':
+            self.at += 1
+            self._double('"')
+        elif char == "$":
+            self._dollar(quoted=False)
+        elif char == "`":
+            self._backticks()
+        else:
+            self.at += 1
+
+    def _finish(self, words: list[str], chained: bool) -> None:
+        """명령 하나가 끝났다. 값을 준 이름과 다른 스크립트를 부르는지를 적는다."""
+        self.pending = []
+        if not words:
+            return
+        first = words[0]
+        if first in _CLOSES:
+            self._close()
+            return
+        if first == "function":                           # 몸이 다음 줄에서 시작한다
+            self.defining = True
+            return
+        if first in ("for", "select", "case"):
+            self.blocks.append(_Branches(first, set(self.own)))
+            if first != "case" and len(words) > 1:
+                self._give(words[1], sure=True)
+            return
+        sure = not chained
+        given = []
+        while words and (assigned := _ASSIGN.match(words[0])):
+            given.append(assigned.group(1))
+            words = words[1:]
+        if not words:                                     # 뒤에 명령이 있으면 그 명령에만 주는 값이다
+            for name in given:
+                self._give(name, sure)
+            return
+        self._command([word.strip("\"'") for word in words], words, sure)
+
+    def _command(self, words: list[str], raw: list[str], sure: bool) -> None:
+        program, args = words[0].rsplit("/", 1)[-1], words[1:]
+        plain = [arg for arg in args if not arg.startswith("-")]
+        if program == "exit" and sure and self.blocks:
+            self.blocks[-1].stopped = True
+        elif program in _DECLARES:
+            for arg in raw[1:]:
+                if assigned := _ASSIGN.match(arg):
+                    self._give(assigned.group(1), sure)
+        elif program in ("read", "unset"):
+            for name in plain:
+                self._give(name, sure)
+        elif program == "getopts":
+            self._give(plain[1] if len(plain) > 1 else "", sure)
+        elif program in ("eval", "envsubst"):
+            self.out.unnamed = True
+        elif program == "printenv":
+            for name in plain:
+                self._read(name, self.at - 1)
+        elif program in (".", "source"):                  # 가상환경을 켜는 `activate`는 앱의 설정을 읽지 않는다
+            self.out.calls_script = self.out.calls_script or not plain or plain[0].rsplit("/", 1)[-1] != "activate"
+        elif program in _SHELLS and any(re.fullmatch(r"-\w*c", arg) for arg in args):
+            self.out.unnamed = self.out.unnamed or any("$" in arg for arg in raw if arg.startswith("'"))
+            self.out.calls_script = self.out.calls_script or any(".sh" in arg for arg in args)
+        elif program not in _ONLY_NAMES_A_FILE and ((program in _SHELLS and plain) or any(word.endswith(_SCRIPT_SUFFIXES) for word in words)):
+            self.out.calls_script = True
+
+    def _give(self, name: str, sure: bool) -> None:
+        if _NAME.fullmatch(name):
+            (self.own if sure else self.perhaps).add(name)
+            self.given_in.setdefault(name, set()).add(self._function())
+
+    # -- 갈라지는 묶음
+
+    def _lead(self, word: str, chained: bool) -> None:
+        block = self.blocks[-1] if self.blocks else None
+        if word in ("if", "while", "until"):
+            self.blocks.append(_Branches(word, set(self.own)))
+        elif word == "{":
+            kind = "function" if self.defining else "chained" if chained else "group"
+            self.functions += self.defining
+            self.blocks.append(_Branches(kind, set(self.own), number=self.functions if self.defining else 0))
+            self.defining = False
+        elif block is None:
+            return
+        elif word == "then" and block.kind == "if" and not block.ends or word == "do" and block.kind in ("while", "until"):
+            block.before = set(self.own)                  # 첫 조건은 반드시 한 번 지난다
+        elif word in ("elif", "else") and block.kind == "if":
+            self._next_branch()
+            block.covers_all = word == "else"
+
+    def _next_branch(self, *, pattern: bool = False) -> None:
+        if not self.blocks:
+            return
+        block = self.blocks[-1]
+        if not block.stopped:
+            block.ends.append(self.own)
+        self.perhaps |= self.own - block.before
+        self.own, block.stopped, block.in_pattern = set(block.before), False, pattern
+
+    def _before_pattern(self, words: list[str], outer: int) -> bool:
+        """`$( )` 안의 `)`가 닫는 괄호가 아니라 `case`의 이름표 끝인지. `outer`는 `$( )` 밖의 묶음 수다."""
+        if words[:1] in (["case"], ["esac"]):
+            return words[0] == "case"
+        return len(self.blocks) > outer and self.blocks[-1].kind == "case" and self.blocks[-1].in_pattern
+
+    def _pattern(self, words: list[str]) -> None:
+        """`case`의 이름표 `값)`. 첫 이름표는 `case … in 값)`처럼 같은 줄에 올 수 있다."""
+        if words[:1] == ["case"]:
+            self._finish(words, False)
+        if self.blocks and self.blocks[-1].kind == "case":
+            self.blocks[-1].in_pattern = False
+            self.blocks[-1].covers_all = self.blocks[-1].covers_all or words[-1:] == ["*"]
+
+    def _close(self) -> None:
+        if not self.blocks:
+            return
+        block = self.blocks.pop()
+        if block.kind == "group":
+            return
+        if not block.stopped and not (block.kind == "case" and block.in_pattern):
+            block.ends.append(self.own)
+        self.perhaps |= self.own - block.before
+        ends = block.ends if block.covers_all else [*block.ends, block.before]
+        self.own = set.intersection(*ends) if ends else set(block.before)
+
+    def _function(self) -> int:
+        """지금 읽는 자리가 들어 있는 함수. 함수 밖이면 0."""
+        return next((block.number for block in reversed(self.blocks) if block.number), 0)
+
+    def _settle_functions(self) -> None:
+        for name, readers in self.read_in.items():
+            if 0 not in readers and self.given_in.get(name, set()) - readers:
+                self.out.unnamed = True
+
+    # -- 펼치는 자리
+
+    def _read(self, name: str, position: int) -> None:
+        if not _NAME.fullmatch(name) or name in self.own or name in self.pending or name in _GIVEN or name.startswith("BASH"):
+            return
+        if name in self.perhaps and name not in self.outside:
+            self.out.unnamed = True
+        self.outside.add(name)
+        self.read_in.setdefault(name, set()).add(self._function())
+        self.out.hits.append((name, self.text.count("\n", 0, position) + 1))
+
+    def _dollar(self, *, quoted: bool) -> None:
+        start = self.at
+        following = self.text[start + 1:start + 2]
+        if following == "(":
+            self.at += 2
+            self.commands(")")
+        elif following == "{":
+            self._braces()
+        elif following == "'" and not quoted:
+            self.at += 1
+            self._single(escapes=True)
+        elif name := _NAME.match(self.text, start + 1):
+            self.at = name.end()
+            self._read(name.group(), start)
+        else:
+            self.at += 1 if following in ("", '"') else 2                # `$1`·`$@`·`$?`
+
+    def _braces(self) -> None:
+        """`${이름…}`. 뒤에 적은 기본값 안의 이름도 읽는다."""
+        start = self.at
+        self.at += 2
+        mark = self.text[self.at:self.at + 1]
+        if mark in ("!", "#") and _NAME.match(self.text, self.at + 1):
+            self.at += 1
+        name = _NAME.match(self.text, self.at)
+        if name is not None:
+            self.at = name.end()
+            if mark == "!":
+                self.out.unnamed = True
+            self._read(name.group(), start)
+        gives = re.compile(r":?=").match(self.text, self.at)
+        self._double("}")
+        if name is not None and gives:
+            self._give(name.group(), sure=True)
+
+    def _double(self, closer: str) -> None:
+        """큰따옴표 안이나 `${ }` 안. `$`와 `` ` ``만 펼친다."""
+        while self.at < len(self.text):
+            char = self.text[self.at]
+            if char == closer:
+                self.at += 1
+                return
+            if char == "\\":
+                self.at += 2
+            elif char == "$":
+                self._dollar(quoted=True)
+            elif char == "`":
+                self._backticks()
+            elif char == '"':                             # `${A:-"…"}`
+                self.at += 1
+                self._double('"')
+            else:
+                self.at += 1
+
+    def _backticks(self) -> None:
+        self.at += 1
+        if self._in_backticks:                            # 닫는 자리
+            return
+        self._in_backticks = True
+        self.commands("`")
+        self._in_backticks = False
+
+    def _single(self, *, escapes: bool = False) -> None:
+        self.at += 1
+        while self.at < len(self.text) and self.text[self.at] != "'":
+            self.at += 2 if escapes and self.text[self.at] == "\\" else 1
+        self.at += 1
+
+    # -- 줄 단위
+
+    def _line_end(self) -> int:
+        end = self.text.find("\n", self.at)
+        return len(self.text) if end < 0 else end
+
+    def _redirect(self) -> None:
+        if self.text.startswith("<<<", self.at):
+            self.at += 3
+        elif here := _HEREDOC.match(self.text, self.at):
+            self.at = here.end()
+            literal = here.group(2) or here.group(3)
+            self.heredocs.append((bool(here.group(1)), bool(literal or here.group(4)), literal or here.group(5)))
+        else:                                             # `>&2`의 `&`는 명령을 끊지 않는다
+            self.at += 2 if self.text[self.at + 1:self.at + 2] == "&" else 1
+
+    def _skip_heredocs(self) -> None:
+        """here-doc 본문. 끝 표시를 따옴표로 감싸지 않았으면 셸이 `$이름`을 펼친다."""
+        waiting, self.heredocs = self.heredocs, []
+        for tabbed, literal, ending in waiting:
+            start = self.at
+            while self.at < len(self.text):
+                end = self._line_end()
+                line = self.text[self.at:end]
+                body_end, self.at = self.at, end + 1
+                if (line.lstrip("\t") if tabbed else line) == ending:
+                    break
+            else:
+                body_end = len(self.text)
+            after = self.at
+            if not literal:
+                whole, self.text, self.at = self.text, self.text[:body_end], start
+                self._double("")
+                self.text = whole
+            self.at = min(after, len(self.text))

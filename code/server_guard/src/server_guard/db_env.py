@@ -14,6 +14,9 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
 - 이름을 읽을 수 없는 접근(`os.getenv(f"P_{x}")`, `process.env[key]`)이 있으면 `env_names`를 확정하지 않는다. 이유는 `dynamic_name`이다.
 - Spring의 `${이름}`은 설정 파일이 값을 줄 수도 있다. 같은 이름이 설정 파일의 `${…}` 밖에도 나오고 코드가 환경변수로 직접 읽지도 않으면 `env_names`를 확정하지 않는다. 이유는 `config_key`다. `application`·`bootstrap`이 아닌 설정 파일이 주는 값은 가리지 못한다.
 - YAML 설정에 여러 줄 글(`|`·`>`)이나 한 줄에서 짝이 맞지 않는 따옴표가 있으면 `#` 뒤가 글인지 주석인지 가리지 않는다. `#` 뒤에만 나오는 `${이름}`이 있으면 `env_names`를 확정하지 않는다. 이유는 `dynamic_name`이다. 설정 파일이 값을 주는 이름인지도 `#` 뒤까지 보고 정한다.
+- 시작 명령이 가리키는 셸 스크립트가 읽는 환경변수도 넣는다(`start_scripts`). 가리키는 근거가 없는 `.sh`는 읽지 않는다.
+  스크립트를 저장소에서 찾지 못했거나 그 스크립트가 다른 스크립트를 부르면 `env_names`를 확정하지 않는다. 이유는 `incomplete_scan`이다.
+- `Dockerfile.prod`처럼 옆에 있는 `Dockerfile.*`의 시작 스크립트도 본다. 어느 파일로 띄우는지 알 수 없어, 거기에만 있는 이름이 있으면 `env_names`를 확정하지 않는다. 이유는 `execution_condition_not_selected`다.
 - 신호가 없으면 `unknown`이다. 못 찾은 것이지 없다고 확인한 것이 아니다.
 - 응답 모양은 `build_run_mock`(④)과 같고, 결과 기록 형식(docs/02_technical-design/PoC-결과기록-형식-20261224.md)을 따른다.
 - `test`·`build`·`dist`·`target` 같은 폴더는 서비스 실행에 쓰는 코드가 아니라고 보고 건너뛴다(②와 같은 목록).
@@ -42,6 +45,7 @@ from .analyzer_rules import (
     MAVEN_NON_PROJECT_BLOCKS, MAX_DIRS, NODE_ONLY_DB_MARKERS, XML_COMMENT, blank_matches,
     is_secret_file, java_runtime_dependencies, mask_js_noncode, package_name, pep621_dependencies, rel,
 )
+from .start_scripts import find_start_scripts, shell_env
 
 MAX_READ_FILES = 2000                                                    # 읽을 파일 수 상한. ②의 `MAX_SOURCE_FILES`에 맞췄다
 # `IGNORED_DIR_NAMES`(`.git`·`node_modules`·가상환경) 밖에 더 건너뛰는 폴더. #462 `entry_port`의 목록에 맞췄다.
@@ -158,7 +162,7 @@ def _is_file(entry: os.DirEntry[str]) -> bool:
 
 
 def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]]) -> dict[str, Any]:
-    """C-02: `os.getenv`·`os.environ`·`process.env`·`System.getenv`·Java `@Value`와 Spring 설정의 `${이름}`에서 이름을 모은다."""
+    """C-02: `os.getenv`·`os.environ`·`process.env`·`System.getenv`·Java `@Value`·Spring 설정의 `${이름}`·시작 스크립트에서 이름을 모은다."""
     found: list[tuple[str, str, int]] = []                              # (이름, 파일, 줄)
     unnamed = False                                                      # 이름을 읽지 못한 접근이 있었나
     direct: set[str] = set()                                             # 코드가 환경변수로 직접 읽는 이름
@@ -194,19 +198,53 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
             found += [(env, rel(root, path), line) for env, line in hits if env is not None]
         except (SyntaxError, ValueError, RecursionError):
             errors.append({"code": "parse_error", "path": rel(root, path)})
+    started, variants, unread, unnamed_in_script = _script_env(root, errors)
+    unnamed = unnamed or unnamed_in_script
+    direct |= {env for env, _, _ in started}
+    found += started
+    known = {env for env, _, _ in found}
+    only_in_variants = [hit for hit in variants if hit[0] not in known]
+    found += only_in_variants
+    incomplete = bool(errors) or unread
     if not found:       # 못 읽은 곳이 있으면 신호가 없는 것이 아니라 다 보지 못한 것이다
-        return _field("unknown", reason="incomplete_scan" if errors else "dynamic_name" if unnamed else "no_signal")
+        return _field("unknown", reason="incomplete_scan" if incomplete else "dynamic_name" if unnamed else "no_signal")
     places = sorted({(path, line) for _, path, line in found})
     names = sorted({env for env, _, _ in found})
     evidence = [_ev(path, line) for path, line in places]
     from_config = bool(supplied.difference(direct).intersection(names))   # 환경변수인지 설정 파일의 값인지 알 수 없는 이름
-    if errors or unnamed or from_config:      # 다 보지 못했거나 가릴 수 없다. 확정값은 에이전트가 고칠 수 없어 후보로 남긴다
+    if incomplete or unnamed or from_config or only_in_variants:      # 다 보지 못했거나 가릴 수 없다. 확정값은 에이전트가 고칠 수 없어 후보로 남긴다
         candidates = [{"value": name, "evidence": [_ev(path, line) for path, line in
                                                    sorted({(p, n) for env, p, n in found if env == name})]}
                       for name in names]
         return _field("candidate", evidence=evidence, candidates=candidates,
-                      reason="incomplete_scan" if errors else "dynamic_name" if unnamed else "config_key")
+                      reason="incomplete_scan" if incomplete else "dynamic_name" if unnamed else "config_key" if from_config
+                      else "execution_condition_not_selected")
     return _field("confirmed", names, evidence)
+
+
+def _script_env(root: Path, errors: list[dict[str, Any]]) -> tuple[list[tuple[str, str, int]], list[tuple[str, str, int]], bool, bool]:
+    """시작 스크립트가 읽는 이름: (`Dockerfile`의 것, `Dockerfile.*`의 것, 보지 못한 스크립트가 있는지, 이름을 읽지 못한 접근이 있는지)."""
+    started: list[tuple[str, str, int]] = []
+    variants: list[tuple[str, str, int]] = []
+    unread = unnamed = False
+    seen: set[Path] = set()
+    others = sorted(path.name for path in root.glob("Dockerfile.*") if path.is_file() and not is_secret_file(path.name.lower()))
+    for dockerfile in ("Dockerfile", *others):
+        for script in find_start_scripts(root, lambda path: _read(path, root, errors), dockerfile):
+            if script.path is None:
+                unread = True
+                continue
+            if script.path in seen:                                      # 여러 파일이 같은 스크립트를 가리키면 `Dockerfile`의 것으로 본다
+                continue
+            seen.add(script.path)
+            try:
+                shell = shell_env(_read(script.path, root, errors))
+            except RecursionError:
+                errors.append({"code": "parse_error", "path": rel(root, script.path)})
+                continue
+            unread, unnamed = unread or shell.calls_script, unnamed or shell.unnamed
+            (started if dockerfile == "Dockerfile" else variants).extend((env, rel(root, script.path), line) for env, line in shell.hits)
+    return started, variants, unread, unnamed
 
 
 def _names_from_os(tree: ast.AST) -> dict[str, str]:
