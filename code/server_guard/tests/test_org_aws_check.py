@@ -35,7 +35,7 @@ BROKER_ACCT = "999988887777"
 OTHER = "444455556666"
 BROKER = f"arn:aws:iam::{BROKER_ACCT}:role/cpc-broker"
 PREFIX = "cpc-"
-TEMPLATE = Path(__file__).resolve().parents[3] / "docs/02_technical-design/policies/CFN템플릿-기관설정-v06.json"
+TEMPLATE = Path(__file__).resolve().parents[3] / "docs/02_technical-design/policies/CFN템플릿-기관설정-v07.json"
 ROLE_RESOURCES = {"read": "ReadRole", "delete": "DeleteRole", "tag": "TagRole"}
 DEPLOY_ROLE_RESOURCES = {"deploy": "DeployRole", "server": "ServerRole"}       # 배포를 켰을 때만 생기는 역할
 
@@ -45,7 +45,7 @@ def _account(**over) -> OrgCloudAccount:
                   read_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}read",
                   delete_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}delete",
                   tag_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}tag",
-                  template_version="org-setup-v06")
+                  template_version="org-setup-v07")
     fields.update(over)
     return OrgCloudAccount(**fields)
 
@@ -342,7 +342,7 @@ def test_role_arn_must_match_the_stored_link():
     ([], "version_tag_missing"),
     (None, "version_tag_missing"),
     ([{"Key": "cpc-template-version", "Value": "org-setup-v00"}], "version_mismatch"),
-    ([{"Key": "other-template-version", "Value": "org-setup-v06"}], "version_tag_missing"),
+    ([{"Key": "other-template-version", "Value": "org-setup-v07"}], "version_tag_missing"),
 ])
 def test_template_version_tag_is_checked_on_each_role(tags, code):
     roles = _template_roles()
@@ -549,7 +549,7 @@ def test_extra_inline_policy_is_rejected():
 def test_renamed_inline_policy_is_rejected_without_reading_it():
     roles = _template_roles()
     inline = copy.deepcopy(INLINE)
-    inline["cpc-read"] = {"renamed": inline["cpc-read"].pop("org-read-v05")}
+    inline["cpc-read"] = {"renamed": inline["cpc-read"].pop("org-read-v06")}
     iam = FakeIam(roles, inline=inline)
     result, _ = _check(iam)
     assert _codes(result) == {("policy_inline_mismatch", "read")}
@@ -595,7 +595,7 @@ def test_denied_policy_read_means_that_role_is_not_checked(op):
 
 
 def test_missing_template_reference_stops_before_any_call(monkeypatch, tmp_path):
-    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v06", tmp_path / "없음.json")
+    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v07", tmp_path / "없음.json")
     org_aws._load_template.cache_clear()
     sts, iam = FakeSts(), FakeIam(_template_roles())
     try:
