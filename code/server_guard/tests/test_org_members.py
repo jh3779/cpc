@@ -86,7 +86,7 @@ def test_register_creates_the_institution_and_its_first_manager_with_a_record(db
     assert org.startswith("inst_") and member.startswith("mem_") and store.manages(7, org)
     with db.transaction() as tx:
         row = tx.one("SELECT name, mode, member_cap, tag_prefix FROM institutions")
-    assert row == {"name": "가상 교육원", "mode": "institution", "member_cap": 30, "tag_prefix": None}
+    assert row == {"name": "가상 교육원", "mode": "academy", "member_cap": 30, "tag_prefix": None}
     assert [(e["event"], e["code"]) for e in log.entries] == [("org_changed", "institution_created"),
                                                               ("org_changed", "manager_registered")]
     assert log.entries[1]["details"] == {"actor_id": "service", "institution_id": org, "member_id": member}

@@ -30,7 +30,7 @@ from .discord_delivery_shared import timestamp
 
 MANAGER, STUDENT, APPROVER = "institution_manager", "student", "approver"
 ACTIVE = "active"
-PERSONAL, INSTITUTION = "personal", "institution"    # `institutions.mode`
+PERSONAL, ACADEMY = "personal", "academy"            # `institutions.mode` (ERD의 값)
 MEMBER_CAP = 30                                      # 기관마다. 활성 교육생만 센다(D-119 ①)
 AUDIT_FILE = "org_audit.jsonl"
 ENV_STATE_DIR = "SERVER_GUARD_WEB_STATE_DIR"
@@ -150,7 +150,7 @@ def _create_institution(tx, name: str) -> str:
     # 번호를 이름에서 만든다. 같은 이름을 동시에 만들어도 기본 키가 하나만 받는다
     institution_id = "inst_" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:24]
     try:
-        tx.insert("institutions", institution_id=institution_id, name=name, mode=INSTITUTION, member_cap=MEMBER_CAP,
+        tx.insert("institutions", institution_id=institution_id, name=name, mode=ACADEMY, member_cap=MEMBER_CAP,
                   created_at=timestamp(datetime.now(timezone.utc)))
     except Duplicate:
         raise Refused(f"같은 이름의 기관이 이미 있어요. 담당자가 없다면 --institution {institution_id}로 등록해 주세요.") from None
