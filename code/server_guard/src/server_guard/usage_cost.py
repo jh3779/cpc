@@ -133,6 +133,7 @@ class Interval:
     public_ip: bool | None = None
     disputed: frozenset[str] = frozenset()    # 출처끼리 값이 달라 모르는 사양
     in_bin: bool = False                      # 지운 뒤 휴지통에 남아 있던 구간. 요금은 지우기 전과 같다
+    before: int = 0                           # 묻는 기간보다 앞서 이어진 시간(초). `start`는 기간의 시작으로 옮겨 둔다
 
     @property
     def confirmed(self) -> bool:
@@ -515,7 +516,7 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
             if since is not None and item.end is not None and item.end <= since:
                 continue
             if since is not None and item.start < since:
-                item = replace(item, start=since)
+                item = replace(item, start=since, before=item.seconds(since))
             why = set(item.reasons)
             if seen_until is None:
                 why.add(NOT_COLLECTED)
@@ -577,7 +578,7 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
             if hourly is None:
                 uncosted.add("no_price")
             else:
-                server += server_cost(hourly, seconds)
+                server += server_cost(hourly, item.before + seconds) - server_cost(hourly, item.before)   # 최소 60초를 기간마다 다시 받지 않는다
             public = spec(item, "public_ip")
             if public is None:
                 uncosted.add("public_ip_unknown")
