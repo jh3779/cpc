@@ -38,7 +38,7 @@ if [ ! -f "$release/.ready" ]; then
   (cd "$release" && sha256sum -c --quiet SHA256SUMS) || die "푼 파일의 해시가 다르다"
   "$python" -m venv "$release/venv"
   "$release/venv/bin/python" -m pip install --quiet --disable-pip-version-check --only-binary :all: --require-hashes \
-    -r "$release/code/server_guard/requirements-web.txt"
+    -r "$release/code/server_guard/requirements-web.txt" || die "패키지를 설치하지 못했다(서비스는 그대로 둔다)"
   chmod -R a+rX,go-w "$release"
   touch "$release/.ready"
 fi
@@ -53,7 +53,7 @@ runuser -u caddy -- caddy validate --adapter caddyfile --config "$caddyfile.new"
 
 # 3. 멈추고 백업한 뒤 바꾼다
 previous=$(readlink /opt/cpc/current || true)
-backup=/var/backups/cpc/$(date -u +%Y%m%dT%H%M%SZ)
+backup=/var/backups/cpc/$(date -u +%Y%m%dT%H%M%SZ)-$$
 install -d -m 0700 /var/backups/cpc "$backup"
 rollback() {
   trap - ERR
@@ -68,6 +68,8 @@ rollback() {
     systemctl start cpc-web || true
     echo "직전 판으로 되돌렸다: $previous" >&2
   else
+    systemctl disable cpc-web || true       # 재부팅 때 저절로 뜨지 않게
+    rm -f /opt/cpc/current
     echo "직전 판이 없어 서비스를 멈춰 두었다" >&2
   fi
   echo "로그: journalctl -u cpc-web -n 50 · 멈추기 전 DB 사본: $backup" >&2

@@ -33,6 +33,7 @@ sdk = [
 web = [                        # 웹 서버에서 API를 띄울 때만(시험 도구 없이). `requirements-web.txt`는 이 묶음을 해시까지 고정해 내보낸 파일이다
     "boto3==1.44.5",
     "fastapi==0.120.1",
+    "httpx==0.28.1",
     "python-multipart==0.0.34",
     "uvicorn==0.38.0",
 ]

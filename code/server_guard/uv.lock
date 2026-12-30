@@ -2032,6 +2032,7 @@ sdk = [
 web = [
     { name = "boto3" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "python-multipart" },
     { name = "uvicorn" },
 ]
@@ -2064,6 +2065,7 @@ sdk = [
 web = [
     { name = "boto3", specifier = "==1.44.5" },
     { name = "fastapi", specifier = "==0.120.1" },
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "python-multipart", specifier = "==0.0.34" },
     { name = "uvicorn", specifier = "==0.38.0" },
 ]
