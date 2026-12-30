@@ -172,6 +172,15 @@ STORE = "import psycopg\nimport redis\npsycopg.connect(URL)\nredis.Redis(HOST)\n
 UNNAMED = "from sqlalchemy import create_engine\nengine = create_engine(url)\n"
 
 
+def declared_only(project_root):
+    """의존성 선언만 보는 ③ 도구. 도구가 후보로 둔 DB를 모델이 확정할 때를 보려고 연결 코드의 근거를 뺀다."""
+    response = analyze_env_db(project_root)
+    options = [{**option, "evidence": [entry for entry in option["evidence"] if entry["path"] == "requirements.txt"]}
+               for option in response["fields"]["db_candidates"]["candidates"]]
+    response["fields"]["db_candidates"].update(status="candidate", candidates=options, reason="declared_dependency_only")
+    return response
+
+
 @pytest.mark.parametrize("called", [True, False])
 @pytest.mark.parametrize("declared, text, given, status, names", [
     (("psycopg", "redis"), STORE, {"postgres": 3, "redis": 4}, "confirmed", ["postgres", "redis"]),
@@ -195,14 +204,15 @@ def test_every_arm_confirms_a_database_by_the_same_rule(setup, tmp_path, declare
 
         def json_call(self, prompt, *, strict=False):
             return {"fields": {"db_candidates": item}}
-    zero = run_arm0(root, case_id="01", commit="c", **PARTS)
+    parts = {**PARTS, "inspect_env": declared_only}
+    zero = run_arm0(root, case_id="01", commit="c", **parts)
     assert zero["fields"]["db_candidates"]["status"] == "candidate"
     looked = reply(ask(*[("analyze_env_db", {})] * called, ("read_file", {"path": "main.py"})))
     records = [run_arm1(zero, root, Model(), synthetic_case=True)]
     setup.replies = [looked, reply(answer(db_candidates=item))]
-    records.append(run_arm2(root, case_id="01", commit="c", **setup.common, **PARTS))
+    records.append(run_arm2(root, case_id="01", commit="c", **setup.common, **parts))
     setup.replies = [reply(answer()), reply(answer()), looked, reply(answer(db_candidates=item)), reply(answer())]
-    records.append(run_arm3(root, case_id="01", commit="c", **{**setup.common, "budget": new_budget()}, **PARTS))
+    records.append(run_arm3(root, case_id="01", commit="c", **{**setup.common, "budget": new_budget()}, **parts))
     for record in records:
         got = record["fields"]["db_candidates"]
         refused = [error.get("field") for error in record["errors"] if error["code"] == "llm_field_rejected"]

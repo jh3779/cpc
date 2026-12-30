@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 
 import pytest
 
@@ -187,6 +188,108 @@ def test_a_driver_declaration_alone_is_only_a_candidate(tmp_path):
     response = analyze_env_db(root)
     assert response["fields"]["db_candidates"]["status"] == "candidate"
     assert list(_dbs(response)) == ["postgres"]
+
+
+PG = "psycopg2-binary\n"
+SPRING = "src/main/resources/application"
+
+
+@pytest.mark.parametrize(("files", "expected"), [
+    ({"requirements.txt": PG, "db.py": 'import psycopg2\nconn = psycopg2.connect(host="db")\n'}, {"postgres": [("db.py", 2), ("requirements.txt", 1)]}),
+    ({"db.py": 'import sqlite3\nconn = sqlite3.connect("app.db")\n'}, {"sqlite": [("db.py", 2)]}),
+    ({"config.py": 'from sqlalchemy import URL\nurl = URL.create(\n    drivername="postgresql+asyncpg",\n)\n'}, {"postgres": [("config.py", 3)]}),
+    ({"config.py": 'from sqlalchemy.engine import URL\nurl = URL.create("mysql+pymysql", host="db")\n'}, {"mysql": [("config.py", 2)]}),
+    ({"prisma/schema.prisma": 'datasource db {\n  provider = "mysql"\n  url      = env("DATABASE_URL")\n}\n'}, {"mysql": [("prisma/schema.prisma", 2)]}),
+    ({f"{SPRING}.yml": "spring:\n  datasource:\n    url: jdbc:h2:mem:app\n"}, {"h2": [(f"{SPRING}.yml", 3)]}),
+    # 주소의 일부만 기본값이면 종류는 정해져 있다
+    ({f"{SPRING}.properties": "spring.datasource.url=jdbc:postgresql://${DB_HOST:localhost}/app\n"}, {"postgres": [(f"{SPRING}.properties", 1)]}),
+    # 이름이 DB를 정하면 기본값이 있어도 종류는 바뀌지 않는다
+    ({"cache.py": 'import os\nurl = os.environ["REDIS_URL"]\n'}, {"redis": [("cache.py", 2)]}),
+    ({f"{SPRING}.yml": "spring:\n  datasource:\n    url: jdbc:h2:mem:app\n---\nspring:\n  profiles: test\n  h2:\n    console:\n      enabled: true\n"},
+     {"h2": [(f"{SPRING}.yml", 3)]}),
+    ({"cache.py": 'import os\nREDIS_URL = os.getenv("REDIS_URL", "redis://localhost")\n'}, {"redis": [("cache.py", 2)]}),
+])
+def test_a_single_connected_database_is_confirmed(tmp_path, files, expected):
+    response = analyze_env_db(_project(tmp_path, files))
+    field = response["fields"]["db_candidates"]
+    assert (field["status"], field["value"], field["reason"]) == ("confirmed", None, None)
+    assert {name: [(e["path"], e["line_start"]) for e in evidence] for name, evidence in _dbs(response).items()} == expected
+
+
+def test_redis_beside_one_database_does_not_stop_the_confirmation(tmp_path):
+    code = 'import psycopg2, redis\nconn = psycopg2.connect(host="db")\ncache = redis.Redis(host="cache")\n'
+    response = analyze_env_db(_project(tmp_path, {"app.py": code}))
+    assert response["fields"]["db_candidates"]["status"] == "confirmed"
+    assert list(_dbs(response)) == ["postgres", "redis"]
+
+
+@pytest.mark.parametrize(("files", "reason", "names"), [
+    # 둘 이상이거나, 하나라도 연결하는 줄이 없다
+    ({"app.py": 'import psycopg2, sqlite3\na = psycopg2.connect(host="db")\nb = sqlite3.connect("x.db")\n'}, "multiple_datastores", ["postgres", "sqlite"]),
+    ({"requirements.txt": "redis\n", "app.py": 'import psycopg2\na = psycopg2.connect(host="db")\n'}, "multiple_datastores", ["postgres", "redis"]),
+    ({f"{SPRING}.properties": "spring.datasource.url=jdbc:postgresql://db/app\n",
+      f"{SPRING}-local.properties": "spring.datasource.url=jdbc:h2:mem:testdb\n"}, "multiple_datastores", ["h2", "postgres"]),
+    # 이름이 없는 연결은 드라이버가 하나뿐이어도 확정하지 않는다
+    ({"requirements.txt": PG, "db.py": "engine = create_engine(DATABASE_URL)\n"}, "declared_dependency_only", ["postgres"]),
+    # 종류가 환경변수의 기본값으로만 적혀 있다
+    ({"db.py": 'import os\nDATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./app.db")\n'}, "env_default", ["sqlite"]),
+    ({"db.py": 'import os\nDATABASE_URL = os.environ.get("DATABASE_URL") or "sqlite:///./app.db"\n'}, "env_default", ["sqlite"]),
+    ({"db.py": 'import os\nurl = os.getenv("DATABASE_URL")\nif not url:\n    url = "sqlite:///./app.db"\n'}, "env_default", ["sqlite"]),
+    ({"db.py": 'import os\nurl = os.getenv("DATABASE_URL") or f"mysql://{os.getenv(\'U\')}@{h}/app"  # 기본\n'}, "env_default", ["mysql"]),
+    ({"db.py": 'import os, sqlite3\nif os.getenv("LOCAL"):\n    conn = sqlite3.connect("app.db")\n'}, "env_default", ["sqlite"]),
+    ({"config.py": 'class Settings(BaseSettings):\n    DATABASE_URL: str = "sqlite:///./app.db"\n'}, "env_default", ["sqlite"]),
+    ({"settings.py": 'import os\nDATABASES = {"default": {"ENGINE": os.environ.get("SQL_ENGINE", "django.db.backends.sqlite3")}}\n'}, "env_default", ["sqlite"]),
+    ({"db.py": 'from settings import get_env\nURL = get_env("DATABASE_URL", "sqlite:///./app.db")\n'}, "env_default", ["sqlite"]),
+    ({"db.py": 'import os\nurl = os.environ["DATABASE_URL"]\nLOCAL_URL = "sqlite:///./app.db"\n'}, "env_default", ["sqlite"]),
+    ({"db.js": "let url = process.env.DB_URL;\nif (!url) { url = 'postgres://localhost/app'; }\n"}, "env_default", ["postgres"]),
+    ({"db.js": "const { DB_URL = 'postgres://localhost/app' } = process.env;\n"}, "env_default", ["postgres"]),
+    ({"db.js": "const url = process.env.DATABASE_URL || 'postgres://localhost/app';\n"}, "env_default", ["postgres"]),
+    ({"db.js": "const url = process.env.DATABASE_URL ?? 'mysql://localhost/app';\n"}, "env_default", ["mysql"]),
+    ({"app.module.ts": "DB_TYPE: Joi.string()\n  .default('mysql'),\n"}, "env_default", ["mysql"]),
+    ({f"{SPRING}.yml": "spring:\n  datasource:\n    url: ${DB_URL:jdbc:postgresql://localhost:5432/app}\n"}, "env_default", ["postgres"]),
+    ({f"{SPRING}-prod.yml": "spring:\n  datasource:\n    url: jdbc:postgresql://db/app\n"}, "execution_condition_not_selected", ["postgres"]),
+    ({f"{SPRING}.yml": "spring:\n  application:\n    name: a\n---\nspring:\n  config:\n    activate:\n      on-profile: local\n  datasource:\n    url: jdbc:h2:mem:app\n"},
+     "execution_condition_not_selected", ["h2"]),
+])
+def test_databases_that_are_not_certain_stay_candidates(tmp_path, files, reason, names):
+    response = analyze_env_db(_project(tmp_path, files))
+    field = response["fields"]["db_candidates"]
+    assert (field["status"], field["value"], field["reason"]) == ("candidate", None, reason)
+    assert list(_dbs(response)) == names
+    assert all(_dbs(response).values())                       # 이름마다 근거 줄이 있다
+
+
+def test_a_file_that_was_not_read_stops_the_confirmation(tmp_path):
+    root = _project(tmp_path, {"db.py": 'import sqlite3\nconn = sqlite3.connect("app.db")\n', "broken.py": "def (\n"})
+    response = analyze_env_db(root)
+    assert (response["fields"]["db_candidates"]["status"], response["fields"]["db_candidates"]["reason"]) == ("candidate", "incomplete_scan")
+    assert response["errors"] == [{"code": "parse_error", "path": "broken.py"}]        # 같은 오류를 두 번 적지 않는다
+
+
+@pytest.mark.parametrize("name", ["test_db.py", "db_test.py", "conftest.py", "db.spec.ts", "db.test.js", "examples/db.py", "docs/db.js"])
+def test_databases_used_only_by_tests_or_examples_are_not_counted(tmp_path, name):
+    code = 'import sqlite3\nconn = sqlite3.connect("x.db")\n' if name.endswith(".py") else "const db = new Sequelize('sqlite://x.db');\n"
+    assert analyze_env_db(_project(tmp_path, {name: code}))["fields"]["db_candidates"]["status"] == "unknown"
+
+
+def test_other_settings_named_like_a_database_are_not_evidence(tmp_path):
+    """사용자 이름의 기본값 `postgres`는 DB의 종류를 말하지 않는다. 비밀번호 줄도 근거로 대지 않는다."""
+    root = _project(tmp_path, {f"{SPRING}.properties": "spring.datasource.username=${DB_USER:postgres}\nspring.datasource.password=${DB_PASSWORD:postgres}\n"})
+    assert analyze_env_db(root)["fields"]["db_candidates"]["status"] == "unknown"
+
+
+def test_database_addresses_never_reach_the_result(tmp_path):
+    root = _project(tmp_path, {"db.py": 'import os\nA = "postgresql://u:fake-pass-123@db/app"\nB = os.getenv("B", "mysql://u:fake-pass-456@db/app")\n'})
+    response = analyze_env_db(root)
+    assert list(_dbs(response)) == ["mysql", "postgres"]
+    assert "fake-pass" not in json.dumps(response)
+
+
+@pytest.mark.parametrize("line", ["process.env.A ? " * 1200, "process.env.A ? b : " * 900, "${a:" * 4500, "${a:${b" * 2500, ".default(" * 2000])
+def test_long_lines_are_read_quickly(line):
+    started = time.perf_counter()
+    db_env._text_defaults(line)
+    assert time.perf_counter() - started < 2
 
 
 # ---- X-03: 파일 하나가 깨져도 나머지는 남긴다 ----
