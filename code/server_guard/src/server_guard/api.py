@@ -43,7 +43,7 @@ from .natural_language import Choice, Hint, Interpretation
 from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
 from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
 from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
-from . import cost_compare, design_compare, ops_watch_api
+from . import cost_compare, design_compare, ops_watch_api, plan_cost_api
 from .ops_connect import OpsConnect
 from .ops_watch import OpsWatchStore
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
@@ -1843,3 +1843,8 @@ def compare_design_costs(req: CompareRequest) -> CompareResponse:
                 status=o.budget.status, total_usd=_usd_or_none(o.budget.total), remaining_usd=_usd_or_none(o.budget.remaining),
                 over_by_usd=_usd_or_none(o.budget.over_by), over_by_is_minimum=o.budget.over_by_is_minimum)))
     return CompareResponse(ok=True, code="ok", days=result.days, options=options, budget_note=design_compare.BUDGET_NOTE if req.budget else None)
+
+
+# ---- 계획의 누적 예상 비용(`plan_cost_api`). 공용 DB와 수집을 서버에 연결하기 전이라 None이고 409로 답한다 ----
+PLAN_COSTS: plan_cost_api.PlanCosts | None = None
+app.include_router(plan_cost_api.router(lambda: PLAN_COSTS, lambda r, p: _own(r, p)))

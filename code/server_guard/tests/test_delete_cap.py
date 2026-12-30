@@ -122,7 +122,7 @@ class _Runs:
         self.w = World()
         self.volumes = [self.w.fake.add_volume(tags={"env": "test"}, data_manifest={"rows": 1, "checksum": "c"}) for _ in range(count)]
         for vid in self.volumes:
-            self.w.fake.seed_snapshot(vid, age=timedelta(hours=1))
+            self.w.fake.lock_snapshot(self.w.fake.seed_snapshot(vid, age=timedelta(hours=1)), 14)
             self.w.verifier.request(vid)
         self.w.clock.advance(timedelta(minutes=21))
         self.sent, delete = [], self.w.cloud.delete

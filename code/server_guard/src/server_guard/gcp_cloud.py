@@ -645,4 +645,4 @@ def gcp_identity_users(cloud: Any, role_id: str) -> list[str]:
     return list(fn(role_id))
 
 
-GCP = ProviderProfile(name="gcp", identity_users=gcp_identity_users, leftover_log_prefixes=(), volume_safety_nets=False)   # Recycle Bin·붙임 기록은 AWS 개념
+GCP = ProviderProfile(name="gcp", identity_users=gcp_identity_users, leftover_log_prefixes=(), volume_safety_nets=False, backup_lock=False)   # Recycle Bin·붙임 기록은 AWS 개념

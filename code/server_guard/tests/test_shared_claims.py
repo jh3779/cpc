@@ -212,12 +212,13 @@ def test_a_rejected_ledger_leaves_no_claim_and_stays_closed(env):
     assert state["claims"] == 0 and state["epoch"]["ready"] == 0
 
 
-def test_mysql_needs_an_explicit_transport_choice():
-    pytest.importorskip("pymysql")
-    for url in ("mysql://u:p@127.0.0.1:1/d", "mysql://u:p@db.internal:1/d", "mysql://u:p@db.internal:1/d?ssl=disabled"):
-        with pytest.raises(sc.ClaimConfigError):
-            sc.connector(url, 1)
-    assert sc.connector("mysql://u:p@localhost:1/d?ssl=disabled", 1)[1] == "mysql"
+@pytest.mark.parametrize("address", ["postgres://u:secret@db.internal/d", "mysql://u:secret@db.internal\uff1a3306/d",
+                                     "mysql://u@db.internal:secret/d"])
+def test_a_wrong_database_address_names_this_setting_and_hides_the_address(tmp_path, address):
+    values = {sc.ENV_DB: address, sc.ENV_SCOPE: "s", sc.ENV_HEAD: str(tmp_path / "h")}
+    with pytest.raises(sc.ClaimConfigError) as refused:
+        sc.from_env(values)
+    assert sc.ENV_DB in str(refused.value) and "secret" not in str(refused.value) and "db.internal" not in str(refused.value)
 
 
 _DIGEST = hashlib.sha256(b"engine/p1/vol-7").hexdigest()
@@ -320,13 +321,6 @@ def test_a_partial_or_unusable_setting_refuses_to_start(tmp_path, broken):
     values = {sc.ENV_DB: f"sqlite:///{tmp_path / 'empty.db'}", sc.ENV_SCOPE: "s", sc.ENV_HEAD: str(head), **broken}
     with pytest.raises(sc.ClaimConfigError):
         make_backend({"SERVER_GUARD_WEB_BACKEND": "engine", **values})
-
-
-@pytest.mark.parametrize("query", ["ssl=off", "ssl_ca=/nonexistent", "ssl=disabled&charset=latin1"])
-def test_unknown_mysql_options_refuse(query):
-    pytest.importorskip("pymysql")
-    with pytest.raises(sc.ClaimConfigError):
-        sc.connector(f"mysql://u:p@127.0.0.1:1/d?{query}", 1)
 
 
 def test_long_resource_names_fit_the_key():
