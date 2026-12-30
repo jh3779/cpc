@@ -243,6 +243,25 @@ def test_the_shortest_charge_before_the_course_is_not_taken_again(course, stoppe
     assert round(course.of(now=now).cloud.server, 12) == round(D("0.0132") * seconds / 3600, 12)
 
 
+@pytest.mark.parametrize("early,late,seconds", [(100.5, 100.5, 100), (100.5, 100.2, 100), (100.2, 100.9, 101), (0.5, 99.5, 40)])
+def test_part_of_a_second_is_rounded_up_once_across_the_start_of_the_course(course, early, late, seconds):
+    """1초 미만은 켜져 있던 전체 시간에서 한 번만 올린다. 과정 전과 과정 안에서 따로 올리면 서버마다 1초가 더해진다."""
+    begins = at(15)
+    course.set("courses", starts_on="2026-12-28")
+    course.running(since=begins - timedelta(seconds=early))
+    course.save(changed(SERVER, uc.STOPPED, begins + timedelta(seconds=late), AUDIT))
+    now = course.until[ACCT, REGION] = begins + timedelta(hours=6)
+    assert round(course.of(now=now).cloud.server, 12) == round(D("0.0132") * seconds / 3600, 12)
+
+
+def test_the_time_until_now_and_after_it_add_up_to_the_whole(course):
+    """지금까지와 앞으로의 비용을 더하면 한 번에 센 비용과 같다. 서버와 공인 IPv4 모두 그렇다."""
+    course.running(since=NOW - timedelta(seconds=100.5), expires=NOW + timedelta(seconds=100.5))
+    course.until[ACCT, REGION] = NOW
+    found = course.of()
+    assert round(found.cloud.server + found.cloud.public_ipv4 + found.planned, 12) == round(HOURLY * 201 / 3600, 12)
+
+
 def test_what_is_still_to_come_can_go_over_the_budget(course):
     course.set("courses", budget_limit_usd=D(1))
     course.running()
