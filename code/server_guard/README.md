@@ -39,7 +39,7 @@
 | `stack_js.py` · `stack_js_web.py` | ①이 쓰는 JavaScript·TypeScript 읽기: 앞의 것은 코드의 구조와 실행되는 자리, 뒤의 것은 웹 객체가 어디서 왔고 무엇으로 내보내지는지 |
 | `stack_base.py` | ①의 공통 부품: 파일 읽기, 근거 줄, 확정·후보 만들기, 언어가 채우는 자리(`_Language`) |
 | `entry_port_tool.py` | **② 진입점·포트 도구**(#417 PoC, 팀 합의 ⬜): 인자는 서비스 루트 하나이고, 시작 명령은 도구 안에서 `start_command`로 판정해 `entry_port`에 넘긴다. 도구 이름은 `analyze_entry_port`다 |
-| `poc_role_prompts.py` | **3안의 ②·④ 역할 지시문**(#417 PoC, 팀 합의 ⬜): 역할별 담당 필드·도구와 상태 기준을 적은 글이다. 실행 함수(`agent_run`)에 넘겨 쓴다. 실제 모델에 보낸 적은 없다 |
+| `poc_role_prompts.py` | **3안의 ②·④ 역할 지시문**(#417 PoC, 팀 합의 ⬜): 역할별 담당 필드·도구와 상태 기준을 적은 글이다. 실행 함수(`agent_run`)에 넘겨 쓴다. 실제 모델로 확인한 범위는 [실행 명세 2절](../../docs/02_technical-design/PoC-실행함수-명세-20261225.md)에 있다 |
 | `poc_field_rules.py` | **LLM에 주는 필드별 기준**(#417 PoC, 팀 합의 ⬜): 상태의 뜻과 필드 11개의 값 표기·확정 기준. ②·④ 필드는 역할 지시문(`poc_role_prompts`)에서 꺼내 쓴다. 1안(`poc_runner`)이 묻는 필드의 것만 골라 지시문에 넣는다 |
 | `utf8_json.py` | **모델이 보낸 값을 UTF-8 파일에 쓰는 함수**: 짝이 없는 대리 문자가 섞인 답도 이스케이프해 저장한다(읽으면 같은 값). 감사 기록·재생 파일(`llm_arm`)과 PoC 결과·보고서(`poc_runner`·`poc_collect`)가 쓴다. 시험 `tests/test_llm_key.py`·`tests/test_poc_collect.py` |
 | `poc_runner.py` | **#417 PoC의 0안(규칙)·1안(규칙 + LLM 1회) 실행기**: 1안은 규칙이 확정하지 못한 필드만 묻고, 규칙 결과(확정값·후보·이유·근거)를 함께 보여 준다. 근거가 보낸 파일의 실제 줄이나 규칙이 준 줄이 아니면 버린다. 파일은 키 파일을 빼고 비밀값을 가려 보낸다. 사례별 예산(`poc_budget`)을 `Chat`에 넣으면 상한에 닿은 이유와 비용을 기록한다. 시험 `tests/test_poc_runner.py`·`tests/test_poc_arm1_rules_budget.py`. 시험은 가짜 LLM만 쓴다. 실제 호출은 작업별 예산 승인(D-032) 뒤에만 하고, 지금까지 확인한 범위는 [실행 명세 2절](../../docs/02_technical-design/PoC-실행함수-명세-20261225.md)에 있다. `version`·`env_names`·`db_candidates`는 연결할 함수가 없어 미확인이다. 빌드 필드는 0안에 `build=detect_build`를 넘겨야 판정하고, 넘기지 않으면 미확인이다. 0안은 서버 여부·언어·버전·프레임워크를 판정할 함수를 끼울 자리(`inspect_stack`)가 있고, 끼우면 그 결과만 쓴다(참·거짓과 버전 문자열 모양만 검사). 결과 형식은 확정 전 |
