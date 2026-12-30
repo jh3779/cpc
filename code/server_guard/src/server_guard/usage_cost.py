@@ -133,7 +133,7 @@ class Interval:
     public_ip: bool | None = None
     disputed: frozenset[str] = frozenset()    # 출처끼리 값이 달라 모르는 사양
     in_bin: bool = False                      # 지운 뒤 휴지통에 남아 있던 구간. 요금은 지우기 전과 같다
-    before: int = 0                           # 묻는 기간보다 앞서 이어진 시간(초). `start`는 기간의 시작으로 옮겨 둔다
+    began: datetime | None = None             # 묻는 기간보다 앞서 시작했으면 원래 시작 시각. `start`는 기간의 시작으로 옮겨 둔다
 
     @property
     def confirmed(self) -> bool:
@@ -516,7 +516,7 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
             if since is not None and item.end is not None and item.end <= since:
                 continue
             if since is not None and item.start < since:
-                item = replace(item, start=since, before=replace(item, end=None).seconds(since))
+                item = replace(item, start=since, began=item.start)
             why = set(item.reasons)
             if seen_until is None:
                 why.add(NOT_COLLECTED)
@@ -536,6 +536,13 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
     costs = tuple(one(key) for key in sorted(lines.keys() | resources.keys()))
     behind = tuple(sorted(scope for scope, at in until.items() if stale(at)))
     return UsageCost(as_of, costs, behind, bool(until) and not behind and all(c.confirmed for c in costs))
+
+
+def _seconds(item: Interval, as_of: datetime) -> tuple[int, int]:
+    """(기간 전에 이어진 시간, 기간 안의 시간). 처음부터 잰 시간의 차이로 내어, 기간의 경계에서 1초 미만을 두 번 올리지 않는다."""
+    whole = replace(item, start=item.began or item.start)
+    before = replace(whole, end=min(item.start, as_of)).seconds(as_of)
+    return before, whole.seconds(as_of) - before
 
 
 def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, ...], last_life: int,
@@ -563,9 +570,9 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
         return value if value is not None or made_later or item.life != last_life else getattr(facts, name)
 
     # 구간이 없어도 마지막 자원의 모르는 사실은 알린다. 그 자원이 아직 없던 때나 묻는 기간 전에 끝난 자원이면 알릴 것이 없다
-    spans = [(i, i.seconds(as_of)) for i in intervals]
+    spans = [(i, *_seconds(i, as_of)) for i in intervals]
     if not spans and not made_later and not all_before:
-        spans = [(Interval(as_of, as_of, life=last_life), 0)]
+        spans = [(Interval(as_of, as_of, life=last_life), 0, 0)]
     if unreadable:
         uncosted.add("price_table_unreadable")
     elif facts is None:
@@ -573,12 +580,12 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
     elif key.location not in (region, "global") and not key.location.startswith(f"{region}-"):
         uncosted.add("region_mismatch")                  # 자원이 있는 곳과 다른 리전의 단가를 쓰지 않는다
     elif key.kind == INSTANCE:
-        for item, seconds in spans:
+        for item, before, seconds in spans:
             hourly = instance_hourly(cloud, spec(item, "instance_type"), price)
             if hourly is None:
                 uncosted.add("no_price")
             else:
-                server += server_cost(hourly, item.before + seconds) - server_cost(hourly, item.before)   # 최소 60초를 기간마다 다시 받지 않는다
+                server += server_cost(hourly, before + seconds) - server_cost(hourly, before)   # 최소 60초를 기간마다 다시 받지 않는다
             public = spec(item, "public_ip")
             if public is None:
                 uncosted.add("public_ip_unknown")
@@ -589,7 +596,7 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
                 else:
                     address += ip * seconds / Decimal(3600)
     else:
-        for item, seconds in spans:
+        for item, _, seconds in spans:
             size, disk_type = spec(item, "size_gb"), spec(item, "volume_type")
             sized, typed = type(size) is int and size > 0, key.kind == SNAPSHOT or disk_type is not None
             if not sized:
