@@ -238,7 +238,10 @@ def _parsed(kind: str, text: str) -> Any:
         return tomllib.loads(text)
     parser = configparser.RawConfigParser(strict=False, allow_no_value=True, default_section="")
     parser.optionxform = str                                     # 이름의 대소문자를 그대로 둔다
-    parser.read_string(f"[.]\n{text}")                           # 구역 없이 시작하는 파일도 읽는다
+    try:
+        parser.read_string(f"[.]\n{text}")                       # 구역 없이 시작하는 파일도 읽는다
+    except AttributeError as exc:                                # Python 3.12까지는 값 없는 이름 다음 줄이 들여쓰기돼 있으면 이 오류가 난다
+        raise configparser.Error("값 없는 이름에 이어지는 줄") from exc
     return {section: dict(parser.items(section)) for section in parser.sections()}
 
 

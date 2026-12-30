@@ -691,6 +691,7 @@ def _ask_model(record: dict[str, Any], case_root: str | Path, chat: Any) -> dict
 
 # 2안·3안의 실행 함수(`agent_run`)가 같은 규칙을 쓴다
 audit_end, audit_attempts, audit_usage, option_value, usable = _audit_end, _attempts, _usage, _option_value, _usable
+unproven_db = _unproven
 names_case_folder = _names_case_folder
 
 
