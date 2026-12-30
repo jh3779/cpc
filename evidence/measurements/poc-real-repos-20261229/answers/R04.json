@@ -1,0 +1,194 @@
+{
+  "case_id": "R04",
+  "note": "정답 초안 — 고정 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "start",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "main.py",
+          "line_start": 21,
+          "line_end": 21
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "main.py",
+          "line_start": 4,
+          "line_end": 4
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "3.12",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "docker_tag_only"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "fastapi",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "main.py",
+          "line_start": 4,
+          "line_end": 4
+        },
+        {
+          "path": "main.py",
+          "line_start": 21,
+          "line_end": 21
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "main:app",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "start",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "main.py",
+          "line_start": 21,
+          "line_end": 21
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 8001,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "start",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "main.py",
+          "line_start": 21,
+          "line_end": 21
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "sqlite",
+          "evidence": [
+            {
+              "path": "database.py",
+              "line_start": 5,
+              "line_end": 5
+            },
+            {
+              "path": "database.py",
+              "line_start": 7,
+              "line_end": 7
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "pip",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 9,
+          "line_end": 9
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 9,
+          "line_end": 9
+        },
+        {
+          "path": "start",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": "install_only"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker-compose.yml",
+          "line_start": 12,
+          "line_end": 12
+        },
+        {
+          "path": "start",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": "dynamic_or_multi_step"
+    }
+  }
+}

@@ -12,12 +12,13 @@ from botocore.awsrequest import AWSResponse
 from botocore.exceptions import ClientError, ReadTimeoutError
 from moto import mock_aws
 
+from server_guard.aws_temps import SETTLED_AFTER
 from server_guard.boto3_cloud import Boto3Cloud
 from server_guard.content_check import InMemoryContentLedger, check_content, recover_content_checks
 from server_guard.executor import DurableIntentLog
 from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotPermitted, NotSupported
 from server_guard.restore_journal import CreationJournal
-from server_guard.restore_port_aws import SETTLED_AFTER, AwsIsolatedRestore, CheckerNetwork
+from server_guard.restore_port_aws import AwsIsolatedRestore, CheckerNetwork
 
 RID = "content-check-1"
 TAGS = {"env": "test", "purpose": "restore-check", "cleanup-request-id": RID, "content-check": "1"}
