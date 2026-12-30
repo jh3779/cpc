@@ -87,9 +87,9 @@ def test_register_creates_the_institution_and_its_first_manager_with_a_record(db
     with db.transaction() as tx:
         row = tx.one("SELECT name, mode, member_cap, tag_prefix FROM institutions")
     assert row == {"name": "가상 교육원", "mode": "academy", "member_cap": 30, "tag_prefix": None}
-    assert [(e["event"], e["code"]) for e in log.entries] == [("org_changed", "institution_created"),
-                                                              ("org_changed", "manager_registered")]
-    assert log.entries[1]["details"] == {"actor_id": "service", "institution_id": org, "member_id": member}
+    assert [(e["event"], e["code"]) for e in log.entries] == [("org_changed", "manager_registered")]
+    assert log.entries[0]["details"] == {"actor_id": "service", "institution_id": org, "member_id": member,
+                                         "institution_created": True}
     assert log.verify() == []
 
 
@@ -99,7 +99,7 @@ def test_register_is_refused_when_the_institution_already_has_a_manager(db, stor
         store.register_manager(8, "second", institution_id=org)
     with pytest.raises(om.Refused):                        # 같은 이름을 다시 만들지 않는다
         store.register_manager(8, "second", name="가상 교육원")
-    assert _count(db, "members") == 1 and _count(db, "institutions") == 1 and len(log.entries) == 2
+    assert _count(db, "members") == 1 and _count(db, "institutions") == 1 and len(log.entries) == 1
 
 
 @pytest.mark.parametrize("target", [dict(institution_id="none"), dict(name="   "), dict(), dict(name="a", institution_id="org"),
@@ -124,9 +124,10 @@ def test_register_refuses_a_personal_mode_institution(db, store):  # noqa: F811
         store.register_manager(7, "boss", institution_id="solo")
 
 
-def test_register_reactivates_a_removed_member(db, store):  # noqa: F811
+def test_register_reactivates_a_removed_member(db, store, log):  # noqa: F811
     _member(db, "old", 5, om.STUDENT, status="inactive")
     assert store.register_manager(5, "back", institution_id="org") == ("org", "old")
+    assert log.entries[0]["details"]["institution_created"] is False
     with db.transaction() as tx:
         row = tx.one("SELECT role, status, membership_version FROM members")
     assert row == {"role": om.MANAGER, "status": "active", "membership_version": 2}
@@ -208,23 +209,87 @@ def test_nothing_is_saved_when_the_record_cannot_be_written(db, log, monkeypatch
     assert _count(db, "institutions") == 0 and _count(db, "members") == 0 and _count(db, "users") == 0
 
 
-def test_a_record_of_a_change_that_was_not_committed_is_cancelled(db, log, monkeypatch):  # noqa: F811
+def test_a_full_disk_leaves_no_record_of_a_change_that_was_not_saved(db, log, monkeypatch):  # noqa: F811
+    real, calls = log.append, []
+
+    def one_line_fits(*args, **kwargs):
+        calls.append(kwargs["code"])
+        if len(calls) > 1:
+            raise OSError("disk full")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(log, "append", one_line_fits)
+    org, _ = om.SharedMembers(db, log).register_manager(7, "boss", name="가상 교육원")
+    with pytest.raises(OSError):
+        om.SharedMembers(db, log).register_manager(8, "next", name="다른 교육원")
+    assert [e["details"]["institution_id"] for e in log.entries] == [org]
+    assert _count(db, "institutions") == 1 and _count(db, "members") == 1
+
+
+def _break_first(db, monkeypatch, *, after_commit, then_down=False, error=RuntimeError):  # noqa: F811
+    """첫 트랜잭션을 확정 직전이나 직후에 깨뜨린다. `then_down`이면 그 뒤로 DB에 연결하지 못한다."""
     from contextlib import contextmanager
-    real = db.transaction
+    real, calls = db.transaction, []
 
     @contextmanager
-    def failing_commit():
+    def broken():
+        calls.append(1)
+        if len(calls) > 1 and then_down:
+            raise ConnectionError("down")
         with real() as tx:
             yield tx
-            raise RuntimeError("commit failed")
+            if len(calls) == 1 and not after_commit:
+                raise error("commit failed")
+        if len(calls) == 1:
+            raise error("connection lost")
 
-    monkeypatch.setattr(db, "transaction", failing_commit)
-    with pytest.raises(RuntimeError):
+    monkeypatch.setattr(db, "transaction", broken)
+    return lambda: monkeypatch.setattr(db, "transaction", real)
+
+
+def test_a_record_of_a_change_that_was_not_committed_is_cancelled(db, log, monkeypatch):  # noqa: F811
+    restore = _break_first(db, monkeypatch, after_commit=False)
+    with pytest.raises(RuntimeError, match="commit failed"):
         om.SharedMembers(db, log).register_manager(7, "boss", name="가상 교육원")
-    monkeypatch.setattr(db, "transaction", real)
-    assert [e["code"] for e in log.entries] == ["institution_created", "manager_registered", "cancelled", "cancelled"]
-    assert [e["details"]["cancelled_code"] for e in log.entries[2:]] == ["institution_created", "manager_registered"]
+    restore()
+    assert [e["code"] for e in log.entries] == ["manager_registered", "cancelled"]
+    assert log.entries[1]["details"] == {**log.entries[0]["details"], "of_code": "manager_registered"}
     assert _count(db, "institutions") == 0
+
+
+def test_a_connection_lost_right_after_the_commit_is_a_success(db, log, monkeypatch):  # noqa: F811
+    restore = _break_first(db, monkeypatch, after_commit=True)
+    org, member = om.SharedMembers(db, log).register_manager(7, "boss", name="가상 교육원")
+    restore()
+    assert om.SharedMembers(db).manages(7, org)
+    assert [(e["code"], e["details"]["member_id"]) for e in log.entries] == [("manager_registered", member)]
+
+
+def test_an_interrupt_after_the_commit_still_stops_the_command_without_a_false_cancel(db, log, monkeypatch):  # noqa: F811
+    restore = _break_first(db, monkeypatch, after_commit=True, error=KeyboardInterrupt)
+    with pytest.raises(KeyboardInterrupt):
+        om.SharedMembers(db, log).register_manager(7, "boss", name="가상 교육원")
+    restore()
+    assert _count(db, "members") == 1 and [e["code"] for e in log.entries] == ["manager_registered"]
+
+
+@pytest.mark.parametrize("after_commit", [True, False])
+def test_the_result_is_unknown_when_the_database_cannot_be_read_again(db, log, monkeypatch, after_commit):  # noqa: F811
+    restore = _break_first(db, monkeypatch, after_commit=after_commit, then_down=True)
+    with pytest.raises(om.ResultUnknown):
+        om.SharedMembers(db, log).register_manager(7, "boss", name="가상 교육원")
+    restore()
+    assert _count(db, "members") == after_commit
+    assert [e["code"] for e in log.entries] == ["manager_registered", "result_unknown"]
+
+
+def test_a_deadlock_at_commit_is_cancelled_and_tried_again(db, log, monkeypatch):  # noqa: F811
+    restore = _break_first(db, monkeypatch, after_commit=False, error=lambda text: RuntimeError(1213, text))
+    org, member = om.SharedMembers(db, log).register_manager(7, "boss", name="가상 교육원")
+    restore()
+    assert om.SharedMembers(db).manages(7, org) and [e["code"] for e in log.entries] == [
+        "manager_registered", "cancelled", "manager_registered"]
+    assert log.entries[2]["details"]["member_id"] == member and log.verify() == []
 
 
 def test_a_read_only_store_cannot_change_anything(db):  # noqa: F811
@@ -306,3 +371,12 @@ def test_the_github_lookup_reads_the_login_of_that_number(monkeypatch):
     assert om.github_login(7) == "boss" and seen == ["https://api.github.com/user/7"]
     with pytest.raises(om.Refused):
         om.github_login(8)                                  # 답의 번호가 다르다
+
+
+def test_the_command_says_when_it_could_not_confirm_the_result(tmp_path, url, monkeypatch, capsys):
+    def unknown(*args, **kwargs):
+        raise om.ResultUnknown("저장됐는지 확인하지 못했어요.")
+
+    monkeypatch.setattr(om.SharedMembers, "register_manager", unknown)
+    code, _ = _run(["--github-id", "7", "--name", "가상 교육원"], url, str(tmp_path))
+    assert code == 1 and "확인하지 못했어요" in capsys.readouterr().err
