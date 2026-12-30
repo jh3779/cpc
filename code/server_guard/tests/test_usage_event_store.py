@@ -76,7 +76,7 @@ def test_a_disk_made_again_right_after_its_server_was_deleted_keeps_its_cost(sto
                 changed(SERVER, uc.DELETED, at(9, 1), AUDIT), server(at(9), key=other), changed(other, uc.DELETED, at(9, 3), AUDIT),
                 *(gp3(DISK, at(9, m), s, size_gb=8) for m, s in ((0, READ), (2, AUDIT), (4, CPC)))], collected_at=NOW)
     disk = next(r for r in total(store, at(10)).resources if r.key == DISK)
-    assert [i.seconds(at(10)) // 60 for i in disk.intervals] == [50, 1, 56]
+    assert [i.seconds(at(10)) // 60 for i in disk.intervals] == [50, 1, 1, 56]      # 09:04는 CPC가 다시 본 때라 그 사이 1분도 있었다
 
 
 def test_a_disk_keeps_its_cost_when_the_disk_before_it_is_hard_to_judge(store):
