@@ -127,8 +127,9 @@ class PlanCosts:
                         snapshot_part(costs),
                         {reason: n for reason, n in sorted(why.items()) if n}, len(costs) + why[NOT_MEASURED])
 
-    def ahead(self, found: Registered, *, since: datetime, end: datetime) -> list[ResourceCost]:
-        """지금 상태가 이어질 때 `since`부터 자원마다의 기한까지 더 들 비용. 기한이 없거나 이미 지난 자원은 `end`까지로 본다.
+    def ahead(self, found: Registered, *, now: datetime, since: datetime, end: datetime) -> list[ResourceCost]:
+        """지금 상태가 이어질 때 `since`부터 자원마다의 기한까지 더 들 비용. 기한이 없거나 `now`에 이미 지난 자원은 `end`까지로 본다.
+        기한이 `now`보다 뒤이고 `since`까지 끝나는 자원은 `since` 뒤에 쓸 것이 없어 뺀다.
 
         기한이 되면 지운다고 본다. 실제로는 자동으로 지우지 않으므로 사람이 지우지 않으면 더 들고, 그때는 기한이 지난 것으로 센다. 꺼진 서버는 계속 꺼져 있다고 본다.
         """
@@ -137,7 +138,10 @@ class PlanCosts:
             ends: dict[datetime, dict[ResourceKey, str]] = {}
             for key, row in mine.items():
                 due = None if row["expires_at"] is None else datetime.fromisoformat(row["expires_at"])
-                ends.setdefault(due if due is not None and since < due < end else end, {})[key] = row["provider"]
+                if due is None or due <= now or due >= end:
+                    due = end
+                if due > since:
+                    ends.setdefault(due, {})[key] = row["provider"]
             for due, keys in ends.items():
                 costs += self._costs(kept, keys, {}, due, since)
         return costs

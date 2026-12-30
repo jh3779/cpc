@@ -118,6 +118,17 @@ def test_another_courses_plans_are_left_out(course):
     assert course.budgets().of("c2").cloud.total == HOURLY * 6
 
 
+@pytest.mark.parametrize("wrong", ["cloud_accounts", "teams"])
+def test_what_belongs_to_another_institution_is_left_out(course, wrong):
+    """팀이나 클라우드 계정이 과정과 다른 기관의 것으로 잘못 연결돼 있으면 그 비용을 과정에 넣지 않는다."""
+    course.running()
+    assert course.of().cloud.total == HOURLY * 6
+    with course.db.transaction() as tx:
+        tx.insert("institutions", institution_id="org2")
+    course.set(wrong, institution_id="org2")
+    assert (course.of().cloud.total, course.of().planned) == (0, 0)
+
+
 def test_a_disk_registered_to_a_plan_outside_the_course_is_left_out(course):
     """함께 생긴 디스크라도 과정 밖의 계획에 등록돼 있으면, 지금까지와 앞으로의 비용 어디에도 넣지 않는다. 과정 안의 다른 계획이면 한 번만 센다."""
     disk = replace(SERVER, kind=uc.VOLUME, resource_id="vol-1")
@@ -188,6 +199,48 @@ def test_before_the_course_starts_only_its_own_days_are_expected(course):
     course.set("courses", starts_on="2026-12-30", ends_on="2026-12-30")
     course.running()
     assert (course.of().cloud.total, course.of().planned) == (0, HOURLY * 24)
+
+
+@pytest.mark.parametrize("expires,hours", [(NOW - timedelta(hours=1), 24), (NOW, 24), (NOW + timedelta(hours=10), 0), (datetime(2026, 12, 30, tzinfo=KST), 0),
+                                           (datetime(2026, 12, 30, 1, tzinfo=KST), 1), (datetime(2026, 12, 31, 1, tzinfo=KST), 24)])
+def test_a_date_before_the_course_starts_is_not_expected_in_it(course, expires, hours):
+    """과정이 시작하기 전에 지울 자원은 과정에서 쓸 것이 없다. 날짜가 이미 지났는데 남아 있는 자원은 계속 있다고 본다."""
+    course.set("courses", starts_on="2026-12-30", ends_on="2026-12-30")
+    course.running(expires=expires)
+    assert course.of().planned == HOURLY * hours
+
+
+def test_the_shortest_charge_is_counted_once(course):
+    """켠 지 20초 된 서버가 40초 뒤에 끝난다. 최소 요금 60초를 지금까지와 앞으로에 한 번씩 넣지 않는다."""
+    course.running(since=NOW - timedelta(seconds=20), expires=NOW + timedelta(seconds=40))
+    course.until[ACCT, REGION] = NOW
+    found = course.of()
+    assert (found.cloud.server, found.planned) == (D("0.0132") / 60, D("0.005") * 40 / 3600)
+    assert course.of(now=NOW + timedelta(seconds=30)).planned == D("0.005") * 10 / 3600
+
+
+@pytest.mark.parametrize("stopped,seconds", [(100, 100), (45, 45), (None, 21600)])
+@pytest.mark.parametrize("early", [60, 3600])
+def test_a_server_already_past_the_shortest_charge_adds_only_its_time_in_the_course(course, early, stopped, seconds):
+    """과정이 시작하기 전부터 켜져 있던 서버. 끈 기록이 있든 없든 과정에서 켜져 있던 시간만 센다."""
+    begins = at(15)                                                   # 12/28 0시(한국)
+    course.set("courses", starts_on="2026-12-28")
+    course.running(since=begins - timedelta(seconds=early))
+    if stopped is not None:
+        course.save(changed(SERVER, uc.STOPPED, begins + timedelta(seconds=stopped), AUDIT))
+    now = course.until[ACCT, REGION] = begins + timedelta(hours=6)
+    assert round(course.of(now=now).cloud.server, 12) == round(D("0.0132") * seconds / 3600, 12)
+
+
+@pytest.mark.parametrize("stopped,seconds", [(100, 60), (30, 0)])
+def test_the_shortest_charge_before_the_course_is_not_taken_again(course, stopped, seconds):
+    """과정이 시작하기 20초 전에 켰다가 시작한 뒤에 껐다. 과정 전에 이미 낸 최소 60초를 뺀 만큼만 센다."""
+    begins = at(15)
+    course.set("courses", starts_on="2026-12-28")
+    course.running(since=begins - timedelta(seconds=20))
+    course.save(changed(SERVER, uc.STOPPED, begins + timedelta(seconds=stopped), AUDIT))
+    now = course.until[ACCT, REGION] = begins + timedelta(hours=6)
+    assert round(course.of(now=now).cloud.server, 12) == round(D("0.0132") * seconds / 3600, 12)
 
 
 def test_what_is_still_to_come_can_go_over_the_budget(course):
@@ -284,9 +337,16 @@ def test_the_request_says_whether_this_plan_still_fits(course, extra, expected):
 
 def test_days_after_the_course_do_not_count_against_it(course):
     last_day = datetime(2026, 12, 31, 12, tzinfo=KST)
-    course.set("courses", budget_limit_usd=round(one_day() * 2, 8))
+    course.set("courses", budget_limit_usd=round(one_day() * 2, 8))                    # 12시간이 남았다
     assert course.line(days=30, now=last_day) == f"과정 예산: {cb._VERDICTS[cb.WITHIN]}"
     assert course.line(days=30) == f"과정 예산: {cb._VERDICTS[cb.EXCEEDED]}"
+
+
+@pytest.mark.parametrize("extra,expected", [(D("0.00001"), cb.WITHIN), (D("-0.00001"), cb.EXCEEDED)])
+def test_the_last_hour_of_a_course_is_not_counted_as_a_day(course, extra, expected):
+    hour = cb.estimate(SPECS, region=REGION, days=1).subtotal / 24
+    course.set("courses", budget_limit_usd=round(hour, 8) + extra)
+    assert course.line(now=datetime(2026, 12, 31, 23, tzinfo=KST)) == f"과정 예산: {cb._VERDICTS[expected]}"
 
 
 def test_an_unconfirmed_course_is_never_said_to_fit_or_exceed(course):
@@ -310,6 +370,14 @@ def test_other_answers_for_the_request(course):
 def test_a_past_enrollment_is_not_used(course):
     course.join(BOB, "t1", active=False)
     assert course.line(who=BOB) is None
+
+
+@pytest.mark.parametrize("table", ["teams", "courses", "members"])
+def test_a_team_of_another_institution_is_not_the_persons_course(course, table):
+    with course.db.transaction() as tx:
+        tx.insert("institutions", institution_id="org2")
+    course.set(table, institution_id="org2")
+    assert course.line() is None
 
 
 def test_a_person_in_two_courses_is_not_guessed(course):

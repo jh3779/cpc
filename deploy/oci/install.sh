@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# 서버에 설치·교체한다(서버에서 root로). 되돌릴 때는 직전 묶음으로 같은 명령을 다시 실행한다.
+# 사용: sudo bash install.sh <cpc-….tar.gz> <도메인>
+# 새 판이 뜨지 않거나 로그인이 꺼져 있으면 직전 판으로 되돌리고 실패로 끝난다.
+set -euo pipefail
+die() { echo "멈춤: $*" >&2; exit 1; }
+
+[ $# -eq 2 ] || die "사용: install.sh <묶음> <도메인>"
+[ "$(id -u)" = 0 ] || die "root로 실행한다"
+pkg=$(readlink -f "$1") domain=$2
+python=${CPC_PYTHON:-python3.12}
+env_file=/etc/cpc/web.env unit=/etc/systemd/system/cpc-web.service caddyfile=/etc/caddy/Caddyfile
+db=/var/lib/cpc/web.db                  # 서비스가 쓸 수 있는 곳은 /var/lib/cpc뿐이다
+[[ "$domain" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$ ]] || die "도메인은 소문자 이름만(https://·경로·포트 없이)"
+for c in "$python" caddy curl flock runuser sha256sum systemctl systemd-run; do command -v "$c" >/dev/null || die "$c 명령이 없다"; done
+id caddy >/dev/null 2>&1 || die "caddy 계정이 없다(Caddy를 패키지로 설치하면 생긴다)"
+
+# 서버에서 설치는 한 번에 하나만. 스크립트가 끝나면 풀린다
+exec 9>/run/cpc-install.lock
+flock -n 9 || die "다른 설치가 진행 중이다"
+
+# 1. 설정 확인 — 값은 화면에 내지 않는다
+[ -f "$env_file" ] || die "$env_file 이 없다(web.env.example을 복사해 채운다)"
+[ "$(stat -c '%u %a' "$env_file")" = "0 600" ] || die "$env_file 은 소유자 root, 권한 0600이어야 한다"
+value() { sed -n "s/^$1=//p" "$env_file" | tail -n 1; }
+for n in WEB_AUTH WEB_PUBLIC_URL GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET ALLOWED_GITHUB_IDS WEB_DB; do
+  [ -n "$(value "SERVER_GUARD_$n")" ] || die "$env_file 의 SERVER_GUARD_$n 이 비어 있다"
+done
+[ "$(value SERVER_GUARD_WEB_AUTH)" = github ] || die "SERVER_GUARD_WEB_AUTH는 github여야 한다"
+[ "$(value SERVER_GUARD_WEB_PUBLIC_URL)" = "https://$domain" ] || die "SERVER_GUARD_WEB_PUBLIC_URL이 https://$domain 과 다르다"
+[ "$(value SERVER_GUARD_WEB_DB)" = "$db" ] || die "SERVER_GUARD_WEB_DB는 $db 여야 한다"
+if [ -e "$db" ]; then
+  [ -f "$db" ] && runuser -u cpc -- test -r "$db" -a -w "$db" || die "$db 가 파일이 아니거나 cpc 계정이 쓸 수 없다"
+fi
+if grep -qE '^[[:space:]]*(export[[:space:]]+)?AWS_' "$env_file"; then die "$env_file 에 AWS_ 로 시작하는 값이 있다 — 공개 서버에는 두지 않는다"; fi
+
+# 2. 묶음 확인과 풀기
+(cd "$(dirname "$pkg")" && sha256sum -c --quiet "$(basename "$pkg").sha256") || die "묶음의 해시가 다르거나 .sha256 파일이 없다"
+sha=$(tar -xzOf "$pkg" ./RELEASE)
+[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "묶음의 커밋 표시가 올바르지 않다"
+id cpc >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /var/lib/cpc --shell /usr/sbin/nologin cpc
+release=/opt/cpc/releases/$sha
+if [ ! -f "$release/.ready" ]; then
+  rm -rf "$release"                       # 설치하다 멈춘 이 커밋의 폴더만
+  install -d -m 0755 /opt/cpc /opt/cpc/releases "$release"
+  tar -xzf "$pkg" -C "$release" --no-same-owner
+  (cd "$release" && sha256sum -c --quiet SHA256SUMS) || die "푼 파일의 해시가 다르다"
+  "$python" -m venv "$release/venv"
+  "$release/venv/bin/python" -m pip install --quiet --disable-pip-version-check --only-binary :all: --require-hashes \
+    -r "$release/code/server_guard/requirements-web.txt" || die "패키지를 설치하지 못했다(서비스는 그대로 둔다)"
+  chmod -R a+rX,go-w "$release"
+  touch "$release/.ready"
+fi
+# 서비스가 받을 환경 그대로(systemd가 파일을 읽는다) 새 판을 불러와 본다 — 빠진 패키지와 틀린 설정을 서비스를 멈추기 전에 찾는다.
+# 위의 확인은 글자로만 본 것이라, 서비스가 실제로 받는 값도 여기서 다시 본다. 그다음 DB만 임시 파일로 바꿔 운영 DB는 건드리지 않는다.
+systemd-run --quiet --wait --collect --pipe -p User=cpc -p PrivateTmp=yes -p EnvironmentFile="$env_file" \
+  -p WorkingDirectory="$release/code/server_guard" -p Environment="PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1" \
+  "$release/venv/bin/python" -c 'import os, sys, tempfile
+if os.environ.get("SERVER_GUARD_WEB_DB") != sys.argv[1]:
+    sys.exit("서비스가 받는 SERVER_GUARD_WEB_DB가 정해진 경로와 다르다(같은 이름이 두 번 있는지 본다)")
+if any(name.startswith("AWS_") for name in os.environ):
+    sys.exit("서비스가 AWS_ 로 시작하는 값을 받는다")
+os.environ["SERVER_GUARD_WEB_DB"] = tempfile.mkdtemp() + "/check.db"
+from server_guard import api
+if not api.AUTH.enabled or api.AUTH.public_origin != sys.argv[2]:
+    sys.exit("로그인이 꺼져 있거나 공개 주소가 도메인과 다르다")' "$db" "https://$domain" \
+  || die "이 환경 파일로는 새 판이 뜨지 않는다(서비스는 그대로 둔다)"
+install -d -m 0755 /etc/caddy
+sed "s/__DOMAIN__/$domain/" "$release/deploy/Caddyfile.template" > "$caddyfile.new"
+chmod 0644 "$caddyfile.new"
+# root로 검사하면 로그 파일이 root 소유로 생겨 Caddy가 쓰지 못한다
+runuser -u caddy -- caddy validate --adapter caddyfile --config "$caddyfile.new" || die "Caddy 설정이 올바르지 않다(서비스는 그대로 둔다)"
+
+# 3. 멈추고 백업한 뒤 바꾼다
+status() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: $domain" "http://127.0.0.1:8000$1" || true; }
+wait_healthy() { for _ in $(seq 30); do code=$(status /api/health); [ "$code" != 200 ] || return 0; sleep 1; done; return 1; }
+previous=$(readlink /opt/cpc/current || true)
+backup=/var/backups/cpc/$(date -u +%Y%m%dT%H%M%SZ)-$$
+install -d -m 0700 /var/backups/cpc "$backup"
+# 환경 파일은 되돌리지 않는다 — 옛 허용 목록을 되살리면 차단한 계정이 다시 들어온다. 그 설정으로 뜨지 않으면 닫힌 채로 둔다.
+rollback() {
+  trap - ERR
+  set +e                                  # 한 단계가 실패해도 나머지 복구를 계속한다
+  echo "새 판에 문제가 있어 되돌린다" >&2
+  systemctl stop cpc-web || true
+  if [ -n "$previous" ]; then
+    ln -sfn "$previous" /opt/cpc/current
+    cp -p "$backup/cpc-web.service" "$unit"
+    systemctl daemon-reload || true
+    systemctl reset-failed cpc-web || true         # 새 판이 다 쓴 시작 횟수를 비운다
+    systemctl start cpc-web || true
+    if [ -f "$backup/Caddyfile" ]; then cp -p "$backup/Caddyfile" "$caddyfile"; fi
+    systemctl reload-or-restart caddy || true      # 멈춰 있으면 시작한다
+    if wait_healthy && [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --resolve "$domain:443:127.0.0.1" "https://$domain/api/health" || true)" = 200 ]; then
+      echo "직전 판으로 되돌렸고 443으로 응답한다: $previous" >&2
+    else
+      echo "직전 판으로 되돌렸지만 응답하지 않는다 — 직접 확인한다: systemctl status cpc-web caddy" >&2
+    fi
+  else
+    systemctl disable cpc-web || true       # 재부팅 때 저절로 뜨지 않게
+    rm -f /opt/cpc/current
+    if [ -f "$backup/Caddyfile" ]; then cp -p "$backup/Caddyfile" "$caddyfile"; systemctl reload-or-restart caddy || true
+    else rm -f "$caddyfile"; systemctl stop caddy || true; fi
+    echo "직전 판이 없어 서비스를 멈춰 두었다" >&2
+  fi
+  echo "로그: journalctl -u cpc-web -n 50 · 멈추기 전 DB 사본: $backup" >&2
+  exit 1
+}
+if [ -f "$unit" ]; then cp -p "$unit" "$backup/"; fi
+if [ -f "$caddyfile" ]; then cp -p "$caddyfile" "$backup/"; fi
+trap rollback ERR
+if [ -n "$previous" ]; then systemctl stop cpc-web; fi
+if [ -d /var/lib/cpc ]; then cp -a /var/lib/cpc "$backup/state"; fi
+ln -sfn "$release" /opt/cpc/current
+install -m 0644 "$release/deploy/cpc-web.service" "$unit"
+systemctl daemon-reload
+systemctl enable cpc-web
+systemctl reset-failed cpc-web || true
+systemctl start cpc-web
+
+wait_healthy || { echo "건강 확인 응답: $code" >&2; rollback; }
+code=$(status /api/backend)
+[ "$code" = 401 ] || { echo "로그인 없이 /api/backend가 $code 다(401이어야 한다)" >&2; rollback; }
+
+# 4. API가 정상일 때만 밖으로 연다
+mv "$caddyfile.new" "$caddyfile"
+systemctl enable caddy
+systemctl reload-or-restart caddy        # 떠 있으면 다시 읽기만 해서, 실패해도 옛 설정으로 계속 연다
+trap - ERR
+echo "설치했다: $sha"
+echo "다음: sudo bash /opt/cpc/current/deploy/check.sh $domain"

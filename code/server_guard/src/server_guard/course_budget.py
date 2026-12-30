@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import logging
-import math
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -85,9 +84,12 @@ class CourseBudgets:
         now = self._now()
         with self._database.transaction() as tx:
             course = _course(tx, course_id)
-            found = registered(tx, "JOIN plan_owners p ON p.plan_id = r.plan_id JOIN teams t ON t.team_id = p.team_id WHERE t.course_id = ?", (course_id,))
+            # 기관이 어긋나게 연결된 팀이나 클라우드 계정의 비용은 과정에 넣지 않는다
+            found = registered(tx, "JOIN plan_owners p ON p.plan_id = r.plan_id JOIN teams t ON t.team_id = p.team_id "
+                                   "JOIN courses o ON o.course_id = t.course_id AND o.institution_id = t.institution_id "
+                                   "AND o.institution_id = c.institution_id WHERE o.course_id = ?", (course_id,))
         cloud = self._costs.measure(found, as_of=min(now, course.end), since=course.start)
-        ahead = self._costs.ahead(found, since=max(now, course.start), end=course.end)
+        ahead = self._costs.ahead(found, now=now, since=max(now, course.start), end=course.end)
         planned = sum((c.total for c in ahead), Decimal(0))
         unconfirmed = {**cloud.unconfirmed, **dict.fromkeys(self._not_recorded)}
         report = None if course.limit is None else usage_report(
@@ -111,7 +113,8 @@ class CourseBudgets:
         with self._database.transaction() as tx:
             courses = [r["course_id"] for r in tx.all(
                 "SELECT DISTINCT t.course_id FROM members m JOIN enrollments e ON e.active_member_id = m.member_id "
-                "JOIN teams t ON t.team_id = e.team_id WHERE m.github_id = ? AND t.course_id IS NOT NULL", (github_id,))]
+                "JOIN teams t ON t.team_id = e.team_id AND t.institution_id = m.institution_id "
+                "JOIN courses o ON o.course_id = t.course_id AND o.institution_id = t.institution_id WHERE m.github_id = ?", (github_id,))]
         if not courses:
             return None
         if len(courses) > 1:                              # 기관이 다르면 한 사람이 과정 둘에 있을 수 있다. 어느 과정의 비용인지 고르지 않는다
@@ -122,9 +125,8 @@ class CourseBudgets:
             return "판정하지 않음(과정 기간이 아님)"
         if course.limit is None:
             return "정해지지 않음"
-        left = math.ceil((course.end - now) / timedelta(days=1))       # 과정이 끝난 뒤의 비용은 과정에서 빼지 않는다. 하루가 안 되면 하루로 센다
         used = found.cloud.total + found.planned
-        candidate = estimate(specs, region=region, days=min(days, left))
+        candidate = estimate(specs, region=region, days=days, within=course.end - now)      # 과정이 끝난 뒤의 비용은 과정에서 빼지 않는다
         return _VERDICTS[check_budget(course.limit, None if found.unconfirmed else used, candidate).status]
 
 
