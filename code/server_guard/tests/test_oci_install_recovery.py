@@ -28,15 +28,20 @@ SHIMS = {
     "id": '[ "$1" = -u ] && echo 0; exit 0',
     "stat": "echo '0 600'",
     "systemd-run": '[ ! -e "$T/badenv" ]',
-    "curl": '''case "$*" in *https://*) echo 200;; *api/backend*) echo 401;;
+    "curl": '''case "$*" in
+      *https://*) if [ -e "$T/running" ] && [ "$(cat "$T/running")" != "$(cat "$T/noTLS" 2>/dev/null)" ]; then echo 200; else echo 000; fi;;
+      *api/backend*) echo 401;;
       *) if [ -e "$T/running" ] && [ "$(cat "$T/running")" != "$(cat "$T/bad" 2>/dev/null)" ]; then echo 200; else echo 000; fi;; esac''',
     # running: 떠 있는 판. cut: 「신호:명령」 — 그 명령을 마친 직후 설치 스크립트에 신호를 한 번 보낸다. Ctrl-C(INT)는 돌던 명령에도 함께 간다
-    "systemctl": '''case "$*" in
+    # nosystemd: systemd에 닿지 못해 모든 명령이 실패한다. fail: 이 명령만 실패한다
+    "systemctl": '''[ ! -e "$T/nosystemd" ] || exit 1
+    [ "$*" != "$(cat "$T/fail" 2>/dev/null)" ] || exit 1
+    case "$*" in
       "stop cpc-web") [ -e "$T/stopfail" ] || rm -f "$T/running";;
       "start cpc-web") [ -e "$T/running" ] || basename "$(readlink "$ROOT/opt/cpc/current")" > "$T/running";;
       "enable cpc-web") touch "$T/enabled";;
-      "disable cpc-web") rm -f "$T/enabled";;
-      "is-active --quiet cpc-web") [ -e "$T/running" ]; exit;;
+      "disable cpc-web") [ -e "$ROOT/etc/systemd/system/cpc-web.service" ] || exit 1; rm -f "$T/enabled";;
+      "show -p ActiveState --value cpc-web") if [ -e "$T/running" ]; then echo active; else echo inactive; fi;;
     esac
     if [ -e "$T/cut" ]; then cut=$(cat "$T/cut"); if [ "$*" = "${cut#*:}" ]; then rm "$T/cut"; kill -s "${cut%%:*}" "$PPID"
       [ "${cut%%:*}" != INT ] || kill -s INT "$$"; fi; fi
@@ -185,6 +190,44 @@ def test_the_mark_stays_until_the_unchecked_release_is_really_stopped(upgraded):
     assert upgraded.running() == B and upgraded.pending.is_symlink()
     upgraded.install(B, badenv="1")
     assert upgraded.is_settled_on(A)
+
+
+@pytest.mark.parametrize("flags", [{"nosystemd": "1"}, {"fail": "daemon-reload"}, {"fail": "enable cpc-web"}, {"fail": "reload-or-restart caddy"}])
+def test_the_mark_stays_when_a_step_of_going_back_fails(upgraded, flags):
+    upgraded.install(B, cut="KILL:enable cpc-web")
+    done = upgraded.install(B, **flags)
+    assert done.returncode == 1 and "끝까지 되돌리지 못했다" in done.stderr and "443으로 응답한다" not in done.stderr
+    assert upgraded.pending.is_symlink()
+    upgraded.install(B, badenv="1")
+    assert upgraded.is_settled_on(A)
+
+
+@pytest.mark.parametrize("flags", [{"nosystemd": "1"}, {"fail": "disable cpc-web"}, {"fail": "reload-or-restart caddy"}])
+def test_the_mark_stays_when_a_first_install_is_not_really_closed(server, flags):
+    server.install(A, cut="KILL:enable cpc-web")
+    done = server.install(A, **flags)
+    assert done.returncode == 1 and "멈춰 두었다" not in done.stderr
+    assert server.pending.is_symlink()
+    server.install(A, badenv="1")
+    assert server.is_closed()
+
+
+def test_a_broken_previous_release_does_not_block_a_new_install(upgraded):
+    """직전 판이 뜨지 않아도 되돌릴 대상은 그 판이다. 여기서 막으면 고친 판도 설치할 수 없다."""
+    upgraded.install(B, cut="KILL:start cpc-web")
+    done = upgraded.install(B, bad=A)
+    assert done.returncode == 0 and "응답하지 않는다" in done.stderr
+    assert upgraded.is_settled_on(B)
+
+
+def test_an_install_is_not_finished_until_the_public_address_answers(upgraded):
+    assert upgraded.install(B, noTLS=B).returncode == 1
+    assert upgraded.is_settled_on(A)
+
+
+def test_a_first_install_without_a_certificate_is_closed(server):
+    assert server.install(A, noTLS=A).returncode == 1
+    assert server.is_closed()
 
 
 def test_a_mark_without_its_record_stops_the_install(upgraded):
