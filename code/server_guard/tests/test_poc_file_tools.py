@@ -433,6 +433,43 @@ def test_a_list_whose_name_has_the_word_key_is_masked(key):
         assert "hunter2" not in masked and key in masked and "80" in masked and masked.count("\n") == text.count("\n")
 
 
+LOOSE = ["stripe_key_v2", "stripeKeyLive", "stripe_key_list", "STRIPE_KEYS", "stripekeylist", "keystore", "keypair", "keyring", "keyfile", "keychain", "keyvault",
+         "DB_PASS_PROD", "db_creds", "cred_value", "session_cookies", "session_id", "signature_v2", "passcodes"]
+
+
+@pytest.mark.parametrize("key", LOOSE)
+@pytest.mark.parametrize("name, text", [
+    ("a.yml", "%s: hunter22abc"), ("a.yml", "%s: [hunter22abc, 'hunter22abc']"), ("a.yml", "%s:\n  - hunter22abc"), ("a.yml", "%s:\n- hunter22abc"),
+    ("a.yml", "%s:\n  prod: hunter22abc"), ("a.yml", "x: ${%s:-hunter22abc}"), (".env.example", "%s=hunter22abc"), ("Dockerfile", "ENV %s hunter22abc"),
+    ("a.json", '{"%s": "hunter22abc"}'), ("a.json", '{\n  "%s": [\n    "hunter22abc"\n  ]\n}'), ("a.xml", "<%s>hunter22abc</%s>"),
+    ("a.py", '%s = "hunter22abc"'), ("a.py", '%s = ["hunter22abc", "hunter22abc"]'), ("a.py", '%s = [\n    "hunter22abc",\n]'),
+    ("a.py", '%s = os.getenv("A_B", "hunter22abc")'), ("a.py", '%s = os.getenv("A_B") or "hunter22abc"'),
+    ("a.ts", 'const %s: string[] = ["hunter22abc"];'), ("a.js", 'const x = { %s: "hunter22abc" };'),
+])
+def test_a_value_of_a_name_with_a_secret_word_inside_is_masked(name, text, key):
+    """비밀 낱말이 이름의 끝이 아니어도(`stripe_key_v2`·`DB_PASS_PROD`) 바로 적은 값과 목록은 가린다."""
+    masked = mask_values(text.replace("%s", key) + "\nport: 8080\n", name)
+    assert "hunter22abc" not in masked and "port: 8080" in masked and key in masked
+
+
+@pytest.mark.parametrize("name, text", [("a.yml", "auth:\n  - hunter22abc"), ("a.json", '{\n  "auth": [\n    "hunter22abc"\n  ]\n}'), ("a.yml", "sessions:\n  - hunter22abc")])
+def test_a_list_under_auth_is_masked(name, text):
+    assert "hunter22abc" not in mask_values(text, name)
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.yml", 'auth:\n  image: postgres:16\n  ports:\n    - "5432:5432"'), ("a.yml", "session:\n  store-type: redis"), (".env.example", "SESSION_DRIVER=database"),
+    ("a.yml", "key_value_store: redis"), ("a.yml", 'keycloak:\n  image: keycloak\n  ports:\n    - "8080:8080"'), (".env.example", "FOREIGN_KEY_CHECKS=0"),
+    ("a.yml", "stripe_key_v2: ${STRIPE_KEY_V2}"), ("a.yml", "restore-keys: ${{ runner.os }}-node-"), ("a.yml", "keystore: /etc/ssl/app.jks"), ("a.json", '"gate_pass": true,'),
+    ("a.ini", "[loggers]\nkeys = root,sqlalchemy"), ("a.py", 'stripe_key_v2 = os.getenv("STRIPE_KEY_V2")'), ("a.py", 'STRIPE_KEYS = [os.getenv("STRIPE_KEY_A"), item.get("live")]'),
+    ("a.py", 'STRIPE_KEYS = ["STRIPE_KEY_A", "STRIPE_KEY_B"]'), ("a.py", 'DB_KEY_STORE = "redis://cache:6379/0"'), ("a.py", 'KEYS = ["postgres"]'),
+    ("a.py", 'KEY_PORT_RANGE = "8000-8080"'), ("a.jsx", 'onKeyDown={e => { if (e.key === "Enter") open() }}'), ("a.vue", "const passkeyLoading = ref(false);"),
+])
+def test_what_is_not_a_secret_under_such_a_name_is_kept(name, text):
+    """이름에 비밀 낱말이 있어도 DB·포트의 근거, 환경변수 이름, 변수, 경로, 참·거짓은 남긴다."""
+    assert mask_values(text, name) == text
+
+
 @pytest.mark.parametrize("name, line", [("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").split(",")[0]) in os.environ'),
                                         ("a.py", 'ok = os.getenv("TOKEN_NAME", "AUTH_TOKEN").rsplit(",", 1)[-1] in os.environ'),
                                         ("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").rpartition(",")[2]) in os.environ'),
@@ -479,7 +516,7 @@ def test_a_database_address_with_broken_options_is_checked_quickly():
     assert time.perf_counter() - start < 1
 
 
-@pytest.mark.parametrize("unit", ["token.", "token-", "token_", 'token"a"', "--token ", '"A_B" token='])
+@pytest.mark.parametrize("unit", ["token.", "token-", "token_", 'token"a"', "--token ", '"A_B" token=', "key_a: [", 'key_a: [x.get("a"),'])
 def test_many_lines_just_under_the_limit_are_masked_quickly(unit: str) -> None:
     text = "\n".join([(unit * 200)[:990] + ' "X"'] * 20)
     started = time.perf_counter()
