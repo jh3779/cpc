@@ -93,13 +93,40 @@
 
 4개 서비스(T01, T11, T13, T20)는 [#486](https://github.com/jh3779/cpc/issues/486)의 합의대로 `not_applicable`, 이유는 `no_database`로 적었다. #623과 같은 방식이고, 방식을 비교하는 표에서는 이 4칸을 합계에서 빼고 따로 집계한다.
 
-⚠️ 지금 취합기(`poc_collect.py`)는 이 4칸을 저절로 빼지 않는다. 정답에 적힌 필드만 채점하므로 아래 순서로 뺀다.
+⚠️ 지금 취합기(`poc_collect.py`)는 이 4칸을 저절로 빼지 않는다. 정답에 적힌 필드만 채점하므로, 4칸을 지운 복사본으로 한 번 더 취합한다. 원본 `answers/`는 고치지 않는다.
 
-1. `answers/`를 다른 폴더에 복사하고, 복사본의 T01, T11, T13, T20에서 `fields.db_candidates`를 지운다. 원본은 고치지 않는다.
-2. 방식을 비교하는 표는 네 방식 모두 복사본으로 취합한다.
-3. 뺀 4칸은 원본으로 한 번 더 취합해 방식별 결과를 따로 적는다.
+`RUNS`에 네 방식의 결과 파일(`T01_arm0.json` 등)이 있는 폴더의 전체 경로를 넣고, 저장소 맨 위 폴더에서 실행한다.
 
-✅ 네 사례의 DB 답을 `unknown`, `not_applicable`, 후보로 바꿔 가며 채점해, 복사본으로는 합계가 달라지지 않는 것을 확인했다. ⬜ 실제 실행 결과로는 확인하지 않았다.
+```bash
+RUNS=/결과/폴더의/전체/경로
+ANSWERS="$PWD/evidence/measurements/poc-real-repos-jeonggyoung-20261230/answers"
+OUT="$(mktemp -d)"
+cd code/server_guard
+
+# 1. 복사본을 만들고 DB가 없는 4칸을 지운다
+cp -R "$ANSWERS" "$OUT/answers-no-db"
+python - "$OUT/answers-no-db" <<'PY'
+import json, pathlib, sys
+for case in ("T01", "T11", "T13", "T20"):
+    path = pathlib.Path(sys.argv[1], f"{case}.json")
+    answer = json.loads(path.read_text(encoding="utf-8"))
+    del answer["fields"]["db_candidates"]
+    path.write_text(json.dumps(answer, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+PY
+
+# 2. 복사본으로 취합한다. 방식을 비교하는 표는 이 결과를 쓴다
+PYTHONPATH=src python -m server_guard.poc_collect --runs "$RUNS" --answers "$OUT/answers-no-db" --out "$OUT/compare" \
+  --cases T01 T02 T03 T04 T05 T06 T07 T08 T09 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20
+
+# 3. 원본으로 취합한다. T01, T11, T13, T20의 db_candidates 판정만 여기서 옮겨 적는다
+PYTHONPATH=src python -m server_guard.poc_collect --runs "$RUNS" --answers "$ANSWERS" --out "$OUT/original" \
+  --cases T01 T02 T03 T04 T05 T06 T07 T08 T09 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20
+```
+
+- `--cases`를 빼면 합성 사례 `01`~`06`만 채점해 T01~T20이 모두 빠진다. 두 명령에 모두 적는다.
+- 복사본의 `compare/report.md`는 방식마다 216칸(220칸 - 4칸)을 채점한다. 방식별 합계는 `version` 20칸을 따로 세므로 196칸이다.
+
+✅ 모의 결과 80개(20개 × 네 방식)로 폴더 경로만 바꿔 위 명령을 실행했다. 네 사례의 DB 답을 방식마다 다르게 넣어도 복사본의 방식별 합계는 같았다. ⬜ 실제 실행 결과로는 확인하지 않았다.
 
 ## 환경변수 이름이 없을 때의 표기
 
