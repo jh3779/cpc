@@ -182,7 +182,7 @@ def test_masking_keeps_line_numbers_and_ordinary_lines(tmp_path):
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     chat = FakeChat()
     poc_runner.run_arm1(base, root, chat, synthetic_case=True)
-    assert "1: FROM python:3.12\n2: <redacted>\n3: EXPOSE 8000" in chat.prompts[0]
+    assert "1: FROM python:3.12\n2: ENV TOKEN=<redacted>\n3: EXPOSE 8000" in chat.prompts[0]
 
 
 def test_single_line_secrets_keep_the_rest_of_the_file(tmp_path):
@@ -191,7 +191,7 @@ def test_single_line_secrets_keep_the_rest_of_the_file(tmp_path):
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     chat = FakeChat()
     poc_runner.run_arm1(base, root, chat, synthetic_case=True)
-    assert '3: <redacted>\n4:     "express": "^5.0.0"' in chat.prompts[0]
+    assert '3:     "passport": "^0.7.0",\n4:     "express": "^5.0.0"' in chat.prompts[0]      # 버전은 비밀값이 아니다
 
 
 def test_arm1_refuses_a_case_not_declared_synthetic(tmp_path):

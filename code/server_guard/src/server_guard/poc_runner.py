@@ -13,7 +13,7 @@ write_record(out_dir, record) -> Path             <case_id>_arm<N>.json, 이미 
 - DB는 근거 줄에 **그 DB의 연결 코드나 접속 설정**이 있을 때만 확정한다(`poc_db_evidence`). 없으면 규칙의 후보와 함께 후보로 두고 `llm_field_rejected`를 남긴다.
 - 모델은 규칙 결과(확정값·후보·이유·근거)도 본다. 2안·3안의 모델이 분석 도구에서 받는 것과 같다(#595).
 - 사례별 예산은 `chat.budget`에 넣는다(사례마다 새 `Budget`). 상한에 닿으면 그 이유를 `stop_reason`에 적고, 비용은 예산 객체에서 읽는다. 예산이 없으면 비용은 null이다.
-- 파일 본문은 키 파일을 빼고, 비밀 이름이 있는 줄은 통째로 가려 보내고, 그 값이 여러 줄일 수 있는 파일은 보내지 않는다. 실제 LLM 호출은 작업별 예산 승인(D-032) 뒤에만 한다.
+- 파일 본문은 키 파일을 빼고, 비밀 이름은 남기고 값만 가려 보낸다(`poc_masking`, 2안·3안과 같은 함수). 실제 LLM 호출은 작업별 예산 승인(D-032) 뒤에만 한다.
 
 실행(0안만): PYTHONPATH=src python -m server_guard.poc_runner --case 01 --case-root <폴더> [--service-root <하위 폴더>] --commit <SHA> --out <폴더>
 """
@@ -40,6 +40,7 @@ from .poc_budget import BudgetExceeded
 from .poc_db_evidence import SQL_ENGINES, connects
 from .poc_field_rules import field_rules
 from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, field
+from .poc_masking import mask_values
 from .poc_measure import Modules, measure
 from .secret_values import SECRET_VALUE, redact_secrets
 from .service_root import service_root_in
@@ -56,12 +57,6 @@ MAX_SENT_BYTES = 60_000
 _CONFIG_NAMES = ("Dockerfile", "package.json", "requirements.txt", "pyproject.toml", "pom.xml", "build.gradle",
                  "build.gradle.kts", "Cargo.toml", "CMakeLists.txt",
                  "src/main/resources/application.properties", "src/main/resources/application.yml")
-# 보낼 파일은 모양별로 가리지 않고 줄째 가린다(더 가려도 잃는 것은 LLM의 정보뿐이다).
-_SENSITIVE_LINE = re.compile(r"(?i)secret|token|pass|pwd|key|auth|cred|cookie|session|signature|sig=|bearer|basic\s|://[^/\s\"']*@")
-_OPEN_END = ("=", ":", "(", "{", "[", "|", "\\", ",", "-", "+")              # 줄이 이렇게 끝나면 값이 다음 줄로 이어질 수 있다
-_TRAILING_COMMENT = re.compile(r"\s+(?:#|//|<!--).*$")
-_JSON_PAIR = re.compile(r'\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?\d+|true|false|null)\s*,')
-_VALUE_LINE = re.compile(r"(?i)^\s*(?:-\s*)?(?:<value\b|[\"']?value[\"']?\s*[=:])")     # 이름과 값을 두 줄로 적는 설정
 _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 _META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage", "elapsed_ms")
 _PATH_START = r"[\s\"'`;&|<>({\[:,=*?$]"                 # 경로 앞에 올 수 있는 글자. 닫는 중괄호 뒤는 `${ROOT}/사례`처럼 이어진 경로다
@@ -210,48 +205,6 @@ def run_arm0(case_root: str | Path, *, case_id: str, commit: str, service_root: 
 
 
 # ---- 1안 ----
-def _may_continue(line: str, following: str | None) -> bool:
-    """이 줄의 값이 이 줄에서 끝나지 않을 조짐. 애매하면 참이다."""
-    stripped = line.rstrip()
-    indent = len(line) - len(line.lstrip())
-    if following is not None:
-        deeper = len(following) - len(following.lstrip()) - indent
-        if deeper > 0 or (deeper == 0 and following.lstrip().startswith("- ")):
-            return True
-    for code in (stripped, _TRAILING_COMMENT.sub("", stripped)):    # 주석을 뗀 줄과 원문을 둘 다 본다
-        if code.endswith(_OPEN_END) and not _JSON_PAIR.fullmatch(code):
-            return True
-        if code.endswith(">") and "</" not in code and not code.endswith("/>"):
-            return True
-    if "<<" in stripped or any(stripped.count(mark) % 2 for mark in ('\"""', "'''", '"', "'", "`")):
-        return True
-    return sum(map(stripped.count, "([{")) != sum(map(stripped.count, ")]}"))
-
-
-def _masked(text: str) -> str:
-    """보내기 전에 가린다. 줄 수는 바꾸지 않는다(근거 줄 번호가 원본과 같아야 한다). 빈 문자열이면 그 파일은 보내지 않는다.
-
-    비밀 이름이 있는 줄은 통째로 가린다. 그 값이 다음 줄로 이어질 조짐이 있으면 어디서 끝나는지 따지지 않고 **파일 전체를
-    보내지 않는다**(잃는 것은 LLM의 정보뿐이다). 이 가리기는 어림이며 **안전 경계가 아니다** — 이름 없이 적힌 값이나 처음 보는 모양은 놓칠 수 있다. 경계는 `run_arm1`의
-    `synthetic_case` 선언이다(D-032).
-    """
-    lines = redact_secrets(text)[0].split("\n")
-    if len(lines) != len(text.split("\n")):              # 여러 줄짜리 키 블록을 가리면 줄이 줄어든다
-        return ""
-    filled = [n for n, line in enumerate(lines) if line.strip()]
-    hidden: set[int] = set()
-    for position, n in enumerate(filled):
-        if not _SENSITIVE_LINE.search(lines[n]):
-            continue
-        after = filled[position + 1] if position + 1 < len(filled) else None
-        if _may_continue(lines[n], None if after is None else lines[after]):
-            return ""
-        hidden.add(n)
-    if hidden and any(_VALUE_LINE.search(line) for line in lines):   # 이름과 값을 따로 적는 설정은 짝을 따지지 않는다
-        return ""
-    return "\n".join("<redacted>" if n in hidden else line for n, line in enumerate(lines))
-
-
 def _select(record: dict[str, Any], root: Path) -> dict[str, str]:
     """보낼 파일: 0안의 근거 파일 → 후보의 근거 파일 → 설정 파일 → 진입 파일. 파일 수와 바이트에 상한을 둔다."""
     paths = [e["path"] for item in record["fields"].values() for e in item["evidence"]]
@@ -265,7 +218,7 @@ def _select(record: dict[str, Any], root: Path) -> dict[str, str]:
     total = 0
     for path in dict.fromkeys(paths):
         text = _text(root, path)
-        masked = _masked(text) if text else ""
+        masked = mask_values(text, path) if text else ""      # 이름은 남기고 값만 가린다. 2안·3안의 파일 도구와 같은 함수다(#595 E)
         size = len(masked.encode("utf-8"))
         if not masked or total + size > MAX_SENT_BYTES:
             continue
