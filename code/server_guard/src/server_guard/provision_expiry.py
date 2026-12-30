@@ -39,6 +39,8 @@ def find_expired(cloud: Any, now: datetime, scope: tuple[str, str] = ("env", "te
     return out
 
 
+# 삭제 게이트가 거부하는 종류 → 묻는 사유. 삭제 후보로 올리면 사람이 승인해도 지워지지 않는다. 스냅샷은 백업이라 누가 만들었든 지우지 않는다
+_MANUAL = {"function": "expired_function_manual", "snapshot": "expired_snapshot_manual", "db_snapshot": "expired_db_snapshot_manual"}
 _RANK = {"instance": 0, "volume": 1, "log_group": 2, "role": 3, "function": 4}
 
 
@@ -71,14 +73,14 @@ def _volume_hold(cloud: Any, volume_id: str, items: list[Item]) -> str | None:
 class ExpiryProposer:
     """만료된 자원을 정리 후보로 올리는 제안자(규칙). 삭제는 기존 파이프라인의 복원 시험→승인→게이트 재검사를 그대로 거친다.
     서버는 멈춰 있을 때만 삭제를 제안하고 실행 중이면 중지를 제안한다(D-099). 이 실행에서 지우지 않는 서버에 붙은 볼륨과, 삭제 게이트가
-    아직 다루지 않는 함수(kind_not_supported)는 삭제를 제안하지 않고 소유자에게 묻는다."""
+    다루지 않는 종류(`_MANUAL`, kind_not_supported)는 삭제를 제안하지 않고 소유자에게 묻는다."""
 
     def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]:
         out: list[Item] = []
         unchecked: list[str] = []
         for f in sorted(find_expired(cloud, now, unchecked=unchecked), key=lambda f: (_RANK.get(f.kind, 9), f.resource_id)):
-            if f.kind == "function":
-                out.append(Item(f.resource_id, f.kind, "ask_owner", "none", "expired_function_manual", f.evidence))
+            if f.kind in _MANUAL:
+                out.append(Item(f.resource_id, f.kind, "ask_owner", "none", _MANUAL[f.kind], f.evidence))
             elif f.kind == "instance":
                 out.append(_server_item(cloud, f))
             elif f.kind == "volume" and (hold := _volume_hold(cloud, f.resource_id, out)):   # 서버가 먼저 정렬되므로 `out`에 서버 판단이 모두 있다
