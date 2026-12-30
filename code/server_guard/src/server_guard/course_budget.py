@@ -1,9 +1,10 @@
-"""교육 과정 하나의 사용액·남은 예산과, 승인 요청문에 붙일 예산 판정(D-121 ②~④, D-140). 클라우드·LLM을 부르지 않고 **아무 조치도 하지 않는다.**
+"""교육 과정 하나의 사용액·남은 예산과, 승인 요청문에 붙일 예산 판정(D-121 ②~④). 클라우드·LLM을 부르지 않고 **아무 조치도 하지 않는다.**
 
 - 과정 예산은 `courses.budget_limit_usd`에서만 읽는다. 요청에 적힌 금액은 쓰지 않는다. 값을 저장하는 코드는 아직 없다.
-- 과정의 비용은 그 과정의 팀이 만든 계획의 자원(`plan_owners.team_id`)과 그 팀의 LLM 호출 가운데 **과정 기간 안**의 것이다.
+- 클라우드 비용은 그 과정의 팀이 만든 계획의 자원(`plan_owners.team_id`)이 **과정 기간 안**에 쓴 것이다.
   기간 밖의 비용과 소속 없는 계획의 비용은 과정에서 빼지 않는다(D-121 ③).
 - 기간은 `starts_on` 0시부터 `ends_on`이 끝날 때까지이고 한국 시간으로 본다(시간대는 결정에 없어 임시로 정했다).
+- CPC 사용료는 아직 금액에 넣지 않고 빠졌다고만 알린다. LLM 호출 기록(`llm_usage_records`)은 읽지 않는다.
 - 서버가 아직 기록하지 않는 것(`not_recorded`)이 있으면 0원으로 넘기지 않고 「미확정」으로 둔다. 기록하는 코드를 연결할 때 하나씩 뺀다.
 - 80% 만들기 막기와 90% 중지는 여기서 하지 않는다.
 
@@ -17,7 +18,6 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any
 
 from .cost_compare import EXCEEDED, REACHED, UNCONFIRMED, WITHIN, Thresholds, UsageReport, check_budget, usage_report
 from .db import Database, Transaction, money
@@ -28,13 +28,12 @@ from .pricing import estimate
 
 _log = logging.getLogger(__name__)
 KST = timezone(timedelta(hours=9))
-RESERVED, LLM_UNCONFIRMED, CONFIRMED, CANCELLED = "예약", "미확정", "확정", "취소"      # `llm_usage_records.state`(D-144 ⑥)
-RESOURCES_NOT_LINKED, LLM_NOT_RECORDED = "resources_not_linked", "llm_not_recorded"
-NOT_YET = frozenset({RESOURCES_NOT_LINKED, LLM_NOT_RECORDED})
+RESOURCES_NOT_LINKED, CPC_FEE_NOT_RECORDED = "resources_not_linked", "cpc_fee_not_recorded"
+NOT_YET = frozenset({RESOURCES_NOT_LINKED, CPC_FEE_NOT_RECORDED})
 REASONS = {
     **COST_REASONS,
     RESOURCES_NOT_LINKED: "만든 자원을 계획에 연결하는 기능이 아직 없어 빠진 비용이 있을 수 있어요.",
-    LLM_NOT_RECORDED: "CPC 사용료를 아직 기록하지 않아 금액에서 빠졌어요.",
+    CPC_FEE_NOT_RECORDED: "CPC 사용료를 아직 기록하지 않아 금액에서 빠졌어요.",
 }
 _VERDICTS = {
     WITHIN: "이 계획을 더해도 한도 이내",
@@ -45,7 +44,7 @@ _VERDICTS = {
 
 
 class UnreadableBudget(Exception):
-    """저장된 과정·기관 설정이나 LLM 기록이 약속한 모양이 아니다. 그 값만 빼고 계산하지 않는다."""
+    """저장된 과정·기관 설정이 약속한 모양이 아니다. 그 값만 빼고 계산하지 않는다."""
 
 
 @dataclass(frozen=True)
@@ -59,20 +58,10 @@ class Course:
 
 
 @dataclass(frozen=True)
-class LlmCost:
-    """CPC 사용료(LLM 호출 원가). 「예약」과 「미확정」은 호출 전에 잡은 최대 금액으로 센다."""
-    confirmed: Decimal
-    unconfirmed_max: Decimal
-    unconfirmed_counted: Decimal                          # 예산에 넣는 금액. 월 대조로 줄인 호출은 줄인 금액이다(D-140)
-    unconfirmed_count: int
-
-
-@dataclass(frozen=True)
 class CourseBudget:
     course: Course
     calculated_at: datetime
     cloud: PlanCost
-    llm: LlmCost
     planned: Decimal                                      # 지금 있는 자원이 기한까지 더 쓸 비용
     planned_snapshot: Decimal                             # `planned`에 들어 있는 스냅샷 금액(최대 추정)
     unconfirmed: dict[str, int | None]                    # 이유 → 자원 수(자원으로 셀 수 없으면 None). 비어 있으면 확정이다
@@ -97,16 +86,14 @@ class CourseBudgets:
         with self._database.transaction() as tx:
             course = _course(tx, course_id)
             found = registered(tx, "JOIN plan_owners p ON p.plan_id = r.plan_id JOIN teams t ON t.team_id = p.team_id WHERE t.course_id = ?", (course_id,))
-            llm = _llm(tx, course)
         cloud = self._costs.measure(found, as_of=min(now, course.end), since=course.start)
         ahead = self._costs.ahead(found, since=max(now, course.start), end=course.end)
         planned = sum((c.total for c in ahead), Decimal(0))
         unconfirmed = {**cloud.unconfirmed, **dict.fromkeys(self._not_recorded)}
         report = None if course.limit is None else usage_report(
-            course.limit, cloud=cloud.total, cloud_confirmed=not unconfirmed, llm_confirmed=llm.confirmed,
-            llm_unconfirmed_max=llm.unconfirmed_max, llm_unconfirmed_count=llm.unconfirmed_count,
-            llm_unconfirmed_counted=llm.unconfirmed_counted, planned_remaining=planned, thresholds=course.thresholds)
-        return CourseBudget(course, now, cloud, llm, planned, snapshot_part(ahead), unconfirmed, report)
+            course.limit, cloud=cloud.total, cloud_confirmed=not unconfirmed, llm_confirmed=Decimal(0),
+            planned_remaining=planned, thresholds=course.thresholds)
+        return CourseBudget(course, now, cloud, planned, snapshot_part(ahead), unconfirmed, report)
 
     def request_line(self, github_id: int, specs: Sequence[ResourceSpec], *, region: str, days: int) -> str | None:
         """승인 요청문에 붙일 한 구절. 과정에 속하지 않은 사람이면 None이다. 읽지 못해도 요청을 막지 않는다.
@@ -136,7 +123,7 @@ class CourseBudgets:
         if course.limit is None:
             return "정해지지 않음"
         left = math.ceil((course.end - now) / timedelta(days=1))       # 과정이 끝난 뒤의 비용은 과정에서 빼지 않는다. 하루가 안 되면 하루로 센다
-        used = found.cloud.total + found.llm.confirmed + found.llm.unconfirmed_counted + found.planned
+        used = found.cloud.total + found.planned
         candidate = estimate(specs, region=region, days=min(days, left))
         return _VERDICTS[check_budget(course.limit, None if found.unconfirmed else used, candidate).status]
 
@@ -157,40 +144,3 @@ def _course(tx: Transaction, course_id: str) -> Course:
     if last < start:
         raise UnreadableBudget("period")
     return Course(course_id, row["name"], limit, start, last + timedelta(days=1), thresholds)
-
-
-def _llm(tx: Transaction, course: Course) -> LlmCost:
-    confirmed = most = counted = Decimal(0)
-    count = 0
-    for row in tx.all("SELECT l.state, l.cost_usd, l.reserved_cost_usd, l.adjusted_cost_usd, l.called_at FROM llm_usage_records l "
-                      "JOIN teams t ON t.team_id = l.team_id WHERE t.course_id = ?", (course.course_id,)):
-        cost, reserved, adjusted = _cost(row, "cost_usd"), _cost(row, "reserved_cost_usd"), _cost(row, "adjusted_cost_usd")
-        if not course.start <= _time(row["called_at"]) < course.end:
-            continue
-        if row["state"] == CONFIRMED and cost is not None:
-            confirmed += cost
-        elif row["state"] in (RESERVED, LLM_UNCONFIRMED) and reserved is not None and (adjusted is None or adjusted <= reserved):
-            count, most, counted = count + 1, most + reserved, counted + (reserved if adjusted is None else adjusted)
-        elif row["state"] != CANCELLED:
-            raise UnreadableBudget("llm_usage_records")
-    return LlmCost(confirmed, most, counted, count)
-
-
-def _cost(row: dict[str, Any], column: str) -> Decimal | None:
-    try:
-        value = money(row[column])
-    except ArithmeticError:
-        raise UnreadableBudget(column) from None
-    if value is not None and not (value.is_finite() and value >= 0):
-        raise UnreadableBudget(column)
-    return value
-
-
-def _time(value: str) -> datetime:
-    try:
-        at = datetime.fromisoformat(value)
-    except (TypeError, ValueError):
-        raise UnreadableBudget("called_at") from None
-    if at.utcoffset() is None:
-        raise UnreadableBudget("called_at")
-    return at

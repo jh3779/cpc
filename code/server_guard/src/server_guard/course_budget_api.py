@@ -30,13 +30,9 @@ class CourseBudgetOut(BaseModel):
     collected_until: str | None
     confirmed: bool                                # 거짓이면 화면은 금액과 함께 「미확정」과 이유를 보여 준다
     limit_usd: str | None                          # null이면 기관이 과정 예산을 정하지 않았다. 아래 rate_percent~projected_over_by_usd도 null이다
-    used_usd: str                                  # 클라우드 + CPC 사용료(미확정 호출은 최대 금액)
+    used_usd: str                                  # 지금은 `cloud_usd`와 같다. CPC 사용료는 아직 들어 있지 않다(`unconfirmed`로 알린다)
     cloud_usd: str
     snapshot_usd: str                              # `cloud_usd`에 이미 들어 있다. 원본 디스크 전체 크기로 계산한 최대 추정
-    llm_usd: str                                   # 확정된 CPC 사용료
-    llm_unconfirmed_count: int
-    llm_unconfirmed_max_usd: str
-    llm_unconfirmed_counted_usd: str               # 그 가운데 `used_usd`에 넣은 금액. 월 대조로 줄인 호출이 있으면 최대 금액보다 작다
     planned_usd: str                               # 지금 있는 자원이 기한까지 더 쓸 비용. 기한이 되면 지운다고 본다. `used_usd`에 들어 있지 않다
     rate_percent: str | None
     remaining_usd: str | None
@@ -52,16 +48,14 @@ def _usd(amount: Decimal | None) -> str | None:
 
 
 def _out(found: CourseBudget) -> CourseBudgetOut:
-    course, cloud, llm, report = found.course, found.cloud, found.llm, found.report
+    course, cloud, report = found.course, found.cloud, found.report
     return CourseBudgetOut(
         course_id=course.course_id, name=course.name, starts_at=course.start.isoformat(), ends_at=course.end.isoformat(),
         calculated_at=found.calculated_at.isoformat(timespec="seconds"),
         collected_until=None if cloud.collected_until is None else cloud.collected_until.isoformat(timespec="seconds"),
         confirmed=not found.unconfirmed, limit_usd=_usd(course.limit),
-        used_usd=_usd(cloud.total + llm.confirmed + llm.unconfirmed_counted), cloud_usd=_usd(cloud.total), snapshot_usd=_usd(cloud.snapshot),
-        llm_usd=_usd(llm.confirmed),
-        llm_unconfirmed_count=llm.unconfirmed_count, llm_unconfirmed_max_usd=_usd(llm.unconfirmed_max),
-        llm_unconfirmed_counted_usd=_usd(llm.unconfirmed_counted), planned_usd=_usd(found.planned),
+        used_usd=_usd(cloud.total), cloud_usd=_usd(cloud.total), snapshot_usd=_usd(cloud.snapshot),
+        planned_usd=_usd(found.planned),
         rate_percent=None if report is None else format(report.rate_percent.quantize(Decimal("0.01"), ROUND_HALF_UP), "f"),
         remaining_usd=None if report is None else _usd(report.remaining), over_by_usd=None if report is None else _usd(report.over_by),
         stage=None if report is None else report.stage, projected_over_by_usd=None if report is None else _usd(report.projected_over_by),
