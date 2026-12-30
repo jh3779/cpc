@@ -47,7 +47,7 @@
 
 ## 따로 집계하는 칸
 
-아래 24칸은 방식을 비교하는 기본 합계에서 빼고, 표를 하나 더 만들어 방식마다 따로 적습니다. 버전 25칸도 전부터 합계에서 빼므로, 기본 합계는 275칸 중 226칸입니다.
+아래 24칸은 방식을 비교하는 기본 합계에서 빼고, 표를 하나 더 만들어 방식마다 따로 적습니다. 버전 25칸도 전부터 합계에서 빼므로, 기본 합계는 275칸 중 226칸입니다. 지시문을 고치기 전에 실행하면 `entry` 4칸도 빼서 222칸입니다(아래 「진입점을 적은 기준」).
 
 | 칸 | 서비스 | 정답 | 따로 적는 이유 |
 |---|---|---|---|
@@ -72,6 +72,12 @@
 - 읽는 곳이 없으면 빈 목록으로 확정하고, 확인한 시작 파일의 줄을 근거로 적습니다([정리](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166)의 10번). 화면만 있는 폴더는 화면을 시작하는 파일의 줄을 적었습니다. 위 11개 서비스에 Kotlin 파일은 없습니다. 설정 클래스는 R18에만 있고, 「갈릴 수 있는 칸」에 따로 적었습니다.
 - 값을 넣기만 하는 코드는 읽는 것으로 보지 않습니다(R12a의 `seed.js:18`).
 - 배포 스크립트만 읽는 이름(R10의 `DEPLOY_SERVER`), 함께 띄우는 다른 컨테이너만 쓰는 이름(R17a의 `POSTGRES_DB`), 프레임워크가 스스로 읽거나 넣는 이름(R17b의 `PORT`, R20b의 `import.meta.env.DEV`)은 적지 않습니다.
+
+## 진입점을 적은 기준
+
+- 빌드 결과물을 실행하더라도, 빌드 설정이나 빌드 명령으로 원본 파일과의 연결이 보이면 **원본 파일을 확정**합니다. 연결이 보이지 않으면 후보로 적습니다. [#417](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166)의 5번에서 합의한 기준입니다.
+- R14, R15, R16, R17a의 `entry`가 여기에 해당합니다. 모두 `tsconfig.json`의 `outDir`와 빌드 명령을 근거로 적었습니다.
+- ⬜ 지금 지시문(`poc_role_prompts.py`)은 시작 명령이 띄우는 파일을 적으라고만 합니다. 지시문을 이 기준으로 고친 뒤에 실행하면 이 4칸을 기본 합계에 넣습니다. **고치기 전 지시문으로 실행하면 이 4칸도 네 방식 모두에서 빼고 따로 집계합니다.**
 
 ## 빌드가 필요 없다고 적은 기준
 
@@ -193,7 +199,7 @@
 | `framework` | `fastapi` | `app/main.py:3`, `app/main.py:15` |
 | `entry` | `app.main:app` | `Dockerfile:43`, `app/main.py:15` |
 | `port` | `8000` | `Dockerfile:43` |
-| `env_names` | `DATABASE__DB, DATABASE__HOSTNAME, DATABASE__PASSWORD, DATABASE__PORT, DATABASE__USERNAME, LOG_LEVEL, PROMETHEUS__ADDR, PROMETHEUS__ENABLED, PROMETHEUS__PORT, PROMETHEUS__STOP_DELAY_SECS, SECURITY__ALLOWED_HOSTS, SECURITY__BACKEND_CORS_ORIGINS, SECURITY__JWT_ACCESS_TOKEN_EXPIRE_SECS, SECURITY__JWT_ALGORITHM, SECURITY__JWT_ISSUER, SECURITY__JWT_REFRESH_TOKEN_EXPIRE_SECS, SECURITY__JWT_SECRET_KEY, SECURITY__PASSWORD_BCRYPT_ROUNDS` | `app/core/config.py:29-38`, `app/core/config.py:43-47`, `app/core/config.py:51-54`, `app/core/config.py:57`, `app/core/config.py:62`, `app/core/config.py:79` |
+| `env_names` | `DATABASE__DB, DATABASE__HOSTNAME, DATABASE__PASSWORD, DATABASE__PORT, DATABASE__USERNAME, LOG_LEVEL, PROMETHEUS__ADDR, PROMETHEUS__ENABLED, PROMETHEUS__PORT, PROMETHEUS__STOP_DELAY_SECS, SECURITY__ALLOWED_HOSTS, SECURITY__BACKEND_CORS_ORIGINS, SECURITY__JWT_ACCESS_TOKEN_EXPIRE_SECS, SECURITY__JWT_ALGORITHM, SECURITY__JWT_ISSUER, SECURITY__JWT_REFRESH_TOKEN_EXPIRE_SECS, SECURITY__JWT_SECRET_KEY, SECURITY__PASSWORD_BCRYPT_ROUNDS` | `app/core/config.py:29-39`, `app/core/config.py:43-47`, `app/core/config.py:51-54`, `app/core/config.py:57`, `app/core/config.py:62`, `app/core/config.py:79` |
 | `db_candidates` | `postgres` | `app/core/config.py:68`, `app/core/database_session.py:24` |
 | `build_tool` | 후보 `uv`, `pip` | `uv.lock:1`, `Dockerfile:10`, `Dockerfile:19` |
 | `build_command` | 해당 없음 (install_only) | `Dockerfile:19`, `Dockerfile:43` |
