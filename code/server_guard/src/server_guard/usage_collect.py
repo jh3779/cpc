@@ -7,10 +7,11 @@
 - 꺼졌거나 사라졌는데 호출 기록이 없으면(서버 안에서 끈 경우 등) 처음 본 시각에 끝난 것으로 `cpc_record`를 남긴다. 실제로는 그보다
   먼저 끝났고, D-141 ⑦에 따라 「미확정」이다. 지운 디스크·스냅샷이 다시 나타나면(휴지통에서 되살림) 같은 방식으로 생성을 남긴다.
   늦게 온 호출 기록과 겹치지 않게, 그 시각까지 호출 기록을 다 읽은 뒤에 남긴다. 그동안 다시 켜졌어도 꺼진 것을 본 시각은 남긴다.
+  지운 직후 잠깐 보인 디스크는 목록이 늦은 것일 수 있어, 또 지운 기록이나 휴지통으로 되살린 것이 드러날 때까지 적지 않는다.
 - 서버와 함께 지워졌어야 할 디스크가 서버가 지워진 뒤에도 보이면, 함께 지워지는지 모르는 것으로 고쳐 비용을 이어 간다.
 - 휴지통을 읽지 못해도 회차는 끝난다. 대신 지운 디스크·스냅샷이 휴지통에 남았는지 모르는 것으로 남는다. 휴지통의 보관 기간은 하루
   이상이라, 지운 지 하루가 안 됐는데 휴지통에도 자원 목록에도 없으면 보관하지 않은 것이다. 그 사이 되살렸다가 또 지웠을 수 있어,
-  없는 것을 처음 본 시각까지 호출 기록을 다 읽고 다른 삭제가 없을 때 확정한다.
+  없는 것을 처음 본 시각까지의 호출 기록을 더는 다시 읽지 않게 됐을 때(`_OVERLAP`이 지난 뒤) 다른 삭제가 없으면 확정한다.
 
 부르는 쪽의 책임: 같은 계정·위치를 동시에 두 번 부르지 않는다. 주기는 임시로 `INTERVAL`이다(K-84).
 """
@@ -44,6 +45,7 @@ class _Unrecorded:
     what: str
     at: datetime
     made: UsageEvent | None = None                        # 다시 나타난 자원의 그때 사양. 적기 전에 또 사라져도 남긴다
+    gone: datetime | None = None                          # 정말 되살렸던 것인지 모르는 채 없어진 것을 처음 본 때
 
 
 class UsageReader(Protocol):
@@ -110,7 +112,8 @@ class UsageCollector:
             self._store.save(_specifications(self._store.load(cloud_account_id), seen), collected_at=asked)
             seen_at = self._now()
             self._store.save(_left_behind(self._store.load(cloud_account_id), scope, seen, seen_at), collected_at=seen_at)
-            self._record_unrecorded(scope, seen, seen_at, until)
+            self._record_unrecorded(scope, seen, seen_at, until,
+                                    None if binned is None else {r.event.key: r.event.occurred_at for r in binned})
         if before is None and until is not None:
             self._from[scope] = asked - _HISTORY
         self._until[scope] = until
@@ -125,22 +128,30 @@ class UsageCollector:
         before, gone = self._absent.get(scope, {}), _absent(self._store.load(scope[0]), scope, seen, read_at)
         first = {(key, at): before.get((key, at), read_at) for key, at in gone if (key, at) in before or read_at - at < _BIN_AT_LEAST}
         self._store.save([deleted_storage(key, at, gone[key, at], kept_until=at) for (key, at), noticed in first.items()
-                          if until is not None and noticed <= until], collected_at=read_at)
+                          if until is not None and noticed < until - _OVERLAP], collected_at=read_at)
         self._absent[scope] = first                       # 적은 것은 다음 회차에 아는 것이 되어 빠진다
 
-    def _record_unrecorded(self, scope: tuple[str, str], seen: Observed, seen_at: datetime, until: datetime | None) -> None:
-        """`until`까지의 호출 기록에 없어야 적는다. 그 뒤에 처음 본 것은 기록이 늦는 것인지 없는 것인지 아직 몰라 시각만 기억한다."""
+    def _record_unrecorded(self, scope: tuple[str, str], seen: Observed, seen_at: datetime, until: datetime | None,
+                           binned: dict[ResourceKey, datetime] | None) -> None:
+        """`until`까지의 호출 기록에 없어야 적는다. 그 뒤에 처음 본 것은 기록이 늦는 것인지 없는 것인지 아직 몰라 시각만 기억한다.
+        `binned`는 지금 휴지통에 있는 자원과 그것을 지운 시각이다. 읽지 못했으면 None이고, 비어 있는 것과 다르다."""
         waiting = self._unrecorded.get(scope, [])
         for storage in (False, True):                     # 서버를 먼저 끝내야 함께 지워진 디스크를 따로 적지 않는다
-            lines = {key: line for key, line in _lines(self._store.load(scope[0]), scope, seen_at).items() if (key.kind != INSTANCE) == storage}
-            found = _unrecorded(lines, seen)
-            still = [e for e in waiting if (e.key.kind != INSTANCE) == storage and _unexplained(e, lines, found, seen)]
+            kept = self._store.load(scope[0])
+            lines = {key: line for key, line in _lines(kept, scope, seen_at).items() if (key.kind != INSTANCE) == storage}
+            deleted = {(e.key, e.occurred_at) for e in kept if e.event_type == DELETED}
+            found, still = _unrecorded(lines, seen), []
+            for e in waiting:
+                if (e.key.kind != INSTANCE) == storage:
+                    left = (_restored(e, lines[e.key], deleted, seen, binned, until) if e.what == CREATED else
+                            _unexplained(e, lines, found, seen))
+                    still += [] if left is False else [replace(e, gone=(e.gone or seen_at) if left is None else None)]
             known = {(e.key, e.what) for e in still if not _restarted_after(e.at, lines[e.key])}
             still += [_Unrecorded(key, what, seen_at, seen.storage[key] if what == CREATED else None) for key, what in found.items()
                       if (key, what) not in known]
             self._store.save([changed(e.key, e.what, e.at, CPC_RECORD) if e.made is None else
                               Record(replace(e.made, occurred_at=e.at, source=CPC_RECORD))
-                              for e in still if until is not None and e.at <= until], collected_at=seen_at)
+                              for e in still if until is not None and e.at <= until and e.gone is None], collected_at=seen_at)
             # 적은 것은 다음 회차에 설명된 것이 되어 빠진다
             waiting = [e for e in waiting if (e.key.kind != INSTANCE) != storage] + still
         self._unrecorded[scope] = waiting
@@ -191,15 +202,36 @@ def _unrecorded(lines: dict[ResourceKey, Timeline], seen: Observed) -> dict[Reso
 
 
 def _unexplained(change: _Unrecorded, lines: dict[ResourceKey, Timeline], found: dict[ResourceKey, str], seen: Observed) -> bool:
-    """앞 회차에서 본 변화가 아직 호출 기록으로 설명되지 않는가. 중지와 다시 나타난 것은 그 뒤에 또 바뀌었어도 남는다."""
+    """앞 회차에서 본 변화가 아직 호출 기록으로 설명되지 않는가. 중지는 그 뒤에 또 바뀌었어도 남는다."""
     key, at = change.key, change.at
-    if change.what == DELETED or found.get(key) == change.what == CREATED:
+    if change.what == DELETED:
         return found.get(key) == change.what
-    if change.what == CREATED:                            # 지운 직후에 보인 것은 지워지는 중이었을 수 있다
-        return all(i.end is not None and at - i.end > SAME_EVENT_WINDOW for i in lines[key].intervals if not i.in_bin)
     server = seen.servers.get(key)
     return any(i.start < at and (server is None or server.state not in ("pending", "running") if i.end is None else
                                  at < i.end and STOP_MISSING in i.reasons) for i in lines[key].intervals)
+
+
+def _restored(change: _Unrecorded, line: Timeline, deleted: set[tuple[ResourceKey, datetime]], seen: Observed,
+              binned: dict[ResourceKey, datetime] | None, until: datetime | None) -> bool | None:
+    """지운 뒤에 다시 보인 자원을 그때 정말 되살렸던 것인가. None은 아직 모름. 지운 직후에 보인 것은 목록이 늦게 바뀐 것일 수 있다."""
+    key, at = change.key, change.at
+    ends = [i.end for i in line.intervals if not i.in_bin or (key, i.end) in deleted]     # 휴지통 구간은 또 지워서 끝난 것만
+    if any(not i.in_bin and (i.end is None or i.end >= at) for i in line.intervals):
+        return False                                      # 그때 있던 것으로 이미 계산했다. 지금 또 보이면 그 뒤에 다시 되살린 것이다
+    if any(end >= at for end in ends):                    # 본 뒤에 또 지웠다
+        return True
+    if key in seen.storage:                               # 모르는 채 없어졌다가 또 보이면, 되살린 때는 지금 본 쪽이다
+        return change.gone is None
+    if binned is not None and binned.get(key, at) < at:   # 보기 전에 지운 것이 그대로 휴지통에 있다
+        return False
+    last = max(ends)
+    if at - last > SAME_EVENT_WINDOW:
+        return True
+    if key not in (binned or ()) and any(i.in_bin and i.end is None for i in line.intervals):
+        return None if binned is None else True           # 아직 휴지통에 있어야 하는데 없으면 되살린 것이다
+    # 휴지통에 들어간 시각이 본 뒤여도 지우기 시작한 때와 몇 초 다른 것일 수 있다. 또 지운 기록이 늦게 올 수 있어, 없어진 것을
+    # 처음 본 때까지의 호출 기록을 더는 다시 읽지 않게 될 때까지 기다린다
+    return None if until is None or change.gone is None or until - _OVERLAP <= change.gone else False
 
 
 def _restarted_after(at: datetime, line: Timeline) -> bool:
