@@ -900,6 +900,11 @@
           "line_end": 20
         },
         {
+          "path": "scripts/check_live_models.py",
+          "line_start": 35,
+          "line_end": 44
+        },
+        {
           "path": "scripts/e2e_ui_tests.py",
           "line_start": 91,
           "line_end": 91

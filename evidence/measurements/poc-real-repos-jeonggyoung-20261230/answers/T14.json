@@ -154,16 +154,6 @@
           ]
         },
         {
-          "value": 4000,
-          "evidence": [
-            {
-              "path": "src/config/config.ts",
-              "line_start": 11,
-              "line_end": 11
-            }
-          ]
-        },
-        {
           "value": 4040,
           "evidence": [
             {
@@ -179,11 +169,6 @@
           "path": "Dockerfile",
           "line_start": 55,
           "line_end": 55
-        },
-        {
-          "path": "src/config/config.ts",
-          "line_start": 11,
-          "line_end": 11
         },
         {
           "path": "docker-compose.yml",
