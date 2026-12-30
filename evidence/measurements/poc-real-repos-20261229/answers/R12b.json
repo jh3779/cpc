@@ -1,6 +1,6 @@
 {
   "case_id": "R12b",
-  "note": "정답 초안 — 검토 전",
+  "note": "정답 초안 — 고정 전",
   "fields": {
     "is_server": {
       "status": "confirmed",
@@ -52,7 +52,7 @@
       "value": null,
       "candidates": [],
       "evidence": [],
-      "reason": "no_start_command"
+      "reason": "no_server"
     },
     "port": {
       "status": "unknown",
@@ -65,7 +65,13 @@
       "status": "confirmed",
       "value": [],
       "candidates": [],
-      "evidence": [],
+      "evidence": [
+        {
+          "path": "src/main.jsx",
+          "line_start": 45,
+          "line_end": 45
+        }
+      ],
       "reason": null
     },
     "db_candidates": {

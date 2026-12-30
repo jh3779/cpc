@@ -1,6 +1,6 @@
 {
   "case_id": "R08",
-  "note": "정답 초안 — 검토 전",
+  "note": "정답 초안 — 고정 전",
   "fields": {
     "is_server": {
       "status": "confirmed",

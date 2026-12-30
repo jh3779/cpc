@@ -1,6 +1,6 @@
 {
   "case_id": "R18",
-  "note": "정답 초안 — 검토 전",
+  "note": "정답 초안 — 고정 전",
   "fields": {
     "is_server": {
       "status": "confirmed",
@@ -99,7 +99,13 @@
       "status": "confirmed",
       "value": [],
       "candidates": [],
-      "evidence": [],
+      "evidence": [
+        {
+          "path": "src/main/java/com/khoubyari/example/Application.java",
+          "line_start": 31,
+          "line_end": 31
+        }
+      ],
       "reason": null
     },
     "db_candidates": {

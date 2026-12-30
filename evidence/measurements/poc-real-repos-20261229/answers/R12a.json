@@ -1,6 +1,6 @@
 {
   "case_id": "R12a",
-  "note": "정답 초안 — 검토 전",
+  "note": "정답 초안 — 고정 전",
   "fields": {
     "is_server": {
       "status": "confirmed",
@@ -100,32 +100,30 @@
       "reason": "env_default"
     },
     "env_names": {
-      "status": "candidate",
-      "value": null,
-      "candidates": [
+      "status": "confirmed",
+      "value": [
+        "ATLAS_URI",
+        "PORT"
+      ],
+      "candidates": [],
+      "evidence": [
         {
-          "value": "ATLAS_URI",
-          "evidence": [
-            {
-              "path": "db/connection.js",
-              "line_start": 3,
-              "line_end": 3
-            }
-          ]
+          "path": "db/connection.js",
+          "line_start": 3,
+          "line_end": 3
         },
         {
-          "value": "PORT",
-          "evidence": [
-            {
-              "path": "server.js",
-              "line_start": 5,
-              "line_end": 5
-            }
-          ]
+          "path": "server.js",
+          "line_start": 5,
+          "line_end": 5
+        },
+        {
+          "path": "seed.js",
+          "line_start": 22,
+          "line_end": 22
         }
       ],
-      "evidence": [],
-      "reason": "dynamic_access"
+      "reason": null
     },
     "db_candidates": {
       "status": "confirmed",

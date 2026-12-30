@@ -1,6 +1,6 @@
 {
   "case_id": "R16",
-  "note": "정답 초안 — 검토 전",
+  "note": "정답 초안 — 고정 전",
   "fields": {
     "is_server": {
       "status": "confirmed",
@@ -80,27 +80,32 @@
       "reason": null
     },
     "entry": {
-      "status": "candidate",
-      "value": null,
-      "candidates": [
+      "status": "confirmed",
+      "value": "src/main.ts",
+      "candidates": [],
+      "evidence": [
         {
-          "value": "src/main.ts",
-          "evidence": [
-            {
-              "path": "src/main.ts",
-              "line_start": 61,
-              "line_end": 61
-            },
-            {
-              "path": "Dockerfile",
-              "line_start": 30,
-              "line_end": 30
-            }
-          ]
+          "path": "src/main.ts",
+          "line_start": 61,
+          "line_end": 61
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 30,
+          "line_end": 30
+        },
+        {
+          "path": "tsconfig.json",
+          "line_start": 14,
+          "line_end": 14
+        },
+        {
+          "path": "package.json",
+          "line_start": 14,
+          "line_end": 14
         }
       ],
-      "evidence": [],
-      "reason": "built_output"
+      "reason": null
     },
     "port": {
       "status": "candidate",
@@ -173,6 +178,11 @@
               "path": "package.json",
               "line_start": 49,
               "line_end": 49
+            },
+            {
+              "path": "docker-compose.yml",
+              "line_start": 12,
+              "line_end": 12
             }
           ]
         }

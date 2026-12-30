@@ -1,6 +1,6 @@
 {
   "case_id": "R17a",
-  "note": "정답 초안 — 검토 전",
+  "note": "정답 초안 — 고정 전",
   "fields": {
     "is_server": {
       "status": "confirmed",
@@ -85,27 +85,32 @@
       "reason": null
     },
     "entry": {
-      "status": "candidate",
-      "value": null,
-      "candidates": [
+      "status": "confirmed",
+      "value": "src/main.ts",
+      "candidates": [],
+      "evidence": [
         {
-          "value": "src/main.ts",
-          "evidence": [
-            {
-              "path": "src/main.ts",
-              "line_start": 48,
-              "line_end": 48
-            },
-            {
-              "path": "dockerfile",
-              "line_start": 52,
-              "line_end": 52
-            }
-          ]
+          "path": "src/main.ts",
+          "line_start": 48,
+          "line_end": 48
+        },
+        {
+          "path": "dockerfile",
+          "line_start": 52,
+          "line_end": 52
+        },
+        {
+          "path": "tsconfig.json",
+          "line_start": 11,
+          "line_end": 11
+        },
+        {
+          "path": "package.json",
+          "line_start": 5,
+          "line_end": 5
         }
       ],
-      "evidence": [],
-      "reason": "built_output"
+      "reason": null
     },
     "port": {
       "status": "candidate",

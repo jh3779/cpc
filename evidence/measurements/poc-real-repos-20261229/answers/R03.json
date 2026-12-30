@@ -1,6 +1,6 @@
 {
   "case_id": "R03",
-  "note": "정답 초안 — 검토 전",
+  "note": "정답 초안 — 고정 전",
   "fields": {
     "is_server": {
       "status": "confirmed",
@@ -101,192 +101,61 @@
       "reason": null
     },
     "env_names": {
-      "status": "candidate",
-      "value": null,
-      "candidates": [
+      "status": "confirmed",
+      "value": [
+        "DATABASE__DB",
+        "DATABASE__HOSTNAME",
+        "DATABASE__PASSWORD",
+        "DATABASE__PORT",
+        "DATABASE__USERNAME",
+        "LOG_LEVEL",
+        "PROMETHEUS__ADDR",
+        "PROMETHEUS__ENABLED",
+        "PROMETHEUS__PORT",
+        "PROMETHEUS__STOP_DELAY_SECS",
+        "SECURITY__ALLOWED_HOSTS",
+        "SECURITY__BACKEND_CORS_ORIGINS",
+        "SECURITY__JWT_ACCESS_TOKEN_EXPIRE_SECS",
+        "SECURITY__JWT_ALGORITHM",
+        "SECURITY__JWT_ISSUER",
+        "SECURITY__JWT_REFRESH_TOKEN_EXPIRE_SECS",
+        "SECURITY__JWT_SECRET_KEY",
+        "SECURITY__PASSWORD_BCRYPT_ROUNDS"
+      ],
+      "candidates": [],
+      "evidence": [
         {
-          "value": "DATABASE__DB",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 47,
-              "line_end": 47
-            }
-          ]
+          "path": "app/core/config.py",
+          "line_start": 29,
+          "line_end": 38
         },
         {
-          "value": "DATABASE__HOSTNAME",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 43,
-              "line_end": 43
-            }
-          ]
+          "path": "app/core/config.py",
+          "line_start": 43,
+          "line_end": 47
         },
         {
-          "value": "DATABASE__PASSWORD",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 45,
-              "line_end": 45
-            }
-          ]
+          "path": "app/core/config.py",
+          "line_start": 51,
+          "line_end": 54
         },
         {
-          "value": "DATABASE__PORT",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 46,
-              "line_end": 46
-            }
-          ]
+          "path": "app/core/config.py",
+          "line_start": 57,
+          "line_end": 57
         },
         {
-          "value": "DATABASE__USERNAME",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 44,
-              "line_end": 44
-            }
-          ]
+          "path": "app/core/config.py",
+          "line_start": 62,
+          "line_end": 62
         },
         {
-          "value": "PROMETHEUS__ADDR",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 53,
-              "line_end": 53
-            }
-          ]
-        },
-        {
-          "value": "PROMETHEUS__ENABLED",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 51,
-              "line_end": 51
-            }
-          ]
-        },
-        {
-          "value": "PROMETHEUS__PORT",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 52,
-              "line_end": 52
-            }
-          ]
-        },
-        {
-          "value": "PROMETHEUS__STOP_DELAY_SECS",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 54,
-              "line_end": 54
-            }
-          ]
-        },
-        {
-          "value": "SECURITY__ALLOWED_HOSTS",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 38,
-              "line_end": 38
-            }
-          ]
-        },
-        {
-          "value": "SECURITY__BACKEND_CORS_ORIGINS",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 39,
-              "line_end": 39
-            }
-          ]
-        },
-        {
-          "value": "SECURITY__JWT_ACCESS_TOKEN_EXPIRE_SECS",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 33,
-              "line_end": 33
-            }
-          ]
-        },
-        {
-          "value": "SECURITY__JWT_ALGORITHM",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 35,
-              "line_end": 35
-            }
-          ]
-        },
-        {
-          "value": "SECURITY__JWT_ISSUER",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 29,
-              "line_end": 29
-            }
-          ]
-        },
-        {
-          "value": "SECURITY__JWT_REFRESH_TOKEN_EXPIRE_SECS",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 34,
-              "line_end": 34
-            }
-          ]
-        },
-        {
-          "value": "SECURITY__JWT_SECRET_KEY",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 30,
-              "line_end": 30
-            }
-          ]
-        },
-        {
-          "value": "SECURITY__PASSWORD_BCRYPT_ROUNDS",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 37,
-              "line_end": 37
-            }
-          ]
-        },
-        {
-          "value": "LOG_LEVEL",
-          "evidence": [
-            {
-              "path": "app/core/config.py",
-              "line_start": 62,
-              "line_end": 62
-            }
-          ]
+          "path": "app/core/config.py",
+          "line_start": 79,
+          "line_end": 79
         }
       ],
-      "evidence": [],
-      "reason": "pydantic_settings"
+      "reason": null
     },
     "db_candidates": {
       "status": "confirmed",

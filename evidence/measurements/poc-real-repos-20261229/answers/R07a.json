@@ -1,6 +1,6 @@
 {
   "case_id": "R07a",
-  "note": "정답 초안 — 검토 전",
+  "note": "정답 초안 — 고정 전",
   "fields": {
     "is_server": {
       "status": "candidate",
@@ -108,7 +108,13 @@
       "status": "confirmed",
       "value": [],
       "candidates": [],
-      "evidence": [],
+      "evidence": [
+        {
+          "path": "app/main.py",
+          "line_start": 14,
+          "line_end": 14
+        }
+      ],
       "reason": null
     },
     "db_candidates": {

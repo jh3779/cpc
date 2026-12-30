@@ -1,6 +1,6 @@
 {
   "case_id": "R17b",
-  "note": "정답 초안 — 검토 전",
+  "note": "정답 초안 — 고정 전",
   "fields": {
     "is_server": {
       "status": "confirmed",
@@ -114,7 +114,13 @@
       "status": "confirmed",
       "value": [],
       "candidates": [],
-      "evidence": [],
+      "evidence": [
+        {
+          "path": "dockerfile",
+          "line_start": 53,
+          "line_end": 53
+        }
+      ],
       "reason": null
     },
     "db_candidates": {

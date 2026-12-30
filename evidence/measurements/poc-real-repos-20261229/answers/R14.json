@@ -1,6 +1,6 @@
 {
   "case_id": "R14",
-  "note": "정답 초안 — 검토 전",
+  "note": "정답 초안 — 고정 전",
   "fields": {
     "is_server": {
       "status": "confirmed",
@@ -74,27 +74,32 @@
       "reason": null
     },
     "entry": {
-      "status": "candidate",
-      "value": null,
-      "candidates": [
+      "status": "confirmed",
+      "value": "src/index.ts",
+      "candidates": [],
+      "evidence": [
         {
-          "value": "src/index.ts",
-          "evidence": [
-            {
-              "path": "src/index.ts",
-              "line_start": 5,
-              "line_end": 5
-            },
-            {
-              "path": "package.json",
-              "line_start": 14,
-              "line_end": 14
-            }
-          ]
+          "path": "src/index.ts",
+          "line_start": 5,
+          "line_end": 5
+        },
+        {
+          "path": "package.json",
+          "line_start": 14,
+          "line_end": 14
+        },
+        {
+          "path": "tsconfig.json",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "package.json",
+          "line_start": 16,
+          "line_end": 16
         }
       ],
-      "evidence": [],
-      "reason": "built_output"
+      "reason": null
     },
     "port": {
       "status": "candidate",

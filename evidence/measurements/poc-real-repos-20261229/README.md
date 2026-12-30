@@ -1,14 +1,15 @@
 # #417 PoC 실제 저장소 답안지 초안 — 2026-12-29(화)
 
-> **한 줄 요약**: 0안~3안을 실제 코드로 비교하려고 공개 저장소 20개의 정답을 미리 적은 초안이다. 서비스 25개, 판정 필드 11개씩 모두 275칸이다. **아직 다른 사람이 검토하지 않았고(⬜), 이 답안지로 잰 결과도 없다.**
+> **한 줄 요약**: 0안~3안을 실제 코드로 비교하려고 공개 저장소 20개의 정답을 미리 적은 초안이다. 서비스 25개, 판정 필드 11개씩 모두 275칸이다. **R08~R17(12개 서비스)은 `jeonggyoungkim`이 검토했고, R01~R07과 R18~R20(13개 서비스)은 아직 다른 사람이 검토하지 않았다(⬜). 이 답안지로 잰 결과도 없다.**
 
 - `answers/<번호>.json` — 서비스마다 정답 하나. 모양은 합성 사례의 정답(`code/server_guard/tests/data/poc/answers`)과 같다.
 - `repos.json` — 저장소 이름, 고정한 커밋, 라이선스, 서비스 폴더. 받은 코드는 이 저장소에 넣지 않는다.
 
 ## 어떻게 적었나
 
-- 분석기를 돌리지 않고 고정한 커밋의 코드만 읽고 적었다. 정답이 분석기의 답에 끌려가지 않게 하려는 것이다.
-- ✅ 근거 397줄은 적은 글자가 그 줄에 실제로 있는지 자동으로 대조했다. ⬜ 값의 판단이 맞는지는 사람이 봐야 한다.
+- Claude가 고정한 커밋의 파일을 읽고 적었다. 공개 저장소의 코드로 답안지 초안을 만든 작업은 소유자(`jh3779`)가 D-032의 예외로 [사후 인정했다](https://github.com/jh3779/cpc/pull/623#issuecomment-8189975500). 0안~3안의 LLM에 이 코드를 보내려면 따로 승인을 받아야 한다.
+- 분석기는 돌리지 않았다. 정답이 분석기의 답에 끌려가지 않게 하려는 것이다.
+- ✅ 근거 406줄은 적은 글자가 그 줄에 실제로 있는지 자동으로 대조했다. ⬜ 값의 판단이 맞는지는 사람이 봐야 한다.
 - 환경변수 이름은 코드를 따로 검색해 빠진 것이 없는지 대조했다.
 - `.env`로 시작하는 파일은 근거로 쓰지 않았다.
 
@@ -44,29 +45,41 @@
 | R19 | [huseynovvusal/spring-blog-api](https://github.com/huseynovvusal/spring-blog-api/tree/840d997872d5eeb9e60f1904fac6f11da8032822) | `840d9978` | MIT | `.` |
 | R20 | [ivangfr/springboot-react-jwt-token](https://github.com/ivangfr/springboot-react-jwt-token/tree/9a838b1fbb11f2438135c242048249aff35815e1) | `9a838b1f` | MIT | `order-api`, `order-ui` |
 
+## 따로 집계하는 칸
+
+아래 24칸은 방식을 비교하는 기본 합계에서 빼고, 표를 하나 더 만들어 방식마다 따로 적습니다. 버전 25칸도 전부터 합계에서 빼므로, 기본 합계는 275칸 중 226칸입니다.
+
+| 칸 | 서비스 | 정답 | 따로 적는 이유 |
+|---|---|---|---|
+| `db_candidates` 9칸 | R01, R06a, R06b, R07a, R12b, R13, R14, R17b, R20b | 해당 없음 (`no_database`) | 분석하는 쪽은 `unknown`을 내기로 했습니다([#486](https://github.com/jh3779/cpc/issues/486)). |
+| `env_names` 11칸 | R01, R04, R06a, R06b, R07a, R12b, R13, R17b, R18, R20a, R20b | 빈 목록으로 확정 | 0안은 이름을 찾지 못하면 `unknown`을 냅니다. 이름을 실제로 놓친 것과 섞이지 않게 합니다. |
+| `build_command` 4칸 | R03, R04, R05, R10 | 해당 없음 | 정답이 쓰는 근거가 분석 도구보다 넓습니다(아래 「빌드가 필요 없다고 적은 기준」). |
+
+**집계 방법**: 채점 결과에는 서비스와 칸마다 판정이 남습니다. 네 방식 모두에서 위 24칸의 판정을 기본 합계에서 빼고, 같은 24칸을 따로 셉니다. 취합기(`poc_collect.py`)의 표는 버전만 빼므로 그 합계를 그대로 쓰지 않습니다.
+
 ## DB가 없을 때의 표기
 
-9개 서비스(R01, R06a, R06b, R07a, R12b, R13, R14, R17b, R20b)는 [#486](https://github.com/jh3779/cpc/issues/486)의 합의대로 `not_applicable`, 이유는 `no_database`로 적었습니다. 분석하는 쪽은 `unknown`을 내기로 했고, 채점기(`poc_db_scoring.py`)는 낸 값에 따라 다르게 셉니다.
+위 9개 서비스는 #486의 합의대로 `not_applicable`, 이유는 `no_database`로 적었습니다. 채점기(`poc_db_scoring.py`)는 낸 값에 따라 다르게 셉니다.
 
 - `unknown`을 내면 누락(`missed`)으로 셉니다.
 - DB 후보를 내면 사람이 다시 볼 칸(`needs_review`)으로 셉니다.
 - DB를 쓴다고 확정하면 오확정(`wrong_confirmed`)으로 셉니다.
 
-결과를 비교할 때 이 칸을 따로 적습니다.
+## 환경변수를 적은 기준
 
-## 환경변수가 없을 때의 표기
-
-11개 서비스(R01, R04, R06a, R06b, R07a, R12b, R13, R17b, R18, R20a, R20b)는 코드에서 환경변수를 읽는 곳을 찾지 못해 빈 목록으로 확정했습니다. 정답에는 방식이 찾을 수 있는지와 상관없이 실제 상태를 적습니다.
-
-- 0안은 이름을 찾지 못하면 `unknown`을 내므로 이 칸은 누락으로 셉니다.
-- LLM을 쓰는 방식은 근거 줄을 함께 대야 빈 목록 확정이 인정됩니다.
-- 이름을 실제로 놓친 것과 섞이지 않도록, 결과를 비교할 때 이 11칸의 누락을 따로 적습니다.
+- 애플리케이션 코드와 실행 설정이 읽는 이름을 적습니다.
+- 설정 클래스로 읽는 이름은 확정하고 대문자로 적습니다(R03, [정리](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166)의 4번).
+- 읽는 곳이 없으면 빈 목록으로 확정하고, 확인한 시작 파일의 줄을 근거로 적습니다([정리](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166)의 10번). 화면만 있는 폴더는 화면을 시작하는 파일의 줄을 적었습니다. 위 11개 서비스에 Kotlin 파일은 없습니다. 설정 클래스는 R18에만 있고, 「갈릴 수 있는 칸」에 따로 적었습니다.
+- 값을 넣기만 하는 코드는 읽는 것으로 보지 않습니다(R12a의 `seed.js:18`).
+- 배포 스크립트만 읽는 이름(R10의 `DEPLOY_SERVER`), 함께 띄우는 다른 컨테이너만 쓰는 이름(R17a의 `POSTGRES_DB`), 프레임워크가 스스로 읽거나 넣는 이름(R17b의 `PORT`, R20b의 `import.meta.env.DEV`)은 적지 않습니다.
 
 ## 빌드가 필요 없다고 적은 기준
 
-빌드 명령이 없고 소스를 바로 실행하는 줄이 서비스 폴더 안에 있을 때만 `not_applicable`로 적었습니다([빌드 결과 형식](../../../docs/02_technical-design/CPC-417-B-도구인자-빌드결과-초안-20261224.md)의 판정 순서).
+빌드 명령이 없고 소스를 바로 실행하는 줄이 서비스 폴더 안에 있을 때만 `not_applicable`로 적었습니다.
 
-- R03, R04, R05, R10은 시작 명령 칸을 미확인으로 뒀지만, 셸 스크립트나 compose 등에 소스를 바로 실행하는 줄이 있어 그 줄을 근거로 적었습니다.
+- R03, R04, R05, R10은 셸 스크립트, compose, 또는 여러 단계로 된 명령에 소스를 바로 실행하는 줄이 있어 그 줄을 근거로 적었습니다. 시작 명령 칸은 지시문이 보라고 한 자리에서 명령 하나를 얻지 못해 미확인입니다.
+- [빌드 결과 형식](../../../docs/02_technical-design/CPC-417-B-도구인자-빌드결과-초안-20261224.md)의 판정 순서는 시작 명령 분석의 결과만 쓰므로, 분석 도구는 이 4칸에 `unknown`을 낼 수 있습니다. 정답에는 도구가 찾을 수 있는지와 상관없이 실제 상태를 적고, 비교할 때 따로 집계합니다.
+- 다른 두 답안지([#623](https://github.com/jh3779/cpc/pull/623), [#628](https://github.com/jh3779/cpc/pull/628))도 같은 방식으로 적었습니다.
 - R02는 그 줄이 서비스 폴더 밖에만 있고, R09는 시작하는 줄이 없어 `unknown`으로 적었습니다.
 
 ## 팀이 정할 것
@@ -75,19 +88,19 @@
 
 | 정할 것 | 걸리는 저장소 | 제안 | 의견 |
 |---|---|---|---|
-| 화면만 있는 폴더의 서버 여부 | R12b, R13, R20b | 「아님」으로 확정 | `jeonggyoungkim` 동의([#417](https://github.com/jh3779/cpc/issues/417#issuecomment-8170388723)), `Moreumi` 확인 필요 |
-| 화면만 있는 폴더의 프레임워크, 진입점, 포트 | R12b, R13, R20b | `unknown`. 지시문이 이 칸들에 `not_applicable`을 쓰지 않게 함 | 두 분 의견 필요 |
-| Next.js를 서버로 볼지 | R17b | 서버로 봄 | 두 분 의견 필요 |
-| NestJS, Streamlit, Next.js를 프레임워크 값으로 적을지 | R06b, R16, R17 | 이름 그대로 적음 | 두 분 의견 필요 |
-| gRPC 서버를 서버로 볼지 | R07b | 서버로 봄 | 두 분 의견 필요 |
-| 빌드 전 파일(`src/*.ts`)을 진입점으로 볼지 | R14, R15, R16, R17a | 후보로 적음 | `jeonggyoungkim` 동의([#417](https://github.com/jh3779/cpc/issues/417#issuecomment-8170388723)), `Moreumi` 확인 필요 |
-| API와 작업자가 한 폴더에 있을 때 | R05 | API를 기준으로 적음 | 두 분 의견 필요 |
-| 개발용과 운영용 Dockerfile이 다를 때 | R02 | `Dockerfile`을 기준으로 함 | 두 분 의견 필요 |
-| `yarn build`와 `yarn run build` | yarn을 쓰는 곳 | 같은 명령으로 채점. 채점기는 아직 글자가 같아야 정답으로 세므로, 답을 고정하기 전에 고침 | `jeonggyoungkim` 동의([#417](https://github.com/jh3779/cpc/issues/417#issuecomment-8170388723)), `Moreumi` 확인 필요 |
+| 화면만 있는 폴더의 서버 여부 | R12b, R13, R20b | 「아님」으로 확정 | ✅ `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 동의([검토](https://github.com/jh3779/cpc/issues/417#issuecomment-8189866260)) |
+| 화면만 있는 폴더의 프레임워크, 진입점, 포트 | R12b, R13, R20b | 이번 실험은 `unknown`(`no_server`) | `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)). `Moreumi`는 프레임워크에 동의([정리](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166)), 진입점과 포트는 의견 필요 |
+| Next.js를 서버로 볼지 | R17b | 서버로 봄 | `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 의견 필요 |
+| NestJS, Streamlit, Next.js를 프레임워크 값으로 적을지 | R06b, R16, R17 | 이름 그대로 적음 | `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)). `nest`, `nextjs`처럼 허용할 다른 표기를 고정 전에 정하자고 제안. `Moreumi` 의견 필요 |
+| gRPC 서버를 서버로 볼지 | R07b | 서버로 봄 | `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 의견 필요 |
+| 빌드 전 파일(`src/*.ts`)을 진입점으로 볼지 | R14, R15, R16, R17a | 빌드 설정으로 실행 파일과의 연결이 보이면 확정 | ✅ `Moreumi` 제안([정리](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166)의 5번), `jeonggyoungkim` 동의([#417](https://github.com/jh3779/cpc/issues/417#issuecomment-8205602326)) |
+| API와 작업자가 한 폴더에 있을 때 | R05 | API를 기준으로 적음 | `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 의견 필요 |
+| 개발용과 운영용 Dockerfile이 다를 때 | R02 | `Dockerfile`을 기준으로 함 | `jeonggyoungkim`은 운영 배포 설정이 가리키는 파일을 먼저 보자고 제안([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)). R02는 `docker-compose.prod.yml`이 `Dockerfile.prod`를 가리켜 답이 바뀔 수 있음. `Moreumi` 의견 필요 |
+| `yarn build`와 `yarn run build` | yarn을 쓰는 곳 | 같은 명령으로 채점. 채점기는 아직 글자가 같아야 정답으로 세므로, 답을 고정하기 전에 고침 | ✅ `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 동의([검토](https://github.com/jh3779/cpc/issues/417#issuecomment-8189866260)) |
 
 ## 갈릴 수 있는 칸
 
-42칸입니다. 여기부터 봐 주시면 됩니다.
+44칸입니다. 여기부터 봐 주시면 됩니다.
 
 | 서비스 | 칸 | 초안 | 판단 |
 |---|---|---|---|
@@ -104,17 +117,19 @@
 | R17b | `framework` | `next` | 이름을 `next`로 적었습니다. `nextjs`로 답하면 틀린 것으로 채점됩니다. |
 | R02 | `entry` | 후보 `manage.py`, `hello_django.wsgi:application` | 시작 명령이 폴더 안에 없어 후보로 뒀습니다. |
 | R07a | `entry` | 후보 `app.main:app` | 시작 명령이 폴더 안에 없어 후보로 뒀습니다. |
-| R14 | `entry` | 후보 `src/index.ts` | 실행하는 것은 빌드 결과물이라 빌드 전 파일을 후보로 뒀습니다. |
-| R15 | `entry` | 후보 `src/index.ts` | 실행하는 것은 빌드 결과물이라 빌드 전 파일을 후보로 뒀습니다. |
-| R16 | `entry` | 후보 `src/main.ts` | 실행하는 것은 빌드 결과물이라 빌드 전 파일을 후보로 뒀습니다. |
-| R17a | `entry` | 후보 `src/main.ts` | 실행하는 것은 빌드 결과물이라 빌드 전 파일을 후보로 뒀습니다. |
+| R14 | `entry` | `src/index.ts` | 실행하는 것은 빌드 결과물이지만 빌드 설정으로 원본과의 연결이 보여, 원본 파일로 확정했습니다. |
+| R15 | `entry` | `src/index.ts` | 실행하는 것은 빌드 결과물이지만 빌드 설정으로 원본과의 연결이 보여, 원본 파일로 확정했습니다. |
+| R16 | `entry` | `src/main.ts` | 실행하는 것은 빌드 결과물이지만 빌드 설정으로 원본과의 연결이 보여, 원본 파일로 확정했습니다. |
+| R17a | `entry` | `src/main.ts` | 실행하는 것은 빌드 결과물이지만 빌드 설정으로 원본과의 연결이 보여, 원본 파일로 확정했습니다. |
 | R17b | `entry` | 미확인 (framework_convention) | Next.js는 시작 파일이 따로 없어 미확인으로 뒀습니다. |
 | R09 | `entry` | `server.js` | 시작 명령이 없지만 서버를 여는 파일이 하나라 확정했습니다. `package.json`이 가리키는 `index.js`는 없습니다. |
 | R20b | `port` | 미확인 (no_server) | 개발 서버 포트 3000은 서비스 포트로 보지 않았습니다. |
 | R17b | `port` | 후보 `3000` | `ENV PORT=3000`을 덮을 수 있는 기본값으로 봤습니다. |
-| R03 | `env_names` | 후보 `DATABASE__DB`, `DATABASE__HOSTNAME`, `DATABASE__PASSWORD`, `DATABASE__PORT`, `DATABASE__USERNAME`, `PROMETHEUS__ADDR`, `PROMETHEUS__ENABLED`, `PROMETHEUS__PORT`, `PROMETHEUS__STOP_DELAY_SECS`, `SECURITY__ALLOWED_HOSTS`, `SECURITY__BACKEND_CORS_ORIGINS`, `SECURITY__JWT_ACCESS_TOKEN_EXPIRE_SECS`, `SECURITY__JWT_ALGORITHM`, `SECURITY__JWT_ISSUER`, `SECURITY__JWT_REFRESH_TOKEN_EXPIRE_SECS`, `SECURITY__JWT_SECRET_KEY`, `SECURITY__PASSWORD_BCRYPT_ROUNDS`, `LOG_LEVEL` | 설정 클래스의 필드 18개를 모두 환경변수로 봤습니다. 중첩 이름은 `__`로 이었습니다. |
-| R12a | `env_names` | 후보 `ATLAS_URI`, `PORT` | `seed.js:18`이 이름을 알 수 없는 환경변수에 값을 넣습니다. 읽기가 아니라 쓰기라 확정으로 볼 여지가 있습니다. |
+| R03 | `env_names` | `DATABASE__DB, DATABASE__HOSTNAME, DATABASE__PASSWORD, DATABASE__PORT, DATABASE__USERNAME, LOG_LEVEL, PROMETHEUS__ADDR, PROMETHEUS__ENABLED, PROMETHEUS__PORT, PROMETHEUS__STOP_DELAY_SECS, SECURITY__ALLOWED_HOSTS, SECURITY__BACKEND_CORS_ORIGINS, SECURITY__JWT_ACCESS_TOKEN_EXPIRE_SECS, SECURITY__JWT_ALGORITHM, SECURITY__JWT_ISSUER, SECURITY__JWT_REFRESH_TOKEN_EXPIRE_SECS, SECURITY__JWT_SECRET_KEY, SECURITY__PASSWORD_BCRYPT_ROUNDS` | 설정 클래스의 필드 18개를 모두 환경변수로 확정했습니다. 이름은 대문자로 적고, 중첩 이름은 `__`로 이었습니다. |
+| R12a | `env_names` | `ATLAS_URI, PORT` | `seed.js:18`은 환경변수에 값을 넣기만 합니다. 이름을 알 수 없는 읽기가 아니라서 읽는 이름 둘을 확정했습니다. |
 | R17b | `env_names` | `없음` | 코드는 환경변수를 읽지 않습니다. Next.js가 스스로 읽는 `PORT`는 넣지 않았습니다. |
+| R18 | `env_names` | `없음` | Spring 설정 클래스(`ServiceProperties.java:11`)가 있지만 값은 `application.yml`에서 읽고, 환경변수 이름을 따로 적은 곳은 없어 빈 목록으로 뒀습니다. |
+| R20b | `env_names` | `없음` | `Constants.js:13`의 `import.meta.env.DEV`는 Vite가 넣는 상수라 환경변수로 세지 않았습니다. |
 | R09 | `db_candidates` | 후보 `postgres`, `mysql` | 개발은 postgres, 시험과 운영은 mysql입니다. 드라이버는 postgres만 있습니다. |
 | R02 | `db_candidates` | 후보 `sqlite`, `postgres` | DB 종류를 환경변수로 골라 후보로 뒀습니다. |
 | R16 | `db_candidates` | 후보 `mysql` | DB 종류를 환경변수로 골라 후보로 뒀습니다. |
@@ -146,7 +161,7 @@
 | `framework` | `flask` | `src/app.py:1`, `src/app.py:4` |
 | `entry` | `src/app.py` | `Dockerfile:8` |
 | `port` | `8080` | `src/app.py:18` |
-| `env_names` | `없음` | - |
+| `env_names` | `없음` | `src/app.py:18` |
 | `db_candidates` | 해당 없음 (no_database) | - |
 | `build_tool` | `pip` | `Dockerfile:5` |
 | `build_command` | 해당 없음 (install_only) | - |
@@ -178,7 +193,7 @@
 | `framework` | `fastapi` | `app/main.py:3`, `app/main.py:15` |
 | `entry` | `app.main:app` | `Dockerfile:43`, `app/main.py:15` |
 | `port` | `8000` | `Dockerfile:43` |
-| `env_names` | 후보 `DATABASE__DB`, `DATABASE__HOSTNAME`, `DATABASE__PASSWORD`, `DATABASE__PORT`, `DATABASE__USERNAME`, `PROMETHEUS__ADDR`, `PROMETHEUS__ENABLED`, `PROMETHEUS__PORT`, `PROMETHEUS__STOP_DELAY_SECS`, `SECURITY__ALLOWED_HOSTS`, `SECURITY__BACKEND_CORS_ORIGINS`, `SECURITY__JWT_ACCESS_TOKEN_EXPIRE_SECS`, `SECURITY__JWT_ALGORITHM`, `SECURITY__JWT_ISSUER`, `SECURITY__JWT_REFRESH_TOKEN_EXPIRE_SECS`, `SECURITY__JWT_SECRET_KEY`, `SECURITY__PASSWORD_BCRYPT_ROUNDS`, `LOG_LEVEL` | `app/core/config.py:47`, `app/core/config.py:43`, `app/core/config.py:45`, `app/core/config.py:46`, `app/core/config.py:44`, `app/core/config.py:53`, `app/core/config.py:51`, `app/core/config.py:52`, `app/core/config.py:54`, `app/core/config.py:38`, `app/core/config.py:39`, `app/core/config.py:33`, `app/core/config.py:35`, `app/core/config.py:29`, `app/core/config.py:34`, `app/core/config.py:30`, `app/core/config.py:37`, `app/core/config.py:62` |
+| `env_names` | `DATABASE__DB, DATABASE__HOSTNAME, DATABASE__PASSWORD, DATABASE__PORT, DATABASE__USERNAME, LOG_LEVEL, PROMETHEUS__ADDR, PROMETHEUS__ENABLED, PROMETHEUS__PORT, PROMETHEUS__STOP_DELAY_SECS, SECURITY__ALLOWED_HOSTS, SECURITY__BACKEND_CORS_ORIGINS, SECURITY__JWT_ACCESS_TOKEN_EXPIRE_SECS, SECURITY__JWT_ALGORITHM, SECURITY__JWT_ISSUER, SECURITY__JWT_REFRESH_TOKEN_EXPIRE_SECS, SECURITY__JWT_SECRET_KEY, SECURITY__PASSWORD_BCRYPT_ROUNDS` | `app/core/config.py:29-38`, `app/core/config.py:43-47`, `app/core/config.py:51-54`, `app/core/config.py:57`, `app/core/config.py:62`, `app/core/config.py:79` |
 | `db_candidates` | `postgres` | `app/core/config.py:68`, `app/core/database_session.py:24` |
 | `build_tool` | 후보 `uv`, `pip` | `uv.lock:1`, `Dockerfile:10`, `Dockerfile:19` |
 | `build_command` | 해당 없음 (install_only) | `Dockerfile:19`, `Dockerfile:43` |
@@ -194,7 +209,7 @@
 | `framework` | `fastapi` | `main.py:4`, `main.py:21` |
 | `entry` | `main:app` | `start:7`, `main.py:21` |
 | `port` | `8001` | `start:7` |
-| `env_names` | `없음` | - |
+| `env_names` | `없음` | `main.py:21` |
 | `db_candidates` | `sqlite` | `database.py:5`, `database.py:7` |
 | `build_tool` | `pip` | `Dockerfile:9` |
 | `build_command` | 해당 없음 (install_only) | `Dockerfile:9`, `start:7` |
@@ -226,7 +241,7 @@
 | `framework` | `fastapi` | `server.py:6`, `server.py:10` |
 | `entry` | `server:app` | `Dockerfile:15`, `server.py:10` |
 | `port` | `8000` | `Dockerfile:15` |
-| `env_names` | `없음` | - |
+| `env_names` | `없음` | `server.py:10` |
 | `db_candidates` | 해당 없음 (no_database) | - |
 | `build_tool` | `pip` | `Dockerfile:9` |
 | `build_command` | 해당 없음 (install_only) | - |
@@ -242,7 +257,7 @@
 | `framework` | `streamlit` | `ui.py:7`, `Dockerfile:15` |
 | `entry` | `ui.py` | `Dockerfile:15` |
 | `port` | 미확인 (expose_only) | `Dockerfile:13` |
-| `env_names` | `없음` | - |
+| `env_names` | `없음` | `ui.py:7` |
 | `db_candidates` | 해당 없음 (no_database) | - |
 | `build_tool` | `pip` | `Dockerfile:9` |
 | `build_command` | 해당 없음 (install_only) | - |
@@ -258,7 +273,7 @@
 | `framework` | `fastapi` | `app/main.py:3`, `app/main.py:14` |
 | `entry` | 후보 `app.main:app` | `app/main.py:14` |
 | `port` | 미확인 (not_declared) | - |
-| `env_names` | `없음` | - |
+| `env_names` | `없음` | `app/main.py:14` |
 | `db_candidates` | 해당 없음 (no_database) | - |
 | `build_tool` | `pip` | `Dockerfile:8` |
 | `build_command` | `python -m grpc_tools.protoc -I ./protobuf --python_out=. --grpc_python_out=. todo.proto` | `Dockerfile:13` |
@@ -354,7 +369,7 @@
 | `framework` | `express` | `server.js:1`, `server.js:6` |
 | `entry` | `server.js` | `package.json:8`, `server.js:13` |
 | `port` | 후보 `5050` | `server.js:5` |
-| `env_names` | 후보 `ATLAS_URI`, `PORT` | `db/connection.js:3`, `server.js:5` |
+| `env_names` | `ATLAS_URI, PORT` | `db/connection.js:3`, `server.js:5`, `seed.js:22` |
 | `db_candidates` | `mongodb` | `db/connection.js:4`, `db/connection.js:15` |
 | `build_tool` | `npm` | `package-lock.json:1` |
 | `build_command` | 해당 없음 (runs_source_directly) | - |
@@ -368,9 +383,9 @@
 | `language` | `javascript` | `package.json:13`, `vite.config.js:1` |
 | `version` | 미확인 (not_declared) | - |
 | `framework` | 미확인 (no_server) | - |
-| `entry` | 미확인 (no_start_command) | - |
+| `entry` | 미확인 (no_server) | - |
 | `port` | 미확인 (no_server) | - |
-| `env_names` | `없음` | - |
+| `env_names` | `없음` | `src/main.jsx:45` |
 | `db_candidates` | 해당 없음 (no_database) | - |
 | `build_tool` | `npm` | `package-lock.json:1` |
 | `build_command` | `npm run build` | `package.json:8` |
@@ -386,7 +401,7 @@
 | `framework` | 미확인 (no_server) | - |
 | `entry` | 미확인 (no_server) | - |
 | `port` | 미확인 (no_server) | - |
-| `env_names` | `없음` | - |
+| `env_names` | `없음` | `src/index.js:6` |
 | `db_candidates` | 해당 없음 (no_database) | - |
 | `build_tool` | `npm` | `package-lock.json:1` |
 | `build_command` | `npm run build` | `package.json:21` |
@@ -400,7 +415,7 @@
 | `language` | 후보 `javascript`, `typescript` | `package.json:14`, `tsconfig.json:1` |
 | `version` | 미확인 (not_declared) | - |
 | `framework` | `express` | `src/app.ts:2`, `src/app.ts:11` |
-| `entry` | 후보 `src/index.ts` | `src/index.ts:5`, `package.json:14` |
+| `entry` | `src/index.ts` | `src/index.ts:5`, `package.json:14`, `tsconfig.json:7`, `package.json:16` |
 | `port` | 후보 `3000` | `src/env.ts:5` |
 | `env_names` | `NODE_ENV, PORT` | `src/env.ts:4`, `src/env.ts:5` |
 | `db_candidates` | 해당 없음 (no_database) | - |
@@ -416,7 +431,7 @@
 | `language` | 후보 `javascript`, `typescript` | `ecosystem.config.json:5`, `tsconfig.json:1` |
 | `version` | 미확인 (not_declared) | `Dockerfile:1` |
 | `framework` | `express` | `src/app.ts:1`, `package.json:91` |
-| `entry` | 후보 `src/index.ts` | `src/index.ts:10`, `ecosystem.config.json:5` |
+| `entry` | `src/index.ts` | `src/index.ts:10`, `ecosystem.config.json:5`, `tsconfig.json:4`, `package.json:24` |
 | `port` | 후보 `3000` | `src/config/config.ts:10` |
 | `env_names` | `DATABASE_URL, EMAIL_FROM, JWT_ACCESS_EXPIRATION_MINUTES, JWT_REFRESH_EXPIRATION_DAYS, JWT_RESET_PASSWORD_EXPIRATION_MINUTES, JWT_SECRET, JWT_VERIFY_EMAIL_EXPIRATION_MINUTES, NODE_ENV, PORT, SMTP_HOST, SMTP_PASSWORD, SMTP_PORT, SMTP_USERNAME` | `src/config/config.ts:9-28`, `prisma/schema.prisma:10` |
 | `db_candidates` | `postgres` | `prisma/schema.prisma:9`, `src/index.ts:8` |
@@ -432,10 +447,10 @@
 | `language` | 후보 `javascript`, `typescript` | `Dockerfile:30`, `tsconfig.json:1` |
 | `version` | `>=20.11.0` | `package.json:11` |
 | `framework` | `nestjs` | `src/main.ts:4`, `src/main.ts:19` |
-| `entry` | 후보 `src/main.ts` | `src/main.ts:61`, `Dockerfile:30` |
+| `entry` | `src/main.ts` | `src/main.ts:61`, `Dockerfile:30`, `tsconfig.json:14`, `package.json:14` |
 | `port` | 후보 `3333` | `src/main.ts:59`, `Dockerfile:16` |
 | `env_names` | `APP_ENV, DB_DATABASE, DB_HOST, DB_PASSWORD, DB_PORT, DB_TYPE, DB_USERNAME, MCP_CLIENT_REMOTES, MCP_SERVER_NAME, MCP_SERVER_VERSION, PORT, WEBTOKEN_ENCRYPTION_KEY, WEBTOKEN_EXPIRATION_TIME` | `src/app.module.ts:24-42`, `src/main.ts:59` |
-| `db_candidates` | 후보 `mysql` | `src/app.module.ts:34`, `package.json:49` |
+| `db_candidates` | 후보 `mysql` | `src/app.module.ts:34`, `package.json:49`, `docker-compose.yml:12` |
 | `build_tool` | `npm` | `package-lock.json:1` |
 | `build_command` | `npm run build` | `Dockerfile:9`, `package.json:14` |
 | `start_command` | 후보 `node dist/main.js` (docker), `nest start` (script) | `Dockerfile:30`, `package.json:16` |
@@ -448,7 +463,7 @@
 | `language` | 후보 `javascript`, `typescript` | `dockerfile:52`, `tsconfig.json:1` |
 | `version` | 후보 `24.19.0` | `dockerfile:30` |
 | `framework` | `nestjs` | `src/main.ts:2`, `src/main.ts:11` |
-| `entry` | 후보 `src/main.ts` | `src/main.ts:48`, `dockerfile:52` |
+| `entry` | `src/main.ts` | `src/main.ts:48`, `dockerfile:52`, `tsconfig.json:11`, `package.json:5` |
 | `port` | 후보 `4000` | `src/main.ts:48`, `dockerfile:49` |
 | `env_names` | `ENABLE_SWAGGER, FRONTEND_HOST, HOST, MAILDEV_WEB_PORT, MAIL_HOST, MAIL_PASS, MAIL_PORT, MAIL_USER, NODE_ENV, PORT, POSTGRES_DB_NAME, POSTGRES_DEBUG_MODE, POSTGRES_HOST, POSTGRES_PASSWORD, POSTGRES_PORT, POSTGRES_TIMEZONE, POSTGRES_USER, REDIS_HOST, REDIS_PASSWORD, REDIS_PORT` | `src/config/app.config.ts:4-25`, `src/main.ts:18` |
 | `db_candidates` | `postgres`, `redis` | `mikro-orm.config.ts:9`, `src/app.module.ts:22`, `src/redis/redis.service.ts:24` |
@@ -466,7 +481,7 @@
 | `framework` | `next` | `package.json:24`, `dockerfile:53` |
 | `entry` | 미확인 (framework_convention) | `dockerfile:53` |
 | `port` | 후보 `3000` | `dockerfile:50` |
-| `env_names` | `없음` | - |
+| `env_names` | `없음` | `dockerfile:53` |
 | `db_candidates` | 해당 없음 (no_database) | - |
 | `build_tool` | `npm` | `dockerfile:17`, `package.json:47` |
 | `build_command` | `npm run build` | `package.json:6` |
@@ -482,7 +497,7 @@
 | `framework` | `spring` | `pom.xml:14`, `pom.xml:32` |
 | `entry` | `src/main/java/com/khoubyari/example/Application.java` | `src/main/java/com/khoubyari/example/Application.java:30` |
 | `port` | `8090` | `src/main/resources/application.yml:13` |
-| `env_names` | `없음` | - |
+| `env_names` | `없음` | `src/main/java/com/khoubyari/example/Application.java:31` |
 | `db_candidates` | `h2` | `src/main/resources/application.yml:9-10`, `pom.xml:55` |
 | `build_tool` | `maven` | `pom.xml:1`, `README.md:11` |
 | `build_command` | 후보 `mvn clean package` | `README.md:11` |
@@ -514,7 +529,7 @@
 | `framework` | `spring` | `pom.xml:7`, `pom.xml:50` |
 | `entry` | `src/main/java/com/ivanfranchin/orderapi/OrderApiApplication.java` | `src/main/java/com/ivanfranchin/orderapi/OrderApiApplication.java:9` |
 | `port` | 미확인 (not_declared) | - |
-| `env_names` | `없음` | - |
+| `env_names` | `없음` | `src/main/java/com/ivanfranchin/orderapi/OrderApiApplication.java:10` |
 | `db_candidates` | `postgres` | `src/main/resources/application.yml:8`, `pom.xml:81` |
 | `build_tool` | `maven` | `pom.xml:1`, `mvnw:1` |
 | `build_command` | 미확인 (tasks_not_guessed) | - |
@@ -530,7 +545,7 @@
 | `framework` | 미확인 (no_server) | - |
 | `entry` | 미확인 (no_server) | - |
 | `port` | 미확인 (no_server) | `vite.config.js:11` |
-| `env_names` | `없음` | - |
+| `env_names` | `없음` | `src/index.jsx:7` |
 | `db_candidates` | 해당 없음 (no_database) | - |
 | `build_tool` | `npm` | `package-lock.json:1` |
 | `build_command` | `npm run build` | `package.json:31` |

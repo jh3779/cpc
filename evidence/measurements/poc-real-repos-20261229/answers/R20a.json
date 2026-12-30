@@ -1,6 +1,6 @@
 {
   "case_id": "R20a",
-  "note": "정답 초안 — 검토 전",
+  "note": "정답 초안 — 고정 전",
   "fields": {
     "is_server": {
       "status": "confirmed",
@@ -93,7 +93,13 @@
       "status": "confirmed",
       "value": [],
       "candidates": [],
-      "evidence": [],
+      "evidence": [
+        {
+          "path": "src/main/java/com/ivanfranchin/orderapi/OrderApiApplication.java",
+          "line_start": 10,
+          "line_end": 10
+        }
+      ],
       "reason": null
     },
     "db_candidates": {

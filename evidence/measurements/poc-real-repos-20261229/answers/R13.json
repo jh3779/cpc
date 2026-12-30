@@ -1,6 +1,6 @@
 {
   "case_id": "R13",
-  "note": "정답 초안 — 검토 전",
+  "note": "정답 초안 — 고정 전",
   "fields": {
     "is_server": {
       "status": "confirmed",
@@ -65,7 +65,13 @@
       "status": "confirmed",
       "value": [],
       "candidates": [],
-      "evidence": [],
+      "evidence": [
+        {
+          "path": "src/index.js",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
       "reason": null
     },
     "db_candidates": {
