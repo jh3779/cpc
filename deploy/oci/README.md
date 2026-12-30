@@ -26,7 +26,7 @@ git fetch origin
 bash deploy/oci/package.sh origin/main "${HOME}/cpc-release"
 ```
 
-나온 `cpc-….tar.gz`와 `cpc-….tar.gz.sha256`, `deploy/oci/install.sh`를 서버로 옮기고(처음이면 `web.env.example`도), 서버에서 실행한다.
+나온 `cpc-….tar.gz`와 `cpc-….tar.gz.sha256`, `deploy/oci/install.sh`를 서버로 옮기고(처음이면 `web.env.example`도), 서버에서 실행한다. SSH가 끊겨도 설치가 이어지도록 `tmux` 안에서 한다.
 
 ```bash
 sudo bash install.sh cpc-….tar.gz <도메인>
@@ -35,6 +35,7 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
 
 - `install.sh`는 해시·패키지·Caddy 설정을 확인하고, 실제 환경 파일로 새 판을 한 번 불러와 본 뒤에만 서비스를 멈춘다. 동시에 두 번 돌지 않는다.
 - 새 판이 뜨지 않거나 로그인이 꺼져 있으면 직전 판으로 되돌린다. 끝에 나오는 「443으로 응답한다」까지 확인한다. 환경 파일은 되돌리지 않는다(차단한 계정이 되살아나지 않게). 지금 환경 파일로 직전 판도 뜨지 않으면 닫힌 채로 두고 알린다.
+- 설치 도중 끊기면(SSH 끊김, 강제 종료) 자동으로 되돌리지 않아, 서비스가 멈춰 있거나 확인을 마치지 않은 새 판이 떠 있을 수 있다. `tmux`에 다시 붙어 설치가 아직 돌고 있으면 끝날 때까지 기다린다. 끊겼으면 직전 묶음으로 다시 설치한다(3절). 첫 설치라 직전 묶음이 없으면 같은 묶음으로 다시 설치한다.
 - 교체할 때 준비 중이던 계획과 GitHub 연결은 사라지고(다시 로그인), 로그인 기록과 작업 기록은 남는다.
 - `check.sh`가 모두 합격한 뒤 사람이 A-4~A-7·A-10·A-11을 확인하고 주소를 알린다.
 
