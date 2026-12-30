@@ -418,6 +418,21 @@ def test_nothing_is_lost_around_a_word_that_only_looks_secret(name, text):
     assert mask_values(text, name) == text
 
 
+@pytest.mark.parametrize("key", ["keywords", "KEYWORDS", "Keywords", "keyboard"])
+def test_a_list_whose_name_only_starts_with_key_is_kept(key):
+    """`package.json`의 `keywords`는 비밀이 아니고, DB나 프레임워크의 이름이 들어 있다."""
+    for name, text in (("a.yml", f"{key}:\n  - mongodb\n  - express\n"), ("package.json", f'{{\n  "{key}": [\n    "mongodb",\n    "express"\n  ]\n}}\n')):
+        assert mask_values(text, name) == text
+
+
+@pytest.mark.parametrize("key", ["key", "keys", "api_keys", "apiKeys", "STRIPE_KEYS", "api_key_prod", "signing_key_v2", "stripe_key_live", "api_key_list",
+                                 "access_key_ids", "stripe_key_list", "jwt_key_v2", "stripeKeyList", "stripeKeyLive", "STRIPE_KEY_LIST", "apikeylist"])
+def test_a_list_whose_name_has_the_word_key_is_masked(key):
+    for name, text in (("a.yml", f"{key}:\n  - hunter2\nport: 80\n"), ("a.json", f'{{\n  "{key}": [\n    "hunter2"\n  ],\n  "port": 80\n}}\n')):
+        masked = mask_values(text, name)
+        assert "hunter2" not in masked and key in masked and "80" in masked and masked.count("\n") == text.count("\n")
+
+
 @pytest.mark.parametrize("name, line", [("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").split(",")[0]) in os.environ'),
                                         ("a.py", 'ok = os.getenv("TOKEN_NAME", "AUTH_TOKEN").rsplit(",", 1)[-1] in os.environ'),
                                         ("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").rpartition(",")[2]) in os.environ'),

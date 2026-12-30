@@ -77,8 +77,11 @@ _SECRET_CALL = re.compile(rf"(?i){_WORD}\w*\s*\(\s*$")
 # 문자열 앞이 이렇게 끝나면 그 문자열은 값이 아니라 이름이나 모듈이다
 _NAMED = re.compile(r"(?:getenv|environ|environ\.get|\benv|env\.get|getProperty|require|import|\bfrom)\s*[(\[]?\s*$")
 _KEY = re.compile(r"\s*\]?\s*:(?!:)")
+# 목록의 이름에서 `key`는 단어일 때만 비밀이다. `stripe_key_list`·`stripeKeyList`는 가리고 `keywords`·`keyboard`는 보인다(#625).
+# `stripekeylist`처럼 단어를 붙여 쓰면 `keywords`와 구분하지 못해 보인다
+_KEY_WORD = r"(?:api|access|private|signing|encryption)[_.-]?key|(?-i:[Kk]eys?(?![a-z])|KEYS?(?![A-Z]))"
 # 이보다 깊게 들여쓴 줄은 모두 이 이름의 값이다. 값을 적지 않은 이름의 목록은 같은 깊이에도 온다(`tokens:` 아래의 `- 값`)
-_PARENT = re.compile(r"(?i)^(\s*(?:-\s+)?)[\"']?[\w.-]*(?:pass(?:word|wd|phrase)|pwd|secret|token|credential|key)[\w.-]*[\"']?\s*(?::|=\s*[\[{])")
+_PARENT = re.compile(rf"(?i)^(\s*(?:-\s+)?)[\"']?[\w.-]*(?:pass(?:word|wd|phrase)|pwd|secret|token|credential|{_KEY_WORD})[\w.-]*[\"']?\s*(?::|=\s*[\[{{])")
 _EMPTY = re.compile(r":\s*(?:#.*)?$")
 _NAME_ROW = re.compile(rf"(?i)^\s*(?:-\s+)?[\"']?name[\"']?\s*[:=]\s*[\"']?[\w.-]*{_WORD}|<name>[^<]*{_WORD}")
 _VALUE_ROW = re.compile(r"(?i)^(\s*(?:-\s+)?[\"']?value[\"']?\s*[:=]\s*)\S.*$")
