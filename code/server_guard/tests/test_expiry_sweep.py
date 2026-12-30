@@ -1,5 +1,5 @@
 """만료일 기록과 하루 한 번 읽기. SQLite는 늘, MySQL은 `SERVER_GUARD_TEST_MYSQL_URL`이 있으면 돈다."""
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -218,21 +218,81 @@ def test_the_connection_check_and_every_write_share_one_transaction(seeded, monk
     real = seeded.transaction
     monkeypatch.setattr(seeded, "transaction", lambda: opened.append(1) or real())
     _sweep(seeded, _resource(), _resource("vol-1", "volume", {"provision-id": "plan-1"}), _resource("role-1", "role"))
-    assert len(opened) == 2                                  # 읽기 전 한 번, 확인과 저장 한 번
+    assert len(opened) == 4                                  # 차례 잡기, 읽기 전, 확인과 저장, 차례 놓기
 
 
-def test_a_slow_sweep_does_not_undo_a_newer_date(seeded):
+def test_a_slow_sweep_does_not_undo_a_date_recorded_meanwhile(seeded):
     _sweep(seeded, _resource())
 
     class Slow(Cloud):
         def list_inventory(self, kinds=None):
-            if "volume" in kinds:                            # 서버를 읽은 뒤 태그가 바뀌고 다른 실행이 먼저 끝난다
-                _sweep(seeded, _resource(tags=_tags("2027-02-01")), _resource("i-new", tags=_tags("2027-02-01")))
+            if "volume" in kinds:                            # 서버를 읽은 뒤 다른 코드가 새 날짜를 적는다
+                for resource_id in ("i-1", "i-new"):
+                    _record(seeded, _tags("2027-02-01"), resource_id=resource_id)
             return super().list_inventory(kinds)
     result = _sweep_cloud(seeded, Slow(_resource(), _resource("i-new")))
     rows = _rows(seeded)
     assert [rows[i]["expires_at"] for i in ("i-1", "i-new")] == ["2027-02-01T15:00:00+00:00"] * 2
     assert set(result.different) == {rows["i-1"]["resource_no"], rows["i-new"]["resource_no"]}
+
+
+class Overlap(Cloud):
+    """서버를 읽은 뒤 `during`을 부른다. 같은 계정을 겹쳐 읽는 상황을 만든다."""
+
+    def __init__(self, during, *resources):
+        super().__init__(*resources)
+        self.during = during
+
+    def list_inventory(self, kinds=None):
+        if "volume" in kinds:
+            self.during()
+        return super().list_inventory(kinds)
+
+
+@pytest.mark.parametrize("first", ["2027-01-08", "2027-01-20"])
+def test_one_account_is_read_by_one_sweep_at_a_time(seeded, first):
+    _sweep(seeded, _resource())
+    second = []
+    _sweep_cloud(seeded, Overlap(lambda: second.append(_sweep(seeded, _resource(tags=_tags("2027-02-01")), _resource("i-2"))),
+                                 _resource(tags=_tags(first))))
+    assert second == [Sweep(busy=True)] and set(_rows(seeded)) == {"i-1"}
+    _sweep(seeded, _resource(tags=_tags("2027-02-01")))      # 앞 실행이 끝나면 바로 읽고, 나중에 읽은 날짜가 남는다
+    assert _rows(seeded)["i-1"]["expires_at"] == "2027-02-01T15:00:00+00:00"
+
+
+@pytest.mark.parametrize("latest", ["2027-01-08", "2027-02-01"])
+def test_a_sweep_that_lost_its_turn_writes_nothing(seeded, latest):
+    _sweep(seeded, _resource())
+    later = NOW + timedelta(minutes=30)
+    second = []
+    stale = Overlap(lambda: second.append(_sweep(seeded, _resource(tags=_tags(latest)), now=later)),
+                    _resource(tags=_tags("2027-01-20")), _resource("i-2"))
+    result = _sweep_cloud(seeded, stale)
+    assert result == Sweep(counts=result.counts, discarded=True) and not second[0].busy and not second[0].discarded
+    assert set(_rows(seeded)) == {"i-1"} and _rows(seeded)["i-1"]["expires_at"] == f"{latest}T15:00:00+00:00"
+
+
+def test_a_sweep_that_lost_its_turn_does_not_end_the_next_one(seeded):
+    def take_over():
+        with seeded.transaction() as tx:
+            tx.execute("UPDATE bot_lease SET holder_token = 'next'")
+    assert _sweep_cloud(seeded, Overlap(take_over, _resource())).discarded
+    with seeded.transaction() as tx:
+        assert [r["holder_token"] for r in tx.all("SELECT holder_token FROM bot_lease")] == ["next"]
+    assert _sweep(seeded, _resource()).busy and _rows(seeded) == {}
+
+
+def test_a_failed_save_gives_the_turn_back(seeded, monkeypatch):
+    from server_guard import expiry_sweep
+    real = expiry_sweep._write
+
+    def broken(*args):
+        raise RuntimeError("deadlock")
+    monkeypatch.setattr(expiry_sweep, "_write", broken)
+    with pytest.raises(RuntimeError):
+        _sweep(seeded, _resource())
+    monkeypatch.setattr(expiry_sweep, "_write", real)
+    assert not _sweep(seeded, _resource()).busy and set(_rows(seeded)) == {"i-1"}
 
 
 def test_a_date_without_a_next_day_does_not_stop_the_sweep(seeded):

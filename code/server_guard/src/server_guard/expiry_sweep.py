@@ -7,14 +7,15 @@
 """
 from __future__ import annotations
 
+import uuid
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
-from .db import Database, Transaction
+from .db import Database, Duplicate, Transaction
 from .discord_delivery_shared import timestamp
 from .discord_responses_shared import end_of_day
 from .model import Resource
@@ -25,6 +26,7 @@ from .resource_registry import register_resource
 # 함수와 DB는 기본 전체 조회에 없어 종류를 적어 읽는다. 하나를 못 읽어도 나머지는 본다
 SWEEP_KINDS = ("instance", "volume", "snapshot", "log_group", "role", "function", "db_instance", "db_snapshot")
 _GLOBAL_KINDS = frozenset({"role"})       # 리전이 없는 자원
+_LEASE = timedelta(minutes=30)            # 읽던 프로그램이 꺼지면 이 시간 뒤에 다른 실행이 이어받는다
 
 
 class ExpiryRecord(StrEnum):
@@ -87,7 +89,7 @@ def _record(
         else:
             row = tx.one("SELECT expires_at FROM resources WHERE resource_no = ?" + tx.for_update, (number,))
             known_at = before.get((location, resource_type, resource_id), (number, None))[1] if before is not None else row["expires_at"]
-            if row["expires_at"] in (None, known_at):    # 아니면 읽는 동안 다른 실행이 더 새 값을 적었다
+            if row["expires_at"] in (None, known_at):    # 아니면 읽는 동안 `record_expiry`가 더 새 값을 적었다
                 tx.execute("UPDATE resources SET expires_at = ? WHERE resource_no = ? AND kept_at IS NULL AND response_gen = 0",
                            (timestamp(expires_at), number))
         row = tx.one("SELECT expires_at, kept_at FROM resources WHERE resource_no = ?", (number,))
@@ -104,7 +106,8 @@ class Sweep:
     """
     counts: tuple[tuple[str, int], ...] = ()                # 읽은 종류와 자원 개수
     unchecked: tuple[tuple[str, str], ...] = ()             # 읽지 못한 종류와 오류 클래스 이름. 오류 문구에는 계정 번호가 있을 수 있어 넣지 않는다
-    discarded: bool = False               # 읽는 동안 기관 연결이 해제되거나 바뀌어 아무것도 적지 않았다. 아래 목록은 모두 비어 있다
+    busy: bool = False                    # 같은 계정을 다른 실행이 읽고 있어 시작하지 않았다. 나머지 값은 모두 비어 있다
+    discarded: bool = False               # 읽는 동안 기관 연결이 바뀌었거나 다른 실행이 이어받아 아무것도 적지 않았다. 아래 목록은 모두 비어 있다
     different: tuple[int, ...] = ()       # 태그와 DB의 만료·유지가 다른데 DB를 그대로 둔 자원
     gone: frozenset[int] = field(default_factory=frozenset)     # 읽기 전부터 DB에 있었고 만료일이 있는데 클라우드에 없는 자원
     failed: tuple[str, ...] = ()          # 만료일을 적지 못한 자원(`종류:ID`)
@@ -133,13 +136,41 @@ def _still_connected(tx: Transaction, cloud_account_id: str, connection_version:
             and row["disconnected_at"] is None and row["connection_version"] == connection_version)
 
 
+def _take_turn(database: Database, name: str, now: datetime) -> str | None:
+    """이 계정을 읽을 차례를 잡고 표를 돌려준다. 다른 실행이 읽고 있으면 None."""
+    token, until = uuid.uuid4().hex, timestamp(now + _LEASE)
+    try:
+        with database.transaction() as tx:
+            tx.insert("bot_lease", lease_name=name, holder_token=token, lease_expires_at=until)
+        return token
+    except Duplicate:
+        with database.transaction() as tx:
+            taken = tx.execute("UPDATE bot_lease SET holder_token = ?, lease_expires_at = ? WHERE lease_name = ? AND lease_expires_at <= ?",
+                               (token, until, name, timestamp(now)))
+        return token if taken else None
+
+
 def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, location: str, now: datetime,
                   connection_version: int) -> Sweep:
     """계정 하나의 한 위치를 읽어 만료일을 적고, 만료일을 모르는 자원까지 계획과 함께 등록한다. 클라우드는 읽기만 한다.
 
     `connection_version`은 부르는 쪽이 `cloud`를 열 때 확인한 연결의 버전이다. 모든 종류를 읽은 뒤 연결을 다시 확인하고, 해제됐거나 버전이
     다르면 아무것도 적지 않는다. 확인과 저장은 한 트랜잭션이다.
+    한 계정은 읽기 전부터 저장이 끝날 때까지 한 번에 하나만 읽는다. 겹쳐 읽으면 먼저 읽은 옛 날짜가 나중에 저장될 수 있다.
     """
+    turn = f"expiry_sweep:{cloud_account_id}"
+    token = _take_turn(database, turn, now)
+    if token is None:
+        return Sweep(busy=True)
+    try:
+        return _sweep(database, cloud, cloud_account_id, location, now, connection_version, turn, token)
+    finally:
+        with database.transaction() as tx:
+            tx.execute("DELETE FROM bot_lease WHERE lease_name = ? AND holder_token = ?", (turn, token))
+
+
+def _sweep(database: Database, cloud: Any, cloud_account_id: str, location: str, now: datetime, connection_version: int,
+           turn: str, token: str) -> Sweep:
     counts, unchecked = [], []
     with database.transaction() as tx:                   # 읽는 도중 등록되거나 바뀐 자원을 가려내려고 먼저 적어 둔다
         before = {(r["location"], r["resource_type"], r["resource_id"]): (r["resource_no"], r["expires_at"])
@@ -155,7 +186,8 @@ def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, loca
         counts.append((kind, len(resources)))
         read.append((kind, resources))
     with database.transaction() as tx:
-        if not _still_connected(tx, cloud_account_id, connection_version):
+        mine = tx.one("SELECT lease_name FROM bot_lease WHERE lease_name = ? AND holder_token = ?" + tx.for_update, (turn, token))
+        if mine is None or not _still_connected(tx, cloud_account_id, connection_version):
             return Sweep(tuple(counts), tuple(unchecked), discarded=True)
         return _write(tx, read, before, counts, unchecked, cloud_account_id, location, now)
 
@@ -192,7 +224,7 @@ def _write(tx: Transaction, read: list[tuple[str, list[Resource]]], before: Mapp
     checked = [r for r in rows if r["resource_type"] in dict(counts)]
     gone = frozenset(r["resource_no"] for r in checked
                      if (key := (r["location"], r["resource_type"], r["resource_id"])) in before and key not in seen)
-    return Sweep(tuple(counts), tuple(unchecked), False, tuple(different), gone, tuple(failed),
+    return Sweep(tuple(counts), tuple(unchecked), False, False, tuple(different), gone, tuple(failed),
                  tuple(r["resource_no"] for r in rows if r["team_id"] is None and r["resource_no"] not in gone),
                  tuple(without_expiry), tuple(without_plan), tuple(unregistered))
 
