@@ -35,7 +35,7 @@ restore() {
     if [ -f "$backup/Caddyfile" ]; then cp -p "$backup/Caddyfile" "$caddyfile" || ok=0; fi
     systemctl daemon-reload
     systemctl reset-failed cpc-web         # 새 판이 다 쓴 시작 횟수를 비운다
-    if [ "$ok" = 1 ]; then systemctl start cpc-web; fi
+    if [ "$ok" = 1 ]; then systemctl enable cpc-web || ok=0; systemctl start cpc-web; fi
     systemctl reload-or-restart caddy      # 멈춰 있으면 시작한다
     if [ "$ok" = 0 ]; then :
     elif wait_healthy && [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --resolve "$domain:443:127.0.0.1" "https://$domain/api/health" || true)" = 200 ]; then
@@ -139,12 +139,12 @@ sync                                     # 전원이 나가도 표시가 가리�
 ln -s "$backup" "$pending"
 trap rollback ERR HUP INT TERM PIPE
 sync
-if [ -n "$previous" ]; then systemctl stop cpc-web; fi
+# 확인을 마칠 때까지 자동 시작을 끈다 — 이 사이에 재부팅되면 확인하지 않은 판이 뜨지 않고 멈춘 채로 있다
+if [ -n "$previous" ]; then systemctl disable cpc-web; systemctl stop cpc-web; fi
 if [ -d /var/lib/cpc ]; then cp -a /var/lib/cpc "$backup/state"; fi
 ln -sfn "$release" /opt/cpc/current
 install -m 0644 "$release/deploy/cpc-web.service" "$unit"
 systemctl daemon-reload
-systemctl enable cpc-web
 systemctl reset-failed cpc-web || true
 systemctl start cpc-web
 
@@ -156,6 +156,7 @@ code=$(status /api/backend)
 mv "$caddyfile.new" "$caddyfile"
 systemctl enable caddy
 systemctl reload-or-restart caddy        # 떠 있으면 다시 읽기만 해서, 실패해도 옛 설정으로 계속 연다
+systemctl enable cpc-web                 # 모두 확인한 판만 재부팅 때 저절로 뜬다
 trap '' HUP INT TERM PIPE
 rm -f "$pending"                         # 여기까지 와야 끝난 설치다
 trap - ERR

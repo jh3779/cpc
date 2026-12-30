@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -21,7 +22,7 @@ pytestmark = pytest.mark.skipif(BASH is None or os.name == "nt", reason="bash가
 A, B = "a" * 40, "b" * 40
 DOMAIN = "cpc.example.com"
 # 서비스가 바뀌는 동안 스크립트가 부르는 명령들. 이 가운데 어디서 끊겨도 결과가 같아야 한다
-CUTOVER = ["stop cpc-web", "daemon-reload", "enable cpc-web", "start cpc-web", "enable caddy", "reload-or-restart caddy"]
+CUTOVER = ["disable cpc-web", "stop cpc-web", "daemon-reload", "start cpc-web", "reload-or-restart caddy", "enable cpc-web"]
 
 SHIMS = {
     "id": '[ "$1" = -u ] && echo 0; exit 0',
@@ -29,15 +30,24 @@ SHIMS = {
     "systemd-run": '[ ! -e "$T/badenv" ]',
     "curl": '''case "$*" in *https://*) echo 200;; *api/backend*) echo 401;;
       *) if [ -e "$T/running" ] && [ "$(cat "$T/running")" != "$(cat "$T/bad" 2>/dev/null)" ]; then echo 200; else echo 000; fi;; esac''',
-    # running: 떠 있는 판. cut: 「신호:명령」 — 그 명령을 마친 직후 설치 스크립트에 신호를 한 번 보낸다
+    # running: 떠 있는 판. cut: 「신호:명령」 — 그 명령을 마친 직후 설치 스크립트에 신호를 한 번 보낸다. Ctrl-C(INT)는 돌던 명령에도 함께 간다
     "systemctl": '''case "$*" in
       "stop cpc-web") [ -e "$T/stopfail" ] || rm -f "$T/running";;
       "start cpc-web") [ -e "$T/running" ] || basename "$(readlink "$ROOT/opt/cpc/current")" > "$T/running";;
+      "enable cpc-web") touch "$T/enabled";;
+      "disable cpc-web") rm -f "$T/enabled";;
       "is-active --quiet cpc-web") [ -e "$T/running" ]; exit;;
     esac
-    if [ -e "$T/cut" ]; then cut=$(cat "$T/cut"); if [ "$*" = "${cut#*:}" ]; then rm "$T/cut"; kill -s "${cut%%:*}" "$PPID"; fi; fi
+    if [ -e "$T/cut" ]; then cut=$(cat "$T/cut"); if [ "$*" = "${cut#*:}" ]; then rm "$T/cut"; kill -s "${cut%%:*}" "$PPID"
+      [ "${cut%%:*}" != INT ] || kill -s INT "$$"; fi; fi
     exit 0''',
 } | {name: "exit 0" for name in ("caddy", "flock", "runuser", "sha256sum", "sleep", "sync")}
+
+
+def _default_signals() -> None:
+    """시험을 백그라운드로 돌리면 무시로 물려받은 신호에는 bash가 trap을 걸지 못한다. 터미널에서 시작한 것처럼 되돌린다."""
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, signal.SIG_DFL)
 
 
 class Server:
@@ -69,7 +79,8 @@ class Server:
         """flags는 대역에 주는 상황이고 이번 실행에만 있다."""
         for name, value in flags.items():
             (self.state / name).write_text(value)
-        done = subprocess.run([BASH, str(self.script), str(self.tmp / f"{sha}.tar.gz"), DOMAIN], env=self.env, capture_output=True, text=True, timeout=60)
+        done = subprocess.run([BASH, str(self.script), str(self.tmp / f"{sha}.tar.gz"), DOMAIN], env=self.env, capture_output=True, text=True,
+                              timeout=60, preexec_fn=_default_signals)
         for name in flags:
             (self.state / name).unlink(missing_ok=True)
         return done
@@ -78,12 +89,15 @@ class Server:
         path = self.state / "running"
         return path.read_text().strip() if path.exists() else None
 
+    def starts_on_boot(self) -> bool:
+        return (self.state / "enabled").exists()
+
     def is_settled_on(self, sha: str) -> bool:
-        return (self.running() == sha and self.current.readlink().name == sha and self.unit.read_text() == sha
+        return (self.running() == sha and self.starts_on_boot() and self.current.readlink().name == sha and self.unit.read_text() == sha
                 and self.caddyfile.read_text().startswith(sha) and not self.pending.is_symlink())
 
     def is_closed(self) -> bool:
-        return self.running() is None and not self.current.is_symlink() and self.caddyfile.read_text() == "처음 설정" and not self.pending.is_symlink()
+        return self.running() is None and not self.starts_on_boot() and not self.current.is_symlink() and self.caddyfile.read_text() == "처음 설정" and not self.pending.is_symlink()
 
 
 @pytest.fixture(scope="module")
@@ -115,9 +129,9 @@ def test_an_upgrade_and_a_failed_upgrade_leave_no_mark(upgraded):
     assert upgraded.is_settled_on(B)
 
 
-@pytest.mark.parametrize("signal, step", [*(("HUP", step) for step in CUTOVER), ("INT", "start cpc-web"), ("TERM", "start cpc-web")])
-def test_a_dropped_session_goes_back_right_away(upgraded, signal, step):
-    done = upgraded.install(B, cut=f"{signal}:{step}")
+@pytest.mark.parametrize("name, step", [*(("HUP", step) for step in CUTOVER), ("INT", "start cpc-web"), ("TERM", "start cpc-web")])
+def test_a_dropped_session_goes_back_right_away(upgraded, name, step):
+    done = upgraded.install(B, cut=f"{name}:{step}")
     assert done.returncode == 1, done.stderr
     assert upgraded.is_settled_on(A)
 
@@ -130,6 +144,12 @@ def test_after_a_kill_the_next_run_goes_back_before_anything_else(upgraded, step
     assert upgraded.is_settled_on(A)
 
 
+@pytest.mark.parametrize("step", CUTOVER[:-1])                     # 마지막 단계는 확인을 모두 마친 뒤다
+def test_an_unchecked_release_does_not_start_on_boot(upgraded, step):
+    upgraded.install(B, cut=f"KILL:{step}")
+    assert not upgraded.starts_on_boot()
+
+
 @pytest.mark.parametrize("step", CUTOVER)
 def test_an_unchecked_release_never_becomes_the_one_to_go_back_to(upgraded, step):
     upgraded.install(B, cut=f"KILL:{step}")
@@ -140,7 +160,7 @@ def test_an_unchecked_release_never_becomes_the_one_to_go_back_to(upgraded, step
     assert upgraded.is_settled_on(B)
 
 
-@pytest.mark.parametrize("step", CUTOVER[1:])                      # 첫 설치는 멈출 서비스가 없다
+@pytest.mark.parametrize("step", CUTOVER[2:])                      # 첫 설치는 멈출 서비스가 없다
 def test_a_first_install_that_was_killed_is_closed_then_installs(server, step):
     assert server.install(A, cut=f"KILL:{step}").returncode == -9
     assert server.install(A, badenv="1").returncode == 1
@@ -149,7 +169,7 @@ def test_a_first_install_that_was_killed_is_closed_then_installs(server, step):
     assert server.is_settled_on(A)
 
 
-@pytest.mark.parametrize("step", ["stop cpc-web", "daemon-reload", "start cpc-web"])
+@pytest.mark.parametrize("step", ["stop cpc-web", "daemon-reload", "enable cpc-web", "start cpc-web"])
 def test_going_back_can_itself_be_killed(upgraded, step):
     upgraded.install(B, cut="KILL:start cpc-web")
     assert upgraded.install(B, cut=f"KILL:{step}").returncode == -9
