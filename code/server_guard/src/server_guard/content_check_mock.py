@@ -67,6 +67,9 @@ class MockIsolatedRestore:
         # 공급자 생성 이력 대역. 태그만 같은 외부 자원은 포함하지 않는다.
         return frozenset(self._created.get(request_id, ()))
 
+    def nothing_created(self, request_id):
+        return False                                       # 모의는 거절 기록을 남기지 않는다
+
     def confirmed_absent(self, kind, resource_id):
         return resource_id not in self._res
 

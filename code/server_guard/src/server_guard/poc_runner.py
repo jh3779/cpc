@@ -29,6 +29,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, BinaryIO
+from urllib.parse import quote, unquote
 
 from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import analyze_rules
@@ -39,7 +40,7 @@ from .poc_budget import BudgetExceeded
 from .poc_db_evidence import SQL_ENGINES, connects
 from .poc_field_rules import field_rules
 from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, field
-from .poc_measure import measure
+from .poc_measure import Modules, measure
 from .secret_values import SECRET_VALUE, redact_secrets
 from .service_root import service_root_in
 from .start_command import analyze_start_command, has_secret_sign, program_argv
@@ -48,10 +49,13 @@ from .web_auth import restrict_demo_tools
 
 ENV_FIELDS = ("env_names", "db_candidates")
 STACK_FIELDS = ("is_server", "language", "version", "framework")
+_LANGUAGES = ("python", "javascript", "typescript", "java", "kotlin")   # 확정으로 받는 언어. 지시문(`STACK_DUTY`)에도 같은 이름을 적는다
+_CANDIDATE_LANGUAGES = ("c++", "rust")                               # 후보로만 받는 언어. 확정으로 답해도 후보로 낮춘다
 MAX_SENT_FILES = 12
 MAX_SENT_BYTES = 60_000
 _CONFIG_NAMES = ("Dockerfile", "package.json", "requirements.txt", "pyproject.toml", "pom.xml", "build.gradle",
-                 "build.gradle.kts", "src/main/resources/application.properties", "src/main/resources/application.yml")
+                 "build.gradle.kts", "Cargo.toml", "CMakeLists.txt",
+                 "src/main/resources/application.properties", "src/main/resources/application.yml")
 # 보낼 파일은 모양별로 가리지 않고 줄째 가린다(더 가려도 잃는 것은 LLM의 정보뿐이다).
 _SENSITIVE_LINE = re.compile(r"(?i)secret|token|pass|pwd|key|auth|cred|cookie|session|signature|sig=|bearer|basic\s|://[^/\s\"']*@")
 _OPEN_END = ("=", ":", "(", "{", "[", "|", "\\", ",", "-", "+")              # 줄이 이렇게 끝나면 값이 다음 줄로 이어질 수 있다
@@ -59,10 +63,25 @@ _TRAILING_COMMENT = re.compile(r"\s+(?:#|//|<!--).*$")
 _JSON_PAIR = re.compile(r'\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?\d+|true|false|null)\s*,')
 _VALUE_LINE = re.compile(r"(?i)^\s*(?:-\s*)?(?:<value\b|[\"']?value[\"']?\s*[=:])")     # 이름과 값을 두 줄로 적는 설정
 _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
-_META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage")
+_META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage", "elapsed_ms")
 _PATH_START = r"[\s\"'`;&|<>({\[:,=*?$]"                 # 경로 앞에 올 수 있는 글자. 닫는 중괄호 뒤는 `${ROOT}/사례`처럼 이어진 경로다
 _PATH_EDGE = r"[\s\"'`;&|<>(){}\[\]:,=*?$]"               # 셸 문장이나 옵션 안에서 경로가 끝나는 글자
 _URL_HOST = re.compile(r"(?<![\w+./-])[A-Za-z][\w+.-]*://(?=[^/])")        # `https://host`. `file:///…`은 파일 경로라 뺀다
+_FILE_HOST = re.compile(r"(?i)(?<![\w+./-])file://[\w.%-]*(?=/)")            # `file://localhost/…`는 `file:///…`과 같은 파일이다
+_FILE_URL = re.compile(r"(?i)(?<![\w+./-])file:/[^\s\"'`]*")
+_FILE_BEFORE = re.compile(r"(?i)(?<![\w+./-])file:$")                          # 바로 뒤의 경로가 `file:` 주소의 것이다
+# `PATH=/bin:"/a b":$(pwd)`처럼 콜론으로 나눈 폴더 목록. 따옴표나 `$( )`로 감싼 조각도 한 값이다
+_LIST_NAME = r"(?:PATH|NODE_PATH|PYTHONPATH|CLASSPATH|LD_LIBRARY_PATH)\+?="
+_IN_DOUBLE, _IN_SINGLE = r'"(?:\\.|[^"\\])*"', r"'[^']*'"
+_PLAIN = rf"""\\.|{_IN_DOUBLE}|{_IN_SINGLE}|[^()"'\\]"""                          # 명령 안에서 괄호로 세지 않는 것. 따옴표나 `\` 뒤의 괄호는 글자다
+_COMMAND = rf"\$\((?:{_PLAIN}|\((?:{_PLAIN}|\((?:{_PLAIN})*\))*\))*\)|`(?:\\.|[^`\\])*`"      # 값을 만들려고 따로 실행하는 명령
+_LIST_PART = rf"""\\.|{_COMMAND}|\$\{{[^{{}}]*\}}|[^\s"'`;&|]"""
+_ANY_PART = rf"(?:{_IN_DOUBLE}|{_IN_SINGLE}|{_LIST_PART})*"
+_PATH_LIST = re.compile(rf"""(?<![\w"']){_LIST_NAME}{_ANY_PART}"""
+                        rf"""|(?<="){_LIST_NAME}(?:{_IN_SINGLE}|{_LIST_PART})*(?:"{_ANY_PART})?"""         # `"PATH=…"`: 이름 앞에서 연 따옴표는 값에서 닫힌다
+                        rf"""|(?<='){_LIST_NAME}(?:{_IN_DOUBLE}|{_LIST_PART})*(?:'{_ANY_PART})?""")
+_ESCAPED = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+_KEPT_ESCAPED = re.compile(rf"{_PATH_EDGE}|[%/]")                            # 풀면 경로가 거기서 끝나거나 나뉜 것처럼 보이는 글자
 _STEP_BACK = re.compile(rf"/(?:(?!{_PATH_EDGE})[^/])+/\.\.(?=/|$|{_PATH_EDGE})")
 NOT_APPLICABLE_FIELDS = frozenset({"build_command"})     # 1안이 「해당 없음」을 낼 수 있는 필드. 다른 필드의 「없음」은 근거 줄로 보일 수 없다
 # 개인 컴퓨터 경로. 시작 명령에는 `/app/…` 같은 컨테이너 경로가 정상이라 절대 경로를 모두 막지 않는다(`/home/node/…`도 걸리는 어림 검사다).
@@ -144,28 +163,34 @@ def _rule_fields(root: Path, start: dict[str, Any]) -> dict[str, dict[str, Any]]
     return fields
 
 
+def _timed_part(modules: Modules, name: str, part: Part | None, *args: Any) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """연결하지 않은 분석은 돌지 않으므로 시간을 적지 않는다."""
+    return run_part(None, *args) if part is None else modules.run(name, run_part, part, *args)
+
+
 def _collect(root: Path, build: Part | None, inspect_env: Part | None,
-             inspect_stack: Part | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    start = analyze_start_command(root)
-    entry_port = analyze_entry_port(root, start["field"])
+             inspect_stack: Part | None, modules: Modules) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    start = modules.run("analyze_start_command", analyze_start_command, root)
+    entry_port = modules.run("analyze_entry_port", analyze_entry_port, root, start["field"])
     if inspect_stack is None:
-        stack = {**_rule_fields(root, start["field"]), "version": field("unknown", reason="not_implemented")}
+        stack = {**modules.run("analyze_stack", _rule_fields, root, start["field"]), "version": field("unknown", reason="not_implemented")}
         stack_errors: list[dict[str, Any]] = []
     else:
-        stack, stack_errors = run_part(inspect_stack, root, STACK_FIELDS, "stack_analysis_failed")
-    built, build_errors = run_part(build, root, BUILD_FIELDS, "build_analysis_failed")
-    environment, env_errors = run_part(inspect_env, root, ENV_FIELDS, "env_analysis_failed")
+        stack, stack_errors = modules.run("analyze_stack", run_part, inspect_stack, root, STACK_FIELDS, "stack_analysis_failed")
+    built, build_errors = _timed_part(modules, "analyze_build_run", build, root, BUILD_FIELDS, "build_analysis_failed")
+    environment, env_errors = _timed_part(modules, "analyze_env_db", inspect_env, root, ENV_FIELDS, "env_analysis_failed")
     fields = {**stack, **entry_port["fields"], **environment, **built, "start_command": start["field"]}
     errors: list[dict[str, Any]] = []
     for item in start["errors"] + entry_port["errors"] + stack_errors + build_errors + env_errors:
         if item not in errors:
             errors.append(item)
-    return {name: fields[name] for name in FIELD_NAMES}, errors
+    return {name: without_other_languages(name, fields[name]) for name in FIELD_NAMES}, errors
 
 
 def run_arm0(case_root: str | Path, *, case_id: str, commit: str, service_root: str | Path = ".", build: Part | None = None,
              inspect_env: Part | None = None, inspect_stack: Part | None = None) -> dict[str, Any]:
     root = service_root_in(case_root, service_root)
+    modules = Modules()
     inside, stop = None, None                                # 받은 글자는 사례 밖의 절대 경로일 수 있어, 확인한 상대 경로만 남긴다
     if root is None:
         collected = ({name: field("unknown", reason="invalid_root") for name in FIELD_NAMES},
@@ -174,12 +199,12 @@ def run_arm0(case_root: str | Path, *, case_id: str, commit: str, service_root: 
         status, stop = "failure", "error"
     else:
         inside = root.relative_to(Path(case_root).resolve()).as_posix()
-        collected, measurements = measure(_collect, root, build, inspect_env, inspect_stack)
+        collected, measurements = measure(_collect, root, build, inspect_env, inspect_stack, modules)
         status = "success"                                   # 분석 하나의 오류는 `errors`에만 남긴다. 중간에 멈춘 것이 아니다
     fields, errors = collected
     return {"schema_version": "draft-1", "case_id": case_id, "arm": 0, "commit": commit, "service_root": inside,
             "rule_version": commit, "model_config": None, "run_status": status, "stop_reason": stop, "errors": errors,
-            "fields": fields, "measurements": {**measurements, "github_api_calls": 0},
+            "fields": fields, "measurements": {**measurements, "modules": modules.rows(), "github_api_calls": 0},
             "usage": {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0, "unmeasured_calls": 0, **_NO_TOOLS},
             "llm_calls": []}
 
@@ -283,6 +308,8 @@ def valid_value(name: str, value: Any) -> bool:
         return isinstance(value, bool)
     if name == "port":
         return type(value) is int and 0 < value <= 65535
+    if name == "language":
+        return value in _LANGUAGES + _CANDIDATE_LANGUAGES
     if name in ENV_FIELDS:
         return isinstance(value, list) and len(value) <= 100 and all(map(text, value))
     if name == "start_command":
@@ -290,6 +317,21 @@ def valid_value(name: str, value: Any) -> bool:
                 and isinstance(value["argv"], list) and bool(value["argv"]) and all(isinstance(a, str) for a in value["argv"])
                 and not has_secret_sign(value["argv"]))
     return text(value)
+
+
+def lower_to_candidate(name: str, item: Any) -> Any:
+    """후보로만 받는 언어를 확정으로 답했으면 후보로 낮춘 답을 돌려준다. 1~3안이 함께 쓴다."""
+    if name == "language" and isinstance(item, dict) and item.get("status") == "confirmed" and item.get("value") in _CANDIDATE_LANGUAGES:
+        return {**item, "status": "candidate", "value": None, "candidates": [{"value": item["value"]}]}
+    return item
+
+
+def without_other_languages(name: str, item: dict[str, Any]) -> dict[str, Any]:
+    """분석 도구의 결과에서 받지 않는 언어(`go` 등)의 후보를 뺀 것. 도구는 다른 언어와 섞인 저장소에서 그 이름도 후보로 낸다. 0안과 2안·3안이 쓰고, 1안은 0안의 결과에서 시작한다."""
+    if name != "language" or item["status"] != "candidate":
+        return item
+    kept = [option for option in item["candidates"] if valid_value(name, option.get("value"))]
+    return {**item, "candidates": kept} if kept else field("unknown", reason=item.get("reason"))
 
 
 def _carries_local_path(name: str, value: Any) -> bool:
@@ -317,8 +359,21 @@ def _usable(name: str, values: list, known: list) -> bool:
 def _names_case_folder(value: Any, case_paths: set[str]) -> bool:
     """실행한 컴퓨터의 사례 폴더가 값에 들어 있는지. `value`는 `valid_value`를 통과한 것이다."""
     texts = value["argv"] if isinstance(value, dict) else [value] if isinstance(value, str) else []
-    return any(_is_whole_path(text, match) for given in texts for text in _path_spellings(given) for path in case_paths
-               for match in re.finditer(re.escape(path), text))
+    return any(_points_to(text, path) for given in texts for text in _path_spellings(given) for path in case_paths)
+
+
+def _points_to(text: str, path: str) -> bool:
+    """`text`에 `path`나 그 안을 가리키는 경로가 있는지. `%20`은 `file:` 주소에서는 공백이고, 일반 경로에서는 이름에 든 글자 세 개다."""
+    in_url = "/".join(_KEPT_ESCAPED.sub(lambda m: quote(m[0], safe=""), part) for part in path.split("/"))
+    for written in {path, in_url}:
+        for match in re.finditer(re.escape(written), text):
+            if _FILE_BEFORE.search(text[:match.start()]):
+                same = written == in_url or "%" not in path      # 주소에 공백을 그대로 적기도 한다
+            else:
+                same = written == path
+            if same and _is_whole_path(text, match):
+                return True
+    return False
 
 
 def _joined_before(text: str) -> str:
@@ -330,11 +385,22 @@ def _joined_before(text: str) -> str:
     return re.split(_PATH_START, text)[-1]
 
 
+def _unescaped(match: re.Match[str]) -> str:
+    return "".join(quote(c, safe="") if _KEPT_ESCAPED.match(c) else c for c in unquote(match[0]))
+
+
 def _path_spellings(text: str) -> list[str]:
-    """경로를 돌려 쓴 표기(`//`·`/./`·`/x/..`)를 푼 글자. `..`은 풀기 전과 뒤를 모두 본다."""
-    spellings = [re.sub(r"/(?:\.?/)+", "/", _URL_HOST.sub("url-", text))]       # 주소의 `//host`를 경로로 풀지 않는다
-    while (shorter := _STEP_BACK.sub("", spellings[-1], count=1)) != spellings[-1]:
-        spellings.append(shorter)
+    """경로를 돌려 쓴 표기(`//`·`/./`·`/x/..`)를 푼 글자. `..`은 풀기 전과 뒤를 모두 본다.
+    `file:` 주소는 호스트를 떼고 `%68`처럼 바꿔 적은 글자를 푼다. 리눅스의 Node는 다른 호스트의 `file:` 주소를 열지 않아 호스트 이름은 가리지 않는다.
+    `PATH=file:/tmp/…`처럼 목록에 든 `file:`은 폴더 이름일 수도, 목록 안에서 실행하는 명령(`$(node --import=file:/…)`)의 주소일 수도 있다.
+    셸 문법을 해석해 가르지 않고 두 가지로 모두 읽는다. 하나라도 사례 폴더를 가리키면 부르는 쪽이 버린다."""
+    spellings = []
+    for read in dict.fromkeys((text, _PATH_LIST.sub(lambda listed: re.sub("(?i)file:", "file;", listed[0]), text))):
+        read = _FILE_URL.sub(lambda url: _ESCAPED.sub(_unescaped, url[0]), _FILE_HOST.sub("file://", read))
+        read = _URL_HOST.sub("url-", read)                                      # 주소의 `//host`를 경로로 풀지 않는다
+        spellings.append(re.sub(r"/(?:\.?/)+", "/", read))
+        while (shorter := _STEP_BACK.sub("", spellings[-1], count=1)) != spellings[-1]:
+            spellings.append(shorter)
     return spellings
 
 
@@ -543,11 +609,21 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
         raise ValueError("비밀값이 없는 합성 사례라고 선언한 경우에만 파일을 LLM에 보낸다(D-032)")
     record = copy.deepcopy(record0)
     record.update(arm=1, model_config=getattr(chat, "model", None))
-    targets = [name for name, item in record["fields"].items() if item["status"] not in ("confirmed", "not_applicable")]
     # 0안이 시작을 거절한 기록. 예전 기록에는 `service_root`가 "."로 남아 있고, 분석 하나가 낸 `invalid_root`는 `success`로 온다
     if record["run_status"] == "failure" and any(error["code"] == "invalid_root" for error in record["errors"]):
         record.update(service_root=None, stop_reason="error")
         return record
+    record, spent = measure(_ask_model, record, case_root, chat)     # 2안·3안처럼 파일 고르기부터 답 검사까지 모두 잰다
+    for key in ("elapsed_ms", "cpu_ms"):
+        record["measurements"][key] = record["measurements"][key] + spent[key]
+    peaks = [peak for peak in (record["measurements"].get("max_memory_mb"), spent["max_memory_mb"]) if peak is not None]
+    record["measurements"]["max_memory_mb"] = max(peaks, default=None)       # 0안과 1안은 다른 프로세스에서 돈다. 둘 중 큰 값이다
+    return record
+
+
+def _ask_model(record: dict[str, Any], case_root: str | Path, chat: Any) -> dict[str, Any]:
+    """규칙이 정하지 못한 필드를 LLM에 한 번 묻고 답을 검사해 `record`에 채운다."""
+    targets = [name for name, item in record["fields"].items() if item["status"] not in ("confirmed", "not_applicable")]
     root = service_root_in(case_root, record["service_root"])
     if root is None:                                             # 0안이 분석한 뒤에 폴더가 바뀌었다
         return _stopped(record, "error", "invalid_root")
@@ -577,7 +653,8 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
             failure, stop, unreadable = "llm_call_failed", "error", isinstance(exc, (ValueError, LookupError, TypeError, RecursionError))
         return None
 
-    reply, measurements = measure(call)
+    modules = Modules()
+    reply = modules.run("llm", call)
     entries, bad_lines = _attempts(chat, offset, before, reserved)
     record["llm_calls"] = entries
     # 감사 파일을 읽지 못했거나, 보낸 요청의 줄이 통째로 없어졌다. 깨진 줄이 있어도 그 요청의 것인지는 알 수 없다
@@ -587,9 +664,7 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     record["usage"]["cost_usd"] = _cost(record["usage"], getattr(chat, "budget", None))
     if bad_lines:
         record["errors"].append({"code": "audit_bad_line", "path": None})
-    for key in ("elapsed_ms", "cpu_ms"):
-        record["measurements"][key] = record["measurements"][key] + measurements[key]
-    record["measurements"]["max_memory_mb"] = measurements["max_memory_mb"]
+    record["measurements"]["modules"] = [*record["measurements"].get("modules", []), *modules.rows()]      # 예전 0안 기록에는 이 칸이 없다
     if audited and uncounted or any(entry["status"] == "unknown" for entry in entries):   # 요청은 끝났는데 완료 줄이 없다. 답이 있어도 호출 기록이 빠져 비교에 쓸 수 없다
         if failure == "llm_call_cap":                            # 다시 실행하려면 추가 승인이 필요하다는 표시라 가리지 않는다
             record["errors"].append({"code": "audit_failed", "path": None})
@@ -604,6 +679,7 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     case_paths = {os.path.abspath(case_root), os.path.realpath(case_root)} - {os.sep}
     lines = _shown_lines(sent, record["fields"])
     for name, item in reply["fields"].items():
+        item = lower_to_candidate(name, item)                    # 언어를 후보로 낮춘 것은 거절로 적지 않는다(2안·3안과 같다)
         accepted = _accept(name, item, lines, record["fields"][name], case_paths, root) if name in targets else None
         if accepted is not None:
             record["fields"][name] = accepted
@@ -615,6 +691,7 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
 
 # 2안·3안의 실행 함수(`agent_run`)가 같은 규칙을 쓴다
 audit_end, audit_attempts, audit_usage, option_value, usable = _audit_end, _attempts, _usage, _option_value, _usable
+names_case_folder = _names_case_folder
 
 
 def write_record(out_dir: str | Path, record: dict[str, Any]) -> Path:

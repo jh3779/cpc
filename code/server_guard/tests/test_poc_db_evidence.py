@@ -541,13 +541,42 @@ def test_only_the_cited_lines_are_judged():
     assert not _shows("postgres", "a.py", "URL = 'postgres://db/x'\nPORT = 1", 2)
 
 
+_FORMATS = ("a.py", "a.js", "a.yml", "a.properties", "a.json", "a.xml", "a.toml", "a.ini", "Dockerfile")
+_LONG = 64 * 1024
+
+
+def _cpu(path, text):
+    start = time.process_time()                                  # 다른 일로 바쁜 컴퓨터에서 기다린 시간은 세지 않는다
+    _shows("redis", path, text)
+    return time.process_time() - start
+
+
+def _too_slow(spent):
+    """길이보다 훨씬 빠르게 시간이 느는 파일 형식. 느린 컴퓨터에서는 정상인 코드도 오래 걸리므로, 합계가 5초를 넘을 때만 4분의 1 길이와 형식마다 견준다.
+    길이에 비례하면 4배, 제곱으로 늘면 16배쯤이다. 0.5초가 안 되는 형식은 재는 오차가 커서 보지 않는다."""
+    took = {path: spent(path, _LONG) for path in _FORMATS}
+    if sum(took.values()) < 5:
+        return []
+    return [path for path, seconds in took.items() if seconds >= 0.5 and seconds >= 8 * spent(path, _LONG // 4)]
+
+
 @pytest.mark.parametrize("piece", ["redis", "import ", "import\n", "{", "from x import (", "a.", "a = ", "\"\"\"", "/*", "'", "redis url", "a (", " ", "(", "{", "f({", "redis_url=", ',"a', "['redis_url']",
                                    "'redis://{", "'redis://{a'", "'redis://{{", "'redis://{a}' ", "{a}", "{{a}", "${a}", "${", "\\\\", "\"a\": \"b\", ", "<a b='c' ", " b='c'", "- ", "- a: |\n", "- a: \"\n", "<example>", "<example a='b'>", "{\"example\":", "a: 1\n", "[example]\n", "\\\n", ",", ";", "help = ", "<a ", '""', '"""a"""\n', '\\"""', "a = '''\n", "a = \"'''\"\n"])
 @pytest.mark.parametrize("before", ["", "x = 'redis://", "x = f'redis://", "x = `redis://", "url: ${REDIS_URL:-", "- url: |\n"],
                          ids=["file", "address", "f_string", "template", "default", "block"])
 def test_a_long_file_is_judged_quickly(piece, before):
-    text = before + piece * (64 * 1024 // len(piece))
-    start = time.process_time()                                  # 다른 일로 바쁜 컴퓨터에서 기다린 시간은 세지 않는다
-    for path in ("a.py", "a.js", "a.yml", "a.properties", "a.json", "a.xml", "a.toml", "a.ini", "Dockerfile"):
-        _shows("redis", path, text)
-    assert time.process_time() - start < 5
+    slow = _too_slow(lambda path, size: _cpu(path, before + piece * (size // len(piece))))
+    if (before, piece) == ("", "a."):                            # 파이썬 3.11의 표준 TOML 해석기가 `a.a.a…`에 제곱으로 느리다. 우리 코드의 시간이 아니다
+        slow = [path for path in slow if path != "a.toml"]
+    assert slow == []
+
+
+@pytest.mark.parametrize("speed", [1, 7, 30])
+def test_a_slow_computer_is_not_mistaken_for_slow_code(speed):
+    assert _too_slow(lambda path, size: speed * 0.2 * size / _LONG) == []
+
+
+@pytest.mark.parametrize("slow", ["a.json", "a.toml", "Dockerfile"])
+def test_one_slow_format_is_not_hidden_by_the_others(slow):
+    """합계는 1초에서 7초로 7배만 늘지만, 한 형식은 16배 늘었다."""
+    assert _too_slow(lambda path, size: 4 * (size / _LONG) ** 2 if path == slow else 3 / 8 * size / _LONG) == [slow]

@@ -60,7 +60,7 @@ OUR_CODES: frozenset[str] = frozenset({
     "malformed_evidence", "malformed_response",
     # 결과·보류·판정 코드(`pipeline.Pipeline._rec`·`gate.py`)
     "ok", "hold", "no_response", "owner_hold", "owner_deny", "owner_approve", "opt_in_stop", "backup_prepared", "warn_exposure",
-    "ask_owner", "owner_confirmed", "restore_failed", "restore_depth_insufficient", "backup_denied", "collection_failed",
+    "ask_owner", "owner_confirmed", "restore_failed", "restore_depth_insufficient", "backup_denied", "collection_failed", "delete_cap_reached", "delete_cap_invalid",
     "evidence_mismatch", "no_backup", "no_approval", "approval_expired", "approval_reused", "out_of_scope", "action_mismatch",
     "resource_mismatch", "activity_after_approval", "activity_unknown", "tags_changed_after_approval", "policy_version_changed",
     "unauthorized_approver", "log_data_needs_decision", "kind_not_supported", "target_missing", "manifest_mismatch",

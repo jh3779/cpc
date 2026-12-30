@@ -1,0 +1,1 @@
+a3a72fd3f3b02b599a2ec01fdf6a797f8f27d21a55441f9d2492856e40d4c78c  deploy_stack.txt
