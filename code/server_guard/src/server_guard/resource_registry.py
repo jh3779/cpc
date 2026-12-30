@@ -5,8 +5,7 @@
 """
 from datetime import datetime
 
-from .db import Database, Duplicate
-from .discord_delivery_shared import timestamp
+from .db import Database, Duplicate, timestamp
 
 _WHERE = "cloud_account_id = ? AND location = ? AND resource_type = ? AND resource_id = ?"
 

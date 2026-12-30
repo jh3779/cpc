@@ -804,7 +804,7 @@ class PowerMark(Enum):
 
 
 STOPPED_EVENT = "stopped"
-INTENT_EVENT, START_INTENT_CODE, STOP_INTENT_CODE, BACKUP_SNAPSHOT_CODE, BACKUP_RESTORE_CHECK_CODE = "intent", "start", "stop", "backup_snapshot", "backup_restore_check"   # 변경 호출 **직전**의 의도 기록: 시작·중지(승인 발급과 실행이 다른 호출로 나뉘는 MCP 경로)·백업(스냅샷·복원 검사 — 웹 경로 `backup_{종류}`와 같은 이름). `power_marks`는 시작 의도만 본다
+INTENT_EVENT, START_INTENT_CODE, STOP_INTENT_CODE, BACKUP_SNAPSHOT_CODE, BACKUP_RESTORE_CHECK_CODE, BACKUP_LOCK_CODE = "intent", "start", "stop", "backup_snapshot", "backup_restore_check", "backup_lock"   # 변경 호출 **직전**의 의도 기록: 시작·중지(승인 발급과 실행이 다른 호출로 나뉘는 MCP 경로)·백업(스냅샷·복원 검사 — 웹 경로 `backup_{종류}`와 같은 이름). `power_marks`는 시작 의도만 본다
 STOP_AUDIT_EVENTS: dict[PowerOutcome, str] = {"EXECUTED": STOPPED_EVENT, "UNKNOWN": "unknown", "DENIED": "denied"}   # 중지 결과 → 감사 이벤트. 거부(권한·보호)는 서버 상태를 바꾸지 않았으므로 「결과 불명」이 아니다
 START_AUDIT_EVENTS: dict[PowerOutcome, str] = {"EXECUTED": "started", "UNKNOWN": "start_unknown", "DENIED": "denied"}   # 시작 결과 → 감사 이벤트
 _START_ATTEMPTS = frozenset({START_AUDIT_EVENTS["EXECUTED"], START_AUDIT_EVENTS["UNKNOWN"]})   # 서버 상태를 바꿨을 수 있는 시작(거부는 아무것도 바꾸지 않았다)
@@ -1356,7 +1356,7 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
 
 
 def _resume_intents(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any, outcome: dict[str, str]) -> None:
-    for e in intents.pending():
+    for e in (x for x in intents.pending() if x["action"] not in ("content_check", "source_compare")):   # 이 둘은 삭제가 아니다 — 임시 자원과 차단 태그를 정리한 뒤 각자의 복구가 닫는다
         if _defer_dispatch(intents, e):
             continue
         rid = e["request_id"]

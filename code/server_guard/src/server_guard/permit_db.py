@@ -18,14 +18,12 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from .db import Database, Duplicate
-from .discord_delivery_shared import timestamp
+from .db import Database, Duplicate, is_deadlock, timestamp
 from .permit import (
     HOLDING_STATES, Permit, PermitCode, PermitKind, PermitRecord, PermitState, StoreResult, _MapStore,
 )
 
 _ATTEMPTS = 8
-_MYSQL_DEADLOCK = 1213
 
 
 class PermitStoreUnavailable(OSError):
@@ -129,7 +127,7 @@ class SharedPermitStore(_MapStore):
             except Exception as error:
                 if not _from_driver(error):
                     raise
-                if error.args[:1] != (_MYSQL_DEADLOCK,):
+                if not is_deadlock(error):
                     raise PermitStoreUnavailable(f"permit store failed: {type(error).__name__}") from error
         raise PermitStoreBusy("permit store is busy")
 

@@ -1,0 +1,258 @@
+{
+  "case_id": "R03",
+  "note": "정답 초안 — 고정 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 43,
+          "line_end": 43
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 17,
+          "line_end": 17
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 3,
+          "line_end": 3
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": ">=3.15,<3.16",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 17,
+          "line_end": 17
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "fastapi",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "app/main.py",
+          "line_start": 3,
+          "line_end": 3
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "app.main:app",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 43,
+          "line_end": 43
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 8000,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 43,
+          "line_end": 43
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "DATABASE__DB",
+        "DATABASE__HOSTNAME",
+        "DATABASE__PASSWORD",
+        "DATABASE__PORT",
+        "DATABASE__USERNAME",
+        "LOG_LEVEL",
+        "PROMETHEUS__ADDR",
+        "PROMETHEUS__ENABLED",
+        "PROMETHEUS__PORT",
+        "PROMETHEUS__STOP_DELAY_SECS",
+        "SECURITY__ALLOWED_HOSTS",
+        "SECURITY__BACKEND_CORS_ORIGINS",
+        "SECURITY__JWT_ACCESS_TOKEN_EXPIRE_SECS",
+        "SECURITY__JWT_ALGORITHM",
+        "SECURITY__JWT_ISSUER",
+        "SECURITY__JWT_REFRESH_TOKEN_EXPIRE_SECS",
+        "SECURITY__JWT_SECRET_KEY",
+        "SECURITY__PASSWORD_BCRYPT_ROUNDS"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "app/core/config.py",
+          "line_start": 29,
+          "line_end": 39
+        },
+        {
+          "path": "app/core/config.py",
+          "line_start": 43,
+          "line_end": 47
+        },
+        {
+          "path": "app/core/config.py",
+          "line_start": 51,
+          "line_end": 54
+        },
+        {
+          "path": "app/core/config.py",
+          "line_start": 57,
+          "line_end": 57
+        },
+        {
+          "path": "app/core/config.py",
+          "line_start": 62,
+          "line_end": 62
+        },
+        {
+          "path": "app/core/config.py",
+          "line_start": 79,
+          "line_end": 79
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 68,
+              "line_end": 68
+            },
+            {
+              "path": "app/core/database_session.py",
+              "line_start": 24,
+              "line_end": 24
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "uv",
+          "evidence": [
+            {
+              "path": "uv.lock",
+              "line_start": 1,
+              "line_end": 1
+            },
+            {
+              "path": "Dockerfile",
+              "line_start": 10,
+              "line_end": 10
+            }
+          ]
+        },
+        {
+          "value": "pip",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 19,
+              "line_end": 19
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "conflicting_tools"
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 19,
+          "line_end": 19
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 43,
+          "line_end": 43
+        }
+      ],
+      "reason": "install_only"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 39,
+          "line_end": 39
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 43,
+          "line_end": 43
+        },
+        {
+          "path": "init.sh",
+          "line_start": 8,
+          "line_end": 8
+        }
+      ],
+      "reason": "dynamic_or_multi_step"
+    }
+  }
+}

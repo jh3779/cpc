@@ -8,7 +8,7 @@
    권한은 `IAM정책-서비스브로커-연결점검-v01.json`의 빈칸 둘만 채워 준다(기관의 읽기 역할만 — `<접두어>*`로 넓히면 배포 역할까지 열린다). 브로커 ARN 한 줄을 **승인 파일**
    (기본 `~/.config/server-guard/approved_broker_role_arn`, 설정 파일과 따로)에 적는다 — 설정 파일의 브로커와 다르면 점검하지 않는다.
 2. External ID: `python -c "from server_guard.org_aws import new_external_id; print(new_external_id())"`
-3. 1의 브로커 역할이 IAM에 **있는 것을 확인한 뒤** 기관(시험) 계정에서 `docs/02_technical-design/policies/CFN템플릿-기관설정-v06.json`으로 스택을 만든다(ExternalId·TagPrefix·BrokerPrincipalArn, 배포까지 시험하면 EnableDeploy=true).
+3. 1의 브로커 역할이 IAM에 **있는 것을 확인한 뒤** 기관(시험) 계정에서 `docs/02_technical-design/policies/CFN템플릿-기관설정-v07.json`으로 스택을 만든다(ExternalId·TagPrefix·BrokerPrincipalArn, 배포까지 시험하면 EnableDeploy=true).
    역할이 아직 없으면 `Invalid principal in policy`로 스택이 되돌려진다(2026-12-27 실제 시험).
 4. 브로커 역할을 맡는 AWS 프로파일을 만든다(`role_arn`·`source_profile`, MFA를 요구하면 `mfa_serial` — 코드는 boto3가 실행 때 묻는다).
 5. `org_check.example.json`을 **저장소 밖**(기본 `~/.config/server-guard/org_check.json`)에 복사해 채운다. `issued_owner_ids`는 첫 연결이면 빈 목록이다.

@@ -35,7 +35,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -60,8 +60,9 @@ from .a2a_sweep import DENIED_CODES, error_code, sweep
 from .aws_session import (ENV_ALLOW_A2A, mark_verified_parent, region_az, require_a2a_approval, require_change_confirmation, require_verified_parent,
                           resolve_region, session_from_env)
 from .backup import BackupVerifier
+from .backup_lock import LOCK_DAYS
 from .gate import Verdict
-from .model import Snapshot
+from .model import Snapshot, SnapshotLock
 from .stop_proof import stop_proof_tags
 
 REGION = resolve_region()                    # 환경 변수 SERVER_GUARD_REGION > 기본 리전(aws_session.DEFAULT_REGION)
@@ -470,6 +471,10 @@ class KeyedSnapshotCloud:
         server = self._fake.get(self._fake.get(self._vid).attached_to)               # 모의 서버는 멈춰 있고 이 원본은 그 뒤의 백업으로 본다(D-099)
         return [Snapshot(id=self._key, tags={"env": "test", **stop_proof_tags(server)}, created_at=self._created,
                          volume_id=self._vid, state="completed")]
+
+    def snapshot_lock(self, snapshot_id: str) -> SnapshotLock:
+        """이 실험은 복원 검사만 실제로 하고 아무것도 지우지 않는다. 실제 스냅샷을 14일 잠그지 않고, 잠긴 것으로 답한다."""
+        return SnapshotLock("governance", self._created + timedelta(days=LOCK_DAYS))
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._fake, name)

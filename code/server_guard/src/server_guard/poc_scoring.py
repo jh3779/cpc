@@ -12,6 +12,7 @@ outcome
 - execution_error: 결과에 그 필드가 없다(실행 오류는 누락과 섞지 않는다).
 
 `score_field`는 `env_names`·`db_candidates`를 집합으로 비교해 tp·fp·fn을 센다. 둘 다 확정일 때 더 낸 것이 있으면 오확정, 아니고 빠진 것이 있으면 누락이다.
+`build_command`는 `yarn build`와 `yarn run build`를 같은 답으로 본다. 그 밖의 값은 글자가 같아야 한다.
 `score_record`는 `db_candidates`만 `poc_db_scoring.score_databases`로 채점한다. 건수와 판정은 그 파일의 판정표를 따른다(#486).
 """
 from __future__ import annotations
@@ -25,18 +26,21 @@ from .poc_fields import FIELD_NAMES, SET_FIELDS
 
 Scorer = Callable[[str, dict[str, Any], dict[str, Any]], dict[str, Any]]
 _DECIDED = ("confirmed", "not_applicable")
+_SAME_BUILD = {"yarn build": "yarn run build"}      # yarn은 `run`을 생략할 수 있다. 팀이 합의한 짝만 적는다(#417)
 _DEFAULT_SCORERS: dict[str, Scorer] = {"db_candidates": score_databases}
 
 
-def _key(value: Any) -> str:
+def _key(name: str, value: Any) -> str:
     """비교 키. 문자열은 앞뒤 공백만 지우고, 자료형이 다르면 다른 값이다(1과 True, 8000과 "8000")."""
     if isinstance(value, str):
         value = value.strip()
+        if name == "build_command":
+            value = _SAME_BUILD.get(value, value)
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
-def _candidate_keys(item: dict[str, Any]) -> set[str]:
-    return {_key(c["value"] if "value" in c else {"argv": c.get("argv"), "condition": c.get("condition")})
+def _candidate_keys(name: str, item: dict[str, Any]) -> set[str]:
+    return {_key(name, c["value"] if "value" in c else {"argv": c.get("argv"), "condition": c.get("condition")})
             for c in item["candidates"]}
 
 
@@ -48,8 +52,8 @@ def _set_values(name: str, item: dict[str, Any]) -> set[str]:
     if item["status"] != "confirmed":
         return set()
     if name == "db_candidates":          # 결과 형식 초안(#459): DB 값은 `candidates`에서만 읽는다
-        return {_key(c["value"]) for c in item["candidates"]}
-    return {_key(v) for v in item["value"] or []}
+        return {_key(name, c["value"]) for c in item["candidates"]}
+    return {_key(name, v) for v in item["value"] or []}
 
 
 def score_field(name: str, answer: dict[str, Any], got: dict[str, Any]) -> dict[str, Any]:
@@ -67,12 +71,12 @@ def score_field(name: str, answer: dict[str, Any], got: dict[str, Any]) -> dict[
         elif name in SET_FIELDS:
             outcome = "wrong_confirmed" if fp else "missed" if fn else "correct"
         else:
-            outcome = "correct" if _key(answer["value"]) == _key(got["value"]) else "wrong_confirmed"
+            outcome = "correct" if _key(name, answer["value"]) == _key(name, got["value"]) else "wrong_confirmed"
     elif actual == "not_applicable":
         outcome = "correct" if expected == "not_applicable" else "wrong_confirmed"
     elif expected == "unknown":
         outcome = "correct_abstain" if actual == "unknown" else "needs_review"
-    elif expected == "candidate" and actual == "candidate" and _candidate_keys(answer) == _candidate_keys(got):
+    elif expected == "candidate" and actual == "candidate" and _candidate_keys(name, answer) == _candidate_keys(name, got):
         outcome = "correct_abstain"
     else:
         outcome = "missed"
