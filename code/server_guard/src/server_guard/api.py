@@ -15,7 +15,7 @@
 """
 from __future__ import annotations
 
-import dataclasses
+import asyncio, dataclasses  # noqa: E401 — 다른 문서가 이 파일의 줄 번호를 인용한다
 import hashlib
 import json
 import logging
@@ -43,7 +43,7 @@ from .natural_language import Choice, Hint, Interpretation
 from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
 from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
 from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
-from . import cost_compare, design_compare, ops_watch_api, plan_cost_api
+from . import cost_compare, course_budget_api, design_compare, ops_watch_api, plan_cost_api
 from .ops_connect import OpsConnect
 from .ops_watch import OpsWatchStore
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
@@ -214,7 +214,7 @@ async def _reject_disallowed_host_and_origin(request: Request, call_next):
         return JSONResponse({"detail": "같은 출처의 요청만 받습니다."}, status_code=403)
     if AUTH.enabled and request.method != "OPTIONS" and request.url.path not in PUBLIC_PATHS:   # 로그인을 켜면 공개 경로 밖은 모두 세션이 있어야 한다(새 경로도 기본으로 막힌다)
         try:
-            user = AUTH.user_for(request.cookies.get(SESSION_COOKIE))
+            user = await asyncio.to_thread(AUTH.user_for, request.cookies.get(SESSION_COOKIE))    # DB를 기다리는 동안 다른 요청을 막지 않는다
         except AuthStoreError:
             return JSONResponse({"detail": "로그인 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요."}, status_code=503)
         if user is None:
@@ -598,7 +598,7 @@ def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
     prepared, err = prepare_preview(
         req.profile, design_text, owner=req.owner, purpose=req.purpose, now=datetime.now(timezone.utc),
         plan_prefix=START_PLAN_PREFIX if BACKEND.mode == "aws-start" else "",   # 실제 배포 모드: 계획 ID(=세션 태그)가 시작용 역할 신뢰 정책의 `plan-start-check-*`를 맞춘다
-        region=START_TEMPLATE_REGION,                            # 승인한 리전은 시드니 하나뿐이다 — 예상 비용도 그 리전의 단가로 낸다
+        region=START_TEMPLATE_REGION, budget=_course_budget(request),   # 승인한 리전은 시드니 하나뿐이다 — 예상 비용도 그 리전의 단가로 낸다
     )
     if prepared is None:
         raise HTTPException(400, err)
@@ -1848,6 +1848,20 @@ def compare_design_costs(req: CompareRequest) -> CompareResponse:
 # ---- 계획의 누적 예상 비용(`plan_cost_api`). 공용 DB와 수집을 서버에 연결하기 전이라 None이고 409로 답한다 ----
 PLAN_COSTS: plan_cost_api.PlanCosts | None = None
 app.include_router(plan_cost_api.router(lambda: PLAN_COSTS, lambda r, p: _own(r, p)))
+
+
+# ---- 교육 과정의 예산(`course_budget_api`). 공용 DB를 아직 연결하지 않아 409로 답한다 ----
+# 기관 담당 확인은 기관 회원 부분(3.1·3.3, #603)이 만드는 `MANAGES_ORG`를 그대로 쓴다. 여기서 다시 정하면 그 값을 덮어쓴다.
+COURSE_BUDGETS: course_budget_api.CourseBudgets | None = None
+app.include_router(course_budget_api.router(lambda: COURSE_BUDGETS, lambda: MANAGES_ORG, _uid, _require_current))
+
+
+def _course_budget(request: Request) -> Any:
+    """승인 요청문에 붙일 과정 예산 판정. 로그인하지 않았거나 공용 DB를 연결하지 않은 서버는 붙이지 않는다."""
+    uid, source = _uid(request), COURSE_BUDGETS
+    if source is None or uid is None:
+        return None
+    return lambda specs, region, days: source.request_line(uid, specs, region=region, days=days)
 
 
 # ---- 기관 회원(3.1·3.3, 이슈 #603). 다른 문서가 이 파일의 줄 번호를 인용하므로 끝에 둔다 ----
