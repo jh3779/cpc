@@ -1,0 +1,181 @@
+"""`deploy/oci/install.sh`가 도중에 끊겨도 확인을 마친 판으로 돌아가는지 본다.
+
+스크립트를 그대로 돌리되 절대 경로는 임시 폴더로, 서버 명령(systemctl·caddy·curl 등)은 대역으로 바꾼다. 실제 systemd는 쓰지 않는다.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[3] / "deploy" / "oci" / "install.sh"
+BASH = shutil.which("bash")
+pytestmark = pytest.mark.skipif(BASH is None or os.name == "nt", reason="bash가 없다")
+
+A, B = "a" * 40, "b" * 40
+DOMAIN = "cpc.example.com"
+# 서비스가 바뀌는 동안 스크립트가 부르는 명령들. 이 가운데 어디서 끊겨도 결과가 같아야 한다
+CUTOVER = ["stop cpc-web", "daemon-reload", "enable cpc-web", "start cpc-web", "enable caddy", "reload-or-restart caddy"]
+
+SHIMS = {
+    "id": '[ "$1" = -u ] && echo 0; exit 0',
+    "stat": "echo '0 600'",
+    "systemd-run": '[ ! -e "$T/badenv" ]',
+    "curl": '''case "$*" in *https://*) echo 200;; *api/backend*) echo 401;;
+      *) if [ -e "$T/running" ] && [ "$(cat "$T/running")" != "$(cat "$T/bad" 2>/dev/null)" ]; then echo 200; else echo 000; fi;; esac''',
+    # running: 떠 있는 판. cut: 「신호:명령」 — 그 명령을 마친 직후 설치 스크립트에 신호를 한 번 보낸다
+    "systemctl": '''case "$*" in
+      "stop cpc-web") [ -e "$T/stopfail" ] || rm -f "$T/running";;
+      "start cpc-web") [ -e "$T/running" ] || basename "$(readlink "$ROOT/opt/cpc/current")" > "$T/running";;
+      "is-active --quiet cpc-web") [ -e "$T/running" ]; exit;;
+    esac
+    if [ -e "$T/cut" ]; then cut=$(cat "$T/cut"); if [ "$*" = "${cut#*:}" ]; then rm "$T/cut"; kill -s "${cut%%:*}" "$PPID"; fi; fi
+    exit 0''',
+} | {name: "exit 0" for name in ("caddy", "flock", "runuser", "sha256sum", "sleep", "sync")}
+
+
+class Server:
+    def __init__(self, tmp: Path, shims: Path):
+        self.root, self.state = tmp / "root", tmp / "state"
+        for folder in (self.state, self.root / "etc/cpc", self.root / "etc/systemd/system", self.root / "etc/caddy", self.root / "run"):
+            folder.mkdir(parents=True)
+        self.script = tmp / "install.sh"
+        self.script.write_text(re.sub(r"/(?:opt/cpc|etc/|var/|run/)", lambda m: f"{self.root}{m.group(0)}", SCRIPT.read_text(encoding="utf-8")), encoding="utf-8")
+        self.current, self.pending = self.root / "opt/cpc/current", self.root / "opt/cpc/installing"
+        self.unit, self.caddyfile = self.root / "etc/systemd/system/cpc-web.service", self.root / "etc/caddy/Caddyfile"
+        self.caddyfile.write_text("처음 설정")
+        names = {"WEB_AUTH": "github", "WEB_PUBLIC_URL": f"https://{DOMAIN}", "GITHUB_CLIENT_ID": "x", "GITHUB_CLIENT_SECRET": "x",
+                 "ALLOWED_GITHUB_IDS": "1", "WEB_DB": f"{self.root}/var/lib/cpc/web.db"}
+        (self.root / "etc/cpc/web.env").write_text("".join(f"SERVER_GUARD_{k}={v}\n" for k, v in names.items()))
+        for sha in (A, B):
+            deploy = self.root / "opt/cpc/releases" / sha / "deploy"
+            deploy.mkdir(parents=True)
+            (deploy / "cpc-web.service").write_text(sha)
+            (deploy / "Caddyfile.template").write_text(f"{sha} __DOMAIN__")
+            (deploy.parent / ".ready").touch()
+            (tmp / "RELEASE").write_text(sha)
+            with tarfile.open(tmp / f"{sha}.tar.gz", "w:gz") as tar:
+                tar.add(tmp / "RELEASE", "./RELEASE")
+        self.tmp = tmp
+        self.env = {"PATH": f"{shims}:{os.environ['PATH']}", "T": str(self.state), "ROOT": str(self.root), "CPC_PYTHON": sys.executable}
+
+    def install(self, sha: str, **flags: str) -> subprocess.CompletedProcess[str]:
+        """flags는 대역에 주는 상황이고 이번 실행에만 있다."""
+        for name, value in flags.items():
+            (self.state / name).write_text(value)
+        done = subprocess.run([BASH, str(self.script), str(self.tmp / f"{sha}.tar.gz"), DOMAIN], env=self.env, capture_output=True, text=True, timeout=60)
+        for name in flags:
+            (self.state / name).unlink(missing_ok=True)
+        return done
+
+    def running(self) -> str | None:
+        path = self.state / "running"
+        return path.read_text().strip() if path.exists() else None
+
+    def is_settled_on(self, sha: str) -> bool:
+        return (self.running() == sha and self.current.readlink().name == sha and self.unit.read_text() == sha
+                and self.caddyfile.read_text().startswith(sha) and not self.pending.is_symlink())
+
+    def is_closed(self) -> bool:
+        return self.running() is None and not self.current.is_symlink() and self.caddyfile.read_text() == "처음 설정" and not self.pending.is_symlink()
+
+
+@pytest.fixture(scope="module")
+def shims(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("bin")
+    for name, body in SHIMS.items():
+        (folder / name).write_text(f"#!{BASH}\n{body}\n")
+        (folder / name).chmod(0o755)
+    return folder
+
+
+@pytest.fixture
+def server(tmp_path, shims):
+    return Server(tmp_path, shims)
+
+
+@pytest.fixture
+def upgraded(server):
+    done = server.install(A)
+    assert done.returncode == 0, done.stderr
+    assert server.is_settled_on(A)
+    return server
+
+
+def test_an_upgrade_and_a_failed_upgrade_leave_no_mark(upgraded):
+    assert upgraded.install(B, bad=B).returncode != 0
+    assert upgraded.is_settled_on(A)
+    assert upgraded.install(B).returncode == 0
+    assert upgraded.is_settled_on(B)
+
+
+@pytest.mark.parametrize("signal, step", [*(("HUP", step) for step in CUTOVER), ("INT", "start cpc-web"), ("TERM", "start cpc-web")])
+def test_a_dropped_session_goes_back_right_away(upgraded, signal, step):
+    done = upgraded.install(B, cut=f"{signal}:{step}")
+    assert done.returncode == 1, done.stderr
+    assert upgraded.is_settled_on(A)
+
+
+@pytest.mark.parametrize("step", CUTOVER)
+def test_after_a_kill_the_next_run_goes_back_before_anything_else(upgraded, step):
+    assert upgraded.install(B, cut=f"KILL:{step}").returncode == -9
+    assert upgraded.pending.is_symlink()
+    assert upgraded.install(B, badenv="1").returncode == 1        # 설치는 시작도 못 했지만 되돌리기는 끝났다
+    assert upgraded.is_settled_on(A)
+
+
+@pytest.mark.parametrize("step", CUTOVER)
+def test_an_unchecked_release_never_becomes_the_one_to_go_back_to(upgraded, step):
+    upgraded.install(B, cut=f"KILL:{step}")
+    assert upgraded.install(B, bad=B).returncode == 1
+    assert upgraded.is_settled_on(A)
+    upgraded.install(B, cut=f"KILL:{step}")
+    assert upgraded.install(B).returncode == 0
+    assert upgraded.is_settled_on(B)
+
+
+@pytest.mark.parametrize("step", CUTOVER[1:])                      # 첫 설치는 멈출 서비스가 없다
+def test_a_first_install_that_was_killed_is_closed_then_installs(server, step):
+    assert server.install(A, cut=f"KILL:{step}").returncode == -9
+    assert server.install(A, badenv="1").returncode == 1
+    assert server.is_closed()
+    assert server.install(A).returncode == 0
+    assert server.is_settled_on(A)
+
+
+@pytest.mark.parametrize("step", ["stop cpc-web", "daemon-reload", "start cpc-web"])
+def test_going_back_can_itself_be_killed(upgraded, step):
+    upgraded.install(B, cut="KILL:start cpc-web")
+    assert upgraded.install(B, cut=f"KILL:{step}").returncode == -9
+    assert upgraded.pending.is_symlink()
+    upgraded.install(B, badenv="1")
+    assert upgraded.is_settled_on(A)
+
+
+def test_the_mark_stays_until_the_unchecked_release_is_really_stopped(upgraded):
+    upgraded.install(B, cut="KILL:start cpc-web")
+    done = upgraded.install(B, stopfail="1")
+    assert done.returncode == 1 and "끝까지 되돌리지 못했다" in done.stderr and "443으로 응답한다" not in done.stderr
+    assert upgraded.running() == B and upgraded.pending.is_symlink()
+    upgraded.install(B, badenv="1")
+    assert upgraded.is_settled_on(A)
+
+
+def test_a_mark_without_its_record_stops_the_install(upgraded):
+    upgraded.install(B, cut="KILL:start cpc-web")
+    (upgraded.pending / "previous").unlink()
+    done = upgraded.install(A)
+    assert done.returncode == 1 and "기록을 읽지 못했다" in done.stderr
+    assert upgraded.pending.is_symlink()
+
+
+def test_a_link_that_was_never_a_service_is_not_gone_back_to(server):
+    server.current.symlink_to(server.root / "opt/cpc/releases" / B)
+    assert server.install(A, bad=A).returncode == 1
+    assert server.is_closed()
