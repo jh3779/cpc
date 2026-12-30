@@ -1,6 +1,6 @@
 # #417 PoC 실제 저장소 답안지 초안 — 규모를 섞은 20개, 2026-12-30(수)
 
-> **한 줄 요약**: 규모가 다른 공개 저장소 20개의 정답을 미리 적은 초안이다. 서비스 20개, 판정 필드 11개씩 모두 220칸이다. T07, T14, T16은 `jh3779`가 [검토했고](https://github.com/jh3779/cpc/pull/628#issuecomment-8205839872) `Moreumi`도 [검토했다](https://github.com/jh3779/cpc/pull/628#pullrequestreview-6554339913). 두 사람의 의견을 반영했다. `Moreumi`의 의견으로 고친 T14 `port`를 `jh3779`가 다시 확인하는 것은 ⬜다. **나머지 17개는 아직 다른 사람이 검토하지 않았고(⬜), 이 답안지로 잰 결과도 없다.**
+> **한 줄 요약**: 규모가 다른 공개 저장소 20개의 정답을 미리 적은 초안이다. 서비스 20개, 판정 필드 11개씩 모두 220칸이다. T07, T14, T16은 `jh3779`가 [검토했고](https://github.com/jh3779/cpc/pull/628#issuecomment-8205839872), `Moreumi`도 [검토했다](https://github.com/jh3779/cpc/pull/628#pullrequestreview-6554339913). 두 사람의 의견을 반영했다. `Moreumi`의 의견으로 고친 T14 `port`는 `jh3779`도 [동의했다](https://github.com/jh3779/cpc/pull/628#issuecomment-8207604974). **나머지 17개는 아직 다른 사람이 검토하지 않았고(⬜), 이 답안지로 잰 결과도 없다.**
 
 - `answers/<번호>.json` — 서비스마다 정답 하나. 모양은 합성 사례의 정답(`code/server_guard/tests/data/poc/answers`)과 같다.
 - `repos.json` — 저장소 이름, 고정한 커밋, 라이선스, 서비스 폴더. 받은 코드는 이 저장소에 넣지 않는다.
