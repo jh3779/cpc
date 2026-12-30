@@ -24,10 +24,10 @@ _COMMON = """너는 저장소 분석에서 한 역할만 맡는다. 담당 필�
    `invalid_root`·`invalid_arguments`로 거절된 호출은 이 한 번으로 세지 않고 한 번 더 부른다.
 2. 분석 도구가 confirmed 또는 not_applicable로 낸 필드는 그대로 답한다.
 3. candidate·unknown인 필드만 파일 도구(list_files, search_files, read_file)로 확인한다. 분석 도구의 candidate는
-   그 이유를 없애는 근거 줄을 찾았을 때만 confirmed로 바꾸고, 못 찾으면 후보를 그대로 둔다. 호출 횟수에는 상한이 있으므로
+   그 이유를 없애는 근거 줄을 찾았을 때만 confirmed로 바꾸고, 못 찾으면 후보를 그대로 둔다.
    담당 필드의 근거가 있을 만한 파일부터 읽는다.
 
-오류를 받으면 (다시 부르기는 호출 상한 안에서만 한다)
+오류를 받으면
 - `invalid_root`: project_root를 "."으로 바꿔 한 번 다시 부른다.
 - `path_outside_root`: 서비스 루트 안의 상대 경로로 바꿔 한 번 다시 부른다.
 - `invalid_arguments`: 인자를 고쳐 한 번 다시 부른다.
