@@ -452,9 +452,28 @@ def test_a_value_of_a_name_with_a_secret_word_inside_is_masked(name, text, key):
     assert "hunter22abc" not in masked and "port: 8080" in masked and key in masked
 
 
-@pytest.mark.parametrize("name, text", [("a.yml", "auth:\n  - hunter22abc"), ("a.json", '{\n  "auth": [\n    "hunter22abc"\n  ]\n}'), ("a.yml", "sessions:\n  - hunter22abc")])
+@pytest.mark.parametrize("name, text", [("a.yml", "auth:\n  - hunter22abc"), ("a.json", '{\n  "auth": [\n    "hunter22abc"\n  ]\n}'), ("a.yml", "sessions:\n  - hunter22abc"),
+                                        ("a.json", '{\n  "auth": [\n    "hunter22abc", "hunter22abc",\n    "hunter22abc"\n  ],\n  "port": 8080\n}'),
+                                        ("a.json", '{\n  "auth": ["hunter22abc",\n    "hunter22abc"],\n  "port": 8080\n}'),
+                                        ("a.json", '{\n  "auth": [\n    {\n      "k": "hunter22abc"\n    },\n    "hunter22abc"\n  ],\n  "port": 8080\n}'),
+                                        ("a.yml", "sessions: [\n  hunter22abc, hunter22abc,\n  hunter22abc]\nport: 8080"),
+                                        ("a.yml", "auth: [\n  hunter22abc,\nport: 8080")])
 def test_a_list_under_auth_is_masked(name, text):
-    assert "hunter22abc" not in mask_values(text, name)
+    """한 줄에 여러 개를 적어도 목록이 닫힐 때까지 가리고, 그 뒤의 포트는 남긴다."""
+    masked = mask_values(text, name)
+    assert "hunter22abc" not in masked and ("8080" in masked) == ("8080" in text)
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.py", 'DB_PASS_PROD = r"hunter22abc"'), ("a.py", 'db_creds = b"hunter22abc"'), ("a.py", "db_creds = Rb'hunter22abc'"), ("a.py", 'STRIPE_KEYS = [b"hunter22abc"]'),
+    ("a.py", 'DB_PASS_PROD = """hunter22abc"""'), ("a.py", 'DB_PASS_PROD = """\nhunter22abc\n"""'), ("a.js", "const stripeKeyV2 = `\nhunter22abc\n`;"),
+    ("a.toml", 'stripe_key_v2 = """\nhunter22abc\n"""'), ("a.py", 'STRIPE_KEYS = "hunter22abc", "hunter22abc"'), ("a.py", 'db_creds = "a" + "hunter22abc"'),
+    ("a.yml", '- "STRIPE_KEY_V2=hunter22abc"'), ("a.yml", 'url: "https://host/?session_id=hunter22abc&x=1"'), ("a.py", 'os.environ["DB_PASS_PROD"] = "hunter22abc"'),
+])
+def test_other_ways_to_write_the_value_are_masked(name, text):
+    """문자열 접두어, 여러 줄 문자열, 괄호 없는 나열, 이어 붙인 문자열, 주소의 옵션."""
+    masked = mask_values(text + "\nport = 8080\n", name)
+    assert "hunter22abc" not in masked and "port = 8080" in masked
 
 
 @pytest.mark.parametrize("name, text", [
@@ -463,6 +482,9 @@ def test_a_list_under_auth_is_masked(name, text):
     ("a.yml", "stripe_key_v2: ${STRIPE_KEY_V2}"), ("a.yml", "restore-keys: ${{ runner.os }}-node-"), ("a.yml", "keystore: /etc/ssl/app.jks"), ("a.json", '"gate_pass": true,'),
     ("a.ini", "[loggers]\nkeys = root,sqlalchemy"), ("a.py", 'stripe_key_v2 = os.getenv("STRIPE_KEY_V2")'), ("a.py", 'STRIPE_KEYS = [os.getenv("STRIPE_KEY_A"), item.get("live")]'),
     ("a.py", 'STRIPE_KEYS = ["STRIPE_KEY_A", "STRIPE_KEY_B"]'), ("a.py", 'DB_KEY_STORE = "redis://cache:6379/0"'), ("a.py", 'KEYS = ["postgres"]'),
+    ("a.yml", 'url: "mongodb://db/app?tlsCertificateKeyFile=client.pem&replicaSet=rs0&tls=true"'), ("a.yml", "url: mongodb://db/app?tlsCertificateKeyFile=client.pem&tls=true"),
+    ("a.py", 'has_api_key = "APIKEY" in os.environ'), ("a.py", 'has_api_key = "APIKEY" not in os.environ'), ("a.py", 'has_keys = ["APIKEY" in os.environ]'),
+    ("a.py", 'API_KEYS = ["APIKEY", "TOKENB"]'), ("a.py", 'STRIPE_KEYS = "APIKEY", "TOKENB"'), ("a.py", 'run_key = f"run:{run.id}"'),
     ("a.py", 'KEY_PORT_RANGE = "8000-8080"'), ("a.jsx", 'onKeyDown={e => { if (e.key === "Enter") open() }}'), ("a.vue", "const passkeyLoading = ref(false);"),
 ])
 def test_what_is_not_a_secret_under_such_a_name_is_kept(name, text):
@@ -532,6 +554,16 @@ def test_nested_parentheses_in_a_short_line_are_masked_quickly(root, opened) -> 
     started = time.perf_counter()
     assert read_file(root, "a.py")["data"]["content"] == "1: " + line
     assert len(search_files(root, "x,", "a.py")["data"]["matches"]) == 1
+    assert time.perf_counter() - started < 1
+
+
+@pytest.mark.parametrize("start", ["stripe_key_list", "db_creds", "sessions"])
+@pytest.mark.parametrize("name, mark", [("a.py", " = ["), ("a.yml", ": [")])
+def test_a_list_as_long_as_the_read_limit_is_masked_quickly(name, mark, start) -> None:
+    """파일 도구가 읽는 20,000바이트에 가까운 한 줄 목록. 항목마다 목록의 앞을 다시 읽으면 항목 수의 제곱으로 느려진다."""
+    text = "\n".join(start + mark + '"item000", ' * 1800 + '"z"]' for _ in range(5))
+    started = time.perf_counter()
+    mask_values(text, name)
     assert time.perf_counter() - started < 1
 
 
