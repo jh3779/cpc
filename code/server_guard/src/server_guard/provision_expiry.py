@@ -39,8 +39,10 @@ def find_expired(cloud: Any, now: datetime, scope: tuple[str, str] = ("env", "te
     return out
 
 
-# 삭제 게이트가 거부하는 종류 → 묻는 사유. 삭제 후보로 올리면 사람이 승인해도 지워지지 않는다. 스냅샷은 백업이라 누가 만들었든 지우지 않는다
-_MANUAL = {"function": "expired_function_manual", "snapshot": "expired_snapshot_manual", "db_snapshot": "expired_db_snapshot_manual"}
+# 삭제 게이트가 거부하는 종류 → 묻는 사유. 삭제 후보로 올리면 사람이 승인해도 지워지지 않는다. 스냅샷은 백업이라 누가 만들었든 지우지 않는다.
+# DB 서버는 게이트에 DB 백업 검사기(`db_verifier`)를 넘겨야 허용되는데 정리 흐름이 아직 넘기지 않는다. 연결하면 여기와 `extra_resources._MANUAL_REASONS`에서 함께 뺀다
+_MANUAL = {"function": "expired_function_manual", "snapshot": "expired_snapshot_manual", "db_snapshot": "expired_db_snapshot_manual",
+           "db_instance": "expired_db_instance_manual"}
 _RANK = {"instance": 0, "volume": 1, "log_group": 2, "role": 3, "function": 4}
 
 
