@@ -1,6 +1,6 @@
 # #417 PoC 실제 저장소 답안지 초안 — 2026-12-29(화)
 
-> **한 줄 요약**: 0안~3안을 실제 코드로 비교하려고 공개 저장소 20개의 정답을 미리 적은 초안이다. 서비스 25개, 판정 필드 11개씩 모두 275칸이다. **R08~R17(12개 서비스)은 `jeonggyoungkim`이 검토했고, R01~R07과 R18~R20(13개 서비스)은 아직 다른 사람이 검토하지 않았다(⬜). 이 답안지로 잰 결과도 없다.**
+> **한 줄 요약**: 0안~3안을 실제 코드로 비교하려고 공개 저장소 20개의 정답을 미리 적은 초안이다. 서비스 25개, 판정 필드 11개씩 모두 275칸이다. **R08~R17(12개 서비스)은 `jeonggyoungkim`이, R01~R07과 R18~R20(13개 서비스)은 `Moreumi`가 검토했다(✅). 답은 아직 고정하지 않았고(⬜), 이 답안지로 잰 결과도 없다.**
 
 - `answers/<번호>.json` — 서비스마다 정답 하나. 모양은 합성 사례의 정답(`code/server_guard/tests/data/poc/answers`)과 같다.
 - `repos.json` — 저장소 이름, 고정한 커밋, 라이선스, 서비스 폴더. 받은 코드는 이 저장소에 넣지 않는다.
@@ -9,7 +9,7 @@
 
 - Claude가 고정한 커밋의 파일을 읽고 적었다. 공개 저장소의 코드로 답안지 초안을 만든 작업은 소유자(`jh3779`)가 D-032의 예외로 [사후 인정했다](https://github.com/jh3779/cpc/pull/623#issuecomment-8189975500). 0안~3안의 LLM에 이 코드를 보내려면 따로 승인을 받아야 한다.
 - 분석기는 돌리지 않았다. 정답이 분석기의 답에 끌려가지 않게 하려는 것이다.
-- ✅ 근거 406줄은 적은 글자가 그 줄에 실제로 있는지 자동으로 대조했다. ⬜ 값의 판단이 맞는지는 사람이 봐야 한다.
+- ✅ 근거 409줄은 적은 글자가 그 줄에 실제로 있는지 자동으로 대조했다. ⬜ 값의 판단이 맞는지는 사람이 봐야 한다.
 - 환경변수 이름은 코드를 따로 검색해 빠진 것이 없는지 대조했다.
 - `.env`로 시작하는 파일은 근거로 쓰지 않았다.
 
@@ -71,8 +71,9 @@
 - 애플리케이션 코드와 실행 설정이 읽는 이름을 적습니다.
 - 설정 클래스로 읽는 이름은 확정하고 대문자로 적습니다(R03, [정리](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166)의 4번).
 - 읽는 곳이 없으면 빈 목록으로 확정하고, 확인한 시작 파일의 줄을 근거로 적습니다([정리](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166)의 10번). 화면만 있는 폴더는 화면을 시작하는 파일의 줄을 적었습니다. 위 11개 서비스에 Kotlin 파일은 없습니다. 설정 클래스는 R18에만 있고, 「갈릴 수 있는 칸」에 따로 적었습니다.
-- 값을 넣기만 하는 코드는 읽는 것으로 보지 않습니다(R12a의 `seed.js:18`).
-- 배포 스크립트만 읽는 이름(R10의 `DEPLOY_SERVER`), 함께 띄우는 다른 컨테이너만 쓰는 이름(R17a의 `POSTGRES_DB`), 프레임워크가 스스로 읽거나 넣는 이름(R17b의 `PORT`, R20b의 `import.meta.env.DEV`)은 적지 않습니다.
+- 값을 넣기만 하는 코드는 읽는 것으로 보지 않습니다(R12a의 `seed.js:18`). 밖에서 준 값이 있으면 그 값을 쓰는 `os.environ.setdefault`는 읽는 것으로 봅니다(R02의 `DJANGO_SETTINGS_MODULE`).
+- 설정 클래스 안에 묶음이 있으면 `DATABASE__HOSTNAME`처럼 끝 항목까지 이은 이름만 적습니다(R03). 묶음 전체를 JSON으로 받는 `DATABASE`, `SECURITY`, `PROMETHEUS`는 같은 값을 넣는 다른 방법이라 적지 않습니다. ⬜ `Moreumi`는 이 셋도 넣자고 제안했습니다.
+- 배포 스크립트만 읽는 이름(R10의 `DEPLOY_SERVER`), 함께 띄우는 다른 컨테이너만 쓰는 이름(R17a의 `POSTGRES_DB`), 프레임워크가 스스로 읽거나 넣는 이름(R17b의 `PORT`, R20b의 `import.meta.env.DEV`)은 적지 않습니다. ⬜ `Moreumi`는 `DEV`도 넣자고 제안했습니다.
 
 ## 진입점을 적은 기준
 
@@ -97,18 +98,18 @@
 | 정할 것 | 걸리는 저장소 | 제안 | 의견 |
 |---|---|---|---|
 | 화면만 있는 폴더의 서버 여부 | R12b, R13, R20b | 「아님」으로 확정 | ✅ `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 동의([검토](https://github.com/jh3779/cpc/issues/417#issuecomment-8189866260)) |
-| 화면만 있는 폴더의 프레임워크, 진입점, 포트 | R12b, R13, R20b | 이번 실험은 `unknown`(`no_server`) | `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)). `Moreumi`는 프레임워크에 동의([정리](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166)), 진입점과 포트는 의견 필요 |
-| Next.js를 서버로 볼지 | R17b | 서버로 봄 | `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 의견 필요 |
-| NestJS, Streamlit, Next.js를 프레임워크 값으로 적을지 | R06b, R16, R17 | 이름 그대로 적음 | `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)). `nest`, `nextjs`처럼 허용할 다른 표기를 고정 전에 정하자고 제안. `Moreumi` 의견 필요 |
-| gRPC 서버를 서버로 볼지 | R07b | 서버로 봄 | `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 의견 필요 |
+| 화면만 있는 폴더의 프레임워크, 진입점, 포트 | R12b, R13, R20b | 이번 실험은 `unknown`(`no_server`) | ✅ `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 동의([검토](https://github.com/jh3779/cpc/pull/620#issuecomment-8206795823)) |
+| Next.js를 서버로 볼지 | R17b | 서버로 봄 | ✅ `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 동의([검토](https://github.com/jh3779/cpc/pull/620#issuecomment-8206795823)) |
+| NestJS, Streamlit, Next.js를 프레임워크 값으로 적을지 | R06b, R16, R17 | 이름 그대로 적음 | `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)). `nest`, `nextjs`처럼 허용할 다른 표기를 고정 전에 정하자고 제안. `Moreumi`도 동의([검토](https://github.com/jh3779/cpc/pull/620#issuecomment-8206795823)). ⬜ 허용할 표기는 아직 정하지 않음 |
+| gRPC 서버를 서버로 볼지 | R07b | 서버로 봄 | ✅ `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 동의([검토](https://github.com/jh3779/cpc/pull/620#issuecomment-8206795823)) |
 | 빌드 전 파일(`src/*.ts`)을 진입점으로 볼지 | R14, R15, R16, R17a | 빌드 설정으로 실행 파일과의 연결이 보이면 확정 | ✅ `Moreumi` 제안([정리](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166)의 5번), `jeonggyoungkim` 동의([#417](https://github.com/jh3779/cpc/issues/417#issuecomment-8205602326)) |
-| API와 작업자가 한 폴더에 있을 때 | R05 | API를 기준으로 적음 | `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 의견 필요 |
-| 개발용과 운영용 Dockerfile이 다를 때 | R02 | `Dockerfile`을 기준으로 함 | `jeonggyoungkim`은 운영 배포 설정이 가리키는 파일을 먼저 보자고 제안([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)). R02는 `docker-compose.prod.yml`이 `Dockerfile.prod`를 가리켜 답이 바뀔 수 있음. `Moreumi` 의견 필요 |
+| API와 작업자가 한 폴더에 있을 때 | R05 | API를 기준으로 적음 | ✅ `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 동의([검토](https://github.com/jh3779/cpc/pull/620#issuecomment-8206795823)) |
+| 개발용과 운영용 Dockerfile이 다를 때 | R02 | `Dockerfile`을 기준으로 함 | `jeonggyoungkim`은 운영 배포 설정이 가리키는 파일을 먼저 보자고 제안([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)). R02는 `docker-compose.prod.yml`이 `Dockerfile.prod`를 가리키지만, 버전과 시작 명령의 답은 두 파일이 같음. `Moreumi`는 이번 실험에 한해 `Dockerfile` 기준에 동의([검토](https://github.com/jh3779/cpc/pull/620#issuecomment-8206795823)) |
 | `yarn build`와 `yarn run build` | yarn을 쓰는 곳 | 같은 명령으로 채점. 채점기는 아직 글자가 같아야 정답으로 세므로, 답을 고정하기 전에 고침 | ✅ `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 동의([검토](https://github.com/jh3779/cpc/issues/417#issuecomment-8189866260)) |
 
 ## 갈릴 수 있는 칸
 
-44칸입니다. 여기부터 봐 주시면 됩니다.
+45칸입니다. 여기부터 봐 주시면 됩니다.
 
 | 서비스 | 칸 | 초안 | 판단 |
 |---|---|---|---|
@@ -118,7 +119,7 @@
 | R02 | `is_server` | 후보 `True` | 서버를 띄우는 명령이 서비스 폴더 밖의 compose 파일에만 있어 후보로 뒀습니다. |
 | R07a | `is_server` | 후보 `True` | 서버를 띄우는 명령이 서비스 폴더 밖의 compose 파일에만 있어 후보로 뒀습니다. |
 | R07b | `is_server` | `True` | 웹이 아닌 gRPC 서버를 서버로 확정했습니다. |
-| R07b | `framework` | 후보 `grpc` | `grpc`를 프레임워크로 볼지 정해지지 않아 후보로 뒀습니다. |
+| R07b | `framework` | 미확인 (not_a_web_framework) | gRPC 서버는 확인되지만 웹 프레임워크를 적는 칸이라, 이번 실험에서는 미확인으로 뒀습니다. |
 | R06b | `framework` | `streamlit` | `streamlit`을 웹 프레임워크로 봤습니다. |
 | R16 | `framework` | `nestjs` | 이름을 `nestjs`로 적었습니다. `nest`나 `@nestjs/core`로 답하면 틀린 것으로 채점됩니다. |
 | R17a | `framework` | `nestjs` | 이름을 `nestjs`로 적었습니다. `nest`나 `@nestjs/core`로 답하면 틀린 것으로 채점됩니다. |
@@ -133,6 +134,7 @@
 | R09 | `entry` | `server.js` | 시작 명령이 없지만 서버를 여는 파일이 하나라 확정했습니다. `package.json`이 가리키는 `index.js`는 없습니다. |
 | R20b | `port` | 미확인 (no_server) | 개발 서버 포트 3000은 서비스 포트로 보지 않았습니다. |
 | R17b | `port` | 후보 `3000` | `ENV PORT=3000`을 덮을 수 있는 기본값으로 봤습니다. |
+| R02 | `env_names` | `DATABASE, DEBUG, DJANGO_ALLOWED_HOSTS, DJANGO_SETTINGS_MODULE, SECRET_KEY, SQL_DATABASE, SQL_ENGINE, SQL_HOST, SQL_PASSWORD, SQL_PORT, SQL_USER` | `DJANGO_SETTINGS_MODULE`은 `os.environ.setdefault`로 기본값만 정하고 밖에서 준 값을 그대로 쓰므로 넣었습니다. |
 | R03 | `env_names` | `DATABASE__DB, DATABASE__HOSTNAME, DATABASE__PASSWORD, DATABASE__PORT, DATABASE__USERNAME, LOG_LEVEL, PROMETHEUS__ADDR, PROMETHEUS__ENABLED, PROMETHEUS__PORT, PROMETHEUS__STOP_DELAY_SECS, SECURITY__ALLOWED_HOSTS, SECURITY__BACKEND_CORS_ORIGINS, SECURITY__JWT_ACCESS_TOKEN_EXPIRE_SECS, SECURITY__JWT_ALGORITHM, SECURITY__JWT_ISSUER, SECURITY__JWT_REFRESH_TOKEN_EXPIRE_SECS, SECURITY__JWT_SECRET_KEY, SECURITY__PASSWORD_BCRYPT_ROUNDS` | 설정 클래스의 필드 18개를 모두 환경변수로 확정했습니다. 이름은 대문자로 적고, 중첩 이름은 `__`로 이었습니다. |
 | R12a | `env_names` | `ATLAS_URI, PORT` | `seed.js:18`은 환경변수에 값을 넣기만 합니다. 이름을 알 수 없는 읽기가 아니라서 읽는 이름 둘을 확정했습니다. |
 | R17b | `env_names` | `없음` | 코드는 환경변수를 읽지 않습니다. Next.js가 스스로 읽는 `PORT`는 넣지 않았습니다. |
@@ -148,7 +150,7 @@
 | R17a | `build_command` | `npm run build` | Dockerfile은 `turbo run build`를 쓰지만 `package.json`의 `build`를 답으로 적었습니다. |
 | R17b | `build_command` | `npm run build` | Dockerfile은 `turbo run build`를 쓰지만 `package.json`의 `build`를 답으로 적었습니다. |
 | R18 | `build_command` | 후보 `mvn clean package` | README에만 있는 명령이라 후보로 뒀습니다. |
-| R19 | `build_command` | 후보 `./gradlew clean build` | README에만 있는 명령이라 후보로 뒀습니다. |
+| R19 | `build_command` | 후보 `./gradlew clean build`, `./gradlew assemble` | README와 CI 설정의 명령이 달라 둘 다 후보로 뒀습니다. |
 | R03 | `start_command` | 미확인 (dynamic_or_multi_step) | 셸 스크립트나 compose에 명령이 있지만 지시문이 보라고 한 자리가 아니라 미확인으로 뒀습니다. 진입점과 포트는 그 줄을 근거로 확정했습니다. |
 | R04 | `start_command` | 미확인 (dynamic_or_multi_step) | 셸 스크립트나 compose에 명령이 있지만 지시문이 보라고 한 자리가 아니라 미확인으로 뒀습니다. 진입점과 포트는 그 줄을 근거로 확정했습니다. |
 | R05 | `start_command` | 미확인 (no_run_command) | 셸 스크립트나 compose에 명령이 있지만 지시문이 보라고 한 자리가 아니라 미확인으로 뒀습니다. 진입점과 포트는 그 줄을 근거로 확정했습니다. |
@@ -183,9 +185,9 @@
 | `language` | `python` | `Dockerfile:17`, `manage.py:1` |
 | `version` | 후보 `3.11.4` | `Dockerfile:2` |
 | `framework` | `django` | `requirements.txt:1`, `manage.py:11` |
-| `entry` | 후보 `manage.py`, `hello_django.wsgi:application` | `manage.py:22`, `hello_django/wsgi.py:14` |
+| `entry` | 후보 `manage.py`, `hello_django.wsgi:application` | `manage.py:22`, `hello_django/wsgi.py:16` |
 | `port` | 미확인 (not_declared) | - |
-| `env_names` | `DATABASE, DEBUG, DJANGO_ALLOWED_HOSTS, SECRET_KEY, SQL_DATABASE, SQL_ENGINE, SQL_HOST, SQL_PASSWORD, SQL_PORT, SQL_USER` | `entrypoint.sh:3`, `hello_django/settings.py:23`, `hello_django/settings.py:25`, `hello_django/settings.py:29`, `hello_django/settings.py:82-87` |
+| `env_names` | `DATABASE, DEBUG, DJANGO_ALLOWED_HOSTS, DJANGO_SETTINGS_MODULE, SECRET_KEY, SQL_DATABASE, SQL_ENGINE, SQL_HOST, SQL_PASSWORD, SQL_PORT, SQL_USER` | `entrypoint.sh:3`, `hello_django/settings.py:23`, `hello_django/settings.py:25`, `hello_django/settings.py:29`, `hello_django/settings.py:82-87`, `manage.py:9`, `hello_django/wsgi.py:14` |
 | `db_candidates` | 후보 `sqlite`, `postgres` | `hello_django/settings.py:82`, `requirements.txt:3`, `entrypoint.sh:3` |
 | `build_tool` | `pip` | `Dockerfile:17` |
 | `build_command` | 미확인 (no_build_command) | - |
@@ -294,7 +296,7 @@
 | `is_server` | `True` | `app/main.py:126`, `app/main.py:133` |
 | `language` | `python` | `app/main.py:1`, `requirements.txt:1` |
 | `version` | 후보 `3.10` | `Dockerfile:1` |
-| `framework` | 후보 `grpc` | `app/main.py:1`, `app/main.py:126` |
+| `framework` | 미확인 (not_a_web_framework) | `app/main.py:1`, `app/main.py:126` |
 | `entry` | `app/main.py` | `app/main.py:133` |
 | `port` | `50051` | `app/main.py:132` |
 | `env_names` | `DATABASE_URL` | `app/main.py:13` |
@@ -524,7 +526,7 @@
 | `env_names` | `ACTIVE_PROFILE, API_SERVER_PORT, CLIENT_APP_URL, JWT_EXPIRATION_TIME, JWT_SECRET_KEY, OPENAPI_SERVER_DESCRIPTION, OPENAPI_SERVER_URL, SPRING_DATASOURCE_PASSWORD, SPRING_DATASOURCE_URL, SPRING_DATASOURCE_USERNAME, SPRING_MAIL_HOST, SPRING_MAIL_PASSWORD, SPRING_MAIL_PORT, SPRING_MAIL_USERNAME` | `src/main/resources/application.yml:3`, `src/main/resources/application.yml:12-14`, `src/main/resources/application.yml:26-29`, `src/main/resources/application.yml:49-50`, `src/main/resources/application.yml:56`, `src/main/resources/application.yml:66-67`, `src/main/resources/application-server.yml:2` |
 | `db_candidates` | `postgres` | `src/main/resources/application.yml:12`, `build.gradle:38` |
 | `build_tool` | `gradle` | `build.gradle:1`, `README.md:38` |
-| `build_command` | 후보 `./gradlew clean build` | `README.md:38` |
+| `build_command` | 후보 `./gradlew clean build`, `./gradlew assemble` | `README.md:38`, `.github/workflows/ci.yml:36` |
 | `start_command` | `java -jar /app.jar` (docker) | `Dockerfile:4` |
 
 ### [R20a ivangfr/springboot-react-jwt-token / order-api](https://github.com/ivangfr/springboot-react-jwt-token/tree/9a838b1fbb11f2438135c242048249aff35815e1/order-api)

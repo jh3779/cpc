@@ -57,26 +57,21 @@
       "reason": "docker_tag_only"
     },
     "framework": {
-      "status": "candidate",
+      "status": "unknown",
       "value": null,
-      "candidates": [
+      "candidates": [],
+      "evidence": [
         {
-          "value": "grpc",
-          "evidence": [
-            {
-              "path": "app/main.py",
-              "line_start": 1,
-              "line_end": 1
-            },
-            {
-              "path": "app/main.py",
-              "line_start": 126,
-              "line_end": 126
-            }
-          ]
+          "path": "app/main.py",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 126,
+          "line_end": 126
         }
       ],
-      "evidence": [],
       "reason": "not_a_web_framework"
     },
     "entry": {

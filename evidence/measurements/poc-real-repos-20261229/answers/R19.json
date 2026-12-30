@@ -217,10 +217,20 @@
               "line_end": 38
             }
           ]
+        },
+        {
+          "value": "./gradlew assemble",
+          "evidence": [
+            {
+              "path": ".github/workflows/ci.yml",
+              "line_start": 36,
+              "line_end": 36
+            }
+          ]
         }
       ],
       "evidence": [],
-      "reason": "readme_only"
+      "reason": "conflicting_evidence"
     },
     "start_command": {
       "status": "confirmed",

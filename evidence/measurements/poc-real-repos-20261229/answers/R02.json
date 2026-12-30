@@ -98,8 +98,8 @@
           "evidence": [
             {
               "path": "hello_django/wsgi.py",
-              "line_start": 14,
-              "line_end": 14
+              "line_start": 16,
+              "line_end": 16
             }
           ]
         }
@@ -120,6 +120,7 @@
         "DATABASE",
         "DEBUG",
         "DJANGO_ALLOWED_HOSTS",
+        "DJANGO_SETTINGS_MODULE",
         "SECRET_KEY",
         "SQL_DATABASE",
         "SQL_ENGINE",
@@ -154,6 +155,16 @@
           "path": "hello_django/settings.py",
           "line_start": 82,
           "line_end": 87
+        },
+        {
+          "path": "manage.py",
+          "line_start": 9,
+          "line_end": 9
+        },
+        {
+          "path": "hello_django/wsgi.py",
+          "line_start": 14,
+          "line_end": 14
         }
       ],
       "reason": null
