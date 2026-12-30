@@ -1039,6 +1039,7 @@ class CleanupSession:
     backup_holds: dict[str, tuple[Item, str]] = field(default_factory=dict)  # 잠근 백업을 마련하지 못해 이번 승인에서 뺀 삭제 대상: ID → (원래 항목, 이유 코드)
     replaced_backups: set[str] = field(default_factory=set)  # 잠글 수 없어 백업을 새로 뜬 볼륨
     volume_backups: dict[str, set[str]] = field(default_factory=dict)  # 새로 뜬 볼륨 → 이 세션에서 뜬 백업과 그때마다 있던 앞 백업. 모두 남아 저장 비용이 생긴다
+    item_volumes: dict[str, tuple[str, ...]] = field(default_factory=dict)  # 백업한 대상 → 그 볼륨. 서버를 지운 뒤에는 서버에서 볼륨을 읽을 수 없다
     targets: frozenset[str] = frozenset()  # 지금(또는 마지막) 실행이 다루는 승인 대상 — 실행 중에는 예전 결과 대신 「실행 중」으로 보인다
     results: dict[str, StepResult] = field(default_factory=dict)
     ops_results: dict[str, StepResult] = field(default_factory=dict)   # 운영 화면 조치의 서버별 마지막 결과(D-089) — 위의 정리 승인 상태와 따로 둔다
@@ -1420,20 +1421,24 @@ class CleanupBackend:
             vids = s.pipeline._volumes_of(it.resource_id, it.kind)
         except CloudError:                                # 볼륨 조회 권한 거부·통신 장애 — 백업이 됐다고 보지 않는다
             return False, None
+        s.item_volumes[it.resource_id] = tuple(vids)
         for vid in vids:
             try:
-                if not (self._snapshot(s, vid) and self._restore_check(s, vid)) and not (vid in s.replaced_backups and self._check_rejected(s, vid)):
-                    ok = False
+                ok = self._backup_volume(s, vid) and ok
             except CloudError:                            # 권한 거부·응답 유실·수집 실패 모두 — 백업이 됐다고 보지 않는다
                 ok = False
         try:
             for vid in s.pipeline._unlockable_backups(it):     # 새로 떠야 잠글 수 있는 백업 — 승인 전인 지금 한 번만 새로 뜬다
                 s.replaced_backups.add(vid)
-                if not self._snapshot(s, vid, replace=True) or not (self._restore_check(s, vid) or self._check_rejected(s, vid)):
-                    ok = False                             # 아직 끝나지 않았다 — 다른 백업이 늦을 때처럼 승인 전에 다시 시도한다
+                ok = self._backup_volume(s, vid, replace=True) and ok   # False면 아직 끝나지 않았다 — 다른 백업이 늦을 때처럼 승인 전에 다시 시도한다
         except CloudError:                                 # 새로 뜨지 못했으면 바로 아래에서 보류된다
             pass
         return ok, self._backup_hold(s, it)
+
+    def _backup_volume(self, s: CleanupSession, vid: str, *, replace: bool = False) -> bool:
+        """이 볼륨의 백업 준비가 끝났는가. 새로 떠야 할 백업이 아직 만들어지는 중이면 앞 백업의 검사 결과를 보지 않는다 — 옛 결과로 볼륨을 빼면 새 백업이 통과해도 돌아오지 못한다."""
+        return self._snapshot(s, vid, replace=replace) and (
+            self._restore_check(s, vid) or (vid in s.replaced_backups and self._check_rejected(s, vid)))
 
     @staticmethod
     def _check_rejected(s: CleanupSession, vid: str) -> bool:
@@ -1533,10 +1538,11 @@ class CleanupBackend:
         """삭제 대상과 승인에서 뺀 대상(백업은 남아 있다)의 백업 ID: 복원 검사에 쓴 가장 최근 완료 스냅샷과, 이 세션에서 새로 뜰 때의 앞뒤 백업 가운데 아직 있는 것. 읽지 못한 것은 빼고 지어내지 않는다."""
         ids: set[str] = set()
         for it in [*self.deletes(s), *(it for it, _ in s.backup_holds.values())]:
+            vids = set(s.item_volumes.get(it.resource_id, ()))
             try:
-                vids = s.pipeline._volumes_of(it.resource_id, it.kind)
+                vids.update(s.pipeline._volumes_of(it.resource_id, it.kind))
             except CloudError:
-                continue
+                pass
             for vid in vids:
                 try:
                     st = s.pipeline.verifier.status(vid)

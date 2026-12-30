@@ -99,17 +99,22 @@ class _Hold(Exception):
 
 
 @contextmanager
-def compared_source(port: SourceComparePort, ledger: Any, intents: Any, *, volume_id: str, backup_id: str, account: str, region: str,
+def compared_source(port: SourceComparePort, ledger: Any, intents: Any, audit: Any, *, volume_id: str, backup_id: str, account: str, region: str,
                     now: Callable[[], datetime], sleep: Callable[[float], None] = time.sleep) -> Iterator[SourceComparison]:
     work_id = f"compare-{uuid.uuid4().hex}"
-    with intents.dispatch_lease(work_id):                             # 쥐고 있는 동안 다른 프로세스의 복구가 이 작업을 정리하지 않는다
-        if not _started(intents, work_id, volume_id):
+    with _volume_lease(intents, volume_id) as acquired:                # 삭제와 정리가 끝날 때까지 쥔다 — 그동안 같은 볼륨의 다른 대조와 복구가 차단 태그를 건드리지 않는다
+        if not acquired or not _started(intents, work_id, volume_id):
             yield SourceComparison(volume_id, backup_id, UNKNOWN)
             return
         try:
-            yield _compare(port, ledger, work_id, volume_id, backup_id, account, region, now, sleep)
+            yield _compare(port, ledger, audit, work_id, volume_id, backup_id, account, region, now, sleep)
         finally:
             _clean_up(port, intents, work_id, volume_id)
+
+
+def _volume_lease(intents: Any, volume_id: str) -> Any:
+    """볼륨마다 하나뿐인 잠금. 의도 기록이 계정·리전마다 한곳이어야 다른 프로세스와도 겹치지 않는다."""
+    return intents.dispatch_lease(f"{ACTION}:{volume_id}")
 
 
 def _started(intents: Any, work_id: str, volume_id: str) -> bool:
@@ -123,14 +128,15 @@ def _started(intents: Any, work_id: str, volume_id: str) -> bool:
         return False
 
 
-def _compare(port: SourceComparePort, ledger: Any, work_id: str, volume_id: str, backup_id: str, account: str, region: str,
+def _compare(port: SourceComparePort, ledger: Any, audit: Any, work_id: str, volume_id: str, backup_id: str, account: str, region: str,
              now: Callable[[], datetime], sleep: Callable[[float], None]) -> SourceComparison:
     requested_at = None
 
     def paid(api: str, check_id: str, call: Callable[[], Any]) -> Any:
-        """예약을 저장한 뒤에만 부른다. 결과를 적지 못하면 예약은 센 채로 남고 대조는 보류로 끝난다."""
+        """예약과 감사 기록을 저장한 뒤에만 부른다. 감사 기록의 요청 ID는 두 API 모두 이 작업의 ID라 예약과 정리 기록을 이어 볼 수 있다. 결과를 적지 못하면 예약은 센 채로 남고 대조는 보류로 끝난다."""
         day = now().astimezone(timezone.utc).strftime("%Y-%m-%d")
         reservation = ledger.reserve(check_id=check_id, api=api, day=day, account=account, region=region)
+        audit.append("intent", request_id=work_id, resource_id=volume_id, code=api, details={"reservation": reservation.rid, "backup": backup_id})
         try:
             value = call()
         except CloudError:
@@ -208,7 +214,7 @@ def recover_comparisons(port: SourceComparePort, intents: Any) -> list[str]:
     """중단된 대조의 정리를 잇는다(시작할 때와 정해진 간격으로). 아직 정리하지 못한 작업 ID를 돌려준다. 새로 만들지 않는다."""
     left = []
     for entry in [e for e in intents.pending() if e["action"] == ACTION]:
-        with intents.dispatch_lease(entry["request_id"]) as acquired:
+        with _volume_lease(intents, entry["resource_id"]) as acquired:
             if acquired and not _clean_up(port, intents, entry["request_id"], entry["resource_id"]):
                 left.append(entry["request_id"])
     return left

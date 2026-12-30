@@ -18,7 +18,7 @@ from server_guard.gcp_cloud import GCP
 from server_guard.model import RestoreCheck, SnapshotLock
 from server_guard.ncp_cloud import NCP
 from server_guard.pipeline import Item, Pipeline, ScriptedChannel
-from server_guard.port import AccessDenied
+from server_guard.port import AccessDenied, NotFound
 from server_guard.provider_profile import AWS
 from server_guard.stop_proof import stop_proof_tags
 from server_guard.web_backend import CleanupBackend, WebActionError, engine_world
@@ -439,6 +439,46 @@ def test_a_replacement_backup_checked_without_a_conclusion_holds_only_its_volume
     assert session.results[by_kind["instance"].resource_id].outcome == "EXECUTED"
     assert volume not in session.results and session.cloud.get(volume).id == volume
     assert _row(backend, session, volume) == ("보류 · 실행 안 함", "사유 코드 restore_pending")
+
+
+def test_an_old_result_does_not_leave_out_a_volume_whose_new_backup_is_still_being_made():
+    """교체 백업이 결론 없이 끝난 뒤 오래돼 한 번 더 뜨는 중이면, 앞 백업의 결과로 볼륨을 빼지 않고 새 백업을 기다린다."""
+    backend, session, by_kind = _web(lambda: False)
+    fake, volume, clock = session.cloud._inner, by_kind["volume"].resource_id, session.pipeline.clock
+    first = _web_short_lock(session, volume)
+    status, delay = session.pipeline.verifier.status, fake.snapshot_delay
+    _check_ends_as(session, "INCONCLUSIVE", except_snapshot=first)
+    real_hold, backend._hold_items = backend._hold_items, lambda *_: None                 # 다른 대상이 실패해 이번에는 아무것도 빼지 않은 경우
+    backend.backup("p1")
+    backend._hold_items = real_hold
+    clock.advance(timedelta(days=2))
+    fake.snapshot_delay = timedelta(days=1)
+    for _ in range(2):                                                                   # 만드는 중일 때 다시 눌러도 같다
+        backend.backup("p1")
+        assert session.backup == "failed" and session.backup_holds == {}
+    fake.snapshot_delay, session.pipeline.verifier.status = delay, status
+    clock.advance(timedelta(hours=23, minutes=30))
+    backend.backup("p1")
+    assert session.backup == "done" and volume in {it.resource_id for it in backend.deletes(session)}
+
+
+def test_the_web_counts_the_backups_of_a_deleted_server(monkeypatch):
+    """서버를 지우면 서버에서 볼륨을 읽을 수 없다. 백업할 때 적어 둔 볼륨으로 남은 백업을 센다."""
+    backend, session, by_kind = _web(lambda: False)
+    fake, volume, server = session.cloud._inner, by_kind["volume"].resource_id, by_kind["instance"].resource_id
+    session.items = [replace(by_kind["instance"], action="delete")]
+    volumes_of = session.pipeline._volumes_of
+    monkeypatch.setattr(session.pipeline, "_volumes_of", lambda rid, kind: [volume] if rid == server else volumes_of(rid, kind))
+    backend._backup_item(session, session.items[0])
+    made = sorted(s.id for s in fake.list_snapshots(volume))
+    assert made and backend.snapshot_ids(session) == made
+
+    def gone(rid, kind):
+        raise NotFound(rid)
+    for after in (gone, lambda rid, kind: []):                                           # 조회에 없거나, 종료된 서버라 볼륨 목록이 비었다
+        monkeypatch.setattr(session.pipeline, "_volumes_of", after)
+        assert backend.snapshot_ids(session) == made
+        assert f"스냅샷 {len(made)}개" in backend.remaining_lines(session)[-1]
 
 
 def test_a_replacement_backup_still_being_checked_is_not_left_out():

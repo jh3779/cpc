@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from server_guard.audit import AuditLog
 from server_guard.executor import DurableIntentLog
 from server_guard.port import CloudTimeout, CloudUnavailable
 from server_guard.restore_budget import RestoreCheckBudget
@@ -93,9 +94,13 @@ def intents(tmp_path):
     return DurableIntentLog(tmp_path / "intents.json")
 
 
-def _compared(port, intents, ledger=None, **kw):
+def _audit():
+    return AuditLog(lambda: START)
+
+
+def _compared(port, intents, ledger=None, audit=None, **kw):
     args = {"volume_id": VOL, "backup_id": BACKUP, "account": "acct", "region": "r", "now": lambda: port.now, "sleep": port.sleep} | kw
-    return compared_source(port, ledger or InMemoryCompareLedger(), intents, **args)
+    return compared_source(port, ledger or InMemoryCompareLedger(), intents, audit or _audit(), **args)
 
 
 def _hold(port, intents, ledger=None, **kw):
@@ -269,6 +274,40 @@ def test_a_stuck_snapshot_does_not_keep_the_volume_fenced(port, intents):
     port.fail["delete"] = CloudTimeout("x")
     _hold(port, intents)
     assert port.tag is None
+
+
+def test_only_one_compare_runs_on_a_volume_at_a_time(port, intents, tmp_path, monkeypatch):
+    """미완료 기록 조회와 새 기록 추가는 따로 일어난다. 둘 다 「없음」으로 읽어도 두 번째 대조는 첫 대조의 차단 태그를 건드리지 않는다."""
+    other = DurableIntentLog(tmp_path / "intents.json")
+    monkeypatch.setattr(other, "pending", lambda: [])
+    with _compared(port, intents) as first:
+        mine, port.tag = port.tag, None                                                  # 두 번째 작업이 태그를 읽은 때는 첫 작업이 쓰기 전이었다
+        port.calls.clear()
+        assert _hold(port, other) == "source_compare_unknown" and port.calls == []
+        port.tag = mine
+        assert first.hold(VOL, BACKUP, port.now) is None
+        with _compared(port, other, volume_id="vol-2") as elsewhere:                     # 다른 볼륨은 막지 않는다(가짜 포트는 태그가 하나라 여기까지 온다)
+            assert elsewhere.code == "source_locked"
+    assert _clean(port, intents)
+
+
+def test_every_paid_call_is_audited_first_under_one_work_id(port, intents):
+    audit, ledger = _audit(), InMemoryCompareLedger()
+    port.pages = [(False, "1"), (False, None)]
+    seen = []
+    port.on_page = lambda: seen.append(len(audit.entries))
+    with _compared(port, intents, ledger, audit):
+        [work] = [e["request_id"] for e in intents.pending()]
+    assert [(e["event"], e["request_id"], e["code"]) for e in audit.entries] == [
+        ("intent", work, "CreateSnapshot"), ("intent", work, "ListChangedBlocks"), ("intent", work, "ListChangedBlocks")]
+    assert seen == [2, 3] and len({e["details"]["reservation"] for e in audit.entries}) == 3
+
+
+def test_an_unwritable_audit_log_means_no_paid_call(port, intents):
+    audit = _audit()
+    audit.append = lambda *a, **k: (_ for _ in ()).throw(OSError("disk"))
+    assert _hold(port, intents, audit=audit) == "source_compare_unknown"
+    assert "snapshot" not in port.calls and _clean(port, intents)
 
 
 def test_recovery_leaves_a_running_compare_alone(port, intents, tmp_path):
