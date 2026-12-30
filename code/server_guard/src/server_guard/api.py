@@ -1862,3 +1862,11 @@ def _course_budget(request: Request) -> Any:
     if source is None or uid is None:
         return None
     return lambda specs, region, days: source.request_line(uid, specs, region=region, days=days)
+
+
+# ---- 기관 회원(3.1·3.3, 이슈 #603). 다른 문서가 이 파일의 줄 번호를 인용하므로 끝에 둔다 ----
+from . import org_members, org_members_api  # noqa: E402
+
+ORG_MEMBERS = org_members.from_env(os.environ) if AUTH.enabled else None          # `SERVER_GUARD_DB`가 있을 때만
+MANAGES_ORG = ORG_MEMBERS.manages if ORG_MEMBERS else None                        # (GitHub 숫자 ID, 기관 ID) → 지금 그 기관의 담당인가
+app.include_router(org_members_api.router(lambda: ORG_MEMBERS, _uid, _require_current))

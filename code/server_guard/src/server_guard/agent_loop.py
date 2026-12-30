@@ -3,7 +3,7 @@
 run_loop(chat, instructions, tools, root, *, file_limit) -> LoopResult
 run_left_out(tools, root, result) -> list[ToolRun]      모델이 실행하지 않은 분석 도구를 코드가 대신 실행한다(#595)
 
-- `chat`은 `llm_arm.Chat`이고 `turn(messages, tools)`만 쓴다. 전송 재시도·감사 기록·예산은 `Chat`이 맡는다.
+- `chat`은 `llm_responses.ResponsesChat`이고 `turn(messages, tools)`만 쓴다. 전송 재시도·감사 기록·예산은 `chat`이 맡는다. 받은 메시지는 그대로 이어 붙인다.
 - 서비스 루트(`service_root_in`)와 합성 사례(D-032) 확인, 답 검사, 사용량 집계는 부르는 쪽이 한다. 이 모듈은 받은 도구만 실행한다.
 - 도구를 부르는 횟수는 #483의 규칙이다: 파일 도구는 합쳐 `file_limit`회, 분석 도구는 한 번(첫 호출이 인자 오류면 한 번 더).
   모델이 `call_limit_reached`를 받아 본 뒤에도 그 도구를 두 번 더 부르면 끝낸다. 그래서 모델이 같은 도구를 되풀이해도 반드시 끝난다.

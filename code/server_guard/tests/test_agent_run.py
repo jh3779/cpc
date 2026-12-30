@@ -11,7 +11,7 @@ from server_guard.agent_run import run_agent
 from server_guard.poc_fields import evidence, field
 from test_agent_loop import LIST, READ, ask
 from test_llm_budget import USAGE, http_error, lines, server  # noqa: F401
-from test_llm_turn import reply
+from test_llm_responses import reply
 
 NAMES = ("build_tool", "build_command", "start_command")
 START = {"argv": ["node", "server.js"], "condition": "docker"}

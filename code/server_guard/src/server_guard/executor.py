@@ -1356,7 +1356,7 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
 
 
 def _resume_intents(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any, outcome: dict[str, str]) -> None:
-    for e in intents.pending():
+    for e in (x for x in intents.pending() if x["action"] not in ("content_check", "source_compare")):   # 이 둘은 삭제가 아니다 — 임시 자원과 차단 태그를 정리한 뒤 각자의 복구가 닫는다
         if _defer_dispatch(intents, e):
             continue
         rid = e["request_id"]

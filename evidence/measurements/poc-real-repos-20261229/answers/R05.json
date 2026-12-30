@@ -1,0 +1,235 @@
+{
+  "case_id": "R05",
+  "note": "정답 초안 — 고정 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker-compose.yml",
+          "line_start": 38,
+          "line_end": 38
+        },
+        {
+          "path": "src/app/app.py",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/app/app.py",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "3.7.10",
+          "evidence": [
+            {
+              "path": "docker/backend/Dockerfile",
+              "line_start": 2,
+              "line_end": 2
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "docker_tag_only"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "flask",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/app/app.py",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "src/app/app.py",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src.app.wsgi:app",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker-compose.yml",
+          "line_start": 38,
+          "line_end": 38
+        },
+        {
+          "path": "src/app/wsgi.py",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 5000,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker-compose.yml",
+          "line_start": 38,
+          "line_end": 38
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "APP_SETTINGS",
+        "CELERY_BROKER_URL",
+        "CELERY_IMPORTS",
+        "CELERY_RESULT_BACKEND",
+        "MYSQL_DATABASE",
+        "MYSQL_HOST",
+        "MYSQL_PASSWORD",
+        "MYSQL_USER",
+        "REDIS_BROKER_URL",
+        "SECRET_KEY"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/app/app.py",
+          "line_start": 16,
+          "line_end": 16
+        },
+        {
+          "path": "src/app/config.py",
+          "line_start": 8,
+          "line_end": 8
+        },
+        {
+          "path": "src/app/config.py",
+          "line_start": 25,
+          "line_end": 28
+        },
+        {
+          "path": "src/app/config.py",
+          "line_start": 32,
+          "line_end": 34
+        },
+        {
+          "path": "src/app/celery_app.py",
+          "line_start": 8,
+          "line_end": 8
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "mysql",
+          "evidence": [
+            {
+              "path": "src/app/config.py",
+              "line_start": 24,
+              "line_end": 24
+            },
+            {
+              "path": "src/app/app.py",
+              "line_start": 22,
+              "line_end": 22
+            }
+          ]
+        },
+        {
+          "value": "redis",
+          "evidence": [
+            {
+              "path": "src/app/app.py",
+              "line_start": 32,
+              "line_end": 32
+            },
+            {
+              "path": "src/app/celery_app.py",
+              "line_start": 6,
+              "line_end": 6
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "pip",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker/backend/Dockerfile",
+          "line_start": 14,
+          "line_end": 14
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker/backend/Dockerfile",
+          "line_start": 14,
+          "line_end": 14
+        },
+        {
+          "path": "docker-compose.yml",
+          "line_start": 38,
+          "line_end": 38
+        }
+      ],
+      "reason": "install_only"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker-compose.yml",
+          "line_start": 38,
+          "line_end": 38
+        }
+      ],
+      "reason": "no_run_command"
+    }
+  }
+}

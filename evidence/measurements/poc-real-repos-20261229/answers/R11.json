@@ -1,0 +1,197 @@
+{
+  "case_id": "R11",
+  "note": "정답 초안 — 고정 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "src/index.js",
+          "line_start": 45,
+          "line_end": 45
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "javascript",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "src/index.js",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_declared"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "express",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/index.js",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "src/index.js",
+          "line_start": 14,
+          "line_end": 14
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/index.js",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 8080,
+          "evidence": [
+            {
+              "path": "src/index.js",
+              "line_start": 19,
+              "line_end": 19
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "MYSQL_DB_ADDRESS",
+        "MYSQL_DB_NAME",
+        "MYSQL_DB_PASSWORD",
+        "MYSQL_DB_POOL_SIZE",
+        "MYSQL_DB_USER",
+        "NODE_ENV",
+        "PORT",
+        "STAGE"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/lib/mysqlConnector.js",
+          "line_start": 6,
+          "line_end": 10
+        },
+        {
+          "path": "src/util/util.js",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "src/index.js",
+          "line_start": 19,
+          "line_end": 19
+        },
+        {
+          "path": "src/index.js",
+          "line_start": 47,
+          "line_end": 47
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "mysql",
+          "evidence": [
+            {
+              "path": "src/lib/mysqlConnector.js",
+              "line_start": 1,
+              "line_end": 1
+            },
+            {
+              "path": "src/lib/mysqlConnector.js",
+              "line_start": 14,
+              "line_end": 14
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "npm",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package-lock.json",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "runs_source_directly"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "node",
+          "src/index.js"
+        ],
+        "condition": "package_script"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": null
+    }
+  }
+}

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from server_guard import llm_arm
+from test_llm_responses import reply
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
@@ -43,9 +44,7 @@ def sent(monkeypatch):
 
     def answer(request, timeout):
         bodies.append(json.loads(request.data))
-        message = {"content": json.dumps({"fields": {"env_names": {"status": "unknown"}}})}
-        return io.BytesIO(json.dumps({"model": "m-1", "choices": [{"message": message}],
-                                      "usage": {"prompt_tokens": 10, "completion_tokens": 5}}).encode())
+        return reply({"content": json.dumps({"fields": {"env_names": {"status": "unknown"}}})})()
     monkeypatch.setattr(llm_arm, "_open", answer)
     monkeypatch.setattr(llm_arm, "_PROCESS_CALLS", 0)
     monkeypatch.setenv("OPENAI_API_KEY", "k")
@@ -107,8 +106,8 @@ def test_the_model_run_needs_every_option_filled(arms, ran, sent, tmp_path, opti
 def test_the_model_run_starts_from_the_rule_results_and_stops_at_the_cap(arms, ran, sent, tmp_path):
     assert arms.main(_once(tmp_path, **{"max-calls": 1})) == 1
     assert ran == [(0, "01"), (0, "02"), (0, "04"), (1, "01"), (1, "02")]     # 상한 1회: 둘째 사례에서 멈추고 나머지는 돌리지 않는다
-    assert [(body["model"], body["max_completion_tokens"]) for body in sent] == [("m", 4000)]
-    assert "=== app/main.py ===\n1: import os" in sent[0]["messages"][0]["content"]
+    assert [(body["model"], body["max_output_tokens"]) for body in sent] == [("m", 4000)]
+    assert "=== app/main.py ===\n1: import os" in sent[0]["input"][0]["content"]
     rules, first, second = (_read(tmp_path / "once", name) for name in ("01_arm0.json", "01_arm1.json", "02_arm1.json"))
     assert first["usage"]["calls"] == 1 and first["run_status"] == "success" and first["commit"] == rules["commit"]
     assert first["fields"]["entry"] == rules["fields"]["entry"] and rules["fields"]["build_tool"]["value"] == "pip"
@@ -125,8 +124,8 @@ def test_a_budget_that_cannot_limit_anything_is_refused(arms, ran, sent, tmp_pat
 
 
 def test_every_case_gets_its_own_budget_and_the_cost_is_kept(arms, ran, sent, tmp_path, monkeypatch, capsys):
-    chats, chat = [], arms.Chat
-    monkeypatch.setattr(arms, "Chat", lambda *args, **options: chats.append(chat(*args, **options)) or chats[-1])
+    chats, chat = [], arms.ResponsesChat
+    monkeypatch.setattr(arms, "ResponsesChat", lambda *args, **options: chats.append(chat(*args, **options)) or chats[-1])
     assert arms.main(_once(tmp_path)) == 0 and len(sent) == 3
     budgets = [each.budget for each in chats]
     assert len({id(each) for each in budgets}) == 3
