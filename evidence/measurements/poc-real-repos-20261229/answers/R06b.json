@@ -1,0 +1,159 @@
+{
+  "case_id": "R06b",
+  "note": "정답 초안 — 고정 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "ui.py",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "3.9",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "docker_tag_only"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "streamlit",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "ui.py",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "ui.py",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 13,
+          "line_end": 13
+        }
+      ],
+      "reason": "expose_only"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "ui.py",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_database"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "pip",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 9,
+          "line_end": 9
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "install_only"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "streamlit",
+          "run",
+          "ui.py"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    }
+  }
+}

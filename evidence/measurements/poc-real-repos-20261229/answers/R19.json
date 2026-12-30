@@ -1,0 +1,256 @@
+{
+  "case_id": "R19",
+  "note": "정답 초안 — 고정 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 4,
+          "line_end": 4
+        },
+        {
+          "path": "src/main/java/com/huseynovvusal/springblogapi/SpringBlogApiApplication.java",
+          "line_start": 18,
+          "line_end": 18
+        },
+        {
+          "path": "build.gradle",
+          "line_start": 34,
+          "line_end": 34
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "src/main/java/com/huseynovvusal/springblogapi/SpringBlogApiApplication.java",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "24",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "spring",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "build.gradle",
+          "line_start": 34,
+          "line_end": 34
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/main/java/com/huseynovvusal/springblogapi/SpringBlogApiApplication.java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/java/com/huseynovvusal/springblogapi/SpringBlogApiApplication.java",
+          "line_start": 17,
+          "line_end": 17
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 8082,
+          "evidence": [
+            {
+              "path": "src/main/resources/application-server.yml",
+              "line_start": 2,
+              "line_end": 2
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "ACTIVE_PROFILE",
+        "API_SERVER_PORT",
+        "CLIENT_APP_URL",
+        "JWT_EXPIRATION_TIME",
+        "JWT_SECRET_KEY",
+        "OPENAPI_SERVER_DESCRIPTION",
+        "OPENAPI_SERVER_URL",
+        "SPRING_DATASOURCE_PASSWORD",
+        "SPRING_DATASOURCE_URL",
+        "SPRING_DATASOURCE_USERNAME",
+        "SPRING_MAIL_HOST",
+        "SPRING_MAIL_PASSWORD",
+        "SPRING_MAIL_PORT",
+        "SPRING_MAIL_USERNAME"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 3,
+          "line_end": 3
+        },
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 12,
+          "line_end": 14
+        },
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 26,
+          "line_end": 29
+        },
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 49,
+          "line_end": 50
+        },
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 56,
+          "line_end": 56
+        },
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 66,
+          "line_end": 67
+        },
+        {
+          "path": "src/main/resources/application-server.yml",
+          "line_start": 2,
+          "line_end": 2
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "src/main/resources/application.yml",
+              "line_start": 12,
+              "line_end": 12
+            },
+            {
+              "path": "build.gradle",
+              "line_start": 38,
+              "line_end": 38
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "gradle",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "README.md",
+          "line_start": 38,
+          "line_end": 38
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "./gradlew clean build",
+          "evidence": [
+            {
+              "path": "README.md",
+              "line_start": 38,
+              "line_end": 38
+            }
+          ]
+        },
+        {
+          "value": "./gradlew assemble",
+          "evidence": [
+            {
+              "path": ".github/workflows/ci.yml",
+              "line_start": 36,
+              "line_end": 36
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "conflicting_evidence"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "java",
+          "-jar",
+          "/app.jar"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": null
+    }
+  }
+}
