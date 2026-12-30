@@ -1,8 +1,10 @@
 """만료일 기록과 하루 한 번 읽기. SQLite는 늘, MySQL은 `SERVER_GUARD_TEST_MYSQL_URL`이 있으면 돈다."""
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
+from server_guard import expiry_sweep
 from server_guard.expiry_day import KST
 from server_guard.expiry_sweep import SWEEP_KINDS, ExpiryRecord, Sweep, record_expiry, sweep_account
 from server_guard.model import Resource, Snapshot, Volume
@@ -282,8 +284,21 @@ def test_a_sweep_that_lost_its_turn_does_not_end_the_next_one(seeded):
     assert _sweep(seeded, _resource()).busy and _rows(seeded) == {}
 
 
+def test_a_turn_that_ends_while_it_is_taken_over_is_still_taken(seeded, monkeypatch):
+    old = expiry_sweep._take_turn(seeded, "turn", NOW)
+    real, opened = seeded.transaction, []
+
+    def transaction():
+        opened.append(1)
+        if len(opened) == 2:                                 # 행 추가가 실패한 뒤, 주인을 바꾸기 전에 앞 실행이 끝난다
+            expiry_sweep._end_turn(SimpleNamespace(transaction=real), "turn", old)
+        return real()
+    monkeypatch.setattr(seeded, "transaction", transaction)
+    assert expiry_sweep._take_turn(seeded, "turn", NOW + timedelta(minutes=30)) not in (None, old)
+    assert len(opened) == 2
+
+
 def test_a_failed_save_gives_the_turn_back(seeded, monkeypatch):
-    from server_guard import expiry_sweep
     real = expiry_sweep._write
 
     def broken(*args):

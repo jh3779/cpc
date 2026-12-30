@@ -137,7 +137,10 @@ def _still_connected(tx: Transaction, cloud_account_id: str, connection_version:
 
 
 def _take_turn(database: Database, name: str, now: datetime) -> str | None:
-    """이 계정을 읽을 차례를 잡고 표를 돌려준다. 다른 실행이 읽고 있으면 None."""
+    """이 계정을 읽을 차례를 잡고 표를 돌려준다. 다른 실행이 읽고 있으면 None.
+
+    행은 끝나도 지우지 않는다. 지우면, 이어받으려는 실행이 행을 찾지 못해 아무도 읽지 않는데도 None이 될 수 있다.
+    """
     token, until = uuid.uuid4().hex, timestamp(now + _LEASE)
     try:
         with database.transaction() as tx:
@@ -145,9 +148,15 @@ def _take_turn(database: Database, name: str, now: datetime) -> str | None:
         return token
     except Duplicate:
         with database.transaction() as tx:
-            taken = tx.execute("UPDATE bot_lease SET holder_token = ?, lease_expires_at = ? WHERE lease_name = ? AND lease_expires_at <= ?",
+            taken = tx.execute("UPDATE bot_lease SET holder_token = ?, lease_expires_at = ? WHERE lease_name = ? "
+                               "AND (lease_expires_at IS NULL OR lease_expires_at <= ?)",
                                (token, until, name, timestamp(now)))
         return token if taken else None
+
+
+def _end_turn(database: Database, name: str, token: str) -> None:
+    with database.transaction() as tx:                   # 다른 실행이 이어받았으면 그 차례를 건드리지 않는다
+        tx.execute("UPDATE bot_lease SET holder_token = NULL, lease_expires_at = NULL WHERE lease_name = ? AND holder_token = ?", (name, token))
 
 
 def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, location: str, now: datetime,
@@ -156,7 +165,8 @@ def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, loca
 
     `connection_version`은 부르는 쪽이 `cloud`를 열 때 확인한 연결의 버전이다. 모든 종류를 읽은 뒤 연결을 다시 확인하고, 해제됐거나 버전이
     다르면 아무것도 적지 않는다. 확인과 저장은 한 트랜잭션이다.
-    한 계정은 읽기 전부터 저장이 끝날 때까지 한 번에 하나만 읽는다. 겹쳐 읽으면 먼저 읽은 옛 날짜가 나중에 저장될 수 있다.
+    겹쳐 읽으면 먼저 읽은 옛 날짜가 나중에 저장될 수 있어, 한 계정은 한 실행만 읽게 하고 다른 실행은 `busy`로 끝낸다. 30분이 지나면 다른
+    실행이 이어받는다. 그때는 앞 실행의 조회가 아직 이어질 수 있지만, 차례를 잃은 실행의 결과는 저장하지 않는다(`discarded`).
     """
     turn = f"expiry_sweep:{cloud_account_id}"
     token = _take_turn(database, turn, now)
@@ -165,8 +175,7 @@ def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, loca
     try:
         return _sweep(database, cloud, cloud_account_id, location, now, connection_version, turn, token)
     finally:
-        with database.transaction() as tx:
-            tx.execute("DELETE FROM bot_lease WHERE lease_name = ? AND holder_token = ?", (turn, token))
+        _end_turn(database, turn, token)
 
 
 def _sweep(database: Database, cloud: Any, cloud_account_id: str, location: str, now: datetime, connection_version: int,
