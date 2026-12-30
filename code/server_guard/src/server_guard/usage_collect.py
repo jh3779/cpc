@@ -128,7 +128,7 @@ class UsageCollector:
         before, gone = self._absent.get(scope, {}), _absent(self._store.load(scope[0]), scope, seen, read_at)
         first = {(key, at): before.get((key, at), read_at) for key, at in gone if (key, at) in before or read_at - at < _BIN_AT_LEAST}
         self._store.save([deleted_storage(key, at, gone[key, at], kept_until=at) for (key, at), noticed in first.items()
-                          if until is not None and noticed <= until - _OVERLAP], collected_at=read_at)
+                          if until is not None and noticed < until - _OVERLAP], collected_at=read_at)
         self._absent[scope] = first                       # 적은 것은 다음 회차에 아는 것이 되어 빠진다
 
     def _record_unrecorded(self, scope: tuple[str, str], seen: Observed, seen_at: datetime, until: datetime | None,
@@ -231,7 +231,7 @@ def _restored(change: _Unrecorded, line: Timeline, deleted: set[tuple[ResourceKe
         return None if binned is None else True           # 아직 휴지통에 있어야 하는데 없으면 되살린 것이다
     # 휴지통에 들어간 시각이 본 뒤여도 지우기 시작한 때와 몇 초 다른 것일 수 있다. 또 지운 기록이 늦게 올 수 있어, 없어진 것을
     # 처음 본 때까지의 호출 기록을 더는 다시 읽지 않게 될 때까지 기다린다
-    return None if until is None or change.gone is None or until - _OVERLAP < change.gone else False
+    return None if until is None or change.gone is None or until - _OVERLAP <= change.gone else False
 
 
 def _restarted_after(at: datetime, line: Timeline) -> bool:
