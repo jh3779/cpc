@@ -106,11 +106,14 @@ _ADDRESS_TEXT = re.compile(r"://[^\s\"'`<>]*")
 # 문자열 밖의 `\"`는 여는 따옴표가 아니다. 중간에 잘린 긴 JSON에서 하나마다 줄 끝까지 다시 읽으면 느려진다
 _PIECE = r"\\.|\"{3}(?:\\[\s\S]|[^\\])*?\"{3}|'{3}(?:\\[\s\S]|[^\\])*?'{3}|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'"
 # 자바스크립트의 정규식(`/[/*]/`). 값이 올 자리의 `/`만이다. 앞의 빈칸까지 함께 읽는다
-_REGEX = r"(?:(?<=[=(,:\[!&|?{};\n])|(?<==>)|(?<=\breturn))[ \t]*/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n]){0,200}\]|[^/\\\[\n]){1,200}/"
-_SCRIPT = r"|`(?:\\[\s\S]|[^`\\])*`|" + _REGEX
+_REGEX = r"(?:(?<=[=(,:\[!&|?{;\n])|(?<==>)|(?<=\breturn)|(?<=\btypeof)|(?<=\bcase))[ \t]*/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n]){0,200}\]|[^/\\\[\n]){1,200}/"
+# 백틱 문자열. `${…}` 안에 또 적은 백틱 문자열은 바깥 것의 일부다. 괄호가 더 깊으면 다음 백틱까지로 본다
+_PLAIN_TEMPLATE = r"`(?:\\[\s\S]|[^`\\])*`"
+_FILLED = rf"\$\{{(?:[^{{}}`]|{_PLAIN_TEMPLATE}|\{{(?:[^{{}}`]|{_PLAIN_TEMPLATE}|\{{[^{{}}`]*\}})*\}})*\}}"
+_SCRIPT = rf"|`(?:\\[\s\S]|{_FILLED}|\$(?!\{{)|[^`\\$])*`|{_PLAIN_TEMPLATE}|" + _REGEX
 _REMARK = r"(?<!\\)//.*|(?<!\S)#(?=\s).*)"
 _PIECES = {"#": re.compile(_PIECE + r"|`(?:\\.|[^`\\\n])*`|(#.*)"),                  # 파이썬·루비·TOML. 앞이 붙어 있어도 주석이다
-           "//": re.compile(_PIECE + _SCRIPT + r"|((?<!\w)/\*[\s\S]*?\*/|/\*.*?\*/|" + _REMARK),       # 화면에 적은 `image/*`는 여러 줄 주석의 시작이 아니다
+           "//": re.compile(_PIECE + _SCRIPT + r"|(/\*(?!(?<=\w/\*)\s*</)[\s\S]*?\*/|/\*.*?\*/|" + _REMARK),       # 화면 글의 `image/*</p>`는 주석의 시작이 아니다
            "/": re.compile(_PIECE + _SCRIPT + "|(" + _REMARK),      # 닫힌 블록 주석이 없는 글. `/*`마다 끝까지 찾으면 느려진다
            "": re.compile(_PIECE + r"|`(?:\\.|[^`\\\n])*`|((?<![^\s,;()\[\]{}\"'])(?:#|//).*|/\*.*?\*/)")}      # 설정 파일. `a#b`와 `http://`는 주석이 아니다
 _OUTER = re.compile(_DIRECT.pattern.replace(r"\s*", r"[ \t]*"))  # 파일 전체에서 볼 때는 다음 줄까지 넘어가지 않는다
@@ -162,11 +165,27 @@ def mask_values(text: str, name: str) -> str:
     text = _KEY_BLOCK.sub(lambda match: REDACTED + "\n" * match.group().count("\n"), text)
     kind = name.lower()
     code, bare, tight = kind.endswith(_CODE), kind.endswith(_BARE_LIST), kind.endswith(_TIGHT)
-    style = "#" if bare or tight else "//" if code else ""
-    lines = _wide(text, code, style).split("\n")
     if code:
-        return "\n".join(_masked_code(lines, bare, tight, style))
-    return "\n".join(_masked_config(lines, kind.endswith(_XML), tight))
+        return _masked_whole(text, bare, tight, "#" if bare or tight else "//")
+    return "\n".join(_masked_config(_wide(text, code, "#" if tight else "").split("\n"), kind.endswith(_XML), tight))
+
+
+def _masked_whole(text: str, bare: bool, tight: bool, style: str, depth: int = 0) -> str:
+    """코드 전체. 여러 줄 문자열과 주석의 안쪽을 따로 한 번 가린 뒤 바깥을 가린다.
+
+    화면 글의 `image/*`나 처음 보는 문법 때문에 코드를 문자열이나 주석으로 잘못 읽어도, 그 안의 목록은 가려진다."""
+    text = "\n".join(line if _too_long(line) else redact_secrets(line)[0] for line in text.split("\n"))
+    if depth < 2:
+        out, at = [], 0
+        for piece in _read(text, style)[0]:
+            if "\n" in piece.group():
+                edge = 2 if piece.group(1) else len(_mark(piece.group()))
+                begin, end = piece.start() + edge, piece.end() - edge
+                first = text.find("\n", begin)                   # 첫 줄은 바깥에서 가린다. 그 줄의 낱말로 문자열 전체를 가릴지 정한다
+                out += [text[at:first], "\n", _masked_whole(text[begin:end], bare, tight, style, depth + 1).split("\n", 1)[1]]
+                at = end
+        text = "".join(out) + text[at:]
+    return "\n".join(_masked_code(_wide(text, True, style).split("\n"), bare, tight, style))
 
 
 def _too_long(line: str) -> bool:
@@ -353,7 +372,6 @@ def _masked_code(lines: list[str], bare: bool, tight: bool, style: str) -> list[
     """코드. 비밀 이름에 넣는 값이 여러 줄이면 괄호가 닫히거나 식이 끝날 때까지 문자열을 값으로 본다."""
     out: list[str] = []
     valued = _valued(lines, tight)
-    lines = [line if len(line) > _MAX_LINE else redact_secrets(line)[0] for line in lines]
     blank, begins, opens = _spread(lines, style)
     until, stack, start = None, None, 0                          # 값인 여러 줄 문자열이 닫히는 자리, 값을 감싼 괄호들(None이면 값의 안쪽이 아니다), 값이 시작한 줄의 들여쓰기
     for number, line in enumerate(lines):
