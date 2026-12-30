@@ -53,7 +53,7 @@ def test_a_stale_backup_is_replaced_and_the_approved_delete_goes_through():
 def test_a_backup_inside_the_limit_is_reused():
     w = World()
     vid = _volume(w)
-    recent = w.fake.seed_snapshot(vid, age=timedelta(hours=1))
+    recent = w.fake.seed_snapshot(vid, age=timedelta(hours=1), tags=TAGS)
     pipeline, _ = _pipeline(w, vid)
     assert _outcome(pipeline, vid) == ("EXECUTED", "ok")
     assert [s.id for s in w.fake.list_snapshots(vid)] == [recent]
@@ -117,7 +117,7 @@ def test_mcp_replaces_a_stale_backup_only_when_no_request_is_open():
                                          _tool_request_approval, _tool_submit_approval)
     w = World()
     vid = _volume(w)
-    w.fake.seed_snapshot(vid, age=timedelta(hours=23))
+    w.fake.seed_snapshot(vid, age=timedelta(hours=23), tags=TAGS)
     session = GuardSession(world=(w.clock, w.fake, w.cloud, {}))
     _tool_propose_cleanup(session, "")
     assert _tool_prepare_backup(session, vid)["status"] == "PREPARED"
@@ -139,11 +139,11 @@ def test_a_new_run_waits_for_the_snapshot_already_in_progress(old_backup):
     vid = _volume(w)
     if old_backup:
         w.fake.seed_snapshot(vid, age=timedelta(hours=25))
-    waiting = ("HELD", "backup_stale") if old_backup else ("DENIED", "no_backup")
+    waiting = ("HELD", "backup_stale" if old_backup else "no_backup")
     for run in ("one", "two"):                                             # 스냅샷은 10분 걸리고 2분만 기다린다
         pipeline, channel = _pipeline(w, vid, request_prefix=f"req-{run}", backup_max_wait=timedelta(minutes=2))
         channel.script = {vid: (0, "approve", "owner")}
-        assert _outcome(pipeline, vid) == waiting
+        assert _outcome(pipeline, vid) == waiting and channel.sent == []   # 백업이 없으면 승인도 묻지 않는다
         assert len([s for s in w.fake.list_snapshots(vid) if s.state == "pending"]) == 1
     w.clock.advance(timedelta(minutes=10))
     last, _ = _pipeline(w, vid, request_prefix="req-three")
@@ -163,7 +163,7 @@ def test_an_unusable_snapshot_in_progress_does_not_stand_in_for_the_new_backup(s
     w = World()
     vid = _volume(w)
     w.fake.seed_snapshot(vid, age=timedelta(hours=26))
-    unusable = _in_progress(w, vid, state=state, age=age)
+    unusable = _in_progress(w, vid, state=state, age=age, tags=TAGS)
     pipeline, _ = _pipeline(w, vid)
     pipeline.run()
     assert len([s for s in w.fake.list_snapshots(vid) if s.id != unusable]) == 2
@@ -255,7 +255,7 @@ def _mcp_session(w: World):
 def test_mcp_issues_a_new_request_after_an_unanswered_one_expires():
     w = World()
     vid = _volume(w)
-    w.fake.seed_snapshot(vid, age=timedelta(hours=22))
+    w.fake.seed_snapshot(vid, age=timedelta(hours=22), tags=TAGS)
     ms, session = _mcp_session(w)
     credential = session.approver_credentials["owner"]
     ms._tool_prepare_backup(session, vid)

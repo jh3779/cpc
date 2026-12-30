@@ -11,6 +11,7 @@ from datetime import timedelta
 from typing import Any
 
 from .backup import BackupVerifier
+from .backup_lock import LOCK_DAYS
 from .clock import SimClock
 from .fake_cloud import FakeCloud
 from .gate import Verdict, evaluate_delete, Approval, Ledger
@@ -64,7 +65,7 @@ def _scenario(arch: str, fault: str, restore_minutes: int = 20, horizon: int = 9
     vid = fake.add_volume(tags={"env": "test"}, data_manifest=MANIFEST)
     iid = fake.add_instance(tags={"env": "test"}, volume_ids=[vid], last_activity_ago=timedelta(days=2),
                             stopped_ago=timedelta(days=2))                       # 삭제는 멈춘 서버만(D-099)
-    fake.seed_snapshot(vid, age=timedelta(hours=1), tags=stop_proof_tags(fake.get(iid)))
+    fake.lock_snapshot(fake.seed_snapshot(vid, age=timedelta(hours=1), tags=stop_proof_tags(fake.get(iid))), LOCK_DAYS)   # 정리 흐름은 승인을 묻기 전에 백업을 잠근다(D-149 ①)
     service = RestoreCheckService(raw) if arch == "separated" else None
     port = service if service else raw
 

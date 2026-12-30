@@ -7,14 +7,16 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any, Protocol
 
 from .audit import AuditLog
 from .backup import BackupVerifier
+from .backup_lock import LOCK_DAYS, cannot_be_extended, ensure_locked
 from .clock import SimClock
 from .detectors import Finding, check_evidence, find_idle_instances, find_leftovers, find_orphan_snapshots
 from .executor import (
-    BACKUP_RESTORE_CHECK_CODE, BACKUP_SNAPSHOT_CODE,
+    BACKUP_LOCK_CODE, BACKUP_RESTORE_CHECK_CODE, BACKUP_SNAPSHOT_CODE,
     INTENT_EVENT, RETENTION_ACTION, RETENTION_SUMMARY, START_AUDIT_EVENTS, START_INTENT_CODE, STOP_AUDIT_EVENTS, STOPPED_EVENT, IntentLog, ensure_snapshot,
     execute_delete, execute_set_retention, execute_start, execute_stop_traced, resume, start_denial, stop_denial,
 )
@@ -403,6 +405,63 @@ class Pipeline:
         vols = self._volumes_of(item.resource_id, item.kind)
         return volume_safety_hold(self.cloud, self.cloud.get(item.resource_id), {v: st.snapshot_id for v in vols if (st := self.verifier.status(v))})
 
+    def _lock_backups(self, item: Item) -> str | None:
+        """승인을 묻기 **전에** 사라지는 볼륨의 백업을 잠근다(D-149 ①). 잠기지 않았으면 이유 코드 — 게이트가 보류할 것이 확실하므로 묻지 않는다.
+        복원 검사를 통과한 백업이 볼륨마다 있어야 한다. 하나라도 없으면 그 이유를 돌려주고 아무것도 잠그지 않는다(쓸모없는 스냅샷을 14일 동안 지울 수 없게 된다)."""
+        if not self._needs_lock(item):
+            return None
+        code, checked = self._checked_backups(item)
+        if code is not None:
+            return code
+        try:
+            targets = self._lock_targets(item, checked)
+        except Exception:                                          # noqa: BLE001 — 어느 볼륨이 사라지는지 모르거나 확인한 백업이 없으면 보류다
+            return "backup_lock_unknown"
+        return next((code for vid, sid in targets if (code := self._lock_one(vid, sid)) is not None), None)
+
+    def _needs_lock(self, item: Item) -> bool:
+        return (item.action, item.kind) in (("delete", "instance"), ("delete", "volume")) and self.profile.backup_lock
+
+    def _checked_backups(self, item: Item) -> tuple[str | None, dict[str, str]]:
+        """(이유 코드, 볼륨 ID → **복원 검사를 통과한 그** 스냅샷 ID). 한 볼륨이라도 통과한 백업이 없으면 게이트와 같은 이유 코드를 돌려준다.
+        검증기는 부를 때마다 가장 새 백업을 다시 고르므로, 잠글 때는 다시 고르지 않고 여기서 확인한 ID를 쓴다. 서버를 지워도 남는 볼륨도 본다(게이트의 복원 검사 범위와 같다)."""
+        checked: dict[str, str] = {}
+        for vid in self._volumes_of(item.resource_id, item.kind):
+            st = self.verifier.status(vid)
+            if st is None:
+                return "no_backup", {}
+            if st.check is not None and st.check.status == "FAILED":
+                return "restore_failed", {}
+            if st.check is None or st.check.status != "SUCCEEDED":
+                return "restore_pending", {}
+            if not restore_depth_ok(st.check.level, self.required_restore_depth):
+                return "restore_depth_insufficient", {}
+            checked[vid] = st.snapshot_id
+        return None, checked
+
+    def _lock_targets(self, item: Item, checked: dict[str, str]) -> list[tuple[str, str]]:
+        """(볼륨 ID, 백업 스냅샷 ID) — 이 삭제로 **사라지는** 볼륨만. 확인한 백업이 없는 볼륨이 사라지면 `KeyError`다(호출한 쪽이 보류한다)."""
+        return [(v.id, checked[v.id]) for v in destroyed_volumes(self.cloud, self.cloud.get(item.resource_id))]
+
+    def _lock_one(self, vid: str, sid: str) -> str | None:
+        record = partial(self.audit.append, INTENT_EVENT, request_id=f"lk-{sid}", resource_id=sid,
+                         code=BACKUP_LOCK_CODE, details={"volume": vid, "days": LOCK_DAYS})
+        return ensure_locked(self.cloud, sid, self.clock.now(), record)
+
+    def _unlockable_backups(self, item: Item) -> list[str]:
+        """새로 떠야 잠글 수 있는 백업의 볼륨 ID: 이미 걸린 잠금이 모자라거나(늘리지 않는다), 다른 사람이 만든 스냅샷이라 잠그지 못했다.
+        CPC가 만든 스냅샷을 잠그지 못한 것은 넣지 않는다 — 새로 떠도 같은 이유로 막혀 실행할 때마다 스냅샷만 는다. 검사를 통과하지 못했거나 읽지 못한 백업도 넣지 않는다."""
+        code, checked = self._checked_backups(item) if self._needs_lock(item) else ("", {})
+        if code is not None:
+            return []
+        try:
+            targets = self._lock_targets(item, checked)
+            ours = {s.id for vid, _ in targets for s in self.cloud.list_snapshots(vid) if "cleanup-request-id" in s.tags}   # `ensure_snapshot`이 다는 태그
+        except Exception:                                          # noqa: BLE001 — 이유는 뒤의 `_lock_backups`가 다시 읽어 보류로 남긴다
+            return []
+        return [vid for vid, sid in targets if cannot_be_extended(self.cloud, sid, self.clock.now())
+                or (sid not in ours and self._lock_one(vid, sid) == "backup_not_locked")]
+
     def _recycle_hold(self, item: Item) -> str | None:
         """백업을 뜨기 **전에** 거르는 Recycle Bin 확인 — 사라지는 볼륨을 보관하지 않으면 스냅샷·복원 검사 비용을 들이지 않는다."""
         if (item.action, item.kind) not in (("delete", "instance"), ("delete", "volume")) or not self.profile.volume_safety_nets:
@@ -420,6 +479,7 @@ class Pipeline:
         지금은 증명할 수 없으면(실행 중·기록 없음) 아무것도 만들지 않고 그 이유를 돌려주고, 증명 태그가 없는 백업만 있으면 새로 뜬다.
         게이트가 받지 않을 만큼 오래된 백업(`max_backup_age` 초과)만 있어도 새로 뜬다 — 그대로 두면 승인을 받아도 매번 `backup_stale`로 보류된다.
         준비하는 사이에 한도를 넘긴 백업은 한 번만 더 새로 뜨고, 그래도 넘으면 `backup_stale`을 돌려준다(승인을 묻지 않는다).
+        잠글 수 없는 백업도 한 번만 새로 뜬다(`_unlockable_backups`).
         보호를 켠 서버·DB는 아무것도 만들지 않고 보존한다(D-099 3번)."""
         if (code := self._protection_hold(item)) is not None:
             return code
@@ -434,6 +494,8 @@ class Pipeline:
         code = self._back_up(self._volumes_of(item.resource_id, item.kind), server)
         if code is None and self.refresh_stale_backup and (expired := self._stale_backups(item)):
             code = self._back_up(expired, server) or ("backup_stale" if self._stale_backups(item) else None)
+        if code is None and self.refresh_stale_backup and (replace := self._unlockable_backups(item)):
+            code = self._back_up(replace, server, replace=True)
         return code
 
     def _stale_backups(self, item: Item) -> list[str]:
@@ -449,24 +511,27 @@ class Pipeline:
             return None
         return newest.id if server is None or has_stop_tags(newest, server) else None
 
-    def _back_up(self, volume_ids: list[str], server: Instance | None) -> str | None:
-        """볼륨마다 쓸 백업을 마련하고 복원 검사가 끝나기를 기다린다. 오래된 백업을 대신할 것이 제때 끝나지 않으면 `backup_stale`."""
+    def _back_up(self, volume_ids: list[str], server: Instance | None, *, replace: bool = False) -> str | None:
+        """볼륨마다 쓸 백업을 마련하고 복원 검사가 끝나기를 기다린다. 오래된 백업을 대신할 것이 제때 끝나지 않으면 `backup_stale`.
+        `replace`면 지금 백업이 새것이어도 새로 뜬다. 제때 끝나지 않으면 `backup_not_locked`(지금 백업은 잠글 수 없다)."""
         for vid in volume_ids:
             sid = self._snapshot_in_progress(vid, server)      # 백업 상태보다 먼저 읽는다 — 그 사이 완료되면 아래 상태에 새 백업으로 나온다
             st = self.verifier.status(vid)
             stale = self.refresh_stale_backup and st is not None and st.age > self.max_backup_age
-            if st is None or stale or (server is not None and backup_after_stop_hold(self.cloud, server, {vid: st.snapshot_id}) == "backup_not_after_stop"):
+            if st is None or stale or replace or (server is not None and backup_after_stop_hold(self.cloud, server, {vid: st.snapshot_id}) == "backup_not_after_stop"):
                 if sid is None:
                     self.request_seq += 1
                     rid = f"bk{self.request_prefix[3:]}-{self.request_seq}"
                     if server is not None:  # 서버 백업은 기동 시각까지 넣는다 — 지난 실행의 같은 번호를 「이미 만든 스냅샷」으로 집지 않게
                         rid += f"-s{int(server.last_started_at.timestamp())}"
-                    if stale:               # 대신할 백업 ID를 넣는다 — 요청 번호가 처음부터 다시 시작해도 그 오래된 스냅샷을 「이미 만든 스냅샷」으로 집지 않게
+                    if stale or (replace and st is not None):   # 대신할 백업 ID를 넣는다 — 요청 번호가 처음부터 다시 시작해도 그 오래된 스냅샷을 「이미 만든 스냅샷」으로 집지 않게
                         rid += f"-r{st.snapshot_id}"
                     self.audit.append(INTENT_EVENT, request_id=rid, resource_id=vid, code=BACKUP_SNAPSHOT_CODE)   # 호출 전 기록(D-123 ④) — 저장하지 못하면 예외로 멈춰 만들지 않는다
                     sid = ensure_snapshot(self.cloud, vid, rid, extra_tags=stop_proof_tags(server) if server is not None else None)
                 self._await(lambda: (x := self.verifier.status(vid)) is not None
-                            and (x.snapshot_id == sid or (server is None and x.age <= self.max_backup_age)), self.backup_max_wait)   # 스냅샷 완료
+                            and (x.snapshot_id == sid or (server is None and not replace and x.age <= self.max_backup_age)), self.backup_max_wait)   # 스냅샷 완료
+                if replace and ((now_st := self.verifier.status(vid)) is None or now_st.snapshot_id != sid):
+                    return "backup_not_locked"
                 if stale and ((now_st := self.verifier.status(vid)) is None or now_st.age > self.max_backup_age):
                     return "backup_stale"   # 새 백업이 제때 끝나지 않았다 — 오래된 백업으로 복원 검사를 하거나 승인을 묻지 않는다
             if (pre := self.verifier.status(vid)) is not None:
@@ -587,7 +652,7 @@ class Pipeline:
             if (pending := self._restore_unreadable(it)):                                     # 상한 도달 같은 성공도 실패도 아닌 결과 — 게이트가 보류할 것이 확실하다
                 self.audit.append("held", resource_id=it.resource_id, code="restore_pending", details={"volumes": pending})
                 self._rec(it, "HELD", "restore_pending"); return
-            if (unready := self._delete_hold(it)) is not None:             # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
+            if (unready := self._delete_hold(it) or self._lock_backups(it)) is not None:             # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
                 self.audit.append("held", resource_id=it.resource_id, code=unready)
                 self._rec(it, "HELD", unready); return
         decision, who, req = self._ask_and_wait(it)                                          # 4. 승인
