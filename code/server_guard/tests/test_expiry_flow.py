@@ -8,6 +8,7 @@
 2. 후보는 제안일 뿐이다 — 승인 없이는 아무것도 지워지지 않는다(응답이 없으면 보류).
 3. 같은 자원을 규칙 제안과 만료 제안이 모두 올리면 덜 파괴적인 쪽 하나만 남는다(중복 제안·삭제 우선 금지).
 4. 실행 중인 만료 서버는 삭제가 아니라 중지부터 제안한다(D-099).
+5. 만료된 스냅샷(볼륨·DB)은 삭제 후보가 아니라 묻는 항목이다 — 삭제 게이트가 누가 만들었는지와 관계없이 거부한다.
 """
 from __future__ import annotations
 
@@ -185,3 +186,19 @@ def test_only_keep_true_blocks_the_execution():
     s, cloud, ids = approve_with_keep_added_after_the_proposal(
         lambda f: {"vol": f.add_volume(tags=MADE | {"expires": YESTERDAY}, age=D(days=1), data_manifest=MANIFEST)}, add_keep="false")
     assert s.results[ids["vol"]].outcome == "EXECUTED"
+
+
+def test_expired_snapshots_are_asked_about_and_never_offered_for_deletion():
+    """원본이 남아 있는 스냅샷도 마찬가지다. 원본이 사라진 스냅샷은 규칙 제안이 이미 묻는다."""
+    ids = {}
+
+    def build(f):
+        vol = f.add_volume(tags=MADE | {"expires": TOMORROW}, age=D(days=1), data_manifest=MANIFEST)
+        db = f.add_db_instance("db-a", tags=MADE | {"expires": TOMORROW})
+        ids["snap"] = f.seed_snapshot(vol, D(days=3), tags=MADE | {"expires": YESTERDAY})
+        ids["db_snap"] = f.seed_db_snapshot(db, D(days=3), tags=MADE | {"expires": YESTERDAY})
+        return ids
+    cb, _ = make_world(build)
+    items = items_of(cb)
+    got = {name: (items[rid].label, items[rid].action, items[rid].reason) for name, rid in ids.items()}
+    assert got == {"snap": ("ask_owner", "none", "expired_snapshot_manual"), "db_snap": ("ask_owner", "none", "expired_db_snapshot_manual")}

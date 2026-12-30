@@ -88,9 +88,9 @@ def test_a_file_named_only_by_a_candidate_is_sent(tmp_path):
 
 # ---- 규칙이 준 줄을 근거로 인정 ----
 def _unsent(tmp_path, name="store.py", lines=5):
-    """가릴 값이 다음 줄로 이어질 수 있어 본문을 보내지 않는 파일."""
+    """커서 본문을 보내지 않는 파일."""
     root = _case(tmp_path)
-    (root / name).write_text("PASSWORD = (\n" + "x\n" * (lines - 1), encoding="utf-8")
+    (root / name).write_text("#" * 70_000 + "\n" + "x\n" * (lines - 1), encoding="utf-8")
     return root
 
 
