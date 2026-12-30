@@ -222,6 +222,37 @@ def test_every_arm_confirms_a_database_by_the_same_rule(setup, tmp_path, declare
         assert status == "confirmed" or got["reason"] == zero["fields"]["db_candidates"]["reason"]
 
 
+@pytest.mark.parametrize("given", [["postgres"], ["postgres", "h2"]])
+def test_no_arm_confirms_databases_that_differ_by_environment(setup, tmp_path, given):
+    """기본 설정은 postgres, `local` 설정은 h2다. 두 줄 모두 진짜 접속 설정이어도 어느 환경으로 띄우는지 몰라 후보로 둔다."""
+    root = tmp_path / "case"
+    config = root / "src" / "main" / "resources"
+    config.mkdir(parents=True)
+    (root / "build.gradle").write_text("dependencies {\n    runtimeOnly 'org.postgresql:postgresql'\n    runtimeOnly 'com.h2database:h2'\n}\n", encoding="utf-8")
+    (config / "application.properties").write_text("spring.datasource.url=jdbc:postgresql://db:5432/app\n", encoding="utf-8")
+    (config / "application-local.properties").write_text("spring.datasource.url=jdbc:h2:mem:testdb\n", encoding="utf-8")
+    lines = {"postgres": evidence("src/main/resources/application.properties", 1), "h2": evidence("src/main/resources/application-local.properties", 1)}
+    item = said("confirmed", None, candidates=[{"value": name, "evidence": [lines[name]]} for name in given])
+
+    class Model:
+        model, record, call_ids, audit_path = "m", [], [], None
+
+        def json_call(self, prompt, *, strict=False):
+            return {"fields": {"db_candidates": item}}
+    zero = run_arm0(root, case_id="01", commit="c", **PARTS)
+    assert (zero["fields"]["db_candidates"]["status"], zero["fields"]["db_candidates"]["reason"]) == ("candidate", "multiple_datastores")
+    looked = reply(ask(("analyze_env_db", {})))
+    records = [run_arm1(zero, root, Model(), synthetic_case=True)]
+    setup.replies = [looked, reply(answer(db_candidates=item))]
+    records.append(run_arm2(root, case_id="01", commit="c", **setup.common, **PARTS))
+    setup.replies = [reply(answer()), reply(answer()), looked, reply(answer(db_candidates=item)), reply(answer())]
+    records.append(run_arm3(root, case_id="01", commit="c", **{**setup.common, "budget": new_budget()}, **PARTS))
+    for record in records:
+        got = record["fields"]["db_candidates"]
+        assert (got["status"], got["reason"], sorted(option["value"] for option in got["candidates"])) == ("candidate", "multiple_datastores", ["h2", "postgres"])
+        assert [error.get("field") for error in record["errors"] if error["code"] == "llm_field_rejected"] == ["db_candidates"]
+
+
 def test_a_config_file_that_cannot_be_parsed_does_not_stop_any_arm(setup, tmp_path):
     """DB의 근거로 댄 INI를 해석하지 못해도 세 방식 모두 DB만 후보로 두고 다른 필드와 호출 기록을 남긴다. 1안은 규칙이 근거로 든 파일만 모델에 보낸다."""
     root = tmp_path / "case"

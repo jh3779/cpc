@@ -178,6 +178,20 @@ def test_a_connection_line_can_confirm_a_database(tmp_path, options):
     assert [option["value"] for option in got["candidates"]] == [value for value, *_ in options]
 
 
+@pytest.mark.parametrize("names, reason, status", [
+    (("postgres", "mysql"), "multiple_datastores", "candidate"), (("postgres", "redis"), "multiple_datastores", "confirmed"),
+    (("postgres",), "env_default", "candidate"), (("postgres",), "execution_condition_not_selected", "candidate"),
+    (("postgres",), "incomplete_scan", "confirmed"), (("postgres",), "declared_dependency_only", "confirmed"),
+])
+def test_a_reason_the_rules_could_not_settle_the_database_also_stops_the_model(tmp_path, names, reason, status):
+    """연결 줄이 진짜여도, 규칙이 DB를 하나로 정할 수 없다고 한 이유가 있으면 모델도 확정하지 못한다."""
+    ruled = {**_declared(*names), "reason": reason}
+    got, errors = _alone(tmp_path, "store.py", "import psycopg\npsycopg.connect(URL)\n", 2, ruled=ruled)
+    assert (got["status"], errors) == (status, REFUSED if status == "candidate" else [])
+    if status == "candidate":
+        assert got["reason"] == reason and {option["value"] for option in got["candidates"]} == set(names)
+
+
 def _alone(tmp_path, name, text, *lines, ruled):
     root = _case(tmp_path)
     (root / name).write_text(text, encoding="utf-8")

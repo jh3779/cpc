@@ -462,10 +462,12 @@ def _find_db_candidates(root: Path, paths: list[Path], errors: list[dict[str, An
     if not found:
         return _field("unknown", reason="no_signal")
     candidates = [{"value": engine, "evidence": found[engine]} for engine in sorted(found)]
-    if len(found.keys() - {"redis"}) < 2 and connected.issuperset(found):
+    several = len(found.keys() - {"redis"}) > 1
+    if not several and connected.issuperset(found):
         return _field("candidate", candidates=candidates, reason="incomplete_scan") if errors else _field("confirmed", candidates=candidates)
-    return _field("candidate", candidates=candidates, reason="multiple_datastores" if len(found) > 1
-                  else weak.get(next(iter(found)), "declared_dependency_only"))
+    why = [] if several else [weak[engine] for engine in sorted(weak) if engine not in connected]        # redis가 옆에 있어도 막은 이유를 적는다
+    return _field("candidate", candidates=candidates,
+                  reason=why[0] if why else "multiple_datastores" if len(found) > 1 else "declared_dependency_only")
 
 
 def _profile_lines(name: str, text: str) -> set[int]:

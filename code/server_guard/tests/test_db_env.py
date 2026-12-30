@@ -236,6 +236,7 @@ def test_redis_beside_one_database_does_not_stop_the_confirmation(tmp_path):
     ({"db.py": 'import os\nDATABASE_URL = os.environ.get("DATABASE_URL") or "sqlite:///./app.db"\n'}, "env_default", ["sqlite"]),
     ({"db.py": 'import os\nurl = os.getenv("DATABASE_URL")\nif not url:\n    url = "sqlite:///./app.db"\n'}, "env_default", ["sqlite"]),
     ({"db.py": 'import os\nurl = os.getenv("DATABASE_URL") or f"mysql://{os.getenv(\'U\')}@{h}/app"  # 기본\n'}, "env_default", ["mysql"]),
+    ({"db.py": 'import os, redis\nurl = os.getenv("DATABASE_URL", "sqlite:///./app.db")\ncache = redis.Redis(host="cache")\n'}, "env_default", ["redis", "sqlite"]),
     ({"db.py": 'import os, sqlite3\nif os.getenv("LOCAL"):\n    conn = sqlite3.connect("app.db")\n'}, "env_default", ["sqlite"]),
     ({"config.py": 'class Settings(BaseSettings):\n    DATABASE_URL: str = "sqlite:///./app.db"\n'}, "env_default", ["sqlite"]),
     ({"settings.py": 'import os\nDATABASES = {"default": {"ENGINE": os.environ.get("SQL_ENGINE", "django.db.backends.sqlite3")}}\n'}, "env_default", ["sqlite"]),
