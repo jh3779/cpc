@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -59,6 +61,38 @@ def test_a_rollback_never_writes_the_env_file():
     assert writes == []
     assert f"db={_env()['SERVER_GUARD_WEB_DB']} " in script
     assert script.index("reset-failed cpc-web", script.index("rollback() {")) < script.index("systemctl start cpc-web || true")
+
+
+def _preflight(tmp_path, **changes) -> subprocess.CompletedProcess[str]:
+    """`install.sh`가 서비스를 멈추기 전에 돌리는 파이썬 검사를, 서비스가 받을 환경을 흉내 내 그대로 돌린다."""
+    script = (DEPLOY / "install.sh").read_text(encoding="utf-8")
+    code = re.search(r"-c '(import os, sys, tempfile.*?)' \"\$db\" \"https://\$domain\"", script, re.S).group(1)
+    env = _env() | {"SERVER_GUARD_WEB_PUBLIC_URL": "https://cpc.example.com", "SERVER_GUARD_GITHUB_CLIENT_ID": "client",
+                    "SERVER_GUARD_GITHUB_CLIENT_SECRET": "neutral-value", "SERVER_GUARD_ALLOWED_GITHUB_IDS": "101",
+                    "PATH": os.environ.get("PATH", ""), "PYTHONPATH": "src", "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(tmp_path)} | changes
+    return subprocess.run([sys.executable, "-c", code, "/var/lib/cpc/web.db", "https://cpc.example.com"], env=env, capture_output=True,
+                          text=True, timeout=60, cwd=DEPLOY.parents[1] / "code" / "server_guard")
+
+
+def test_the_preflight_accepts_the_example_settings(tmp_path):
+    done = _preflight(tmp_path)
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("name, value", [
+    ("SERVER_GUARD_WEB_DB", "/var/lib/cpc/other.db"),            # 기록이 다른 파일에 쌓인다
+    ("SERVER_GUARD_WEB_PUBLIC_URL", "https://other.example.com"),
+    ("SERVER_GUARD_WEB_PUBLIC_URL", "http://cpc.example.com"),
+    ("SERVER_GUARD_WEB_AUTH", "off"),
+    ("SERVER_GUARD_ALLOWED_GITHUB_IDS", "name"),
+    ("SERVER_GUARD_WEB_BACKEND", "aws"),
+    ("SERVER_GUARD_WEB_LIMITS", "x"),
+    ("AWS_REGION", "x"),
+])
+def test_the_preflight_stops_on_what_the_service_would_really_get(tmp_path, name, value):
+    done = _preflight(tmp_path, **{name: value})
+    assert done.returncode != 0
+    assert "neutral-value" not in done.stdout + done.stderr
 
 
 def test_both_proxy_loggers_drop_queries_and_headers():

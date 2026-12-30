@@ -52,13 +52,18 @@ if [ ! -f "$release/.ready" ]; then
   touch "$release/.ready"
 fi
 # 서비스가 받을 환경 그대로(systemd가 파일을 읽는다) 새 판을 불러와 본다 — 빠진 패키지와 틀린 설정을 서비스를 멈추기 전에 찾는다.
-# DB만 임시 파일로 바꿔 운영 DB는 건드리지 않는다.
+# 위의 확인은 글자로만 본 것이라, 서비스가 실제로 받는 값도 여기서 다시 본다. 그다음 DB만 임시 파일로 바꿔 운영 DB는 건드리지 않는다.
 systemd-run --quiet --wait --collect --pipe -p User=cpc -p PrivateTmp=yes -p EnvironmentFile="$env_file" \
   -p WorkingDirectory="$release/code/server_guard" -p Environment="PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1" \
-  "$release/venv/bin/python" -c 'import os, tempfile
+  "$release/venv/bin/python" -c 'import os, sys, tempfile
+if os.environ.get("SERVER_GUARD_WEB_DB") != sys.argv[1]:
+    sys.exit("서비스가 받는 SERVER_GUARD_WEB_DB가 정해진 경로와 다르다(같은 이름이 두 번 있는지 본다)")
+if any(name.startswith("AWS_") for name in os.environ):
+    sys.exit("서비스가 AWS_ 로 시작하는 값을 받는다")
 os.environ["SERVER_GUARD_WEB_DB"] = tempfile.mkdtemp() + "/check.db"
 from server_guard import api
-raise SystemExit(0 if api.AUTH.enabled else "로그인이 꺼져 있다")' \
+if not api.AUTH.enabled or api.AUTH.public_origin != sys.argv[2]:
+    sys.exit("로그인이 꺼져 있거나 공개 주소가 도메인과 다르다")' "$db" "https://$domain" \
   || die "이 환경 파일로는 새 판이 뜨지 않는다(서비스는 그대로 둔다)"
 install -d -m 0755 /etc/caddy
 sed "s/__DOMAIN__/$domain/" "$release/deploy/Caddyfile.template" > "$caddyfile.new"
