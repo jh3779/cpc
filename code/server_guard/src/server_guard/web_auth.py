@@ -296,12 +296,13 @@ class WebAuth:
             except Exception as exc:
                 raise AuthConfigError(f"{ENV_DB}가 올바르지 않다({type(exc).__name__})") from None
             plans, logins = SharedPlanOwners(database), SharedLogins(database)
+        idle = env.get("SERVER_GUARD_IDLE_SECONDS")                   # 서버를 만들면 옛 세션을 지우므로 설정 검사를 먼저 끝낸다
+        if idle and (not idle.isascii() or not idle.isdecimal() or not 0 < int(idle) <= SESSION_TTL.total_seconds()):
+            raise AuthConfigError("invalid idle timeout")
         auth = cls(enabled=True, db_path=Path(db).expanduser(), client_id=client_id, allowed=frozenset(int(p) for p in parts), public_url=public,
                    github=github or UrllibGitHub(client_id, secret), plans=plans, logins=logins)
-        if value := env.get("SERVER_GUARD_IDLE_SECONDS"):
-            if not value.isascii() or not value.isdecimal() or not 0 < int(value) <= SESSION_TTL.total_seconds():
-                raise AuthConfigError("invalid idle timeout")
-            auth.idle_timeout = timedelta(seconds=int(value))
+        if idle:
+            auth.idle_timeout = timedelta(seconds=int(idle))
         return auth
 
     @property

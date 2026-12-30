@@ -12,6 +12,7 @@ pytest.importorskip("fastapi")
 import test_web_auth as file_tests  # noqa: E402
 from server_guard import api, web_auth as wa, web_backend as wb, web_history as wh  # noqa: E402
 from server_guard.db import Duplicate, timestamp  # noqa: E402
+from server_guard.db_migrate import add_plans  # noqa: E402
 from server_guard.login_store import SharedLogins  # noqa: E402
 from server_guard.plan_owner_store import SharedPlanOwners  # noqa: E402
 from test_db import db, empty  # noqa: E402,F401 — pytest가 쓰는 fixture
@@ -136,7 +137,23 @@ def test_a_refused_start_keeps_the_sessions_of_the_file(site, db):  # noqa: F811
     old.set_owner("p-not-moved", wa.User(*A))
     with pytest.raises(wa.AuthConfigError, match="1개"):
         wa.WebAuth.from_env(_env(path, SERVER_GUARD_DB="shared"), github=gh)
+    with sqlite3.connect(path) as file:
+        file.execute("DELETE FROM plan_owners")
+    with pytest.raises(wa.AuthConfigError, match="idle"):
+        wa.WebAuth.from_env(_env(path, SERVER_GUARD_DB="shared", SERVER_GUARD_IDLE_SECONDS="0"), github=gh)
     assert wa.WebAuth.from_env(_env(path), github=gh).user_for(token)
+
+
+def test_coming_back_from_an_older_version_does_not_revive_a_session(site, db):  # noqa: F811
+    """이전 버전의 서버는 파일에 흔적을 남기지 않는다. 다시 켜기 전에 실행하는 `--add-plans`가 옛 세션을 지운다."""
+    gh, path = site
+    shared = _env(path, SERVER_GUARD_DB="shared")
+    token = _sign_in(wa.WebAuth.from_env(shared, github=gh), gh)
+    wa.WebAuth.from_env(_env(path), github=gh).revoke_user(A[0])
+    with sqlite3.connect(path) as file:
+        file.execute("PRAGMA user_version = 0")                      # 이전 버전으로 돌린 것과 같다
+    add_plans(db, path)
+    assert wa.WebAuth.from_env(shared, github=gh).user_for(token) is None
 
 
 @pytest.mark.parametrize("extra", ["none", "limits", "guard"])
