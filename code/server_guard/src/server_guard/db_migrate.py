@@ -75,8 +75,6 @@ def _read(path, copied):
                 for name in copied}
         left = {name: db.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0]
                 for name in tables if name not in copied}
-    if unknown := sum(not row["deployed_sha"] for row in rows.get("ops_watches", ())):
-        raise RuntimeError(f"감시 대상 {unknown}개에 처음 배포한 커밋(deployed_sha)이 없다. 배포 기록에서 확인한 값을 채운 뒤 다시 한다")
     return rows, {name: count for name, count in left.items() if count}
 
 
@@ -87,6 +85,8 @@ def _ops_values(web):
     """
     owned = {row["plan_id"] for row in web["plan_owners"]}
     watches = [row for row in web["ops_watches"] if row["plan_id"] in owned]
+    if unknown := sum(not row["deployed_sha"] for row in watches):    # 기준 커밋(baseline_sha)은 「확인」하면 바뀌므로 대신 쓰지 않는다
+        raise RuntimeError(f"감시 대상 {unknown}개에 처음 배포한 커밋(deployed_sha)이 없다. 배포 기록에서 확인한 값을 채운 뒤 다시 한다")
     moved = {row["watch_id"] for row in watches}
     values = {"ops_watches": [{name: row[name] for name in _COLUMNS["ops_watches"].split()} for row in watches]}
     for table in ("ops_notices", "ops_history"):
