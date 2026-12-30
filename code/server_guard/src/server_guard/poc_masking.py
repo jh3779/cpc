@@ -19,6 +19,7 @@ from .secret_values import REDACTED, redact_secrets
 __all__ = ["mask_values"]
 
 _MAX_LINE = 1000                                                 # 이보다 긴 줄은 정규식이 느려진다
+_MISSES = 5                                                      # 백틱의 짝을 이만큼 못 찾으면 백틱 안의 백틱은 보지 않는다
 _NEAR = 500                                                      # 여러 줄로 적은 조건식의 `?`를 찾는 거리
 _BARE_LIST = (".py", ".rb")                                  # 괄호 없이 `"A", "B"`로 목록을 만들고 `#`로 주석을 다는 언어. 자바스크립트의 쉼표 뒤는 별도의 식이다
 _XML = (".xml", ".config", ".csproj", ".props", ".html", ".htm")
@@ -110,12 +111,14 @@ _REGEX = r"(?:(?<=[=(,:\[!&|?{;\n])|(?<==>)|(?<=\breturn)|(?<=\btypeof)|(?<=\bca
 # 백틱 문자열. `${…}` 안에 또 적은 백틱 문자열은 바깥 것의 일부다. 괄호가 더 깊으면 다음 백틱까지로 본다
 _PLAIN_TEMPLATE = r"`(?:\\[\s\S]|[^`\\])*`"
 _FILLED = rf"\$\{{(?:[^{{}}`]|{_PLAIN_TEMPLATE}|\{{(?:[^{{}}`]|{_PLAIN_TEMPLATE}|\{{[^{{}}`]*\}})*\}})*\}}"
-_SCRIPT = rf"|`(?:\\[\s\S]|{_FILLED}|\$(?!\{{)|[^`\\$])*`|{_PLAIN_TEMPLATE}|" + _REGEX
+_SCRIPT = rf"|`(?:\\[\s\S]|{_FILLED}|\$(?!\{{)|[^`\\$])*`|" + _REGEX
 _REMARK = r"(?<!\\)//.*|(?<!\S)#(?=\s).*)"
 _PIECES = {"#": re.compile(_PIECE + r"|`(?:\\.|[^`\\\n])*`|(#.*)"),                  # 파이썬·루비·TOML. 앞이 붙어 있어도 주석이다
-           "//": re.compile(_PIECE + _SCRIPT + r"|(/\*(?!(?<=\w/\*)\s*</)[\s\S]*?\*/|/\*.*?\*/|" + _REMARK),       # 화면 글의 `image/*</p>`는 주석의 시작이 아니다
-           "/": re.compile(_PIECE + _SCRIPT + "|(" + _REMARK),      # 닫힌 블록 주석이 없는 글. `/*`마다 끝까지 찾으면 느려진다
+           "//": re.compile(_PIECE + _SCRIPT + r"|(/\*(?!(?<=\w/\*)\s*</)[\s\S]*?\*/|/\*.*?\*/|" + _REMARK + f"|({_PLAIN_TEMPLATE})"),       # 화면 글의 `image/*</p>`는 주석의 시작이 아니다
+           "/": re.compile(_PIECE + _SCRIPT + "|(" + _REMARK + f"|({_PLAIN_TEMPLATE})"),      # 닫힌 블록 주석이 없는 글. `/*`마다 끝까지 찾으면 느려진다
            "": re.compile(_PIECE + r"|`(?:\\.|[^`\\\n])*`|((?<![^\s,;()\[\]{}\"'])(?:#|//).*|/\*.*?\*/)")}      # 설정 파일. `a#b`와 `http://`는 주석이 아니다
+# 백틱 안의 백틱을 보지 않고 읽는 것. 닫히지 않은 백틱이 있는 글에서 백틱마다 끝까지 다시 찾으면 느려진다
+_FLAT = {style: re.compile(_PIECES[style].pattern.replace(_SCRIPT, f"|{_PLAIN_TEMPLATE}|" + _REGEX)) for style in ("//", "/")}
 _OUTER = re.compile(_DIRECT.pattern.replace(r"\s*", r"[ \t]*"))  # 파일 전체에서 볼 때는 다음 줄까지 넘어가지 않는다
 _PREFIX = re.compile(r"(?i)(?:[bfu]|r[bf]?|[bf]r)?(?=[\"'`])")
 _JOINED = re.compile(r"\s*\+\s*")
@@ -861,19 +864,24 @@ def _read(text: str, style: str) -> tuple[list[re.Match[str]], str]:
     """문자열과 주석을 차례로 담은 목록과, 문자열을 `x`로 주석을 빈칸으로 지운 글. 자리는 그대로다.
 
     왼쪽부터 한 번에 읽어, 주석 속의 따옴표와 문자열 속의 주석 기호를 서로 헷갈리지 않는다. `style`은 `_PIECES`의 주석 모양이다."""
-    pieces: list[re.Match[str]] = []
     if style == "//" and text.rfind("*/") < text.find("/*") + 2:
         style = "/"
-
-    def piece(match: re.Match[str]) -> str:
-        if match.group()[0] == "\\":
-            return match.group()
-        if match.group().lstrip(" \t")[0] == "/" and match.group(1) is None:      # 정규식은 값이 아니다
-            return "x" * len(match.group())
-        pieces.append(match)
-        return (" " if match.group(1) else "x") * len(match.group())
-
-    return pieces, _PIECES[style].sub(piece, text)
+    pieces: list[re.Match[str]] = []
+    out, at, missed, pattern = [], 0, 0, _PIECES[style]
+    while match := pattern.search(text, at):
+        found = match.group()
+        out.append(text[at:match.start()])
+        at = match.end()
+        if found[0] == "\\":
+            out.append(found)
+            continue
+        out.append((" " if match.group(1) else "x") * len(found))
+        if match.group(1) or found.lstrip(" \t")[0] != "/":       # 정규식은 값이 아니다
+            pieces.append(match)
+        missed += match.lastindex == 2                           # 짝을 찾지 못해 다음 백틱까지로 읽은 것
+        if missed == _MISSES:
+            pattern = _FLAT[style]
+    return pieces, "".join(out) + text[at:]
 
 
 def _brackets(blank: str) -> dict[int, int]:

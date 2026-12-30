@@ -660,6 +660,15 @@ def test_a_long_text_cut_in_the_middle_is_masked_quickly(name) -> None:
     assert time.perf_counter() - started < 0.3
 
 
+def test_a_template_cut_in_the_middle_is_masked_quickly() -> None:
+    """닫히지 않은 백틱 문자열. 안의 백틱마다 끝까지 다시 찾으면 글자 수의 제곱으로 느려진다."""
+    for unit in ("${`a`}", "${f(`a`)} "):
+        text = 'const stripeKeyV2 = "hunter22abc";\nconst q = `' + unit * (19_800 // len(unit))
+        started = time.perf_counter()
+        assert "hunter22abc" not in mask_values(text, "a.js")
+        assert time.perf_counter() - started < 0.5
+
+
 @pytest.mark.parametrize("start", ["stripe_key_list", "db_creds", "sessions"])
 @pytest.mark.parametrize("name, mark", [("a.py", " = ["), ("a.yml", ": [")])
 def test_a_list_as_long_as_the_read_limit_is_masked_quickly(name, mark, start) -> None:
