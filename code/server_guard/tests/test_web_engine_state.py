@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -379,3 +380,23 @@ def test_open_content_intents_block_even_when_the_check_is_turned_off_afterwards
     content = DurableIntentLog(tmp_path / "state" / "web_content_intents.json")
     content.record("cc-open", "content_check", "snap-0001")
     refused(make_backend(env(tmp_path)), "복원 검사")
+
+
+# ── 백업이 오래된 뒤의 승인 ──
+@pytest.mark.parametrize("check", ["", "content"])
+def test_an_approval_after_the_backup_went_stale_holds_until_a_new_backup_and_a_new_approval(tmp_path, check):
+    """승인한 뒤에 백업을 바꾸지 않는다. 검토를 다시 열어 백업을 새로 만들고 다시 승인해야 지운다."""
+    backend = make_backend(env(tmp_path, check=check), restore_port_factory=Ports())
+    session = backup(backend)
+    (vid,) = [it.resource_id for it in backend.cleanup.deletes(session) if it.kind == "volume"]
+    old = {s.id for s in session.cloud.list_snapshots(vid)}
+    session.pipeline.clock.advance(timedelta(hours=25))
+    approve(backend, "p")
+    backend.cleanup.submit("p", "approve", True, "retry")
+    assert session.results[vid].outcome == "HELD", session.results
+    assert {s.id for s in session.cloud.list_snapshots(vid)} == old
+    backend.cleanup.submit("p", "resume", True, "initial")
+    assert backup(backend).backup == "done"
+    approve(backend, "p")
+    assert vid in executed(session), session.results
+    assert len({s.id for s in session.cloud.list_snapshots(vid)} - old) == 1

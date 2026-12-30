@@ -9,6 +9,7 @@
 - 세션: 무작위 값을 `HttpOnly`·`SameSite=Lax` 쿠키로 주고 DB에는 SHA-256 해시만 둔다. 절대 만료 12시간.
 - 판단은 바뀌지 않는 **숫자 ID**로 한다(계정 이름은 표시용).
 - 인증 DB를 읽지 못하면 로그인이 필요한 요청은 모두 거부한다(fail-closed).
+- `SERVER_GUARD_DB`(공용 DB 주소)가 있으면 **계획 주인만** 공용 DB에 적고 읽는다. 로그인·세션은 지금 파일에 그대로 둔다.
 """
 from __future__ import annotations
 
@@ -29,6 +30,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
+from .db import ENV_DB, Database
+from .plan_owner_store import PlanOwnerRefused, SharedPlanOwners
 from .web_history import ENV_WEB_DB
 
 ENV_AUTH = "SERVER_GUARD_WEB_AUTH"
@@ -149,10 +152,11 @@ class UrllibGitHub:
 
 class WebAuth:
     def __init__(self, *, enabled: bool, db_path: Path | None = None, client_id: str = "", allowed: frozenset[int] = frozenset(),
-                 public_url: str = "", github: GitHubClient | None = None):
+                 public_url: str = "", github: GitHubClient | None = None, plans: SharedPlanOwners | None = None):
         self.enabled, self.path, self.client_id, self.allowed, self.public_url, self.github = enabled, db_path, client_id, allowed, public_url, github
         self._gh_tokens: dict[str, tuple[str, int, datetime]] = {}   # 세션 해시 → (GitHub 토큰, 숫자 ID, 세션 만료 시각) — 메모리에만(D-092 초안)
         self._gh_lock = threading.Lock()
+        self._plans = plans
         self._pkce: dict[str, tuple[str, datetime]] = {}
         self.idle_timeout = timedelta(minutes=30)
         if not enabled:
@@ -166,12 +170,26 @@ class WebAuth:
             os.chmod(db_path, 0o600)
         except (OSError, sqlite3.Error) as exc:
             raise AuthConfigError(f"{ENV_WEB_DB} 파일을 열지 못했다({type(exc).__name__})") from None
+        if plans is not None:
+            self._require_moved(plans)
+
+    def _require_moved(self, plans: SharedPlanOwners) -> None:
+        """옮기지 않은 계획이 있으면 시작하지 않는다 — 그 계획은 주인에게도 404가 된다."""
+        old = self._run(lambda db: db.execute("SELECT plan_id, github_id FROM plan_owners").fetchall())
+        try:
+            left = plans.not_moved(old)
+        except Exception as exc:                                     # 드라이버 문구에는 접속 정보가 들어 있을 수 있다
+            raise AuthConfigError(f"{ENV_DB}의 계획 표를 읽지 못했다({type(exc).__name__})") from None
+        if left:
+            raise AuthConfigError(f"{ENV_WEB_DB}에 공용 DB로 옮기지 않은 계획이 {left}개 있다 — `python -m server_guard.db_migrate`로 먼저 옮긴다"
+                                  "(공용 DB를 이미 쓴 적이 있으면 `--add-plans`를 붙인다)")
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, *, github: GitHubClient | None = None) -> "WebAuth":
         env = os.environ if env is None else env
         mode = env.get(ENV_AUTH, "").strip()
         if not mode:
+            require_login_for_public_address(env)
             return cls(enabled=False)
         if mode != "github":
             raise AuthConfigError(f"{ENV_AUTH}는 github만 받는다")
@@ -187,8 +205,14 @@ class WebAuth:
         db = env.get(ENV_WEB_DB, "").strip()
         if not db:
             raise AuthConfigError(f"로그인을 켜면 {ENV_WEB_DB}(세션·계획 주인을 둘 파일)가 필요하다")
+        plans = None
+        if shared := env.get(ENV_DB, "").strip():
+            try:
+                plans = SharedPlanOwners(Database(shared))
+            except Exception as exc:
+                raise AuthConfigError(f"{ENV_DB}가 올바르지 않다({type(exc).__name__})") from None
         auth = cls(enabled=True, db_path=Path(db).expanduser(), client_id=client_id, allowed=frozenset(int(p) for p in parts), public_url=public,
-                   github=github or UrllibGitHub(client_id, secret))
+                   github=github or UrllibGitHub(client_id, secret), plans=plans)
         if value := env.get("SERVER_GUARD_IDLE_SECONDS"):
             if not value.isascii() or not value.isdecimal() or not 0 < int(value) <= SESSION_TTL.total_seconds():
                 raise AuthConfigError("invalid idle timeout")
@@ -346,13 +370,32 @@ class WebAuth:
                                   db.execute("DELETE FROM session_activity WHERE token_hash = ?", (_hash(token),))))
 
     # ---- 계획 주인 ----
-    def set_owner(self, plan_id: str, user: User) -> None:
+    def set_owner(self, plan_id: str, user: User, *, member_id: str | None = None, cloud_account_id: str | None = None) -> None:
+        """기관 계획은 회원 번호와 클라우드 계정 번호를 함께 넘긴다(공용 DB에만 적을 수 있다). 적지 못하면 `AuthStoreError`."""
+        if self._plans is not None:
+            self._shared(lambda plans: plans.set_owner(plan_id, user.github_id, user.login, _now(), member_id=member_id,
+                                                       cloud_account_id=cloud_account_id))
+            return
+        if member_id is not None or cloud_account_id is not None:
+            raise ValueError(f"기관 계획은 {ENV_DB}가 있어야 적을 수 있다")
         self._run(lambda db: db.execute("INSERT INTO plan_owners VALUES (?, ?, ?) ON CONFLICT(plan_id) DO NOTHING",
                                         (plan_id, user.github_id, _now().isoformat())))
 
     def owns(self, user: User, plan_id: str) -> bool:
+        if self._plans is not None:
+            return self._shared(lambda plans: plans.owns(user.github_id, plan_id))
         row = self._run(lambda db: db.execute("SELECT github_id FROM plan_owners WHERE plan_id = ?", (plan_id,)).fetchone())
         return row is not None and row[0] == user.github_id
+
+    def _shared(self, fn):
+        try:
+            return fn(self._plans)
+        except PlanOwnerRefused as exc:
+            raise AuthStoreError(str(exc)) from None
+        except ValueError:                                           # 인자를 잘못 넘긴 코드
+            raise
+        except Exception as exc:
+            raise AuthStoreError(type(exc).__name__) from None
 
     def _valid(self, uid: int, expires_at: str, seen_at: str | None, now: datetime) -> bool:
         return (uid in self.allowed and datetime.fromisoformat(expires_at) > now
@@ -365,6 +408,12 @@ class WebAuth:
         row = self._run(lambda db: db.execute("""SELECT s.github_id, s.expires_at, a.seen_at FROM sessions s
             LEFT JOIN session_activity a ON a.token_hash=s.token_hash WHERE s.token_hash=?""", (_hash(token),)).fetchone())
         return row[0] if row and self._valid(*row, _now()) else None
+
+
+def require_login_for_public_address(env: Mapping[str, str]) -> None:
+    """로그인 없는 서버는 이 컴퓨터에서만 쓴다 — 공개 주소를 정했으면 로그인도 켜야 뜬다. 파일이나 클라우드를 건드리지 않으므로 서버 준비보다 먼저 부를 수 있다."""
+    if not env.get(ENV_AUTH, "").strip() and restrict_demo_tools(env):
+        raise AuthConfigError(f"{ENV_PUBLIC_URL}가 이 컴퓨터(127.0.0.1·localhost)의 주소가 아니면 {ENV_AUTH}=github이 필요하다(로그인 없이는 누구나 승인할 수 있다)")
 
 
 def restrict_demo_tools(env: Mapping[str, str] | None = None) -> bool:

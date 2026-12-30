@@ -11,13 +11,13 @@ import json
 import logging
 import os
 import re
-import sqlite3
 import sys
 import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import urlsplit
 
+from .db import LOOPBACK, DatabaseConfigError, connector
 from .port import AccessDenied, ClaimingDeletePort, CloudUnavailable, NotPermitted, ResourceInUse
 from .recovery_barrier import Record, RecoveryBarrier
 from .recovery_store import RecoveryStore
@@ -26,7 +26,6 @@ ENV_DB = "SERVER_GUARD_CLAIM_DB"
 ENV_SCOPE = "SERVER_GUARD_CLAIM_SCOPE"
 ENV_HEAD = "SERVER_GUARD_CLAIM_HEAD_FILE"
 ENV_TIMEOUT = "SERVER_GUARD_CLAIM_TIMEOUT"
-_LOOPBACK = ("127.0.0.1", "::1", "localhost")
 _NOTHING_HAPPENED = (AccessDenied, NotPermitted, ResourceInUse)   # executor가 「아무 일도 없었다」로 보는 거부와 같은 집합
 _log = logging.getLogger(__name__)
 _NAMESPACE = re.compile(r"engine|aws/[a-z]{2}(?:-[a-z]+)+-[0-9]")
@@ -267,11 +266,12 @@ class ClaimingCloud(ClaimingDeletePort):
 
                 def after_wait(final=False):
                     # 순서: 확정 표·대상·백업 재조회(시간이 걸린다) → 점유·세대·동결 대조(DB 대기) → 시계만 읽는 승인 만료 확인.
-                    # 재조회나 DB 대기 사이에 동결·만료가 일어나도 공급자 호출 전에 걸린다.
-                    recheck(final=final)
+                    # 재조회나 DB 대기 사이에 동결·만료가 일어나도 공급자 호출 전에 걸린다. 안쪽 어댑터가 재조회 뒤에 자기 확인을
+                    # 더 했으면 final로 다시 부르므로, 그때도 점유·동결부터 본다.
                     if not final:
-                        self._claims.ensure_current(claim, key)
-                        recheck(final=True)
+                        recheck(final=False)
+                    self._claims.ensure_current(claim, key)
+                    recheck(final=True)
 
                 if isinstance(self._inner, ClaimingDeletePort):
                     kwargs["recheck"] = after_wait                     # 안쪽 선점도 자기 대조 뒤에 final 검사로 끝낸다
@@ -326,31 +326,6 @@ def head_reader(path):
     return read
 
 
-def connector(url, timeout):
-    """`mysql://사용자:암호@호스트:포트/DB?ssl_ca=/경로 (같은 컴퓨터의 DB만 ?ssl=disabled)` 또는 `sqlite:////절대/경로`. 오류 문구에 주소를 싣지 않는다."""
-    parts = urlsplit(url)
-    if parts.scheme == "sqlite" and parts.path.startswith("/") and not parts.netloc:
-        path = unquote(parts.path[1:]) if parts.path.startswith("//") else unquote(parts.path)
-        return (lambda: sqlite3.connect(path, timeout=timeout, isolation_level=None)), "sqlite"
-    if parts.scheme == "mysql" and parts.hostname and parts.username and len(parts.path) > 1:
-        try:
-            import pymysql
-        except ImportError:
-            raise ClaimConfigError("MySQL 선점에는 PyMySQL이 필요하다") from None
-        options = dict(host=parts.hostname, port=parts.port or 3306, user=unquote(parts.username),
-                       password=unquote(parts.password or ""), database=parts.path[1:], autocommit=False,
-                       connect_timeout=timeout, read_timeout=timeout, write_timeout=timeout)
-        query = parse_qsl(parts.query, keep_blank_values=True)
-        if query == [("ssl", "disabled")] and parts.hostname in _LOOPBACK:
-            options["ssl_disabled"] = True
-        elif len(query) == 1 and query[0][0] == "ssl_ca" and os.path.isfile(query[0][1]):
-            options.update(ssl_ca=query[0][1], ssl_verify_cert=True, ssl_verify_identity=True)
-        else:                                                       # 지정하지 않으면 거부 — 평문으로 조용히 붙지 않는다
-            raise ClaimConfigError(f"{ENV_DB}에는 ssl_ca=<파일>을 붙인다(ssl=disabled는 같은 컴퓨터의 DB에만)")
-        return (lambda: pymysql.connect(**options)), "mysql"
-    raise ClaimConfigError(f"{ENV_DB}는 mysql:// 또는 sqlite:/// 주소여야 한다")
-
-
 def from_env(env=None):
     """설정이 하나도 없으면 None. 일부만 있거나 저장소를 읽지 못하면 시작을 거부한다."""
     env = os.environ if env is None else env
@@ -366,7 +341,10 @@ def from_env(env=None):
         timeout = 0
     if not 1 <= timeout <= 60:
         raise ClaimConfigError(f"{ENV_TIMEOUT}는 1~60 사이의 정수(초)다")
-    connect, dialect = connector(url, timeout)
+    try:
+        connect, dialect = connector(url, timeout)
+    except DatabaseConfigError as error:
+        raise ClaimConfigError(f"{ENV_DB}: {error}") from None
     claims = SharedClaims(connect, scope, dialect=dialect, verified_head=head_reader(head_file))
     return claims
 
@@ -410,7 +388,7 @@ def main(argv=None, env=None):
             raise ClaimConfigError(f"{ENV_DB}·{ENV_SCOPE}·{ENV_HEAD}를 설정한다")
         if args.command == "init-test-schema":
             url = urlsplit((os.environ if env is None else env).get(ENV_DB, "").strip())
-            if url.scheme != "sqlite" and url.hostname not in _LOOPBACK:
+            if url.scheme != "sqlite" and url.hostname not in LOOPBACK:
                 raise ClaimConfigError("다른 컴퓨터의 DB에는 표를 만들지 않는다 — 운영 표는 D-131 담당의 이전 절차로 만든다")
             claims.initialize_schema()
             result, ok = "initialized", True

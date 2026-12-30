@@ -3,7 +3,9 @@
 ㉠ 같은 허가를 동시에 갱신해도 하나만 성공하고 삭제 호출이 1회를 넘지 않는다.
 ㉡ 오래된 백업을 복원해도 끝난 허가가 되살아나지 않고 삭제 호출이 0회다(허가 표 범위. 연장·연결 변경은 다루지 않는다).
 """
+import os
 import sqlite3
+import stat
 import threading
 import time
 from datetime import timedelta
@@ -16,10 +18,12 @@ from permit_helpers import T0, gate_permit
 from server_guard import permit_db
 from server_guard.audit import AuditLog
 from server_guard.db import Database, Transaction
-from server_guard.executor import IntentLog, execute_delete
+from server_guard.executor import DurableIntentLog, IntentLog, execute_delete, resume
 from server_guard.gate import decide_delete
-from server_guard.permit import PermitCode, PermitState
-from server_guard.permit_db import PermitStoreBusy, RestoreNotFrozen, SharedPermitStore, void_restored_permits
+from server_guard.permit import DELETE_CAP, PermitCode, PermitState
+from server_guard.permit_db import (
+    PermitStoreBusy, RestoreNotFrozen, SharedPermitStore, load_intent_log_id, void_restored_permits,
+)
 from server_guard.recovery_barrier import Record
 from server_guard.shared_claims import ClaimingCloud, SharedClaims
 from test_db import MYSQL, db, empty  # noqa: F401 — pytest가 쓰는 fixture
@@ -38,8 +42,8 @@ def _seed(db, *resource_ids):
                       resource_id=resource_id, response_gen=0)
 
 
-def _store(db):
-    return SharedPermitStore(db, **SCOPE)
+def _store(db, server="a"):
+    return SharedPermitStore(db, **SCOPE, intent_log_id=server)
 
 
 def _permit(**over):
@@ -118,23 +122,13 @@ def test_only_one_of_two_servers_confirms(db, ids):
     for permit_id in set(ids):
         _store(db).issue_or_get(_permit(permit_id=permit_id, request_id=permit_id))
     start, results = threading.Barrier(2), []
-    both_read = threading.Barrier(2)
 
-    def run(permit_id):
-        store = _store(db)
-        if db.mysql:    # 둘 다 「발급됨」을 읽은 뒤에 쓰게 해 조건부 갱신을 시험한다(SQLite는 읽기부터 한 줄로 선다)
-            load, first = store._load, [True]
-
-            def load_then_wait(tx):
-                records = load(tx)
-                if first and first.pop():
-                    both_read.wait(30)
-                return records
-            store._load = load_then_wait
+    def run(permit_id, server):
+        store = _store(db, server)
         start.wait(30)
         results.append(store.confirm(permit_id, T0).code)
 
-    workers = [threading.Thread(target=run, args=(permit_id,)) for permit_id in ids]
+    workers = [threading.Thread(target=run, args=(permit_id, server)) for permit_id, server in zip(ids, "ab")]
     for worker in workers:
         worker.start()
     for worker in workers:
@@ -142,6 +136,52 @@ def test_only_one_of_two_servers_confirms(db, ids):
     late = PermitCode.NOT_ISSUED if len(set(ids)) == 1 else PermitCode.RESOURCE_BUSY
     assert sorted(results) == sorted([PermitCode.OK, late])
     assert sum(held is not None for held in _active(db)) == 1
+
+
+def test_two_servers_confirming_different_resources_never_pass_the_delete_cap(db):
+    """저장은 자기 허가 행만 대조한다. 계정 행을 잠그지 않으면 두 서버가 같은 수를 읽고 함께 상한을 넘는다(D-149 ③)."""
+    total = DELETE_CAP + 6
+    _seed(db, *(f"i-{n}" for n in range(total)))
+    for n in range(total):
+        assert _store(db).issue_or_get(_permit(permit_id=f"p{n}", request_id=f"p{n}", resource_ids=(f"i-{n}",))).ok
+    start, codes = threading.Barrier(total), []
+
+    def run(n):
+        store = _store(_patient(db) if db.mysql else db, f"server-{n}")
+        start.wait(30)
+        codes.append(store.confirm(f"p{n}", T0).code)
+
+    workers = [threading.Thread(target=run, args=(n,)) for n in range(total)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(60)
+    assert codes.count(PermitCode.OK) == DELETE_CAP and codes.count(PermitCode.DELETE_CAP_REACHED) == 6
+
+
+def test_the_delete_cap_is_counted_per_account_and_region(db):
+    """상한의 범위는 저장소의 범위와 같은 계정·리전이다(D-149 ③의 설계). 다른 리전의 삭제는 따로 센다."""
+    _seed(db, "i-1", "i-2")
+    with db.transaction() as tx:
+        tx.insert("resources", cloud_account_id="acc", location="r2", resource_type="instance", resource_id="i-3", response_gen=0)
+    other = SharedPermitStore(db, cloud_account_id="acc", location="r2", intent_log_id="a")
+    for store, name in ((_store(db), "i-1"), (_store(db), "i-2"), (other, "i-3")):
+        assert store.issue_or_get(_permit(permit_id=name, request_id=name, resource_ids=(name,))).ok
+    assert _store(db).confirm("i-1", T0, delete_cap=1).ok
+    assert _store(db).confirm("i-2", T0, delete_cap=1).code is PermitCode.DELETE_CAP_REACHED
+    assert other.confirm("i-3", T0, delete_cap=1).ok
+
+
+def test_a_restored_permit_does_not_hide_a_delete_that_was_sent(db):
+    """삭제 뒤에 백업(그때 `발급됨`)으로 되돌리면 허가는 `만료됨`으로 닫힌다. 나간 삭제는 의도 기록으로 계속 센다."""
+    _seed(db, "i-1")
+    assert _store(db).issue_or_get(_permit()).ok
+    _epoch(db, ready=0)
+    void_restored_permits(db, now=T0)
+    log = IntentLog([{"request_id": "p1", "action": "delete", "resource_id": "i-1", "phase": "done", "dispatching": "1", "dispatched_at": T0.isoformat()}])
+    log.permits = _store(db)
+    assert log.permits.get("p1").state is PermitState.EXPIRED
+    assert log.deletes_without_permit(T0) == 1
 
 
 def _world(db):
@@ -155,9 +195,9 @@ def _world(db):
     return world, instance, calls
 
 
-def _server(db):
+def _server(db, server="a"):
     log = IntentLog()
-    log.permits = _store(db)
+    log.permits = _store(db, server)
     return log
 
 
@@ -166,8 +206,8 @@ def test_two_servers_with_one_approval_call_delete_once(db):
     approval = world.approval(instance, approver="github:1")
     together, outcomes = threading.Barrier(2), []
 
-    def run():
-        log = _server(db)
+    def run(server):
+        log = _server(db, server)
         confirm = log.permits.confirm
 
         def wait_then_confirm(*args, **kwargs):
@@ -177,12 +217,206 @@ def test_two_servers_with_one_approval_call_delete_once(db):
         outcomes.append(execute_delete(cloud=world.cloud, ledger=world.ledger, intents=log,
                                        **world.gate(approval, instance)).status)
 
-    workers = [threading.Thread(target=run) for _ in range(2)]
+    workers = [threading.Thread(target=run, args=(server,)) for server in "ab"]
     for worker in workers:
         worker.start()
     for worker in workers:
         worker.join(60)
     assert calls == [instance] and sorted(outcomes) == ["DENIED", "EXECUTED"]
+
+
+def _row(db):
+    with db.transaction() as tx:
+        return tx.one("SELECT p.*, pr.active_resource_no FROM permits p JOIN permit_resources pr ON pr.permit_id = p.permit_id")
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "retry-marked"])
+def test_a_restart_of_another_server_changes_nothing_about_a_held_permit(db, marked):
+    """K-97. 의도 기록이 빈 다른 서버가 복구를 돌려도 허가 상태와 자원 점유가 그대로고, 확정한 서버가 이어서 끝낸다."""
+    _seed(db, "i-1")
+    mine = _store(db)
+    assert mine.issue_or_get(_permit()).ok and mine.confirm("p1", T0).ok
+    if marked:
+        assert mine.mark_retry("p1").ok
+    before, world = _row(db), World()
+    assert before["active_resource_no"] is not None
+    other, audit = _server(db, "b"), AuditLog(lambda: T0)
+    for _ in range(2):
+        assert resume(world.cloud, world.ledger, other, audit) == {}
+    assert _row(db) == before
+    assert other.to_list() == [] and audit.entries == [] and not world.ledger.spent
+    assert (mine.revert("p1") if marked else mine.settle("p1", PermitState.DONE)).ok
+
+
+@pytest.mark.parametrize("closing", [False, True], ids=["claimed", "closing"])
+@pytest.mark.parametrize("owner", ["a", "b"], ids=["another-server", "own"])
+def test_an_unsent_intent_is_closed_only_for_a_permit_this_server_holds(db, owner, closing):
+    """K-97. 복구가 선점하거나 `닫는 중`까지 저장하고 멈춘 의도다. 다른 서버가 쥔 허가면 「호출 전 중단」을 남기지 않는다."""
+    _seed(db, "i-1")
+    holder = _store(db, owner)
+    assert holder.issue_or_get(_permit()).ok and holder.confirm("p1", T0).ok
+    log, audit, world = _server(db, "b"), AuditLog(lambda: T0), World()
+    assert log.claim("p1", "delete", "i-1") and (not closing or log.begin_close_unflagged("p1"))
+    permit, intents = _row(db), log.to_list()
+    outcome = resume(world.cloud, world.ledger, log, audit)
+    if owner == "a":
+        assert outcome == {} and audit.entries == [] and not world.ledger.spent
+        assert _row(db) == permit and log.to_list() == intents
+    else:
+        assert outcome == {"p1": "NEW_APPROVAL_REQUIRED"}
+        assert [(e["event"], e["code"]) for e in audit.entries] == [("resumed", "NEW_APPROVAL_REQUIRED")]
+        assert holder.get("p1").state is PermitState.ABORTED_BEFORE_CALL and log.entry("p1")["phase"] == "closed"
+
+
+def test_a_sent_delete_is_recovered_even_if_the_permit_is_no_longer_ours(db):
+    """번호 파일을 잃어 허가가 남의 것으로 보여도, 이 서버의 의도 기록에 호출 표시가 있으면 결과를 확인해 감사에 남긴다."""
+    _seed(db, "i-1")
+    assert _store(db).issue_or_get(_permit()).ok and _store(db).confirm("p1", T0).ok
+    log, audit, world = _server(db, "b"), AuditLog(lambda: T0), World()
+    assert log.claim("p1", "delete", "i-1") and log.dispatching("p1", T0.isoformat())
+    permit = _row(db)
+    assert resume(world.cloud, world.ledger, log, audit) == {"p1": "RECOVERED_EXECUTED"}
+    assert audit.entries[0]["code"] == "RECOVERED_EXECUTED" and _row(db) == permit
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "retry-marked"])
+def test_the_server_that_confirmed_recovers_after_its_own_restart(db, tmp_path, marked):
+    _seed(db, "i-1")
+    path = tmp_path / "intents.json"
+
+    def started():
+        log = DurableIntentLog(path)
+        log.permits = _store(db, load_intent_log_id(path))
+        return log
+    first = started().permits
+    assert first.issue_or_get(_permit()).ok and first.confirm("p1", T0).ok
+    if marked:
+        assert first.mark_retry("p1").ok
+    world = World()
+    resume(world.cloud, world.ledger, started())
+    assert first.get("p1").state is (PermitState.ISSUED if marked else PermitState.ABORTED_BEFORE_CALL)
+    assert _active(db) == [None]
+
+
+@pytest.mark.parametrize("owner", ["a", None], ids=["another-server", "unrecorded"])
+def test_only_the_server_that_confirmed_can_change_a_held_permit(db, owner):
+    _seed(db, "i-1")
+    assert _store(db).issue_or_get(_permit()).ok
+    assert _store(db).confirm("p1", T0).record.confirmed_by == "a"
+    other = _store(db, "b")
+
+    def refused(change):
+        with db.transaction() as tx:
+            tx.execute("UPDATE permits SET confirmed_by = ?", (owner,))
+        before = _row(db)
+        assert other.held_elsewhere(other.get("p1"))
+        assert change(other).code is PermitCode.BAD_STATE and _row(db) == before
+        with db.transaction() as tx:
+            tx.execute("UPDATE permits SET confirmed_by = 'a'")
+    for outcome in (PermitState.DONE, PermitState.UNKNOWN):
+        refused(lambda s: s.settle("p1", outcome))
+    refused(lambda s: s.abort_before_call("p1"))
+    refused(lambda s: s.mark_retry("p1"))
+    assert _store(db).mark_retry("p1").ok
+    refused(lambda s: s.revert("p1"))
+    assert _store(db).settle("p1", PermitState.UNKNOWN).ok
+    refused(lambda s: s.resolve("p1"))
+
+
+def test_a_reverted_permit_can_be_confirmed_by_another_server(db):
+    _seed(db, "i-1")
+    mine, other = _store(db), _store(db, "b")
+    assert mine.issue_or_get(_permit()).ok
+    confirmed = mine.confirm("p1", T0).record
+    assert mine.get("p1") == confirmed                   # 실행기는 삭제 직전에 이 둘을 비교한다
+    assert mine.mark_retry("p1").ok and mine.revert("p1").ok
+    assert _row(db)["confirmed_by"] is None and not other.held_elsewhere(mine.get("p1"))
+    assert other.confirm("p1", T0).ok and _row(db)["confirmed_by"] == "b"
+    assert mine.get("p1") != confirmed and mine.held_elsewhere(mine.get("p1"))
+    assert not mine.settle("p1", PermitState.DONE).ok and other.settle("p1", PermitState.DONE).ok
+
+
+def test_a_late_update_does_not_touch_the_permit_another_server_confirmed_again(db):
+    """읽은 뒤에 되돌림과 다른 서버의 확정이 끼면 상태와 표시는 같아도 확정한 서버가 다르다."""
+    if not db.mysql:
+        pytest.skip("SQLite는 읽기부터 한 줄로 선다")
+    _seed(db, "i-1")
+    mine, late = _store(db), _store(db)
+    assert mine.issue_or_get(_permit()).ok and mine.confirm("p1", T0).ok
+    load, first = late._load, [True]
+
+    def load_then_lose_the_permit(tx):
+        records = load(tx)
+        if first and first.pop():
+            assert mine.mark_retry("p1").ok and mine.revert("p1").ok and _store(db, "b").confirm("p1", T0).ok
+        return records
+    late._load = load_then_lose_the_permit
+    assert late.settle("p1", PermitState.DONE).code is PermitCode.BAD_STATE
+    row = _row(db)
+    assert (row["state"], row["confirmed_by"]) == (PermitState.CONFIRMED, "b") and row["active_resource_no"] is not None
+
+
+def test_the_intent_log_id_belongs_to_the_file(tmp_path):
+    path, start, seen = tmp_path / "intents.json", threading.Barrier(8), []
+
+    def read():
+        start.wait(30)
+        seen.append(load_intent_log_id(path))
+    workers = [threading.Thread(target=read) for _ in range(8)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(30)
+    assert len(seen) == 8 and set(seen) == {load_intent_log_id(path)}
+    assert load_intent_log_id(tmp_path / "other.json") != seen[0]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["intents.json.id", "other.json.id"]
+    (tmp_path / "intents.json.id").write_text("")
+    with pytest.raises(ValueError):
+        load_intent_log_id(path)
+
+
+def test_an_intent_log_opened_through_a_link_keeps_its_id_after_it_is_saved(db, tmp_path):
+    """의도 기록은 저장할 때 바로가기를 새 파일로 바꾼다. 그 뒤에 같은 경로로 다시 열어도 자기 허가를 복구한다."""
+    _seed(db, "i-1")
+    path = tmp_path / "link.json"
+    (tmp_path / "intents.json").write_text("[]")
+    path.symlink_to(tmp_path / "intents.json")
+
+    def started():
+        log = DurableIntentLog(path)
+        log.permits = _store(db, load_intent_log_id(path))
+        return log
+    first = started()
+    assert first.permits.issue_or_get(_permit()).ok and first.permits.confirm("p1", T0).ok
+    assert first.claim("p1", "delete", "i-1") and not path.is_symlink()
+    world = World()
+    resume(world.cloud, world.ledger, started())
+    assert first.permits.get("p1").state is PermitState.ABORTED_BEFORE_CALL and _active(db) == [None]
+
+
+def test_an_id_another_process_just_made_is_on_disk_before_it_is_used(tmp_path, monkeypatch):
+    """만든 프로세스가 `os.link` 직후 멈췄다. 뒤에 온 프로세스는 디렉터리를 디스크에 남긴 뒤에만 번호를 쓴다."""
+    path, link, fsync, saved = tmp_path / "intents.json", os.link, os.fsync, []
+
+    def link_then_stop(*args):
+        link(*args)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(os, "link", link_then_stop)
+    with pytest.raises(KeyboardInterrupt):
+        load_intent_log_id(path)
+    monkeypatch.setattr(os, "fsync", lambda fd: (saved.append(stat.S_ISDIR(os.fstat(fd).st_mode)), fsync(fd)))
+    assert load_intent_log_id(path) and saved == [True]
+
+    def fail(fd):
+        raise OSError("disk")
+    monkeypatch.setattr(os, "fsync", fail)
+    with pytest.raises(OSError):
+        load_intent_log_id(path)
+
+
+def test_a_store_without_an_intent_log_id_is_refused(db):
+    with pytest.raises(ValueError):
+        _store(db, "")
 
 
 def _epoch(db, *, ready):

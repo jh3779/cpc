@@ -4,6 +4,7 @@
 웹 서버, 기관 운영 명령, 알림 worker를 모두 멈춘 뒤 실행한다. 대상은 `initialize_schema`로 만든 빈 DB다.
 웹·기관 원본은 읽기 전용으로 열고, 대상에는 한 트랜잭션으로 넣는다(실패하면 아무것도 남지 않는다).
 알림 원본은 옮기기 전에 쓰기를 막는 트리거를 건다(옛 worker가 다시 켜져도 새 알림을 잡지 못한다). 대상에 넣지 못하면 푼다.
+공용 DB를 쓰다가 설정을 뺀 동안 웹 DB에 생긴 계획은 `--add-plans`로 더한다(`add_plans`).
 임대가 남은 전송(`sending`·`needs_check`)이 있으면 옮기지 않는다. 세션은 옮기지 않는다(모두 다시 로그인).
 """
 import argparse
@@ -17,10 +18,9 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .db import Database
-from .discord_delivery_shared import alert_key, channel_alert_id, timestamp
+from .db import ENV_DB, Database, timestamp
+from .discord_delivery_shared import alert_key, channel_alert_id
 
-ENV_DB = "SERVER_GUARD_DB"
 _WEB_COPIED = ("users", "oauth_states", "plan_owners", "history")
 _ORG_COPIED = ("orgs", "members", "plans")
 # 이 명령이 행을 넣는 새 표. 옮겨졌는지는 이 표를 모두 봐야 안다(history만 있는 원본도 있다)
@@ -236,13 +236,39 @@ def _copy(target, web, web_left, org, org_left, deliveries, committing=None):
     return report
 
 
+def add_plans(target, web_path):
+    """이미 옮긴 공용 DB에, 웹 DB에만 있는 계획의 주인을 더한다. 있던 행은 고치지 않고, 주인이 다른 계획이 있으면 하나도 더하지 않는다.
+
+    옮길 것이 없던 서버는 표만 만들고 끝났을 수 있어 행이 없어도 받는다. 표가 없으면 실패한다.
+    """
+    web, _ = _read(web_path, _WEB_COPIED)
+    with target.transaction() as tx:
+        saved = {row["plan_id"]: row["github_id"] for row in tx.all("SELECT plan_id, github_id FROM plan_owners")}
+        differ = sum(saved.get(row["plan_id"], row["github_id"]) != row["github_id"] for row in web["plan_owners"])
+        if differ:
+            raise RuntimeError(f"계획 {differ}개의 주인이 공용 DB와 다르다. 더한 것은 없다")
+        known = {row["github_id"] for row in tx.all("SELECT github_id FROM users")}
+        people = {row["github_id"]: row for row in web["users"]}
+        new = [row for row in web["plan_owners"] if row["plan_id"] not in saved]
+        for github_id in sorted({row["github_id"] for row in new} - known):
+            person = people.get(github_id, {})
+            tx.insert("users", github_id=github_id, login=person.get("login"), first_seen=person.get("first_seen"),
+                      last_seen=person.get("last_seen"), revoke_epoch=0, link_version=0)
+        for row in new:
+            tx.insert("plan_owners", plan_id=row["plan_id"], github_id=row["github_id"], created_at=row["created_at"], is_migrated=1)
+    return {"added_plans": len(new), "already_there": len(web["plan_owners"]) - len(new)}
+
+
 def main(argv=None, env=None):
     env = os.environ if env is None else env
     parser = argparse.ArgumentParser(prog="python -m server_guard.db_migrate")
     parser.add_argument("--web", required=True, help="SERVER_GUARD_WEB_DB 파일")
     parser.add_argument("--org", help="SERVER_GUARD_ORG_DB 파일")
     parser.add_argument("--delivery", help="알림 전달 기록(notification_delivery) 파일")
+    parser.add_argument("--add-plans", action="store_true", help="이미 옮긴 공용 DB에, 웹 DB에만 있는 계획의 주인만 더한다")
     args = parser.parse_args(argv)
+    if args.add_plans and (args.org or args.delivery):
+        parser.error("--add-plans는 --web하고만 쓴다")
     url = env.get(ENV_DB, "").strip()
     if not url:
         print(f"{ENV_DB}를 설정한다", file=sys.stderr)
@@ -251,6 +277,9 @@ def main(argv=None, env=None):
         _read(args.web, _WEB_COPIED)    # 잘못 지정한 원본은 대상에 표를 만들기 전에 알린다
         _read(args.org, _ORG_COPIED)
         target = Database(url)
+        if args.add_plans:
+            print(json.dumps(add_plans(target, args.web), ensure_ascii=False, indent=2))
+            return 0
         _check_delivery(args.delivery, target)
         target.initialize_schema()
         report = migrate(target, args.web, args.org, args.delivery)

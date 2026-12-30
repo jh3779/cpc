@@ -3,23 +3,27 @@
 규칙(상태 전이·만료·같은 자원의 다른 표)은 `permit.py`의 것을 그대로 물려받고 저장만 바꾼다. 서버 여러 대가 같은 DB를 쓰면:
  * 갱신은 읽었던 상태가 그대로일 때만 쓴다. 그사이 바뀌었으면 처음부터 다시 읽고 규칙을 다시 적용한다.
  * 실행을 쥔 허가는 `permit_resources.active_resource_no`(유일)를 채워, 자원 하나에 확정 하나만 남게 DB가 막는다.
+ * 실행 확정한 서버를 `permits.confirmed_by`에 적고, 그 서버만 허가를 정산·되돌림·중단한다(K-97).
 
 저장할 수 없는 것은 예외를 내고, 호출자는 클라우드를 부르지 않는다: 게이트 통과 표가 아닌 것(지금 발급하는 곳이 없다),
 `github:<번호>`가 아닌 요청자·승인자(로그인을 끈 `owner` 포함), `resources`에 등록되지 않은 자원. `decision_id`는 아직 비운다.
 """
 import json
+import os
 import re
 import sqlite3
+import tempfile
+import uuid
+from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 
-from .db import Database, Duplicate
-from .discord_delivery_shared import timestamp
+from .db import Database, Duplicate, is_deadlock, timestamp
 from .permit import (
     HOLDING_STATES, Permit, PermitCode, PermitKind, PermitRecord, PermitState, StoreResult, _MapStore,
 )
 
 _ATTEMPTS = 8
-_MYSQL_DEADLOCK = 1213
 
 
 class PermitStoreUnavailable(OSError):
@@ -53,20 +57,67 @@ def _github_id(who):
     return int(match[1])
 
 
+def load_intent_log_id(path: str | os.PathLike[str]) -> str:
+    """의도 기록 파일을 가리키는 번호. 처음 부를 때 무작위로 만들어 `<경로>.id`에 두고, 그 뒤에는 늘 같은 값을 돌려준다.
+
+    서버 이름이나 경로가 아니라 파일 옆의 번호를 쓴다: 복구할 수 있는지는 그 의도 기록을 갖고 있는지에 달렸고, 이름과 경로는 서버끼리 같거나 재시작 때 바뀔 수 있다.
+    같은 파일을 쓰는 프로세스들은 번호도 같다. 바로가기 경로는 풀지 않는다: 의도 기록이 저장할 때 바로가기를 새 파일로 바꾸므로, 잠금 파일처럼 받은 경로를 따라간다. 번호 파일을 잃으면 전에 확정한 허가를 남의 것으로 보고 건드리지 않는다.
+    [알려진 한계] 디스크를 복제한 두 서버는 번호가 같아 서로를 가르지 못한다. 의도 기록만 잃고 번호가 남으면 호출이 나간 허가도 `호출 전 중단`으로 닫는다.
+    """
+    target = Path(f"{path}.id")
+    if not target.exists():
+        fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="ascii") as file:
+                file.write(uuid.uuid4().hex)
+                file.flush()
+                os.fsync(file.fileno())
+            try:
+                os.link(tmp, target)                     # 내용이 다 쓰인 파일만, 먼저 만든 하나만 남는다
+            except FileExistsError:
+                pass
+        finally:
+            os.unlink(tmp)
+    directory = os.open(target.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)                              # 전원이 나가 번호를 잃으면 확정해 둔 허가를 복구하지 못한다. 다른 프로세스가 방금 만든 것일 수 있어 늘 한다
+    finally:
+        os.close(directory)
+    value = target.read_text(encoding="ascii")
+    if not re.fullmatch(r"[0-9a-f]{32}", value):
+        raise ValueError(f"의도 기록 번호 파일을 읽을 수 없다: {target}")
+    return value
+
+
 class SharedPermitStore(_MapStore):
-    """클라우드 계정 하나의 위치 하나를 맡는다. 허가의 자원 ID를 그 범위의 `resources` 행으로 잇는다."""
+    """클라우드 계정 하나의 위치 하나를 맡는다. 허가의 자원 ID를 그 범위의 `resources` 행으로 잇는다.
 
-    def __init__(self, database: Database, *, cloud_account_id: str, location: str) -> None:
-        self.database, self._scope = database, (cloud_account_id, location)
+    `intent_log_id`는 이 저장소와 함께 쓰는 의도 기록의 번호(`load_intent_log_id`)다."""
 
-    def _transact(self, fn, *, write):
+    def __init__(self, database: Database, *, cloud_account_id: str, location: str, intent_log_id: str) -> None:
+        if not intent_log_id:
+            raise ValueError("의도 기록 번호가 없으면 다른 서버의 허가를 가를 수 없다")
+        self.database, self._scope, self._intent_log_id = database, (cloud_account_id, location), intent_log_id
+
+    def held_elsewhere(self, record: PermitRecord) -> bool:
+        """누가 확정했는지 비어 있어도 내 것으로 보지 않는다."""
+        return record.state in HOLDING_STATES and record.confirmed_by != self._intent_log_id
+
+    def _transact(self, fn, *, write, counting=False):
         for _ in range(_ATTEMPTS):
             try:
                 with self.database.transaction() as tx:
+                    if counting:
+                        # 삭제 수를 세는 확정은 계정마다 한 줄로 세운다. 저장은 자기 허가 행만 대조하므로, 없으면 서로 다른 자원의
+                        # 두 확정이 같은 수를 읽고 함께 상한을 넘는다. 다른 읽기보다 먼저 잡아야 기다린 뒤의 최신 기록을 센다.
+                        # 세는 범위는 이 저장소의 범위(계정·리전)다. 리전 행은 없어 계정 행을 잠근다.
+                        tx.all("SELECT cloud_account_id FROM cloud_accounts WHERE cloud_account_id = ?" + tx.for_update,
+                               (self._scope[0],))
                     before = self._load(tx)
                     records = dict(before)
                     result, changed = fn(records)
                     if changed:
+                        result = self._own(before, records, result)
                         self._save(tx, before, records)
                     return result
             except (Duplicate, _Changed):
@@ -76,9 +127,25 @@ class SharedPermitStore(_MapStore):
             except Exception as error:
                 if not _from_driver(error):
                     raise
-                if error.args[:1] != (_MYSQL_DEADLOCK,):
+                if not is_deadlock(error):
                     raise PermitStoreUnavailable(f"permit store failed: {type(error).__name__}") from error
         raise PermitStoreBusy("permit store is busy")
+
+    def _own(self, before, records, result):
+        """실행을 쥐면 내 번호를 적고 `발급됨`으로 돌아가면 지운다. 다른 서버가 쥔 허가의 변경은 거부하고 아무것도 바꾸지 않는다."""
+        for permit_id, record in records.items():
+            old = before.get(permit_id)
+            if old is None or old == record:
+                continue
+            if self.held_elsewhere(old):
+                records[permit_id] = old
+                return StoreResult(False, PermitCode.BAD_STATE, old)
+            if record.state is PermitState.ISSUED:
+                records[permit_id] = replace(record, confirmed_by=None)
+            elif record.state in HOLDING_STATES:
+                records[permit_id] = replace(record, confirmed_by=self._intent_log_id)
+            result = replace(result, record=records[permit_id])
+        return result
 
     def _load(self, tx):
         rows = tx.all(
@@ -94,7 +161,8 @@ class SharedPermitStore(_MapStore):
                 approver=f"github:{row['approver_github_id']}", policy_version=row["policy_version"],
                 issued_at=datetime.fromisoformat(row["issued_at"]), expires_at=datetime.fromisoformat(row["expires_at"]),
                 bound=json.loads(row["bound"]))
-            records[permit.permit_id] = PermitRecord(permit, PermitState(row["state"]), bool(row["retry_mark"]))
+            records[permit.permit_id] = PermitRecord(permit, PermitState(row["state"]), bool(row["retry_mark"]),
+                                                      confirmed_by=row["confirmed_by"])
         return records
 
     def _save(self, tx, before, records):
@@ -104,9 +172,10 @@ class SharedPermitStore(_MapStore):
                 self._insert(tx, record)
             elif old != record:
                 changed = tx.execute(
-                    "UPDATE permits SET state = ?, retry_mark = ? WHERE permit_id = ? AND state = ? AND retry_mark = ?",
-                    (record.state.value, int(record.retry_marked),
-                     permit_id, old.state.value, int(old.retry_marked)))
+                    "UPDATE permits SET state = ?, retry_mark = ?, confirmed_by = ? "
+                    "WHERE permit_id = ? AND state = ? AND retry_mark = ? AND COALESCE(confirmed_by, '') = ?",
+                    (record.state.value, int(record.retry_marked), record.confirmed_by,
+                     permit_id, old.state.value, int(old.retry_marked), old.confirmed_by or ""))
                 if changed != 1:
                     raise _Changed
             else:

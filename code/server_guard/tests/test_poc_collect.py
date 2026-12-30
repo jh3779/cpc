@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from server_guard.poc_collect import collect, main, write_report
+from server_guard.poc_collect import ANALYSIS_TOOLS, collect, main, write_report
 from server_guard.poc_fields import FIELD_NAMES, field
 
 ANSWERS = Path(__file__).parent / "data" / "poc" / "answers"
@@ -160,7 +160,7 @@ def test_secret_names_without_values_are_still_scored(tmp_path):
 
 def test_a_case_without_an_answer_is_not_scored(tmp_path):
     _save(tmp_path, _record("03", 0, _answer()))
-    result = collect([tmp_path], ANSWERS, ["03"])
+    result = collect([tmp_path], tmp_path / "no-answers", ["03"])
     assert _codes(result) == ["answer_missing_or_invalid"] and result["rows"] == []
 
 
@@ -174,6 +174,18 @@ def test_report_keeps_unmeasured_apart_from_zero_and_never_overwrites(tmp_path):
     assert source.read_bytes() == before
     with pytest.raises(FileExistsError):
         write_report(out, collect([runs], ANSWERS, ["01"]))
+
+
+def test_a_value_utf8_cannot_hold_does_not_stop_the_report(tmp_path):
+    odd = "pip\ud800"
+    runs = tmp_path / "runs"
+    _save(runs, _record("01", 0))
+    runs.joinpath("01_arm1.json").write_text(json.dumps(_record("01", 1, {**_answer(), "build_tool": field("confirmed", odd)})), encoding="utf-8")
+    scores, report = write_report(tmp_path / "out", collect([runs], ANSWERS, ["01"]))
+    [changed] = json.loads(scores.read_text(encoding="utf-8"))["changes"][0]["changed"]
+    text = report.read_text(encoding="utf-8")
+    assert changed["field"] == "build_tool" and odd in json.loads(changed["after_value"].split(": ", 1)[1])
+    assert "pip\\ud800" in text and "| 01 | 0 | success |" in text
 
 
 def _databases(status, *names):
@@ -225,6 +237,106 @@ def test_equal_case_counts_from_different_cases_are_told_apart(tmp_path):
     assert "| 0 | 02 | 1 | 2 | 0 | 0 | 1.00 | 1.00 | 1.00 |" in section
     assert "| 1 | 05 | 1 | 0 | 0 | 1 | - | 0.00 | 0.00 |" in section
     assert "사례 목록이 다른 방식끼리는 점수를 바로 비교하지 않는다" in section
+
+
+def test_filled_values_and_budget_stops_are_counted_per_arm(tmp_path):
+    left = [{"code": "tool_not_called", "tool": "analyze_stack"}, {"code": "tool_not_called", "tool": "analyze_env_db"}, {"code": "llm_field_replaced", "field": "port"}]
+    _save(tmp_path / "runs", _record("01", 0))
+    _save(tmp_path / "runs", _record("01", 2, errors=left))
+    _save(tmp_path / "runs", _record("01", 3, run_status="partial_failure", stop_reason="tokens"))
+    result = collect([tmp_path / "runs"], ANSWERS, ["01"])
+    assert [(note["arm"], note["tools_not_called"], note["fields_replaced"]) for note in result["notes"]] == [
+        (0, [], []), (2, ["analyze_stack", "analyze_env_db"], ["port"]), (3, [], [])]
+    section = _filled_section(tmp_path, result)
+    assert "| 0 | 1 | 1 | 0 | 0 | 0 | 0 |" in section and "| 2 | 1 | 1 | 2 | 1 | 0 | 0 |" in section and "| 3 | 1 | 1 | 0 | 0 | 1 | 0 |" in section
+    assert "| 01 | 2 | 함 | analyze_stack, analyze_env_db | port | 아님 | 아님 |" in section and "| 01 | 3 | 함 | 없음 | 없음 | tokens | 아님 |" in section
+    assert "| 01 | 0 |" not in section
+
+
+def _filled_section(tmp_path, result):
+    _, report = write_report(tmp_path / "out", result)
+    return report.read_text(encoding="utf-8").split("## 코드가 채운 값과 예산 상한")[1].split("## 시간")[0]
+
+
+def test_results_that_are_not_scored_are_still_counted_as_stopped(tmp_path):
+    """채점에서 빠졌다고 0건으로 보이면 안 된다. 전체 호출 상한은 사례별 예산과 칸이 다르다."""
+    _save(tmp_path / "runs", _record("01", 1, {**_answer(), "port": field("confirmed", "8000")}, stop_reason="cost"))
+    _save(tmp_path / "runs", _record("01", 2, stop_reason="tokens", errors=[{"code": "audit_bad_line"}, {"code": "tool_not_called", "tool": "analyze_stack"}]))
+    _save(tmp_path / "runs", _record("01", 3, stop_reason="calls", errors=[{"code": "llm_call_cap"}, {"code": "audit_failed"}]))
+    result = collect([tmp_path / "runs"], ANSWERS, ["01"])
+    assert result["rows"] == [] and [(note["arm"], note["budget_stop"], note["call_cap"]) for note in result["notes"]] == [
+        (1, "cost", False), (2, "tokens", False), (3, None, True)]
+    section = _filled_section(tmp_path, result)
+    assert "| 1 | 1 | 0 | 0 | 0 | 1 | 0 |" in section and "| 2 | 1 | 0 | 1 | 0 | 1 | 0 |" in section and "| 3 | 1 | 0 | 0 | 0 | 0 | 1 |" in section
+    assert "| 01 | 2 | 안 함 | analyze_stack | 없음 | tokens | 아님 |" in section and "| 01 | 3 | 안 함 | 없음 | 없음 | 아님 | 닿음 |" in section
+
+
+@pytest.mark.parametrize("scenes, budget_stop, call_cap", [
+    ({"language": "tokens_limit", "entrypoint": "call_cap"}, "tokens", True), ({"language": "tokens_limit", "entrypoint": "audit_failed"}, "tokens", False),
+    ({"entrypoint": "call_cap"}, None, True), ({"entrypoint": "audit_failed"}, None, False), ({"build_run": "cost_limit"}, "cost", False), ({}, None, False),
+])
+@pytest.mark.parametrize("name_order", [False, True])      # 역할 이름순으로 다시 저장한 결과도 같게 센다
+def test_a_role_out_of_budget_is_counted_even_when_a_later_role_ends_the_run(tmp_path, scenes, budget_stop, call_cap, name_order):
+    from server_guard.agent_run_mock import mock_run_agent
+    from server_guard.poc_arm3 import run_arm3
+    record = run_arm3(tmp_path, case_id="01", commit="c", budget=None, model="m", synthetic_confirmed=True,
+                      agent=lambda role, **_: mock_run_agent(role, scenes.get(role, "success")))
+    if name_order:
+        record["roles"] = dict(sorted(record["roles"].items()))
+    _save(tmp_path / "runs", record)
+    (note,) = collect([tmp_path / "runs"], ANSWERS, ["01"])["notes"]
+    assert (note["budget_stop"], note["call_cap"]) == (budget_stop, call_cap)
+
+
+def test_a_result_without_an_answer_is_still_counted(tmp_path):
+    _save(tmp_path / "runs", _record("01", 2, stop_reason="tokens"))
+    result = collect([tmp_path / "runs"], tmp_path / "no-answers", ["01"])
+    assert result["rows"] == [] and result["notes"][0]["budget_stop"] == "tokens"
+
+
+@pytest.mark.parametrize("code, key", [("tool_not_called", "tool"), ("llm_field_replaced", "field")])
+@pytest.mark.parametrize("name", ["PLACEHOLDER-NAME", ["port"], None])
+def test_a_name_that_is_not_ours_is_reported_without_its_text(tmp_path, code, key, name):
+    _save(tmp_path / "runs", _record("01", 2, errors=[{"code": code, key: name}]))
+    result = collect([tmp_path / "runs"], ANSWERS, ["01"])
+    assert result["problems"] == [{"code": "invalid_error_name", "case": "01", "arm": 2, "error": code, "key": key}]
+    assert len(result["rows"]) == 1 and result["notes"][0]["tools_not_called"] == result["notes"][0]["fields_replaced"] == []
+    for path in write_report(tmp_path / "out", result):
+        assert "PLACEHOLDER-NAME" not in path.read_text(encoding="utf-8")
+
+
+def _spent(module, elapsed, calls=1, **extra):
+    return {"module": module, "calls": calls, "elapsed_ms": elapsed, "cpu_ms": 1.0, **extra}
+
+
+def test_module_times_are_summed_per_arm_with_the_slowest_first(tmp_path):
+    def measured(*modules):
+        return {"elapsed_ms": 5, "cpu_ms": None, "max_memory_mb": None, "modules": list(modules)}
+    _save(tmp_path / "runs", _record("01", 3, measurements=measured(_spent("analyze_stack", 10.0, role="language"), _spent("llm", 100.0, 2, role="language"),
+                                                                    _spent("llm", 50.0, 2, role="db_env"))))
+    _save(tmp_path / "runs", _record("02", 3, errors=[{"code": "audit_failed"}], measurements=measured(_spent("llm", 240.0, 3))))
+    _save(tmp_path / "runs", _record("01", 0))                                            # 이 칸이 없던 기록
+    result = collect([tmp_path / "runs"], ANSWERS, ["01", "02"])
+    assert _codes(result) == ["audit_failed"]
+    _, report = write_report(tmp_path / "out", result)
+    section = report.read_text(encoding="utf-8").split("## 모듈별 시간")[1].split("## 필드별")[0]
+    assert section.index("| 3 | llm | 2 | 7 | 390.0 | 0.97 | 195.0 | 240.0 (02) | 3.0 |") < section.index("| 3 | analyze_stack | 1 | 1 | 10.0 | 0.03 | 10.0 | 10.0 (01) | 1.0 |")
+    assert "| 0 |" not in section and "부른 횟수" in section
+
+
+@pytest.mark.parametrize("modules", ["PLACEHOLDER", [_spent("PLACEHOLDER", 1.0)], [_spent("llm", "PLACEHOLDER")], [_spent("llm", -1)], [_spent("llm", True)], ["PLACEHOLDER"],
+                                     [_spent("llm", 10 ** 400)], [_spent("llm", 1.0, 10 ** 400)], [_spent("llm", 1e308), _spent("llm", 1e308)]])
+def test_a_module_line_that_is_not_ours_is_reported_without_its_text(tmp_path, modules):
+    _save(tmp_path / "runs", _record("01", 2, measurements={"elapsed_ms": 5, "modules": modules}))
+    result = collect([tmp_path / "runs"], ANSWERS, ["01"])
+    assert result["problems"] == [{"code": "invalid_module", "case": "01", "arm": 2}] and result["modules"] == [] and len(result["rows"]) == 1
+    for path in write_report(tmp_path / "out", result):
+        assert "PLACEHOLDER" not in path.read_text(encoding="utf-8")
+
+
+def test_the_tool_names_are_the_ones_the_agents_use():
+    from server_guard.poc_arm3 import ROLE_TOOLS
+    assert ANALYSIS_TOOLS == tuple(ROLE_TOOLS.values())
 
 
 def test_out_folder_must_differ_from_the_run_folder(tmp_path):

@@ -89,10 +89,10 @@ def test_unusable_response_is_an_error_but_its_usage_is_kept(server, tmp_path, m
 def fail_on(monkeypatch, *statuses):
     real = llm_arm._append_audit
 
-    def append(path, entry):
+    def append(path, entry, reserved_in):
         if entry["status"] in statuses:
             raise OSError("disk")
-        real(path, entry)
+        real(path, entry, reserved_in)
     monkeypatch.setattr(llm_arm, "_append_audit", append)
 
 

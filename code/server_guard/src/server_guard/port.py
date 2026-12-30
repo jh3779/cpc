@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Callable, Iterable, Protocol
 
-from .model import DbSnapshot, Event, OldestLogEvent, ResourceSpec, RestoreCheck, Resource, Snapshot
+from .model import DbSnapshot, Event, OldestLogEvent, ResourceSpec, RestoreCheck, Resource, Snapshot, SnapshotLock
 
 
 class CloudError(Exception):
@@ -66,8 +66,9 @@ class ClaimingDeletePort:
     """공용 선점으로 호출이 지연되는 어댑터. 선점 후 공급자 위임 직전에 전달받은 검사를 실행한다.
 
     `recheck()`는 대상·백업을 다시 읽는 검사다(시간이 걸린다). 어댑터는 그 뒤에 자기 점유·세대·동결을 대조하고,
-    마지막으로 `recheck(final=True)`를 부른다 — 파일·클라우드를 읽지 않고 시계로 승인 만료만 보는 검사라서, 이 뒤에
-    남는 대기는 공급자 호출뿐이다."""
+    마지막으로 `recheck(final=True)`를 부른다 — 대상·백업을 다시 읽지 않고 승인 만료를 시계로 본다. 공용 선점으로 감쌌으면
+    그 전에 선점 DB와 원장 파일을 읽어 점유·동결을 다시 본다. 이 뒤에 남는 대기는 공급자 호출뿐이다. 어댑터가 `final=True`
+    앞에서 끝낸 자기 확인은 이 조회를 기다리는 동안 바뀔 수 있다."""
 
     def delete(self, resource_id: str, kind: str | None = None, *, recheck: Callable[..., None] | None = None) -> None:
         raise NotImplementedError
@@ -88,6 +89,8 @@ class CloudPort(Protocol):
     def set_tag(self, resource_id: str, key: str, value: str) -> None: ...
     def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str: ...
     def list_snapshots(self, volume_id: str | None = None) -> list[Snapshot]: ...
+    def lock_snapshot(self, snapshot_id: str, days: int) -> None: ...   # 지금부터 `days`일 동안 지울 수 없게 한다(D-149 ①). 푸는 메서드는 두지 않는다
+    def snapshot_lock(self, snapshot_id: str) -> SnapshotLock | None: ...   # None = 잠기지 않았다고 확인함. 읽지 못하면 예외
     def start_restore_check(self, snapshot_id: str) -> str: ...
     def restore_check_status(self, task_id: str) -> RestoreCheck: ...
     def create_db_snapshot(self, db_instance_id: str, tags: dict[str, str] | None = None) -> str: ...
@@ -105,5 +108,5 @@ METHODS = (
     "list_inventory", "get", "lookup_events", "stop", "start", "set_tag",
     "create_snapshot", "list_snapshots", "start_restore_check", "restore_check_status",
     "create_db_snapshot", "list_db_snapshots", "start_db_restore_check", "db_restore_check_status",
-    "delete", "create", "oldest_log_event", "set_log_retention",
+    "delete", "create", "oldest_log_event", "set_log_retention", "lock_snapshot", "snapshot_lock",
 )

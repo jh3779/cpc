@@ -510,7 +510,7 @@ def test_documented_citations_with_a_symbol_point_at_that_symbol(module):
 
 
 def test_documented_executor_citations_do_not_use_an_abbreviated_line_tail():
-    """#305 5차 자동 리뷰: `executor.py:줄` 인용 뒤에 파일 이름 없이 `:줄`만 잇는 줄임 표기(「`executor.py:818` … `:802`줄」)는 위치 검사가 닿지 않아
+    """#305 5차 자동 리뷰: `executor.py:줄` 인용 뒤에 파일 이름 없이 `:줄`만 잇는 줄임 표기(「`executor.py:833` … `:817`줄」)는 위치 검사가 닿지 않아
     코드가 움직여도 낡은 채 남는다 — 다음 다른 파일 인용 전까지 같은 줄의 줄임 꼬리를 금지하고 전체 인용(`executor.py:줄`)만 허용한다."""
     import re
     from pathlib import Path

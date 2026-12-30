@@ -24,6 +24,8 @@ class ProviderProfile:
     # 사라지는 볼륨의 안전망(`safety_nets`: Recycle Bin 보관·백업 뒤 붙임 기록, D-099 ⑤)을 적용하는가. 둘 다 AWS(EBS) 개념이라 같은 기능이 없는 클라우드는 끈다 —
     # 끄면 그 클라우드의 볼륨 삭제에는 이 두 확인이 없다(그 클라우드의 대응 기능은 정하지 않았다 ⬜).
     volume_safety_nets: bool = True
+    # 서버·볼륨을 지우기 전에 백업 스냅샷이 잠겨 있어야 하는가(`backup_lock`, D-149 ①). EBS 스냅샷 잠금이 없는 클라우드는 끈다(대응 기능은 정하지 않았다 ⬜).
+    backup_lock: bool = True
     # 사용처가 없는 역할을 지우기 전에 **역할 자체**를 한 번 더 보는 규칙(D-101 ④). 보류 사유 코드를 돌려주고, 통과면 None. 규칙이 없는 클라우드는 기본값(항상 통과)이다.
     role_hold: Callable[[Any, Role], str | None] = lambda cloud, role: None
 

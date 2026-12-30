@@ -40,10 +40,10 @@ FAR = datetime(2099, 1, 1, tzinfo=timezone.utc)
 def account(org="org_alpha01", acct=ACCT, ext="link-value-alpha-0001"):
     role = f"arn:aws:iam::{acct}:role/cpc-"
     return OrgCloudAccount(org_ref=org, account_id=acct, tag_prefix="cpc-", external_id=ext, read_role_arn=role + "read",
-                           delete_role_arn=role + "delete", tag_role_arn=role + "tag", template_version="org-setup-v05")
+                           delete_role_arn=role + "delete", tag_role_arn=role + "tag", template_version="org-setup-v07")
 
 
-MINE = ReadBinding("member-1", "org_alpha01", 1, 1, account(), frozenset({REGION}), "org-setup-v05")
+MINE = ReadBinding("member-1", "org_alpha01", 1, 1, account(), frozenset({REGION}), "org-setup-v07")
 THEIRS = replace(MINE, org="org_beta002", account=account("org_beta002", OTHER_ACCT, "link-value-beta-00002"))
 
 
@@ -93,6 +93,7 @@ class Hold:
 
     def __enter__(self):
         self._org.held, self._org.holds = True, self._org.holds + 1
+        return self._org.still_held
 
     def __exit__(self, *_exc):
         self._org.held = False
@@ -107,7 +108,7 @@ class Org:
         self.w, self.sts, self.calls, self.hooks = World(), Sts(), [], {}
         self.active, self.owner, self.now = MINE, OWNER, None
         self.on_lookup, self.lookups, self.lookups_before_delete = lambda: None, 0, 0
-        self.held, self.holds, self.release_error = False, 0, None
+        self.held, self.holds, self.release_error, self.still_held = False, 0, None, lambda: None
         self.hooks["delete"] = lambda: setattr(self, "lookups_before_delete", self.lookups)
         self.rid = self.group(TAGS if tags is None else tags)
         self.cloud = self.connect()
@@ -529,8 +530,9 @@ def test_a_freeze_during_the_last_connection_lookup_stops_the_delete(claim_env):
 def test_the_connection_is_held_from_the_last_checks_until_the_delete_returns():
     o, seen = Org(), []
     o.hooks["delete"] = lambda: seen.append(("delete", o.held))
+    o.still_held = lambda: seen.append(("still held", o.held))
     o.cloud.delete(o.rid, recheck=lambda final=False: seen.append((f"recheck final={final}", o.held)))
-    assert seen == [("recheck final=False", False), ("recheck final=False", True), ("recheck final=True", True), ("delete", True)]
+    assert seen == [("recheck final=False", False), ("recheck final=False", True), ("still held", True), ("recheck final=True", True), ("delete", True)]
     assert o.holds == 1 and not o.held and o.held_for == (MINE, PLAN)
 
 
@@ -546,6 +548,28 @@ def test_a_connection_that_cannot_be_held_deletes_nothing(error):
     assert result.status == "DENIED"
     o.assert_nothing_deleted(assumed=1)
     assert o.execute().status == "EXECUTED"                       # 승인은 쓰이지 않았다
+
+
+def _lost():
+    raise ConnectionResetError("lock connection is gone")
+
+
+@pytest.mark.parametrize("still_held", [_lost, None])
+def test_a_hold_that_was_lost_or_cannot_be_checked_deletes_nothing(still_held):
+    o = Org()
+    o.still_held = still_held
+    assert o.execute().status == "DENIED"
+    o.assert_nothing_deleted(assumed=1)
+    o.still_held = lambda: None
+    assert o.execute().status == "EXECUTED"                       # 승인은 쓰이지 않았다
+
+
+def test_a_freeze_while_the_hold_is_checked_is_still_seen(claim_env):  # noqa: F811
+    """연결을 확인하는 DB 조회도 시간이 걸린다. 그 사이의 동결을 놓치지 않게 공용 선점은 그 뒤에 한 번 더 본다."""
+    o, claims = Org(), shared_claims.open_checked(claim_env)
+    o.still_held = lambda: claims.freeze_for_cutover(1, 0)
+    assert o.execute(cloud=shared_claims.ClaimingCloud(o.cloud, claims, "aws/org")).status != "EXECUTED"
+    o.assert_nothing_deleted(assumed=1)
 
 
 def test_a_refusal_while_the_connection_is_held_lets_go_of_it():
@@ -592,7 +616,7 @@ def test_disconnecting_during_the_last_claim_check_waits_for_the_delete(claim_en
         return ensure(*args)
     monkeypatch.setattr(claims, "ensure_current", disconnect_first)
     assert o.execute(cloud=shared_claims.ClaimingCloud(cloud, claims, "aws/org")).status == "EXECUTED"
-    assert tried == [0] and len(o.deletes) == 1
+    assert tried == [0, 0] and len(o.deletes) == 1
     store.disconnect(MINE.org)                                     # 삭제가 끝나면 끊을 수 있고, 그 뒤로는 읽지도 못한다
     with pytest.raises(AccessDenied):
         cloud.get(o.rid)

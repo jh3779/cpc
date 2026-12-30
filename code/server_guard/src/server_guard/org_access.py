@@ -189,12 +189,14 @@ class OrgStore:
 
     @contextmanager
     def lease(self, expected, plan_id, alive):
-        """읽기 임대: 공유 잠금을 쥔 동안 회수·연결 변경의 커밋이 기다린다."""
+        """읽기 임대: 공유 잠금을 쥔 동안 회수·연결 변경의 커밋이 기다린다. 아직 유효한지 다시 확인하는 함수를 준다."""
         with self._db("BEGIN") as db:
-            current = self._binding(db, expected.member, expected.org, expected.account.account_id, plan_id)
-            if current != expected or not alive():
-                raise PermissionError("inactive binding")
-            yield
+            def still_held():
+                current = self._binding(db, expected.member, expected.org, expected.account.account_id, plan_id)
+                if current != expected or not alive():
+                    raise PermissionError("inactive binding")
+            still_held()
+            yield still_held
 
     def admin_record(self, member, org, team):
         """한 트랜잭션에서 읽은 (현재 역할·소속 세대, 최신 사건, 이력 문서). 소속이 없거나 이력이 없으면 None."""
@@ -481,14 +483,15 @@ def main(argv=None, env=None):
     return 0
 
 
-OLD_TEMPLATES, NEW_TEMPLATE = ("org-setup-v02", "org-setup-v03", "org-setup-v04"), "org-setup-v05"
+OLD_TEMPLATES, NEW_TEMPLATE = ("org-setup-v02", "org-setup-v03", "org-setup-v04", "org-setup-v05", "org-setup-v06"), "org-setup-v07"
 
 
 def _upgrade_template(store, org):
     """지금 연결된 기관의 `OLD_TEMPLATES` 기록만 `NEW_TEMPLATE`로 올린다. 대상 확인과 저장이 한 트랜잭션이라, 먼저 들어온 연결 끊기를 덮어쓰지 않는다.
     계정·접두어·External ID·리전은 저장된 값을 그대로 쓰고, 연결 세대를 올려 진행 중이던 조회를 거절시킨다."""
+    marks = ", ".join("?" * len(OLD_TEMPLATES))
     with store._db("BEGIN IMMEDIATE") as db:
-        row = db.execute("SELECT account_id, tag_prefix, external_id FROM orgs WHERE org=? AND active=1 AND template IN (?, ?, ?)",
+        row = db.execute(f"SELECT account_id, tag_prefix, external_id FROM orgs WHERE org=? AND active=1 AND template IN ({marks})",
                          (org, *OLD_TEMPLATES)).fetchone()
         if row is None:
             raise ValueError("no connected organization with the previous template")

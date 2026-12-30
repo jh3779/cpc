@@ -112,7 +112,9 @@ def mock_run_agent(role: str | None, scenario: str = "success") -> dict[str, Any
         "errors": [{"code": code, **tag} for code in codes], "fields": fields,
         "usage": _usage(calls, lost is not None, file_calls, rejected),
         "llm_calls": [_llm_call(role, lost if i == calls - 1 else None) for i in range(calls)],
-        "tool_log": [dict(entry) for entry in log], "elapsed_ms": 100 * calls,
+        "tool_log": [dict(entry) for entry in log],
+        "modules": [{**tag, "module": "llm", "calls": calls, "elapsed_ms": 90.0 * calls, "cpu_ms": 1.0 * calls}] if calls else [],
+        "elapsed_ms": 100 * calls,
     }
 
 
@@ -129,4 +131,5 @@ def _llm_call(role: str | None, lost: str | None) -> dict[str, Any]:
     return {"call_id": uuid4().hex, "role": role, "status": lost or "ok",
             "billed": None if failed else True, "ts": "2026-12-31T01:00:00+00:00", "model_requested": "mock",
             "model_actual": None if failed else "mock", "prompt_sha256": "0" * 64,
-            "usage": None if failed else {"prompt_tokens": 1000, "completion_tokens": 100}}
+            "usage": None if failed else {"prompt_tokens": 1000, "completion_tokens": 100},
+            "elapsed_ms": None if lost == "unknown" else 90}

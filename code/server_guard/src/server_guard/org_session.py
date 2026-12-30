@@ -30,6 +30,7 @@ from .port import METHODS, AccessDenied, ClaimingDeletePort, CloudError, CloudTi
 READS = frozenset({
     "list_inventory", "get", "lookup_events", "access_events", "stop_events", "attach_events", "delete_calls", "recycle_bin_rules",
     "list_snapshots", "list_db_snapshots", "oldest_log_event", "security_group_users", "read_protection",
+    "snapshot_lock",
 })
 _REFUSED_WRITES = frozenset(METHODS) - READS - {"delete"}
 _RENEW_BEFORE = timedelta(minutes=1)                      # 읽기 역할은 만료 1분 전부터 새로 맡는다
@@ -80,12 +81,13 @@ def _provider_request_id(exc: Exception) -> str | None:
 
 class OrgCloud(ClaimingDeletePort):
     def __init__(self, binding: ReadBinding, *, plan_id: str, region: str, resolve_plan: Callable[[str, str, str, str], ReadBinding | None],
-                 plan_owner: Callable[[str, str], str], hold_connection: Callable[[ReadBinding, str], ContextManager[Any]],
+                 plan_owner: Callable[[str, str], str], hold_connection: Callable[[ReadBinding, str], ContextManager[Callable[[], None]]],
                  sts: Any, session_name: str,
                  cloud_factory: Callable[[AwsSession], Any] = _boto3_cloud, now: Callable[[], datetime] | None = None) -> None:
         """resolve_plan(회원, 기관, 계정, 계획)은 지금 유효한 소속·연결을, plan_owner(기관, 계획)은 서비스가 기록한 만든 사람 ID를 준다.
         hold_connection(연결, 계획)은 `resolve_plan`과 **같은 권한 원본**의 읽기 임대다: 지금도 유효한 연결일 때만 열리고, 열려 있는 동안
-        연결 해제·재연결·소속 회수가 저장되지 않아야 한다(`org_access.OrgStore.lease`). `sts`는 브로커 자격으로 만든 클라이언트다."""
+        연결 해제·재연결·소속 회수가 저장되지 않아야 한다(`org_access.OrgStore.lease`). 열면서 「아직 붙잡고 있는가」를 확인하는 함수를
+        준다 — 잠금이 풀렸거나 연결이 바뀌었으면 예외를 낸다. `sts`는 브로커 자격으로 만든 클라이언트다."""
         require_consistent(binding, region)
         if type(plan_id) is not str or not PLAN_ID_PATTERN.fullmatch(plan_id):
             raise PermissionError("invalid plan")
@@ -146,24 +148,25 @@ class OrgCloud(ClaimingDeletePort):
                                       plan_id=self._plan_id, owner_ref=owner, duration_seconds=MIN_SESSION_SECONDS)
             deleter = self._cloud_factory(session)
             target = self._require_recorded(resource_id, owner)          # 역할을 맡는 동안 태그가 바뀌었을 수 있다
-        with self._connection_held():
-            # 연결 대조를 먼저 끝내고 재확인한다 — 바깥의 공용 선점은 재확인 끝에서 동결 여부를 보므로, 그 뒤에 조회를 더하면
-            # 조회하는 동안의 동결을 놓친다. 재확인하는 동안의 연결 해제는 임대가 막는다.
+        with self._connection_held() as still_held:
+            # 재확인하는 동안의 연결 해제는 임대가 막고, 그사이 임대를 잃었는지는 재확인 뒤에 임대에 직접 묻는다.
+            # 바깥의 공용 선점은 마지막 확인(final=True)에서 동결 여부를 다시 본다 — 그 뒤에는 조회를 더하지 않는다.
             with _nothing_deleted_yet():
                 require_session(self._binding, self._resolve, session, region=self._region, role_arn=account.delete_role_arn, now=self._now)
                 recheck()
+                still_held()
                 recheck(final=True)
             with _outcome_known_to_executor():
                 deleter.delete(resource_id, target.kind)  # 방금 확인한 종류로 지운다 — 삭제 역할로는 종류를 다시 조회할 수 없다
 
     @contextmanager
-    def _connection_held(self) -> Iterator[None]:
+    def _connection_held(self) -> Iterator[Callable[[], None]]:
         """연결을 붙잡지 못하면 삭제하지 않는다. 놓다가 난 오류는 기록만 한다 — 삭제 결과가 이미 정해진 뒤라 결과를 바꾸면 안 된다."""
         with _nothing_deleted_yet():
             held = self._hold_connection(self._binding, self._plan_id)
-            held.__enter__()
+            still_held = held.__enter__()
         try:
-            yield
+            yield still_held
         finally:
             try:
                 held.__exit__(None, None, None)
