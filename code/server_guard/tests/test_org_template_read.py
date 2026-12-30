@@ -1,7 +1,6 @@
 """기관 설정 템플릿의 읽기 역할이 삭제 게이트의 조회를 할 수 있는지 — v05: 보안 그룹의 사용처, v06: CloudTrail 기록과 휴지통 규칙. AWS를 호출하지 않는다."""
 from __future__ import annotations
 
-import copy
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -33,10 +32,10 @@ def test_v05_differs_from_v04_only_in_one_read_permission(gen):  # noqa: F811
 EVIDENCE_READS = {"cloudtrail:LookupEvents", "rbin:ListRules", "rbin:GetRule"}
 
 
-def test_v06_differs_from_v05_only_in_the_deletion_evidence_reads(gen, template):  # noqa: F811
-    """v05는 기록으로 두고 고치지 않는다 — 더한 읽기 문장 하나와 버전 표기를 되돌리면 v05와 같아야 한다."""
+def test_v06_differs_from_v05_only_in_the_deletion_evidence_reads(gen):  # noqa: F811
+    """둘 다 기록이라 고치지 않는다 — 더한 읽기 문장 하나와 버전 표기를 되돌리면 v05와 같아야 한다."""
     old = json.loads((gen.POLICY_DIR / "CFN템플릿-기관설정-v05.json").read_text(encoding="utf-8"))
-    back = copy.deepcopy(template)
+    back = json.loads((gen.POLICY_DIR / "CFN템플릿-기관설정-v06.json").read_text(encoding="utf-8"))
     added = back["Resources"]["ReadRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"].pop(1)
     assert added == {"Sid": "ReadDeletionEvidenceWithoutResourceLevel", "Effect": "Allow", "Action": ["cloudtrail:LookupEvents", "rbin:ListRules", "rbin:GetRule"],
                      "Resource": "*"}

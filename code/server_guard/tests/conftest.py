@@ -38,13 +38,15 @@ class World:
         iid = self.fake.add_instance(tags=t, volume_ids=[vid], last_activity_ago=last_activity_ago, stopped_ago=stopped_ago)   # 삭제는 멈춘 서버만(D-099) — 실행 중이 필요하면 None
         return iid, vid
 
-    def backup(self, vid, age=timedelta(hours=1), corrupted=False, verify=True):
+    def backup(self, vid, age=timedelta(hours=1), corrupted=False, verify=True, locked=True):
         owner = self.fake._resources.get(self.fake._resources[vid].attached_to)
         tags = stop_proof_tags(owner) if owner is not None else {}              # 멈춘 서버의 백업은 CPC가 뜬 것처럼 태그를 단다
         sid = self.fake.seed_snapshot(vid, age=age, corrupted=corrupted, tags=tags)
         if verify:
             self.verifier.request(vid)
             self.clock.advance(timedelta(minutes=21))   # 복원 검사 지연보다 길게
+        if locked:
+            self.fake.lock_snapshot(sid, 14)            # 정리 흐름은 승인을 묻기 전에 잠근다(D-149 ①)
         return sid
 
     def db_backup(self, db_id, age=timedelta(hours=1), verify=True):
