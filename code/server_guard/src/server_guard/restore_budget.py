@@ -73,16 +73,22 @@ class _Base:
     def _transaction(self) -> contextlib.AbstractContextManager[list[dict[str, Any]]]:    # pragma: no cover
         raise NotImplementedError
 
+    def _limits(self, api: str) -> tuple[int, int, tuple[str, ...]]:
+        """(검사 하나의 상한, 하루 상한, 함께 세는 API). 기본은 한 원장의 모든 호출을 함께 센다."""
+        return self.PER_CHECK, self.PER_DAY, self.ALLOWED_APIS
+
     def reserve(self, *, check_id: str, api: str, day: str, account: str, region: str) -> Reservation:
         _validate(check_id, api, day, account, region, self.ALLOWED_APIS)
+        per_check, per_day, counted = self._limits(api)
         refused: str | None = None
         reservation: Reservation | None = None
         try:
             with self._transaction() as records:
-                if _count(records, check_id) >= self.PER_CHECK:
+                same = [r for r in records if r.get("api") is None or r["api"] in counted]          # `api` 칸이 없는 손상된 행도 센다(막는 쪽)
+                if _count(same, check_id) >= per_check:
                     refused = "check"
                 # 하루 합계는 모든 검사의 예약을 센다
-                elif sum(1 for r in _calls(records) if (r["day"], r["account"], r["region"]) == (day, account, region)) >= self.PER_DAY:
+                elif sum(1 for r in _calls(same) if (r["day"], r["account"], r["region"]) == (day, account, region)) >= per_day:
                     refused = "day"
                 seq = (records[-1]["seq"] + 1) if records else 1
                 row = {"seq": seq, "check_id": check_id, "api": api, "day": day, "account": account, "region": region}

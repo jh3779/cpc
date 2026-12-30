@@ -416,6 +416,62 @@ def test_a_first_backup_too_shallow_to_delete_still_blocks_the_whole_cleanup():
     assert session.backup == "failed" and session.backup_holds == {}
 
 
+def _check_ends_as(session, status_name, *, except_snapshot=None):
+    """복원 검사의 결과를 이 상태로 바꾼다(`except_snapshot`의 결과는 그대로)."""
+    status = session.pipeline.verifier.status
+
+    def changed(volume_id):
+        st = status(volume_id)
+        return replace(st, check=RestoreCheck(status_name, "content")) if st and st.check and st.snapshot_id != except_snapshot else st
+    session.pipeline.verifier.status = changed
+
+
+@pytest.mark.parametrize("ended", ["INCONCLUSIVE", "BUDGET_EXHAUSTED"])
+def test_a_replacement_backup_checked_without_a_conclusion_holds_only_its_volume(ended):
+    """교체 백업의 검사가 결론 없이 끝났으면 같은 스냅샷을 다시 검사하지 않는다. 그 볼륨만 이유와 함께 빼고 나머지는 승인할 수 있어야 한다."""
+    backend, session, by_kind = _web(lambda: False)
+    volume = by_kind["volume"].resource_id
+    _check_ends_as(session, ended, except_snapshot=_web_short_lock(session, volume))
+    for _ in range(2):                                                                   # 다시 눌러도 같다
+        backend.backup("p1")
+        assert session.backup == "done" and session.backup_holds[volume][1] == "restore_pending"
+    backend.submit("p1", "approve", True, "initial")
+    assert session.results[by_kind["instance"].resource_id].outcome == "EXECUTED"
+    assert volume not in session.results and session.cloud.get(volume).id == volume
+    assert _row(backend, session, volume) == ("보류 · 실행 안 함", "사유 코드 restore_pending")
+
+
+def test_a_replacement_backup_still_being_checked_is_not_left_out():
+    """검사가 아직 진행 중이면 결과를 모른다. 볼륨을 빼지 않고 백업 단계를 실패로 끝내 다시 시도하게 한다."""
+    backend, session, by_kind = _web(lambda: False)
+    _check_ends_as(session, "RUNNING", except_snapshot=_web_short_lock(session, by_kind["volume"].resource_id))
+    backend.backup("p1")
+    assert session.backup == "failed" and session.backup_holds == {}
+
+
+@pytest.mark.parametrize("ended", ["INCONCLUSIVE", "BUDGET_EXHAUSTED"])
+def test_a_first_backup_checked_without_a_conclusion_still_blocks_the_whole_cleanup(ended):
+    backend, session, by_kind = _web(lambda: False)
+    _check_ends_as(session, ended)
+    backend.backup("p1")
+    assert session.backup == "failed" and session.backup_holds == {}
+
+
+def test_the_web_counts_every_backup_it_made_for_a_volume():
+    """교체 백업이 오래돼 한 번 더 뜨면 가운데 백업도 남아 저장 비용이 생긴다."""
+    backend, session, by_kind = _web(lambda: False)
+    fake, volume, clock = session.cloud._inner, by_kind["volume"].resource_id, session.pipeline.clock
+    _web_short_lock(session, volume)
+    delay, fake.snapshot_delay = fake.snapshot_delay, timedelta(days=2)
+    backend.backup("p1")                                                                 # 교체 백업이 대기 시간 안에 끝나지 않는다
+    assert session.backup == "failed"
+    fake.snapshot_delay = delay
+    clock.advance(timedelta(days=2))                                                     # 끝났을 때는 이미 오래돼 세 번째를 뜬다
+    backend.backup("p1")
+    made = sorted(s.id for s in fake.list_snapshots(volume))
+    assert len(made) == 3 and session.backup == "done" and backend.snapshot_ids(session) == made
+
+
 def test_the_web_counts_the_backup_before_and_after_the_replacement():
     """교체해도 앞 백업은 남아 저장 비용이 생긴다. 지워진 뒤에는 세지 않는다."""
     backend, session, by_kind = _web()
