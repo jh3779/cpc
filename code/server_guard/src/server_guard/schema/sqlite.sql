@@ -32,11 +32,10 @@ CREATE TABLE courses (
   budget_limit_usd TEXT,
   member_cap INTEGER NOT NULL DEFAULT 30,
   student_cap INTEGER,
-  settings_version INTEGER NOT NULL DEFAULT 1,
+  settings_version TEXT,
   CONSTRAINT fk_courses_institution_id FOREIGN KEY (institution_id) REFERENCES institutions (institution_id),
   CONSTRAINT ck_courses_member_cap CHECK (member_cap >= 30),
-  CONSTRAINT ck_courses_student_cap CHECK (student_cap >= 1),
-  CONSTRAINT ck_courses_settings_version CHECK (settings_version >= 1)
+  CONSTRAINT ck_courses_student_cap CHECK (student_cap >= 1)
 );
 
 CREATE TABLE cloud_accounts (

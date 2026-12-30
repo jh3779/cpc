@@ -32,11 +32,10 @@ CREATE TABLE courses (
   budget_limit_usd DECIMAL(18,8),
   member_cap BIGINT NOT NULL DEFAULT 30,
   student_cap BIGINT,
-  settings_version BIGINT NOT NULL DEFAULT 1,
+  settings_version VARCHAR(191),
   CONSTRAINT fk_courses_institution_id FOREIGN KEY (institution_id) REFERENCES institutions (institution_id),
   CONSTRAINT ck_courses_member_cap CHECK (member_cap >= 30),
-  CONSTRAINT ck_courses_student_cap CHECK (student_cap >= 1),
-  CONSTRAINT ck_courses_settings_version CHECK (settings_version >= 1)
+  CONSTRAINT ck_courses_student_cap CHECK (student_cap >= 1)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE cloud_accounts (

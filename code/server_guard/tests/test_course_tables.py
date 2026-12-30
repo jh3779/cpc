@@ -91,12 +91,12 @@ def test_the_new_columns(course):
     _refused(lambda: insert("consents", **consent))                   # 어느 과정의 동의인지 모르면 적지 않는다
     insert("consents", **consent, course_id="c1")
     insert("courses", course_id="c3", institution_id="org")
-    for cap in (dict(student_cap=0), dict(member_cap=29), dict(member_cap=None), dict(settings_version=None)):
+    for cap in (dict(student_cap=0), dict(member_cap=29), dict(member_cap=None)):
         _refused(lambda cap=cap: insert("courses", course_id="c4", institution_id="org", **cap))
     insert("courses", course_id="c5", institution_id="org", student_cap=35)    # 정원이 상한보다 커도 적을 수 있다
     with course.transaction() as tx:
         assert tx.one("SELECT member_cap, student_cap, settings_version FROM courses WHERE course_id = 'c5'") == {
-            "member_cap": 30, "student_cap": 35, "settings_version": 1}
+            "member_cap": 30, "student_cap": 35, "settings_version": None}
     _refused(lambda: insert("institutions", institution_id="zero", course_cap=0))
     with course.transaction() as tx:
         assert tx.one("SELECT course_cap FROM institutions")["course_cap"] == 1
