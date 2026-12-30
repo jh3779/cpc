@@ -1,4 +1,4 @@
-// CPC 공용 DB ERD — 표 41개, 외래 키 62개 (설계 단계, 구현 전)
+// CPC 공용 DB ERD — 표 43개, 외래 키 68개 (설계 단계, 구현 전)
 // D-128의 27개 표, D-139·D-141 추가분에 D-144(코드와 ERD 정합)·D-145(팀별 첫 연결 대기)를 반영했습니다. 팀 합의 미확인.
 // 새 표·칸의 이름은 DDL에서 바뀔 수 있습니다. 승인·허가·삭제 요청 표는 소유자 리뷰 뒤 확정합니다(D-131 ⑥).
 // 시각은 UTC ISO 8601 글자로 적었고 MySQL 자료형은 DDL에서 정합니다.
@@ -23,6 +23,7 @@ Table institutions {
 Table cloud_accounts {
   cloud_account_id text [pk]
   institution_id text [not null]
+  course_id text [note: '이 연결을 쓰는 과정, 같은 기관의 과정만(D-154)']
   provider text [note: 'aws 또는 gcp']
   account_ref text [note: 'provider와 함께 고유']
   external_id text [unique, note: '연결마다 서비스가 새로 발급, 다시 연결하면 새 값(D-137 ⑥), provider가 aws이면 필수(DDL 조건), 해당 연결의 관리자에게만 보여 주고, 로그·오류 문구·다른 기관의 응답에는 싣지 않는 값. 원래 값 저장(해시 아님)']
@@ -49,6 +50,8 @@ Table courses {
   starts_on text
   ends_on text
   budget_limit_usd text [note: '추가, 과정 예산 상한(USD), 과정 기간 전체에 하나(D-121 ③)']
+  member_cap integer [not null, default: 30, note: '과정의 인원 상한, 서비스 제공자가 올림(D-154)']
+  student_cap integer [note: '담당 기관이 정하는 과정 정원, 비어 있으면 정하지 않음(D-154)']
 }
 
 Table teams {
@@ -98,12 +101,44 @@ Table invites {
   created_by text [not null]
   expires_at text [not null]
   used_at text
-  used_by_github_id integer
+  used_by_github_id integer [note: '여러 명이 쓰는 과정 링크는 used_at과 함께 비워 둠']
+  cancelled_at text [note: '취소한 시각(D-154)']
+}
+
+Table course_roster {
+  roster_entry_id text [pk]
+  course_id text [not null]
+  name text [note: '담당 기관이 미리 등록한 이름. 지울 때는 name_key와 함께 비움']
+  name_key text [note: '비교용 이름, 유니코드 NFC로 맞추고 띄어쓰기를 뺀 값']
+  created_at text [not null]
+
+  indexes {
+    (course_id, name_key) [unique]
+    (roster_entry_id, course_id) [unique]
+  }
+}
+
+Table course_memberships {
+  course_membership_id text [pk]
+  course_id text [not null]
+  member_id text [not null]
+  roster_entry_id text [not null]
+  invite_id text [not null]
+  joined_at text [not null]
+  left_at text [note: '제외되거나 나간 시각']
+  readmitted_at text [note: '다시 허용한 시각. left_at이 있고 이 칸이 비면 그 과정에 못 들어옴. 다시 가입하면 새 행']
+  is_active integer [note: '참여 중이면 1, 나가면 NULL. left_at과 어긋날 수 없음(DDL 조건)']
+
+  indexes {
+    (roster_entry_id, is_active) [unique]
+    (course_id, member_id, is_active) [unique]
+  }
 }
 
 Table consents {
   consent_id text [pk]
   member_id text [not null]
+  course_id text [not null, note: '동의한 과정. 다음 과정에는 적용되지 않음(D-154)']
   kind text [note: 'stop_at_90']
   text_version text
   agreed_at text
@@ -533,6 +568,12 @@ Ref: courses.course_id < invites.course_id
 Ref: teams.team_id < invites.team_id
 Ref: members.member_id < invites.created_by
 Ref: members.member_id < consents.member_id
+Ref: courses.course_id < consents.course_id
+Ref: courses.course_id < cloud_accounts.course_id
+Ref: courses.course_id < course_roster.course_id
+Ref: members.member_id < course_memberships.member_id
+Ref: course_roster.(roster_entry_id, course_id) < course_memberships.(roster_entry_id, course_id)
+Ref: invites.invite_id < course_memberships.invite_id
 Ref: members.member_id < usage_records.member_id
 Ref: teams.team_id < usage_records.team_id
 Ref: cloud_accounts.cloud_account_id < usage_records.cloud_account_id
