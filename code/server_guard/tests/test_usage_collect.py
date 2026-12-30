@@ -1189,6 +1189,25 @@ def test_a_sighting_at_the_moment_of_the_second_deletion_is_kept_once(run, aws):
     assert run.collector._unrecorded[ACCT, REGION] == []
 
 
+@pytest.mark.parametrize("shows_up", [at(11, 14), at(11, 16)])
+def test_a_sighting_is_kept_as_long_as_a_late_second_deletion_can_still_be_read(run, aws, shows_up):
+    """10시에 다시 보인 디스크를 10시 3분에 또 지웠고 그 기록이 한 시간 넘게 늦다. 겹쳐 읽는 동안 오면 본 시각도 남는다."""
+    aws.run(disks=(("vol-1", 8, False),))
+    run(at(9, 10))
+    aws.now = at(9, 59)
+    aws.disks["vol-1"] = delete_the_disk(aws)
+    run(at(10))
+    aws.now = at(10, 3)
+    delete_the_disk(aws)
+    second = aws.log.pop()
+    times = [at(10, 15) + timedelta(minutes=10 * n) for n in range(10)]
+    rounds(run, aws, *(t for t in times if t < shows_up))
+    aws.log.append(second)
+    rounds(run, aws, *(t for t in times if t >= shows_up), at(12, 30))
+    assert written(run) == [(uc.CREATED, at(10))] and hours(run.cost()[1][DISK], at(12, 30)) == pytest.approx(1 + 3 / 60)
+    assert run.collector._unrecorded[ACCT, REGION] == []
+
+
 def test_a_sighting_soon_after_the_second_deletion_is_not_another_restore(run, aws):
     """10시와 10시 4분에 지웠다. 10시 6분에 보인 것은 첫 삭제에서는 5분이 넘었지만 둘째 삭제의 목록이 늦은 것이다."""
     aws.disks["vol-1"] = deleted_at_ten(run, aws)

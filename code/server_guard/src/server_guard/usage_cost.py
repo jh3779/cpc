@@ -425,6 +425,7 @@ def _walk(kind: str, events: list[UsageEvent], ends: list[DiskEnd], as_of: datet
                     # 휴지통에 남았는지 몰랐거나 남지 않았다고 적어 뒀어도, 또 지울 수 있었으면 그때까지 있었다
                     before = ended[1]
                     settle_bin(at, there=True)
+                    missing.add(CREATE_MISSING)
                     ended = (at, before)
                 deleted_itself = True
                 kept_until = event.kept_until or kept_until

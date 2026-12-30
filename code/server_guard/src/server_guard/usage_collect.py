@@ -45,7 +45,7 @@ class _Unrecorded:
     what: str
     at: datetime
     made: UsageEvent | None = None                        # 다시 나타난 자원의 그때 사양. 적기 전에 또 사라져도 남긴다
-    unsure: bool = False                                  # 다시 나타났다가 없어졌는데, 정말 되살렸던 것인지 아직 모른다
+    gone: datetime | None = None                          # 정말 되살렸던 것인지 모르는 채 없어진 것을 처음 본 때
 
 
 class UsageReader(Protocol):
@@ -145,13 +145,13 @@ class UsageCollector:
                 if (e.key.kind != INSTANCE) == storage:
                     left = (_restored(e, lines[e.key], deleted, seen, binned, until) if e.what == CREATED else
                             _unexplained(e, lines, found, seen))
-                    still += [] if left is False else [replace(e, unsure=left is None)]
+                    still += [] if left is False else [replace(e, gone=(e.gone or seen_at) if left is None else None)]
             known = {(e.key, e.what) for e in still if not _restarted_after(e.at, lines[e.key])}
             still += [_Unrecorded(key, what, seen_at, seen.storage[key] if what == CREATED else None) for key, what in found.items()
                       if (key, what) not in known]
             self._store.save([changed(e.key, e.what, e.at, CPC_RECORD) if e.made is None else
                               Record(replace(e.made, occurred_at=e.at, source=CPC_RECORD))
-                              for e in still if until is not None and e.at <= until and not e.unsure], collected_at=seen_at)
+                              for e in still if until is not None and e.at <= until and e.gone is None], collected_at=seen_at)
             # 적은 것은 다음 회차에 설명된 것이 되어 빠진다
             waiting = [e for e in waiting if (e.key.kind != INSTANCE) != storage] + still
         self._unrecorded[scope] = waiting
@@ -221,7 +221,7 @@ def _restored(change: _Unrecorded, line: Timeline, deleted: set[tuple[ResourceKe
     if any(end >= at for end in ends):                    # 본 뒤에 또 지웠다
         return True
     if key in seen.storage:                               # 모르는 채 없어졌다가 또 보이면, 되살린 때는 지금 본 쪽이다
-        return not change.unsure
+        return change.gone is None
     if binned is not None and binned.get(key, at) < at:   # 보기 전에 지운 것이 그대로 휴지통에 있다
         return False
     last = max(ends)
@@ -229,8 +229,9 @@ def _restored(change: _Unrecorded, line: Timeline, deleted: set[tuple[ResourceKe
         return True
     if key not in (binned or ()) and any(i.in_bin and i.end is None for i in line.intervals):
         return None if binned is None else True           # 아직 휴지통에 있어야 하는데 없으면 되살린 것이다
-    # 휴지통에 들어간 시각이 본 뒤여도 지우기 시작한 때와 몇 초 다른 것일 수 있다. 또 지운 기록이 늦게 올 수 있어 그동안만 기다린다
-    return None if until is None or until < at + _OVERLAP else False
+    # 휴지통에 들어간 시각이 본 뒤여도 지우기 시작한 때와 몇 초 다른 것일 수 있다. 또 지운 기록이 늦게 올 수 있어, 없어진 것을
+    # 처음 본 때까지의 호출 기록을 더는 다시 읽지 않게 될 때까지 기다린다
+    return None if until is None or change.gone is None or until - _OVERLAP < change.gone else False
 
 
 def _restarted_after(at: datetime, line: Timeline) -> bool:

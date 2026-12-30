@@ -930,11 +930,13 @@ def test_the_bin_after_the_last_deletion_stays_unknown_when_it_was_never_read():
     assert (spans(line), line.bin_unknown) == ([(9, 10), (10, 12)], True)
 
 
-def test_a_disk_that_went_with_its_server_is_split_only_by_its_own_second_deletion():
-    """10시 1분의 기록은 서버와 함께 지워진 그 일이고, 10시 3분의 기록은 되살린 뒤 다시 지운 것이다."""
-    events = [ev("created", at(9), DISK), binned(at(10, 1), at(20)), binned(at(10, 3), at(12))]
+@pytest.mark.parametrize("first_kept", [at(20), None])
+def test_a_disk_that_went_with_its_server_is_split_only_by_its_own_second_deletion(first_kept):
+    """10시 1분의 기록은 서버와 함께 지워진 그 일이고, 10시 3분의 기록은 되살린 뒤 다시 지운 것이다. 되살린 기록이 없어 미확정이다."""
+    events = [ev("created", at(9), DISK), binned(at(10, 1), first_kept), binned(at(10, 3), at(12))]
     line = rebuild(uc.VOLUME, events, as_of=at(15), server_ends=[uc.DiskEnd(at(10), uc.CLOUD_AUDIT, at(9), True)])
     assert [i.end for i in line.intervals] == [at(10), at(10, 3), at(12)] and not line.bin_unknown
+    assert line.missing == (uc.CREATE_MISSING,)
 
 
 def test_a_deletion_long_after_its_server_took_the_disk_is_another_one():
