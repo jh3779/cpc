@@ -10,7 +10,7 @@ die() { echo "멈춤: $*" >&2; exit 1; }
 pkg=$(readlink -f "$1") domain=$2
 python=${CPC_PYTHON:-python3.12}
 env_file=/etc/cpc/web.env unit=/etc/systemd/system/cpc-web.service caddyfile=/etc/caddy/Caddyfile
-good_env=/etc/cpc/web.env.good          # 마지막으로 설치에 성공했을 때의 환경 파일
+db=/var/lib/cpc/web.db                  # 서비스가 쓸 수 있는 곳은 /var/lib/cpc뿐이다
 [[ "$domain" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$ ]] || die "도메인은 소문자 이름만(https://·경로·포트 없이)"
 for c in "$python" caddy curl flock runuser sha256sum systemctl systemd-run; do command -v "$c" >/dev/null || die "$c 명령이 없다"; done
 id caddy >/dev/null 2>&1 || die "caddy 계정이 없다(Caddy를 패키지로 설치하면 생긴다)"
@@ -28,6 +28,10 @@ for n in WEB_AUTH WEB_PUBLIC_URL GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET ALLOWED_G
 done
 [ "$(value SERVER_GUARD_WEB_AUTH)" = github ] || die "SERVER_GUARD_WEB_AUTH는 github여야 한다"
 [ "$(value SERVER_GUARD_WEB_PUBLIC_URL)" = "https://$domain" ] || die "SERVER_GUARD_WEB_PUBLIC_URL이 https://$domain 과 다르다"
+[ "$(value SERVER_GUARD_WEB_DB)" = "$db" ] || die "SERVER_GUARD_WEB_DB는 $db 여야 한다"
+if [ -e "$db" ]; then
+  [ -f "$db" ] && runuser -u cpc -- test -r "$db" -a -w "$db" || die "$db 가 파일이 아니거나 cpc 계정이 쓸 수 없다"
+fi
 if grep -qE '^[[:space:]]*(export[[:space:]]+)?AWS_' "$env_file"; then die "$env_file 에 AWS_ 로 시작하는 값이 있다 — 공개 서버에는 두지 않는다"; fi
 
 # 2. 묶음 확인과 풀기
@@ -68,6 +72,7 @@ wait_healthy() { for _ in $(seq 30); do code=$(status /api/health); [ "$code" !=
 previous=$(readlink /opt/cpc/current || true)
 backup=/var/backups/cpc/$(date -u +%Y%m%dT%H%M%SZ)-$$
 install -d -m 0700 /var/backups/cpc "$backup"
+# 환경 파일은 되돌리지 않는다 — 옛 허용 목록을 되살리면 차단한 계정이 다시 들어온다. 그 설정으로 뜨지 않으면 닫힌 채로 둔다.
 rollback() {
   trap - ERR
   set +e                                  # 한 단계가 실패해도 나머지 복구를 계속한다
@@ -76,12 +81,8 @@ rollback() {
   if [ -n "$previous" ]; then
     ln -sfn "$previous" /opt/cpc/current
     cp -p "$backup/cpc-web.service" "$unit"
-    if [ -f "$good_env" ] && ! cmp -s "$good_env" "$env_file"; then
-      cp -p "$env_file" "$backup/web.env.failed"
-      cp -p "$good_env" "$env_file"
-      echo "환경 파일도 직전 성공 때 것으로 되돌렸다. 고친 파일은 $backup/web.env.failed 에 있다" >&2
-    fi
     systemctl daemon-reload || true
+    systemctl reset-failed cpc-web || true         # 새 판이 다 쓴 시작 횟수를 비운다
     systemctl start cpc-web || true
     if [ -f "$backup/Caddyfile" ]; then cp -p "$backup/Caddyfile" "$caddyfile"; fi
     systemctl reload-or-restart caddy || true      # 멈춰 있으면 시작한다
@@ -109,6 +110,7 @@ ln -sfn "$release" /opt/cpc/current
 install -m 0644 "$release/deploy/cpc-web.service" "$unit"
 systemctl daemon-reload
 systemctl enable cpc-web
+systemctl reset-failed cpc-web || true
 systemctl start cpc-web
 
 wait_healthy || { echo "건강 확인 응답: $code" >&2; rollback; }
@@ -120,6 +122,5 @@ mv "$caddyfile.new" "$caddyfile"
 systemctl enable caddy
 systemctl reload-or-restart caddy        # 떠 있으면 다시 읽기만 해서, 실패해도 옛 설정으로 계속 연다
 trap - ERR
-install -m 0600 -o root -g root "$env_file" "$good_env"
 echo "설치했다: $sha"
 echo "다음: sudo bash /opt/cpc/current/deploy/check.sh $domain"

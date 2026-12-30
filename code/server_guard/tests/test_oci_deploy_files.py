@@ -52,6 +52,15 @@ def test_the_service_runs_one_local_worker_without_an_access_log():
     assert _env()["SERVER_GUARD_WEB_DB"].startswith("/var/lib/cpc/") and "StateDirectory=cpc\n" in UNIT
 
 
+def test_a_rollback_never_writes_the_env_file():
+    """옛 환경 파일을 되살리면 허용 목록에서 뺀 계정이 다시 로그인한다."""
+    script = (DEPLOY / "install.sh").read_text(encoding="utf-8")
+    writes = [line for line in script.splitlines() if re.search(r"\b(cp|mv|install|tee|sed -i)\b.*env_file|> *\"?\$env_file", line)]
+    assert writes == []
+    assert f"db={_env()['SERVER_GUARD_WEB_DB']} " in script
+    assert script.index("reset-failed cpc-web", script.index("rollback() {")) < script.index("systemctl start cpc-web || true")
+
+
 def test_both_proxy_loggers_drop_queries_and_headers():
     """로그인 콜백의 code·state는 주소에, 로그인 시작의 state는 응답 머리글에 있다."""
     snippet = re.search(r"\(private_log\) \{.*?\n\}", CADDY, re.S).group(0)
