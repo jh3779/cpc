@@ -11,7 +11,7 @@ import pytest
 from server_guard import usage_cost as uc
 from server_guard.usage_cost import Resource, ResourceKey, usage_cost
 from server_guard.usage_event_store import (AccountNotConnected, AttachedVolume, Record, UnreadableRecord, UsageEventStore, changed,
-                                            created_server, created_snapshot, created_volume)
+                                            created_server, created_snapshot, created_volume, deleted_storage)
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 
 ACCT, REGION = "acc", "ap-southeast-2"
@@ -331,3 +331,21 @@ def test_two_collectors_at_once_leave_one_row_with_both_halves(store, db):  # no
     assert errors == []
     assert {k: v for k, v in json.loads(row["details"]).items() if k != "volumes"} == {
         "v": 1, "instance_type": "t3.micro", "public_ip": True, "other_sources": [READ]}
+
+
+def test_the_time_a_deleted_disk_leaves_the_bin_is_kept(store, db):  # noqa: F811
+    store.save([gp3(DISK, at(9), READ, size_gb=8), changed(DISK, uc.DELETED, at(10), AUDIT)], collected_at=NOW)
+    assert total(store).resources[0].bin_unknown and rows(db)[1]["details"] is None
+    store.save([deleted_storage(DISK, at(10), READ, kept_until=at(14))], collected_at=NOW)
+    assert json.loads(rows(db)[1]["details"]) == {"v": 1, "kept_until": "2026-12-27T14:00:00.000000Z", "other_sources": [READ]}
+    (disk,) = total(store).resources
+    assert not disk.bin_unknown and [(i.seconds(NOW), i.in_bin) for i in disk.intervals] == [(3600, False), (4 * 3600, True)]
+    assert disk.recycle_bin * 5 == disk.storage * 4
+
+
+@pytest.mark.parametrize("make", [
+    lambda: deleted_storage(DISK, at(10), READ, kept_until=at(9)), lambda: deleted_storage(SERVER, at(10), READ, kept_until=at(11)),
+    lambda: deleted_storage(DISK, at(10), READ, kept_until=datetime(2026, 12, 28))])
+def test_a_bin_time_that_makes_no_sense_is_refused(make):
+    with pytest.raises(ValueError):
+        make()

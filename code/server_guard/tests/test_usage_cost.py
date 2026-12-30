@@ -2,6 +2,7 @@
 
 import itertools
 import random
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
 
@@ -94,8 +95,17 @@ def test_a_restored_server_and_a_snapshot_have_their_own_intervals():
     assert result.server == D("0.0264")
 
 
+@pytest.mark.parametrize("region,monthly", [(SYDNEY, "0.055"), ("ap-northeast-2", "0.05")])
+def test_a_snapshot_costs_the_whole_size_of_its_disk_until_it_is_deleted(region, monthly):
+    snap = replace(SNAP, location=region)
+    events = [ev("created", at(10), snap), replace(ev("deleted", at(12), snap), kept_until=at(13))]
+    result = usage_cost(events, {snap: Resource(region, size_gb=730)}, as_of=at(15), collected_from={("acct", region): LONG_AGO}, collected_until={("acct", region): at(15)})
+    assert (result.storage, result.resources[0].recycle_bin, result.confirmed) == (D(monthly) * 3, D(monthly), True)
+
+
 def test_a_snapshot_without_a_price_is_left_out_of_the_amount_and_never_confirmed():
-    result = cost([ev("created", at(10), SNAP)], {SNAP: DISK_8}, at(12))
+    snap = replace(SNAP, location="global")
+    result = usage_cost([ev("created", at(10), snap)], {snap: Resource("asia-northeast3", size_gb=8)}, as_of=at(12), collected_from={("acct", "global"): LONG_AGO}, collected_until={("acct", "global"): at(12)})
     assert (result.subtotal, result.confirmed, result.resources[0].uncosted) == (D("0"), False, ("no_price",))
 
 
@@ -837,3 +847,70 @@ def test_a_cloud_record_after_the_time_cpc_saw_the_end_is_not_the_same_end():
     line = rebuild(uc.INSTANCE, [ev("created", at(9)), ev("started", at(9)), ev("stopped", at(10), source=uc.CPC_RECORD),
                                  ev("stopped", at(12))], as_of=at(15))
     assert spans(line) == [(9, 10)] and line.missing == (uc.START_MISSING,)
+
+
+def test_a_server_made_and_deleted_in_one_second_is_not_the_one_started_later():
+    """생성과 삭제가 같은 시각이면 시각만 견주어서는 뒤에 켜진 자원과 가릴 수 없다. 뒤 자원의 사양을 앞 자원에 쓰면 안 된다."""
+    events = [ev("created", at(9)), ev("started", at(9)), ev("deleted", at(9)), ev("started", at(10))]
+    (server,) = cost(events, {SERVER: MICRO}, at(9, 30)).resources
+    assert server.uncosted == ("no_price", "public_ip_unknown")
+
+
+def binned(when, until, key=DISK, source=uc.RESOURCE_READ):
+    return UsageEvent(key, "deleted", when, source, kept_until=until)
+
+
+@pytest.mark.parametrize("now,expected", [(at(12), [(9, 10), (10, None)]), (at(14), [(9, 10), (10, 14)]), (at(20), [(9, 10), (10, 14)])])
+def test_a_deleted_disk_is_held_until_it_leaves_the_bin(now, expected):
+    line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), ev("deleted", at(10), DISK), binned(at(10, 0, 2), at(14))], as_of=now)
+    assert spans(line) == expected and [i.in_bin for i in line.intervals] == [False, True] and not line.bin_unknown
+
+
+def test_the_bin_of_a_disk_that_went_with_its_server_is_counted():
+    line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), binned(at(10, 1), at(14))], as_of=at(15),
+                   server_ends=[uc.DiskEnd(at(10), uc.CLOUD_AUDIT, at(9), True)])
+    assert (spans(line), line.missing, line.bin_unknown) == ([(9, 10), (10, 14)], (), False)
+
+
+def test_a_disk_that_was_not_kept_has_no_bin_interval():
+    line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), ev("deleted", at(10), DISK), binned(at(10), at(10))], as_of=at(15))
+    assert (spans(line), line.bin_unknown) == ([(9, 10)], False)
+
+
+def test_a_disk_restored_from_the_bin_is_not_counted_twice():
+    line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), binned(at(10), at(20)), ev("created", at(12), DISK)], as_of=at(15))
+    assert spans(line) == [(9, 10), (10, 12), (12, None)] and not line.bin_unknown
+
+
+@pytest.mark.parametrize("kept,expected,unknown", [(at(14), [(9, 10), (10, 12), (12, 14)], False), (None, [(9, 10), (10, 12)], True)])
+def test_a_disk_deleted_twice_was_in_the_bin_only_until_the_second(kept, expected, unknown):
+    """되살린 기록이 없다. 요금은 둘째 삭제까지 이어지고, 그 뒤는 둘째 삭제의 휴지통을 따른다."""
+    line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), binned(at(10), at(20)), binned(at(12), kept, source=uc.CLOUD_AUDIT)], as_of=at(15))
+    assert (spans(line), line.bin_unknown, line.missing) == (expected, unknown, (uc.CREATE_MISSING,))
+
+
+@pytest.mark.parametrize("again", [binned(at(10, 4), None, source=uc.CLOUD_AUDIT), binned(at(12), None, source=uc.CPC_RECORD)])
+def test_the_same_deletion_seen_twice_does_not_cut_the_bin(again):
+    line = rebuild(uc.VOLUME, [ev("created", at(9), DISK), binned(at(10), at(14)), again], as_of=at(15))
+    assert (spans(line), line.missing, line.bin_unknown) == ([(9, 10), (10, 14)], (), False)
+
+
+def test_not_knowing_about_the_bin_is_said_only_for_deleted_storage():
+    def unknown(kind, *events):
+        return rebuild(kind, events, as_of=at(15)).bin_unknown
+    made, gone = ev("created", at(9), DISK), ev("deleted", at(10), DISK)
+    assert unknown(uc.VOLUME, made, gone) and unknown(uc.VOLUME, made, gone, ev("created", at(12), DISK))
+    assert not unknown(uc.VOLUME, made) and not unknown(uc.INSTANCE, *RUN)
+
+
+@pytest.mark.parametrize("event", [("created", DISK), ("deleted", SERVER)])
+def test_only_a_deleted_disk_or_snapshot_can_be_in_the_bin(event):
+    with pytest.raises(ValueError):
+        UsageEvent(event[1], event[0], at(9), uc.RESOURCE_READ, kept_until=at(10))
+
+
+def test_the_gap_between_two_sources_is_measured_against_the_nearest_record():
+    events = [ev("started", at(9)), ev("started", at(11)), ev("started", at(9, 7), source=uc.RESOURCE_READ), ev("stopped", at(9, 30)),
+              ev("started", at(10, 59), source=uc.RESOURCE_READ), ev("started", at(14), source=uc.RESOURCE_READ),
+              ev("started", at(9, 1), source=uc.CPC_RECORD), ev("created", at(9), DISK, uc.RESOURCE_READ)]
+    assert uc.source_gaps(events) == [("instance", "started", timedelta(minutes=7)), ("instance", "started", timedelta(minutes=1))]

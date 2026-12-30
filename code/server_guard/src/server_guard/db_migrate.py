@@ -18,8 +18,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .db import ENV_DB, Database
-from .discord_delivery_shared import alert_key, channel_alert_id, timestamp
+from .db import ENV_DB, Database, timestamp
+from .discord_delivery_shared import alert_key, channel_alert_id
 
 _WEB_COPIED = ("users", "oauth_states", "plan_owners", "history")
 _ORG_COPIED = ("orgs", "members", "plans")
