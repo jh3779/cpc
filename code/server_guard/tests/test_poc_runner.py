@@ -1659,3 +1659,45 @@ def test_an_empty_list_of_names_is_accepted_with_a_line_of_the_start_file(tmp_pa
     for proof, status in (([{"path": "main.py", "line_start": 2, "line_end": 2}], "confirmed"), ([], "unknown")):
         reply = {"fields": {"env_names": {"status": "confirmed", "value": [], "evidence": proof}}}
         assert poc_runner.run_arm1(base, root, FakeChat(reply), synthetic_case=True)["fields"]["env_names"]["status"] == status
+
+
+@pytest.mark.parametrize("name", ["src/main.ts", "src/index.ts", "src/server.ts"])
+def test_arm1_sends_the_usual_typescript_entry_files(tmp_path, name):
+    """실행 명령은 빌드 결과만 가리켜 규칙이 원본을 짚지 못한다. 1안은 파일을 찾아볼 수 없어, 흔한 이름의 원본은 있으면 보낸다."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / name).write_text("import express from 'express'\nexpress().listen(3000)\n", encoding="utf-8")
+    (tmp_path / "package.json").write_text('{"scripts": {"build": "tsc", "start": "node dist/x.js"}}\n', encoding="utf-8")
+    record = poc_runner.run_arm0(tmp_path, case_id="01", commit="0000000")
+    assert set(poc_runner._select(record, tmp_path)) == {"package.json", name}
+
+
+@pytest.mark.parametrize(("command", "sent"), [
+    ("tsc --project './tsconfig.build.json'", ["tsconfig.build.json"]), ("tsc -p tsconfig.build.json && cp -p a.txt dist", ["tsconfig.build.json"]),
+    ('tsc --project="tsconfig.build.json"', ["tsconfig.build.json"]), ("tsc -p config", ["config/tsconfig.json"]), ("tsc -p .", ["tsconfig.json"]),
+    ("tsc", []), ("tsc -p missing.json", []), ("tsc -p ../outside.json", []), ("tsc -p config/../../outside.json", []), ("tsc -p OUTSIDE", []), (3, []),
+])
+def test_arm1_sends_the_config_that_the_build_command_points_to(tmp_path, command, sent):
+    """`src`를 빌드한다는 줄이 그 파일에 있을 수 있다. 서비스 폴더 밖을 가리키면 보내지 않고, 다른 파일처럼 비밀값을 가린다."""
+    root = tmp_path / "service"
+    (root / "config").mkdir(parents=True)
+    text = '{"compilerOptions": {"outDir": "dist"},\n "password": "hunter2"}\n'
+    for path in (tmp_path / "outside.json", root / "tsconfig.build.json", root / "config/tsconfig.json", root / "tsconfig.json"):
+        path.write_text(text, encoding="utf-8")
+    command = command.replace("OUTSIDE", (tmp_path / "outside.json").as_posix()) if isinstance(command, str) else command
+    (root / "package.json").write_text(json.dumps({"scripts": {"build": command, "start": "node dist/x.js"}}), encoding="utf-8")
+    record = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    found = poc_runner._select(record, root)
+    assert set(found) == {"package.json", "tsconfig.json", *sent}
+    assert "outDir" in found["tsconfig.json"] and not any("hunter2" in given for given in found.values())
+
+
+def test_the_build_config_is_not_pushed_out_by_other_files(tmp_path):
+    for name in ("tsconfig.json", "tsconfig.build.json", *(f"r{n}.ts" for n in range(20))):
+        (tmp_path / name).write_text("{}\n", encoding="utf-8")
+    (tmp_path / "package.json").write_text('{"scripts": {"build": "tsc -p tsconfig.build.json"}}\n', encoding="utf-8")
+    record = poc_runner.run_arm0(tmp_path, case_id="01", commit="0000000")
+    record["fields"]["env_names"] = field("unknown", None, [{"path": f"r{n}.ts", "line_start": 1, "line_end": 1} for n in range(20)], reason="no_signal")
+    sent = poc_runner._select(record, tmp_path)
+    assert list(sent)[:2] == ["tsconfig.json", "tsconfig.build.json"] and len(sent) == poc_runner.MAX_SENT_FILES
+    record["fields"]["entry"] = field("confirmed", "server.js", [{"path": "package.json", "line_start": 1, "line_end": 1}])
+    assert "tsconfig.build.json" not in poc_runner._select(record, tmp_path)
