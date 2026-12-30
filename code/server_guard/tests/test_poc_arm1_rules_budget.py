@@ -40,6 +40,7 @@ def _run(root: Path, reply: dict | None = None, *, errors: list | None = None, *
 def test_the_model_sees_what_the_rules_found(case):
     """확정값·후보·이유·근거를 2안·3안의 분석 도구가 돌려주는 모양 그대로 준다."""
     base = run_arm0(CASES / case, case_id=case, commit="c", **PARTS)
+    base["fields"]["version"] = field("unknown", reason="no_signal")         # 규칙이 모두 정한 사례(02·05)에서도 물을 칸을 하나 남긴다
     chat = FakeChat()
     run_arm1(base, CASES / case, chat, synthetic_case=True)
     assert _shown(chat.prompts[0]) == {**base["fields"], "errors": base["errors"]}
