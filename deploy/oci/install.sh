@@ -10,9 +10,14 @@ die() { echo "멈춤: $*" >&2; exit 1; }
 pkg=$(readlink -f "$1") domain=$2
 python=${CPC_PYTHON:-python3.12}
 env_file=/etc/cpc/web.env unit=/etc/systemd/system/cpc-web.service caddyfile=/etc/caddy/Caddyfile
+good_env=/etc/cpc/web.env.good          # 마지막으로 설치에 성공했을 때의 환경 파일
 [[ "$domain" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$ ]] || die "도메인은 소문자 이름만(https://·경로·포트 없이)"
-for c in "$python" caddy curl runuser sha256sum systemctl; do command -v "$c" >/dev/null || die "$c 명령이 없다"; done
+for c in "$python" caddy curl flock runuser sha256sum systemctl systemd-run; do command -v "$c" >/dev/null || die "$c 명령이 없다"; done
 id caddy >/dev/null 2>&1 || die "caddy 계정이 없다(Caddy를 패키지로 설치하면 생긴다)"
+
+# 서버에서 설치는 한 번에 하나만. 스크립트가 끝나면 풀린다
+exec 9>/run/cpc-install.lock
+flock -n 9 || die "다른 설치가 진행 중이다"
 
 # 1. 설정 확인 — 값은 화면에 내지 않는다
 [ -f "$env_file" ] || die "$env_file 이 없다(web.env.example을 복사해 채운다)"
@@ -42,9 +47,15 @@ if [ ! -f "$release/.ready" ]; then
   chmod -R a+rX,go-w "$release"
   touch "$release/.ready"
 fi
-# 설정 없이(모의 모드) 불러와 본다 — 빠진 패키지를 서비스를 멈추기 전에 찾는다
-(cd "$release/code/server_guard" && runuser -u cpc -- env -i PATH=/usr/bin:/bin PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1 \
-  "$release/venv/bin/python" -c 'import server_guard.api') || die "새 판을 불러오지 못했다(서비스는 그대로 둔다)"
+# 서비스가 받을 환경 그대로(systemd가 파일을 읽는다) 새 판을 불러와 본다 — 빠진 패키지와 틀린 설정을 서비스를 멈추기 전에 찾는다.
+# DB만 임시 파일로 바꿔 운영 DB는 건드리지 않는다.
+systemd-run --quiet --wait --collect --pipe -p User=cpc -p PrivateTmp=yes -p EnvironmentFile="$env_file" \
+  -p WorkingDirectory="$release/code/server_guard" -p Environment="PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1" \
+  "$release/venv/bin/python" -c 'import os, tempfile
+os.environ["SERVER_GUARD_WEB_DB"] = tempfile.mkdtemp() + "/check.db"
+from server_guard import api
+raise SystemExit(0 if api.AUTH.enabled else "로그인이 꺼져 있다")' \
+  || die "이 환경 파일로는 새 판이 뜨지 않는다(서비스는 그대로 둔다)"
 install -d -m 0755 /etc/caddy
 sed "s/__DOMAIN__/$domain/" "$release/deploy/Caddyfile.template" > "$caddyfile.new"
 chmod 0644 "$caddyfile.new"
@@ -52,24 +63,38 @@ chmod 0644 "$caddyfile.new"
 runuser -u caddy -- caddy validate --adapter caddyfile --config "$caddyfile.new" || die "Caddy 설정이 올바르지 않다(서비스는 그대로 둔다)"
 
 # 3. 멈추고 백업한 뒤 바꾼다
+status() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: $domain" "http://127.0.0.1:8000$1" || true; }
+wait_healthy() { for _ in $(seq 30); do code=$(status /api/health); [ "$code" != 200 ] || return 0; sleep 1; done; return 1; }
 previous=$(readlink /opt/cpc/current || true)
 backup=/var/backups/cpc/$(date -u +%Y%m%dT%H%M%SZ)-$$
 install -d -m 0700 /var/backups/cpc "$backup"
 rollback() {
   trap - ERR
+  set +e                                  # 한 단계가 실패해도 나머지 복구를 계속한다
   echo "새 판에 문제가 있어 되돌린다" >&2
   systemctl stop cpc-web || true
-  if [ -f "$backup/Caddyfile" ]; then cp -p "$backup/Caddyfile" "$caddyfile"; systemctl reload caddy || true
-  else rm -f "$caddyfile"; systemctl stop caddy || true; fi
   if [ -n "$previous" ]; then
     ln -sfn "$previous" /opt/cpc/current
     cp -p "$backup/cpc-web.service" "$unit"
-    systemctl daemon-reload
+    if [ -f "$good_env" ] && ! cmp -s "$good_env" "$env_file"; then
+      cp -p "$env_file" "$backup/web.env.failed"
+      cp -p "$good_env" "$env_file"
+      echo "환경 파일도 직전 성공 때 것으로 되돌렸다. 고친 파일은 $backup/web.env.failed 에 있다" >&2
+    fi
+    systemctl daemon-reload || true
     systemctl start cpc-web || true
-    echo "직전 판으로 되돌렸다: $previous" >&2
+    if [ -f "$backup/Caddyfile" ]; then cp -p "$backup/Caddyfile" "$caddyfile"; fi
+    systemctl reload-or-restart caddy || true      # 멈춰 있으면 시작한다
+    if wait_healthy && [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --resolve "$domain:443:127.0.0.1" "https://$domain/api/health" || true)" = 200 ]; then
+      echo "직전 판으로 되돌렸고 443으로 응답한다: $previous" >&2
+    else
+      echo "직전 판으로 되돌렸지만 응답하지 않는다 — 직접 확인한다: systemctl status cpc-web caddy" >&2
+    fi
   else
     systemctl disable cpc-web || true       # 재부팅 때 저절로 뜨지 않게
     rm -f /opt/cpc/current
+    if [ -f "$backup/Caddyfile" ]; then cp -p "$backup/Caddyfile" "$caddyfile"; systemctl reload-or-restart caddy || true
+    else rm -f "$caddyfile"; systemctl stop caddy || true; fi
     echo "직전 판이 없어 서비스를 멈춰 두었다" >&2
   fi
   echo "로그: journalctl -u cpc-web -n 50 · 멈추기 전 DB 사본: $backup" >&2
@@ -86,17 +111,15 @@ systemctl daemon-reload
 systemctl enable cpc-web
 systemctl start cpc-web
 
-status() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: $domain" "http://127.0.0.1:8000$1" || true; }
-code=000
-for _ in $(seq 30); do code=$(status /api/health); [ "$code" != 200 ] || break; sleep 1; done
-[ "$code" = 200 ] || { echo "건강 확인 응답: $code" >&2; rollback; }
+wait_healthy || { echo "건강 확인 응답: $code" >&2; rollback; }
 code=$(status /api/backend)
 [ "$code" = 401 ] || { echo "로그인 없이 /api/backend가 $code 다(401이어야 한다)" >&2; rollback; }
 
 # 4. API가 정상일 때만 밖으로 연다
 mv "$caddyfile.new" "$caddyfile"
 systemctl enable caddy
-systemctl restart caddy
+systemctl reload-or-restart caddy        # 떠 있으면 다시 읽기만 해서, 실패해도 옛 설정으로 계속 연다
 trap - ERR
+install -m 0600 -o root -g root "$env_file" "$good_env"
 echo "설치했다: $sha"
 echo "다음: sudo bash /opt/cpc/current/deploy/check.sh $domain"

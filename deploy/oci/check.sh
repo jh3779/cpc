@@ -25,15 +25,18 @@ same "DB 파일 권한" "$(stat -c %a /var/lib/cpc/web.db 2>/dev/null)" 600
 
 # B-3: 가짜 로그인 콜백을 실제 경로로 한 번 보내고, 표식이 어느 로그에도 없는지 본다
 mark="B3CHECK$(date +%s)$RANDOM" since="@$(($(date +%s) - 1))"
-before=$(wc -l < "$log" 2>/dev/null || echo 0)
-web "https://$domain/api/auth/callback?code=$mark&state=$mark" >/dev/null
-sleep 2
-tail -n "+$((before + 1))" "$log" > "$tmp/access" 2>/dev/null
-same "B-3 프록시 로그에 콜백 1줄" "$(grep -c '/api/auth/callback' "$tmp/access")" 1
-if ! journalctl --no-pager -u cpc-web -u caddy --since "$since" > "$tmp/journal"; then no "B-3 서비스 로그를 읽지 못함"; fi
-same "B-3 표식이 남은 로그 줄" "$(cat "$tmp/access" "$tmp/journal" | grep -c "$mark")" 0
-journalctl --no-pager -u cpc-web -u caddy > "$tmp/journal"
-same "A-9 로그 전체의 비밀값 흔적" "$(cat "$log" "$tmp/journal" | grep -cE '[?&](code|state)=|client_secret|access_token|sg_session=')" 0
+if before=$(wc -l < "$log") 2>/dev/null; then
+  same "B-3 콜백이 앱까지 닿음" "$(web "https://$domain/api/auth/callback?code=$mark&state=$mark")" 302
+  sleep 2
+  if tail -n "+$((before + 1))" "$log" > "$tmp/access" && journalctl --no-pager -u cpc-web -u caddy --since "$since" > "$tmp/journal"; then
+    same "B-3 프록시 로그에 콜백 1줄" "$(grep -c '/api/auth/callback' "$tmp/access")" 1
+    cat "$tmp/access" "$tmp/journal" > "$tmp/new"
+    same "B-3 표식이 남은 로그 줄" "$(grep -c "$mark" "$tmp/new")" 0
+  else no "B-3 로그를 읽지 못함"; fi
+else no "B-3 프록시 로그가 없거나 읽지 못함"; fi
+if journalctl --no-pager -u cpc-web -u caddy > "$tmp/journal" && [ -s "$tmp/journal" ] && cat "$log" "$tmp/journal" > "$tmp/all"; then
+  same "A-9 로그 전체의 비밀값 흔적" "$(grep -cE '[?&](code|state)=|client_secret|access_token|sg_session=' "$tmp/all")" 0
+else no "A-9 로그를 읽지 못함"; fi
 
 if [ "$bad" = 0 ]; then
   echo "자동 확인은 모두 합격이다. 사람이 볼 것: A-4 로그인 · A-5 허용 밖 계정 거부 · A-6 큰 흐름 · A-7 재시작 · A-10 사용량 · A-11 정리 승인 거부"
