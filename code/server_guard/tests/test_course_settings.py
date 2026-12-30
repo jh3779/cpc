@@ -190,6 +190,12 @@ def records(log):  # noqa: F811
     return [(e["code"], e["details"]) for e in log.entries]
 
 
+def attempts(log):  # noqa: F811
+    """저장 시도마다 남은 코드들, 시도한 순서로."""
+    assert all(e["request_id"] for e in log.entries)
+    return [[e["code"] for e in log.for_request(number)] for number in dict.fromkeys(e["request_id"] for e in log.entries)]
+
+
 def update(db, statement, *params):  # noqa: F811
     with db.transaction() as tx:
         tx.execute(statement, params)
@@ -310,6 +316,7 @@ def test_a_record_of_a_course_that_was_not_saved_is_cancelled(write, settings, d
     restore()
     (wrote, details), (then, cancelled) = records(log)[-2:]
     assert (wrote, then, cancelled) == (code, "cancelled", {**details, "of_code": code}) and names(settings) == before
+    assert attempts(log)[len(before):] == [[code, "cancelled"]]
 
 
 def test_a_connection_lost_right_after_saving_is_a_success(write, settings, db, log, monkeypatch):  # noqa: F811
@@ -330,6 +337,7 @@ def test_when_the_database_cannot_be_read_again_the_result_is_unknown(write, set
     restore()
     assert names(settings) == (["새 이름"] if after_commit else before)
     assert [c for c, _ in records(log)][len(before):] == [code, "result_unknown"]
+    assert attempts(log)[len(before):] == [[code, "result_unknown"]]
 
 
 @pytest.mark.parametrize("error", [lambda text: RuntimeError(1213, text), Duplicate], ids=["deadlock", "duplicate"])
@@ -339,6 +347,7 @@ def test_a_clash_is_cancelled_and_saved_once_again(write, settings, db, log, mon
     saved = call()
     restore()
     assert settings.of("org") == [saved] and [c for c, _ in records(log)][len(before):] == [code, "cancelled", code]
+    assert attempts(log)[len(before):] == [[code, "cancelled"], [code]]
 
 
 def test_a_clash_that_does_not_end_is_given_up(write, settings, log, monkeypatch):  # noqa: F811
@@ -354,6 +363,7 @@ def test_a_clash_that_does_not_end_is_given_up(write, settings, log, monkeypatch
     with pytest.raises(RuntimeError, match="deadlock"):
         call()
     assert names(settings) == before and [c for c, _ in records(log)][len(before):] == [code, "cancelled"] * 5
+    assert attempts(log)[len(before):] == [[code, "cancelled"]] * 5
 
 
 def test_when_even_the_cancel_cannot_be_recorded_the_first_error_is_told(write, settings, db, log, monkeypatch):  # noqa: F811
@@ -385,6 +395,24 @@ def test_a_change_someone_else_changed_again_is_unknown(settings, db, log, monke
         settings.change("org", first.course_id, setting(budget_limit_usd="5"), version=first.version)
     restore()
     assert [c for c, _ in records(log)] == ["course_created", "course_changed", "result_unknown"]
+
+
+def test_an_unknown_result_points_to_its_own_attempt(settings, db, log, monkeypatch):  # noqa: F811
+    """저장하지 못한 요청이 결과를 확인하기 전에 다른 탭이 이름을 바꾸면, 내용이 같은 두 줄을 시도 번호로 가린다."""
+    first = settings.create("org", setting())
+    restore, look = _break_first(db, monkeypatch, after_commit=False), settings._now
+
+    def other_tab_saved(*args):
+        monkeypatch.setattr(settings, "_now", look)
+        settings.change("org", first.course_id, setting(name="둘째 탭"), version=first.version)
+        return look(*args)
+
+    monkeypatch.setattr(settings, "_now", other_tab_saved)
+    with pytest.raises(ResultUnknown):
+        settings.change("org", first.course_id, setting(name="첫 탭"), version=first.version)
+    restore()
+    assert [c for c, _ in records(log)][1:] == ["course_changed", "course_changed", "result_unknown"] and names(settings) == ["둘째 탭"]
+    assert attempts(log)[1:] == [["course_changed", "result_unknown"], ["course_changed"]]
 
 
 # ---- 경로 ----

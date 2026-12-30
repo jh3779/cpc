@@ -3,12 +3,14 @@
 - 확정하기 직전에 기록하고, 기록하지 못하면 저장하지 않는다. 변경 한 번은 한 줄이다.
 - 기록한 뒤 오류가 나면 DB를 다시 읽는다. 저장됐으면 성공으로 보고, 아니면 `cancelled`, 알 수 없으면 `result_unknown`을 잇는다.
   그 사이 프로세스가 죽거나 이 기록도 남기지 못해 어긋나면 DB를 기준으로 본다.
+- 저장을 시도할 때마다 새 번호를 `request_id`에 넣는다. 번호가 같은 줄이 한 시도의 기록과 그 결과다.
 - 기록에는 서비스가 만든 번호와 바뀐 값만 넣는다. 이름·계정 이름·이메일은 넣지 않는다(D-123 ⑦).
 """
 from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any, TypeVar
+from uuid import uuid4
 
 from .audit import FileAuditLog
 from .db import Database, Duplicate, Transaction, is_deadlock
@@ -36,16 +38,16 @@ class OrgAudit:
         if self._log is None:
             raise RuntimeError("감사 기록 없이는 바꾸지 않는다")
         for attempt in range(_ATTEMPTS):
-            details = None
+            details, number = None, uuid4().hex
             try:
                 with self._database.transaction() as tx:
                     result, details = fn(tx)
                     if details is not None:
-                        self._record(code, details)
+                        self._record(code, number, details)
                 return result
             except BaseException as error:
                 if details is not None:
-                    done = self._settle(code, details, lambda: saved(result))
+                    done = self._settle(code, number, details, lambda: saved(result))
                     if done is None:
                         raise ResultUnknown(unknown) from error
                     if done and isinstance(error, Exception):
@@ -54,7 +56,8 @@ class OrgAudit:
                     raise
         raise AssertionError("닿지 않는다")
 
-    def _settle(self, code: str, details: dict[str, Any], saved: Callable[[], bool | None]) -> bool | None:
+    def _settle(self, code: str, number: str, details: dict[str, Any],
+                saved: Callable[[], bool | None]) -> bool | None:
         """오류가 난 변경이 실제로 저장됐는지 보고, 저장되지 않았거나 모르면 앞 기록에 이어 남긴다."""
         try:
             done = saved()
@@ -62,10 +65,10 @@ class OrgAudit:
             done = None
         if not done:
             try:
-                self._record("result_unknown" if done is None else "cancelled", {**details, "of_code": code})
+                self._record("result_unknown" if done is None else "cancelled", number, {**details, "of_code": code})
             except Exception:                                        # noqa: BLE001 — 원래 오류를 알린다
                 pass
         return done
 
-    def _record(self, code: str, details: dict[str, Any]) -> None:
-        self._log.append("org_changed", actor="human", code=code, details=details)
+    def _record(self, code: str, number: str, details: dict[str, Any]) -> None:
+        self._log.append("org_changed", request_id=number, actor="human", code=code, details=details)
