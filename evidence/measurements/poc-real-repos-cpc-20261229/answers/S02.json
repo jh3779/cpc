@@ -601,6 +601,16 @@
           ]
         },
         {
+          "value": "LOGURU_LEVEL",
+          "evidence": [
+            {
+              "path": "main.py",
+              "line_start": 10,
+              "line_end": 10
+            }
+          ]
+        },
+        {
           "value": "OLLAMA_HOST",
           "evidence": [
             {
@@ -891,6 +901,11 @@
           "path": "decompiler.py",
           "line_start": 73,
           "line_end": 73
+        },
+        {
+          "path": "main.py",
+          "line_start": 10,
+          "line_end": 10
         },
         {
           "path": "analyzers/providers/ollama.py",
