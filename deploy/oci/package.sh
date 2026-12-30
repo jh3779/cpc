@@ -15,17 +15,20 @@ if [ "${3:-}" != --rehearsal ]; then
   git -C "$repo" merge-base --is-ancestor "$sha" origin/main || die "origin/main에 없는 커밋이다(git fetch 뒤 다시 확인)"
 fi
 
+# 앱이 실행 중에 읽는 것 전부. 저장소와 같은 자리에 두어야 템플릿 생성기와 정책 파일을 찾는다.
+runtime=(code/server_guard/src code/server_guard/scripts code/server_guard/data code/server_guard/requirements-web.txt
+  docs/02_technical-design/policies)
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/src" "$work/cpc"
-git -C "$repo" archive "$sha" code/server_guard deploy/oci frontend | tar -x -C "$work/src"
+git -C "$repo" archive "$sha" "${runtime[@]}" deploy/oci frontend | tar -x -C "$work/src"
 
 # 화면은 시험까지 통과한 그 실행의 결과만 담는다. API 주소는 비워 같은 주소의 /api를 부르게 한다.
 (cd "$work/src/frontend" && unset VITE_API_BASE_URL && npm ci --no-audit --no-fund && npm test && npm run build)
 [ -s "$work/src/frontend/dist/index.html" ] || die "dist/index.html이 없다"
 
-mkdir -p "$work/cpc/code/server_guard"
-cp -R "$work/src/code/server_guard/src" "$work/src/code/server_guard/requirements-web.txt" "$work/cpc/code/server_guard/"
+cp -R "$work/src/code" "$work/src/docs" "$work/cpc/"
 cp -R "$work/src/deploy/oci" "$work/cpc/deploy"
 cp -R "$work/src/frontend/dist" "$work/cpc/dist"
 echo "$sha" > "$work/cpc/RELEASE"
