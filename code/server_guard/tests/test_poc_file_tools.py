@@ -608,6 +608,15 @@ def test_nested_parentheses_in_a_short_line_are_masked_quickly(root, opened) -> 
     assert time.perf_counter() - started < 1
 
 
+@pytest.mark.parametrize("name", ["a.yml", "a.toml", "a.json"])
+def test_a_long_text_cut_in_the_middle_is_masked_quickly(name) -> None:
+    """읽기 상한에서 잘려 닫히지 않은 긴 문자열. 속의 `\\"`마다 줄 끝까지 다시 읽으면 글자 수의 제곱으로 느려진다."""
+    text = 'stripe_key_v2: "hunter22abc"\nx: "' + '\\"a' * 6600
+    started = time.perf_counter()
+    assert "hunter22abc" not in mask_values(text, name)
+    assert time.perf_counter() - started < 1
+
+
 @pytest.mark.parametrize("start", ["stripe_key_list", "db_creds", "sessions"])
 @pytest.mark.parametrize("name, mark", [("a.py", " = ["), ("a.yml", ": [")])
 def test_a_list_as_long_as_the_read_limit_is_masked_quickly(name, mark, start) -> None:

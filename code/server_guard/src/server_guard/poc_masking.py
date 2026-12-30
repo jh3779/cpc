@@ -101,8 +101,9 @@ _LISTED_TEXT = re.compile(r"\s*,\s*(?=(?:[bfu]|r[bf]?|[bf]r)?[\"'])", re.I)     
 _INDEXED = re.compile(r"[\w)\]]\s*[(\[]\s*$")                # 목록 안의 `item.get("이름")`·`item["이름"]`
 _OPTION_VALUE = re.compile(r"[^&;\s\"'`<>]*")
 _ADDRESS_TEXT = re.compile(r"://[^\s\"'`<>]*")
-# 왼쪽부터 읽으며 만나는 문자열과 주석(`_read`). 묶음에 걸리면 주석이다. 여러 줄 문자열은 한 덩어리다
-_PIECE = r"\"{3}(?:\\[\s\S]|[^\\])*?\"{3}|'{3}(?:\\[\s\S]|[^\\])*?'{3}|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'"
+# 왼쪽부터 읽으며 만나는 문자열과 주석(`_read`). 묶음에 걸리면 주석이다. 여러 줄 문자열은 한 덩어리다.
+# 문자열 밖의 `\"`는 여는 따옴표가 아니다. 중간에 잘린 긴 JSON에서 하나마다 줄 끝까지 다시 읽으면 느려진다
+_PIECE = r"\\.|\"{3}(?:\\[\s\S]|[^\\])*?\"{3}|'{3}(?:\\[\s\S]|[^\\])*?'{3}|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'"
 _PIECES = {"#": re.compile(_PIECE + r"|(#.*)"),                  # 파이썬·루비·TOML. 앞이 붙어 있어도 주석이다
            "//": re.compile(_PIECE + r"|`(?:\\[\s\S]|[^`\\])*`|(/\*[\s\S]*?\*/|(?<!\\)//.*|(?<!\S)#(?=\s).*)"),
            "": re.compile(_PIECE + r"|`(?:\\.|[^`\\\n])*`|((?<![^\s,;()\[\]{}\"'])(?:#|//).*|/\*.*?\*/)")}      # 설정 파일. `a#b`와 `http://`는 주석이 아니다
@@ -797,6 +798,8 @@ def _read(text: str, style: str) -> tuple[list[re.Match[str]], str]:
     pieces: list[re.Match[str]] = []
 
     def piece(match: re.Match[str]) -> str:
+        if match.group()[0] == "\\":
+            return match.group()
         pieces.append(match)
         return (" " if match.group(1) else "x") * len(match.group())
 
