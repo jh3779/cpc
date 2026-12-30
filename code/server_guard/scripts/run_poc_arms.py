@@ -36,7 +36,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from server_guard.build_rules import detect_build  # noqa: E402
 from server_guard.db_env import analyze_env_db  # noqa: E402
-from server_guard.llm_arm import Chat, is_audit_file, load_key  # noqa: E402
+from server_guard.llm_arm import is_audit_file, load_key  # noqa: E402
+from server_guard.llm_responses import ResponsesChat  # noqa: E402
 from server_guard.poc_budget import Budget  # noqa: E402
 from server_guard.poc_collect import NOT_COMPARED  # noqa: E402
 from server_guard.poc_runner import run_arm0, run_arm1, write_record  # noqa: E402
@@ -87,7 +88,7 @@ def run_case(args: argparse.Namespace, arm: int, root: Path, case: str, commit: 
         record = run_arm0(root / case, case_id=case, commit=commit, **tools)
     else:
         budget = Budget(args.case_max_calls, args.case_max_tokens, args.case_max_cost, args.price_in, args.price_out)
-        chat = Chat(load_key(), args.model, args.max_calls, args.audit_log, budget=budget, max_output_tokens=args.max_output_tokens)
+        chat = ResponsesChat(load_key(), args.model, args.max_calls, args.audit_log, budget=budget, max_output_tokens=args.max_output_tokens)
         record = run_arm1(_read(args, 0, case), root / case, chat, synthetic_case=True)
     write_record(args.out, record)
 

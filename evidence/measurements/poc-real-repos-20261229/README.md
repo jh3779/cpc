@@ -107,7 +107,7 @@
 | 빌드 전 파일(`src/*.ts`)을 진입점으로 볼지 | R14, R15, R16, R17a | 빌드 설정으로 실행 파일과의 연결이 보이면 확정 | ✅ `Moreumi` 제안([정리](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166)의 5번), `jeonggyoungkim` 동의([#417](https://github.com/jh3779/cpc/issues/417#issuecomment-8205602326)) |
 | API와 작업자가 한 폴더에 있을 때 | R05 | API를 기준으로 적음 | ✅ `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 동의([검토](https://github.com/jh3779/cpc/pull/620#issuecomment-8206795823)) |
 | 개발용과 운영용 Dockerfile이 다를 때 | R02 | `Dockerfile`을 기준으로 함 | `jeonggyoungkim`은 운영 배포 설정이 가리키는 파일을 먼저 보자고 제안([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)). R02는 `docker-compose.prod.yml`이 `Dockerfile.prod`를 가리키지만, 버전과 시작 명령의 답은 두 파일이 같음. `Moreumi`는 이번 실험에 한해 `Dockerfile` 기준에 동의([검토](https://github.com/jh3779/cpc/pull/620#issuecomment-8206795823)) |
-| `yarn build`와 `yarn run build` | yarn을 쓰는 곳 | 같은 명령으로 채점. 채점기는 아직 글자가 같아야 정답으로 세므로, 답을 고정하기 전에 고침 | ✅ `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 동의([검토](https://github.com/jh3779/cpc/issues/417#issuecomment-8189866260)) |
+| `yarn build`와 `yarn run build` | yarn을 쓰는 곳 | 같은 명령으로 채점. 채점기(`poc_scoring.py`)가 두 표기를 같은 답으로 셈 | ✅ `jeonggyoungkim` 동의([검토](https://github.com/jh3779/cpc/pull/620#pullrequestreview-6553777284)), `Moreumi` 동의([검토](https://github.com/jh3779/cpc/issues/417#issuecomment-8189866260)) |
 
 ## 갈릴 수 있는 칸
 

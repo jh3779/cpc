@@ -15,7 +15,7 @@ from server_guard.poc_runner import ENV_FIELDS, STACK_FIELDS, run_arm0, write_re
 from test_agent_loop import ask
 from test_agent_run import Budget, answer, codes, said
 from test_llm_budget import http_error, server  # noqa: F401
-from test_llm_turn import reply
+from test_llm_responses import reply
 
 CASE = Path(__file__).parent / "data" / "poc" / "cases" / "01"
 ALL = [(name, {}) for name in ("analyze_stack", "analyze_entry_port", "analyze_env_db", "analyze_build_run")]
@@ -84,9 +84,10 @@ def test_fields_without_a_tool_result_say_the_agent_failed(run):
 def test_the_model_sees_every_tool_and_can_read_files(run):
     run(ask(("read_file", {"path": "app/main.py"}), ("list_files", {})), answer())
     first, second = run.server.sent
-    assert [tool["function"]["name"] for tool in first["tools"]] == [name for name, _ in ALL] + ["list_files", "search_files", "read_file"]
-    assert first["messages"][0]["content"] == INSTRUCTIONS
-    assert json.loads(second["messages"][3]["content"])["data"]["path"] == "app/main.py"
+    assert [tool["name"] for tool in first["tools"]] == [name for name, _ in ALL] + ["list_files", "search_files", "read_file"]
+    assert first["instructions"] == INSTRUCTIONS
+    given = [item["output"] for item in second["input"] if item.get("type") == "function_call_output"]
+    assert json.loads(given[0])["data"]["path"] == "app/main.py"
 
 
 def test_a_part_that_is_not_connected_answers_like_the_rule_arm(run):
