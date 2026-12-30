@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from server_guard import api, course_settings_api
 from server_guard.course_budget import KST, CourseBudgets
 from server_guard.course_settings import CourseConflict, CourseNotFound, CourseSettings, InvalidCourse, checked
+from server_guard.db import Duplicate
 from server_guard.org_audit import ResultUnknown
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 from test_org_members import _break_first, log  # noqa: F401 — fixture
@@ -331,12 +332,44 @@ def test_when_the_database_cannot_be_read_again_the_result_is_unknown(write, set
     assert [c for c, _ in records(log)][len(before):] == [code, "result_unknown"]
 
 
-def test_a_deadlock_is_cancelled_and_saved_once_again(write, settings, db, log, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("error", [lambda text: RuntimeError(1213, text), Duplicate], ids=["deadlock", "duplicate"])
+def test_a_clash_is_cancelled_and_saved_once_again(write, settings, db, log, monkeypatch, error):  # noqa: F811
     call, code, before = write
-    restore = _break_first(db, monkeypatch, after_commit=False, error=lambda text: RuntimeError(1213, text))
+    restore = _break_first(db, monkeypatch, after_commit=False, error=error)
     saved = call()
     restore()
     assert settings.of("org") == [saved] and [c for c, _ in records(log)][len(before):] == [code, "cancelled", code]
+
+
+def test_a_clash_that_does_not_end_is_given_up(write, settings, log, monkeypatch):  # noqa: F811
+    call, code, before = write
+    real = log.append
+
+    def clash(*args, **kwargs):
+        real(*args, **kwargs)
+        if kwargs["code"] == code:
+            raise RuntimeError(1213, "deadlock")
+
+    monkeypatch.setattr(log, "append", clash)
+    with pytest.raises(RuntimeError, match="deadlock"):
+        call()
+    assert names(settings) == before and [c for c, _ in records(log)][len(before):] == [code, "cancelled"] * 5
+
+
+def test_when_even_the_cancel_cannot_be_recorded_the_first_error_is_told(write, settings, db, log, monkeypatch):  # noqa: F811
+    call, code, before = write
+    real, restore = log.append, _break_first(db, monkeypatch, after_commit=False)
+
+    def full(*args, **kwargs):
+        if kwargs["code"] == "cancelled":
+            raise OSError("disk full")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(log, "append", full)
+    with pytest.raises(RuntimeError, match="commit failed"):
+        call()
+    restore()
+    assert names(settings) == before and [c for c, _ in records(log)][len(before):] == [code]
 
 
 def test_a_change_someone_else_changed_again_is_unknown(settings, db, log, monkeypatch):  # noqa: F811
