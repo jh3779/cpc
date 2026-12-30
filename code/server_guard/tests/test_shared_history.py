@@ -152,6 +152,14 @@ def test_the_same_result_is_recorded_once_even_at_the_same_time(db, who):  # noq
     assert [row["status"] for row in history.recent()] == ["done", "failed", "done"]
 
 
+def test_the_same_result_of_another_person_is_still_recorded(db):  # noqa: F811
+    _people(db)
+    history = wh.HistoryStore(database=db)
+    for who in (ALICE, BOB, None):
+        history.record("cleanup_result", mode="mock", plan_id="p1", status="done", once=True, github_id=who)
+    assert [row["github_id"] for row in _all(db, "history")] == [ALICE, BOB, None]
+
+
 def test_deployments_are_named_by_the_owners_own_design(db):  # noqa: F811
     _people(db)
     history = wh.HistoryStore(database=db)
