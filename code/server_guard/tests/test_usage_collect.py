@@ -861,9 +861,9 @@ def test_a_disk_deleted_without_a_bin_is_known_to_be_gone(run, aws):
     aws.terminate()
     run(at(10, 5))
     assert bin_state(run)[1]                                       # 막 지웠으면 아직 휴지통 목록에 안 보일 수 있다
-    run(at(11, 19))
-    assert bin_state(run)[1]                                       # 10:05까지의 기록을 아직 한 번 더 읽는다
     run(at(11, 20))
+    assert bin_state(run)[1]                                       # 다음 회차가 10:05의 기록부터 다시 읽는다
+    run(at(11, 21))
     assert bin_state(run) == (1, False, False, ())
 
 
@@ -905,7 +905,7 @@ def test_a_disk_deleted_on_its_own_without_a_bin_is_known_to_be_gone(run, aws, a
     run.store.save([created_volume(DISK, at(9), uc.RESOURCE_READ, size_gb=8, volume_type="gp3"),
                     *(changed(DISK, uc.DELETED, at(12), s) for s in sources)], collected_at=at(12))
     run(at(13))
-    run(at(14, 15))
+    run(at(14, 16))
     assert bin_state(run) == (3, False, False, ())
 
 
@@ -917,7 +917,7 @@ def test_a_disk_that_may_have_ended_earlier_is_not_said_to_be_unkept(run, aws):
     run.store.save([*made, created_volume(DISK, at(9), uc.RESOURCE_READ, size_gb=8, volume_type="gp3"),
                     changed(first, uc.DELETED, at(10), uc.CLOUD_AUDIT), changed(second, uc.DELETED, at(12), uc.CLOUD_AUDIT)], collected_at=at(12))
     run(at(13))
-    run(at(14, 15))
+    run(at(14, 16))
     assert bin_state(run) == (3, True, False, (uc.DISK_END_UNKNOWN,))
 
 
@@ -1208,6 +1208,24 @@ def test_a_sighting_is_kept_as_long_as_a_late_second_deletion_can_still_be_read(
     assert run.collector._unrecorded[ACCT, REGION] == []
 
 
+def test_a_second_deletion_the_next_round_still_reads_first_keeps_the_sighting(run, aws):
+    """또 지운 때와 없어진 것을 처음 본 때가 같고, 다음 회차가 바로 그 시각부터 다시 읽는다."""
+    aws.run(disks=(("vol-1", 8, False),))
+    run(at(9, 10))
+    aws.now = at(9, 59)
+    aws.disks["vol-1"] = delete_the_disk(aws)
+    run(at(10))
+    aws.now = at(10, 15)
+    delete_the_disk(aws)
+    second = aws.log.pop()
+    rounds(run, aws, at(10, 15), at(10, 45), at(11, 30))
+    assert run.cost()[1][DISK].bin_unknown and written(run) == []
+    aws.log.append(second)
+    rounds(run, aws, at(11, 35), at(12, 30))
+    assert written(run) == [(uc.CREATED, at(10))] and hours(run.cost()[1][DISK], at(12, 30)) == pytest.approx(1 + 15 / 60)
+    assert run.collector._unrecorded[ACCT, REGION] == []
+
+
 def test_a_sighting_soon_after_the_second_deletion_is_not_another_restore(run, aws):
     """10시와 10시 4분에 지웠다. 10시 6분에 보인 것은 첫 삭제에서는 5분이 넘었지만 둘째 삭제의 목록이 늦은 것이다."""
     aws.disks["vol-1"] = deleted_at_ten(run, aws)
@@ -1259,15 +1277,15 @@ def test_a_second_deletion_whose_record_came_late_brings_the_cost_back(run, aws)
     aws.binned.clear()
     aws.keep_days = 0
     run(at(10, 25))
-    for when in (at(10, 40), at(11, 39)):
+    for when in (at(10, 40), at(11, 40)):
         run(when)
         assert bin_state(run)[1]
-    run(at(11, 40))
+    run(at(11, 41))
     assert bin_state(run) == (1, False, False, ())                 # 여기까지는 둘째 삭제를 알 길이 없다
     run.store.save([changed(DISK, uc.DELETED, at(10, 20), uc.CLOUD_AUDIT)], collected_at=at(11, 45))
     total, unknown, _, reasons = bin_state(run)
     assert (total, unknown, reasons) == (pytest.approx(1 + 20 / 60), True, (uc.CREATE_MISSING,))
-    for when in (at(11, 50), at(13, 5)):
+    for when in (at(11, 50), at(13, 6)):
         run(when)
     assert bin_state(run)[:2] == (pytest.approx(1 + 20 / 60), False)
 
