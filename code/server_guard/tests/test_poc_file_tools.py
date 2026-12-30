@@ -483,6 +483,7 @@ def test_other_ways_to_write_the_value_are_masked(name, text):
     ("a.ini", "[loggers]\nkeys = root,sqlalchemy"), ("a.py", 'stripe_key_v2 = os.getenv("STRIPE_KEY_V2")'), ("a.py", 'STRIPE_KEYS = [os.getenv("STRIPE_KEY_A"), item.get("live")]'),
     ("a.py", 'STRIPE_KEYS = ["STRIPE_KEY_A", "STRIPE_KEY_B"]'), ("a.py", 'DB_KEY_STORE = "redis://cache:6379/0"'), ("a.py", 'KEYS = ["postgres"]'),
     ("a.yml", 'url: "mongodb://db/app?tlsCertificateKeyFile=client.pem&replicaSet=rs0&tls=true"'), ("a.yml", "url: mongodb://db/app?tlsCertificateKeyFile=client.pem&tls=true"),
+    ("a.yml", "url: mongodb://db/app?tlsCertificateKeyFile=client.pem;replicaSet=rs0;tls=true"), ("a.js", 'name = isProd ? session_id : "APIKEY";'),
     ("a.py", 'has_api_key = "APIKEY" in os.environ'), ("a.py", 'has_api_key = "APIKEY" not in os.environ'), ("a.py", 'has_keys = ["APIKEY" in os.environ]'),
     ("a.py", 'API_KEYS = ["APIKEY", "TOKENB"]'), ("a.py", 'STRIPE_KEYS = "APIKEY", "TOKENB"'), ("a.py", 'run_key = f"run:{run.id}"'),
     ("a.py", 'KEY_PORT_RANGE = "8000-8080"'), ("a.jsx", 'onKeyDown={e => { if (e.key === "Enter") open() }}'), ("a.vue", "const passkeyLoading = ref(false);"),
@@ -490,6 +491,30 @@ def test_other_ways_to_write_the_value_are_masked(name, text):
 def test_what_is_not_a_secret_under_such_a_name_is_kept(name, text):
     """이름에 비밀 낱말이 있어도 DB·포트의 근거, 환경변수 이름, 변수, 경로, 참·거짓은 남긴다."""
     assert mask_values(text, name) == text
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.py", '# DB_PASS_PROD = """'), ("a.py", "x = 1  # db_creds = '''"), ("a.py", '"""예시\nsession_id: `abc\n"""'), ("a.toml", '# stripe_key_v2 = """'),
+    ("a.js", "// stripeKeyV2 = `"), ("a.js", "/* 예시\n * stripeKeyV2 = `\n */"),
+])
+def test_an_example_in_a_comment_does_not_hide_the_rest(name, text):
+    """주석과 설명에 적은 여는 따옴표는 값을 여는 것이 아니다. 아래에 짝이 있어도 그 뒤의 설정은 남긴다."""
+    for rest in ("\nport = 8080\n", '\nport = 8080\nnote = """x"""\nother = `x`\n'):
+        assert mask_values(text + rest, name) == text + rest
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.yml", "auth: [\n  hunter22abc, # ] 설명\n  hunter22abc\n]"), ("a.toml", 'auth = [\n  "hunter22abc", # ] 설명\n  "hunter22abc"\n]'),
+    ("a.toml", 'auth = [\n  "hunter22abc"# ] 설명\n  ,"hunter22abc"\n]'), ("a.toml", 'auth = [ # ] 설명\n  "hunter22abc",\n  # "hunter22abc"\n]'),
+    ("a.yml", "db_creds:\n  - hunter22abc\n# 설명\n  - hunter22abc"), ("a.yml", "tokens:\n  - hunter22abc\n# 설명\n  - hunter22abc"),
+    ("a.py", 'STRIPE_KEYS = [\n    "hunter22abc",  # `\n    "hunter22abc"]  # """'), ("a.js", 'const stripeKeys = [\n  "hunter22abc",\n  "hunter22abc"]; /* ` */'),
+    ("a.js", 'const stripeKeys = ["hunter22abc",\n  "hunter22abc", `\nhunter22abc\n`];'),
+    ("a.js", 'enabled ? session_id = "hunter22abc" : null;'), ("a.js", 'enabled ?session_id="hunter22abc":null;'), ("a.js", 'load("http://web/?a=1");session_id = "hunter22abc";'),
+])
+def test_a_comment_or_a_condition_beside_the_value_does_not_show_it(name, text):
+    """값 옆의 주석에 괄호나 따옴표가 있어도 값은 가리고, 그 뒤의 포트는 남긴다."""
+    masked = mask_values(text + "\nport = 8080\n", name)
+    assert "hunter22abc" not in masked and "port = 8080" in masked and masked.count("\n") == text.count("\n") + 2
 
 
 @pytest.mark.parametrize("name, line", [("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").split(",")[0]) in os.environ'),
