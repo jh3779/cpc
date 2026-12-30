@@ -6,6 +6,7 @@ run_agent(role, *, instructions, fields, tools, service_root, case_dir, budget, 
 - 모양과 규칙은 `docs/02_technical-design/PoC-실행함수-명세-20261225.md`(#517)를 따른다. 모의 응답(`agent_run_mock`)과 같은 모양이다.
 - 사례가 비밀값 없는 합성 사례인지는 부르는 쪽이 확인하고 `synthetic_confirmed=True`로 알린다(D-032). 이 함수는 내용을 검사해 확인하지 않는다.
 - 분석 도구가 확정한 값은 모델의 답으로 바꾸지 않는다. 나머지는 도구가 준 줄이나 모델이 읽은 줄을 근거로 댄 값만 받는다.
+- DB는 근거 줄에 그 DB의 연결 코드나 접속 설정이 있을 때만 확정한다(1안과 같은 검사, #597). 없으면 도구의 후보와 함께 후보로 둔다.
 - 모델이 답을 마쳤는데 부르지 않은 분석 도구가 있으면, 답을 검사한 뒤 코드가 그 도구를 실행해 채운다(#595). 중간에 멈춘 실행은 채우지 않는다.
 - 결과 파일 저장, 3안 취합, 깨진 감사 줄을 사례 합계에 더하는 것은 실행기가 한다.
 - 키는 환경 변수에서만 읽는다(`llm_arm.load_key`). 실제 LLM 호출은 작업별 예산 승인 뒤에만 한다(D-032).
@@ -23,8 +24,8 @@ from typing import Any
 from .agent_loop import FILE_CALLS_PER_CASE, FILE_CALLS_PER_ROLE, LoopResult, Tool, ToolRun, run_left_out, run_loop
 from .llm_arm import Chat, load_key
 from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES, field
-from .poc_runner import (NOT_APPLICABLE_FIELDS, audit_attempts, audit_end, audit_usage, lower_to_candidate, names_case_folder, option_value, usable,
-                         valid_value)
+from .poc_runner import (NOT_APPLICABLE_FIELDS, audit_attempts, audit_end, audit_usage, lower_to_candidate, names_case_folder, option_value, unproven_db,
+                         usable, valid_value)
 from .service_root import service_root_in
 
 __all__ = ["run_agent"]
@@ -79,6 +80,7 @@ def run_agent(role: str | None, *, instructions: str, fields: Sequence[str], too
         if root is not None:                                     # 답을 받았으면 언제나 있다
             left = _analyzed(run_left_out(tools, root, result), names, [name for name in fields if name not in found])
             _fill(checked, left, result)
+            _lower_unproven_db(checked, {**found, **left}.get("db_candidates"), root, result)
     return {"role": role, "run_status": status, "stop_reason": result.stop_reason,
             "errors": [{**item, "role": role} if role else item for item in result.errors], "fields": checked,
             "usage": _usage(calls, bad_lines, uncounted, role, budget, result), "llm_calls": calls,
@@ -218,6 +220,19 @@ def _fill(checked: dict[str, dict[str, Any]], ruled: dict[str, dict[str, Any]], 
                 given["reason"] = item.get("reason")
             continue
         checked[name] = item
+
+
+def _lower_unproven_db(checked: dict[str, dict[str, Any]], ruled: dict[str, Any] | None, root: Path, result: LoopResult) -> None:
+    """모델이 확정한 DB 가운데 연결 근거가 없는 것이 있으면 목록 전체를 후보로 낮추고, 도구의 후보도 남긴다(1안과 같다). 도구가 확정한 값은 보지 않는다.
+
+    DB 이름이 없는 연결은 저장소가 선언한 DB를 알아야 가릴 수 있어, 부르지 않은 도구의 결과까지 채운 뒤에 본다."""
+    item, ruled = checked.get("db_candidates"), ruled or field("unknown")
+    if item is None or item["status"] != "confirmed" or ruled["status"] in _SETTLED or not unproven_db(item["candidates"], ruled, root):
+        return
+    named = [option["value"] for option in item["candidates"]]
+    options = [*item["candidates"], *(option for option in ruled["candidates"] if option["value"] not in named)]
+    checked["db_candidates"] = field("candidate", candidates=options, evidence=item["evidence"], reason=ruled.get("reason") if ruled["status"] == "candidate" else None)
+    result.errors.append({"code": "llm_field_rejected", "field": "db_candidates"})
 
 
 def _said(name: str, item: dict[str, Any]) -> tuple[str, set[str]]:
