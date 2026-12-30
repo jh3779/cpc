@@ -1,5 +1,5 @@
 -- CPC 공용 DB DDL (SQLite) — 초안, 운영에 실행하지 않음
--- 기준: docs/erd/cpc-db-erd.dbml (표 43개·외래 키 68개, D-144·D-145·D-154, 팀 합의 미확인). 빈 DB에 한 번 실행한다.
+-- 기준: docs/erd/cpc-db-erd.dbml (표 44개·외래 키 69개, D-144·D-145·D-154, 팀 합의 미확인). 빈 DB에 한 번 실행한다.
 -- 「소유자 리뷰 전」 표는 D-131 ⑥에 따라 확정하지 않았다. guard_* 4개는 지금 코드의 정의 그대로다.
 -- 시각은 UTC ISO 8601 글자다. 금액은 글자로 저장하고 합계는 접근 층에서 낸다. 연결마다 PRAGMA foreign_keys = ON 이 필요하다.
 
@@ -11,13 +11,15 @@ CREATE TABLE institutions (
   verify_status TEXT,
   default_retention_days INTEGER,
   member_cap INTEGER,
+  course_cap INTEGER NOT NULL DEFAULT 1,
   notice_pct INTEGER,
   warn_pct INTEGER,
   block_pct INTEGER,
   stop_pct INTEGER,
   auto_stop_enabled INTEGER,
   created_at TEXT,
-  CONSTRAINT ck_institutions_auto_stop CHECK (auto_stop_enabled IN (0, 1))
+  CONSTRAINT ck_institutions_auto_stop CHECK (auto_stop_enabled IN (0, 1)),
+  CONSTRAINT ck_institutions_course_cap CHECK (course_cap >= 1)
 );
 
 CREATE TABLE courses (
@@ -32,7 +34,7 @@ CREATE TABLE courses (
   student_cap INTEGER,
   settings_version INTEGER NOT NULL DEFAULT 1,
   CONSTRAINT fk_courses_institution_id FOREIGN KEY (institution_id) REFERENCES institutions (institution_id),
-  CONSTRAINT ck_courses_member_cap CHECK (member_cap >= 1),
+  CONSTRAINT ck_courses_member_cap CHECK (member_cap >= 30),
   CONSTRAINT ck_courses_student_cap CHECK (student_cap >= 1),
   CONSTRAINT ck_courses_settings_version CHECK (settings_version >= 1)
 );
@@ -128,6 +130,7 @@ CREATE TABLE invites (
   used_by_github_id INTEGER,
   cancelled_at TEXT,
   CONSTRAINT uq_invites_token_hash UNIQUE (token_hash),
+  CONSTRAINT uq_invites_course UNIQUE (invite_id, course_id),
   CONSTRAINT fk_invites_institution_id FOREIGN KEY (institution_id) REFERENCES institutions (institution_id),
   CONSTRAINT fk_invites_course_id FOREIGN KEY (course_id) REFERENCES courses (course_id),
   CONSTRAINT fk_invites_team_id FOREIGN KEY (team_id) REFERENCES teams (team_id),
@@ -140,6 +143,7 @@ CREATE TABLE course_roster (
   name TEXT,
   name_key TEXT,
   created_at TEXT NOT NULL,
+  closed_at TEXT,
   CONSTRAINT uq_course_roster_name_key UNIQUE (course_id, name_key),
   CONSTRAINT uq_course_roster_course UNIQUE (roster_entry_id, course_id),
   CONSTRAINT fk_course_roster_course_id FOREIGN KEY (course_id) REFERENCES courses (course_id),
@@ -160,7 +164,7 @@ CREATE TABLE course_memberships (
   CONSTRAINT uq_course_memberships_member UNIQUE (course_id, member_id, is_active),
   CONSTRAINT fk_course_memberships_member_id FOREIGN KEY (member_id) REFERENCES members (member_id),
   CONSTRAINT fk_course_memberships_roster FOREIGN KEY (roster_entry_id, course_id) REFERENCES course_roster (roster_entry_id, course_id),
-  CONSTRAINT fk_course_memberships_invite_id FOREIGN KEY (invite_id) REFERENCES invites (invite_id),
+  CONSTRAINT fk_course_memberships_invite FOREIGN KEY (invite_id, course_id) REFERENCES invites (invite_id, course_id),
   CONSTRAINT ck_course_memberships_active CHECK (is_active = 1),
   CONSTRAINT ck_course_memberships_left CHECK ((left_at IS NULL) = (is_active IS NOT NULL)),
   CONSTRAINT ck_course_memberships_readmitted CHECK (readmitted_at IS NULL OR left_at IS NOT NULL)

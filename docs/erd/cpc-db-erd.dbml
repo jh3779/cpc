@@ -12,6 +12,7 @@ Table institutions {
   verify_status text [note: '미검증 표시']
   default_retention_days integer [note: '기본 14']
   member_cap integer [note: '기본 30']
+  course_cap integer [not null, default: 1, note: '동시에 운영할 수 있는 과정 수, 서비스 제공자가 올림(D-154)']
   notice_pct integer [note: '추가, 안내 비율, 기본 50, 기관이 바꿀 수 있음(D-121 ④)']
   warn_pct integer [note: '추가, 주의 비율, 기본 70']
   block_pct integer [note: '추가, 생성 제한 비율, 기본 80']
@@ -50,7 +51,7 @@ Table courses {
   starts_on text
   ends_on text
   budget_limit_usd text [note: '추가, 과정 예산 상한(USD), 과정 기간 전체에 하나(D-121 ③)']
-  member_cap integer [not null, default: 30, note: '과정의 인원 상한, 서비스 제공자가 올림(D-154)']
+  member_cap integer [not null, default: 30, note: '과정의 인원 상한, 30 이상, 서비스 제공자가 올리고 내림(D-154)']
   student_cap integer [note: '담당 기관이 정하는 과정 정원, 비어 있으면 정하지 않음(D-154)']
   settings_version integer [not null, default: 1, note: '이름·기간·예산을 저장할 때마다 1씩 올리는 번호(D-154)']
 }
@@ -103,8 +104,12 @@ Table invites {
   created_by text [not null]
   expires_at text [not null]
   used_at text
-  used_by_github_id integer [note: '여러 명이 쓰는 과정 링크는 used_at과 함께 비워 둠']
+  used_by_github_id integer [note: '여러 명이 쓰는 과정 링크는 used_at과 함께 비워 둠. 이 방식은 검토 중(#603, D-154 ⑥)']
   cancelled_at text [note: '취소한 시각(D-154)']
+
+  indexes {
+    (invite_id, course_id) [unique]
+  }
 }
 
 Table course_roster {
@@ -113,6 +118,7 @@ Table course_roster {
   name text [note: '담당 기관이 미리 등록한 이름. 지울 때는 name_key와 함께 비움']
   name_key text [note: '비교용 이름, 유니코드 NFC로 맞추고 띄어쓰기를 뺀 값']
   created_at text [not null]
+  closed_at text [note: '값이 있으면 이 이름으로 가입할 수 없음. 제외할 때 적고, 담당 기관이 풀면 비움']
 
   indexes {
     (course_id, name_key) [unique]
@@ -590,7 +596,7 @@ Ref: courses.course_id < course_roster.course_id
 Ref: courses.course_id < course_join_attempts.course_id
 Ref: members.member_id < course_memberships.member_id
 Ref: course_roster.(roster_entry_id, course_id) < course_memberships.(roster_entry_id, course_id)
-Ref: invites.invite_id < course_memberships.invite_id
+Ref: invites.(invite_id, course_id) < course_memberships.(invite_id, course_id)
 Ref: members.member_id < usage_records.member_id
 Ref: teams.team_id < usage_records.team_id
 Ref: cloud_accounts.cloud_account_id < usage_records.cloud_account_id

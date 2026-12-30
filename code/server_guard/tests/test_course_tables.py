@@ -76,7 +76,7 @@ def test_a_member_has_one_active_record_in_a_course_and_keeps_the_old_ones(cours
 @pytest.mark.parametrize("values", [
     {"entry": "c2-kim"},                                              # 다른 과정의 명단
     {"is_active": None}, {"left_at": LATER}, {"is_active": 0}, {"is_active": 0, "left_at": LATER},
-    {"readmitted_at": LATER}, {"invite_id": "none"}, {"invite_id": None}, {"joined_at": None},
+    {"readmitted_at": LATER}, {"invite_id": "none"}, {"invite_id": "link-c2"}, {"invite_id": None}, {"joined_at": None},
 ])
 def test_a_record_that_contradicts_itself_is_refused(course, values):
     _refused(lambda: _join(course, "a", "m1", **values))
@@ -91,12 +91,16 @@ def test_the_new_columns(course):
     _refused(lambda: insert("consents", **consent))                   # 어느 과정의 동의인지 모르면 적지 않는다
     insert("consents", **consent, course_id="c1")
     insert("courses", course_id="c3", institution_id="org")
-    for cap in (dict(student_cap=0), dict(member_cap=0), dict(member_cap=None), dict(settings_version=None)):
+    for cap in (dict(student_cap=0), dict(member_cap=29), dict(member_cap=None), dict(settings_version=None)):
         _refused(lambda cap=cap: insert("courses", course_id="c4", institution_id="org", **cap))
     insert("courses", course_id="c5", institution_id="org", student_cap=35)    # 정원이 상한보다 커도 적을 수 있다
     with course.transaction() as tx:
         assert tx.one("SELECT member_cap, student_cap, settings_version FROM courses WHERE course_id = 'c5'") == {
             "member_cap": 30, "student_cap": 35, "settings_version": 1}
+    _refused(lambda: insert("institutions", institution_id="zero", course_cap=0))
+    with course.transaction() as tx:
+        assert tx.one("SELECT course_cap FROM institutions")["course_cap"] == 1
+    _change(course, "UPDATE course_roster SET closed_at = ? WHERE roster_entry_id = ?", LATER, "c1-kim")
     _refused(lambda: insert("cloud_accounts", cloud_account_id="acc", institution_id="org", course_id="none", connection_version=1))
     insert("cloud_accounts", cloud_account_id="acc", institution_id="org", course_id="c1", connection_version=1)
     _change(course, "UPDATE invites SET cancelled_at = ? WHERE invite_id = ?", LATER, "link-c1")
