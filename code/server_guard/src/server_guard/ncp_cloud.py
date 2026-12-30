@@ -1272,4 +1272,4 @@ def ncp_identity_users(cloud: Any, role_id: str) -> list[str]:
     raise CloudUnavailable("identity_users_unsupported")
 
 
-NCP = ProviderProfile(name="ncp", identity_users=ncp_identity_users, leftover_log_prefixes=(), volume_safety_nets=False)   # Recycle Bin은 AWS 개념
+NCP = ProviderProfile(name="ncp", identity_users=ncp_identity_users, leftover_log_prefixes=(), volume_safety_nets=False, backup_lock=False)   # Recycle Bin은 AWS 개념

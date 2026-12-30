@@ -197,9 +197,30 @@ def _tool_request_approval(session: GuardSession, resource_id: str) -> dict[str,
         return {"status": "REFUSED", "code": "no_proposal"}
     if it.label != "cleanup" or it.action not in ("stop", "delete"):
         return {"status": "REFUSED", "code": f"not_actionable:{it.label}"}
-    for rec in session.open_requests():                                             # 같은 자원·조치의 대기 요청은 재사용
-        if rec.req.resource_id == resource_id and rec.req.action == it.action:
-            return {"status": "PENDING_HUMAN_APPROVAL", "request_id": rec.req.request_id, "message": format_request(rec.req)}
+    pending = next((r for r in session.open_requests() if r.req.resource_id == resource_id and r.req.action == it.action), None)   # 같은 자원·조치의 대기 요청은 재사용
+    if pending is None or it.action == "delete":                                     # 삭제는 재사용하기 전에도 준비가 그대로인지 다시 본다
+        if (refused := _not_ready(session, it)) is not None:
+            if pending is not None:                                                  # 승인해도 실행되지 않을 요청이다 — 보류로 돌리고, 준비가 끝나면 새로 묻는다
+                session.audit.append("held", request_id=pending.req.request_id, resource_id=resource_id, code=refused["code"])   # 기록을 먼저 저장한다 — 실패하면 요청은 대기로 남는다
+                pending.status = "hold"
+            return refused
+    if pending is not None:
+        return {"status": "PENDING_HUMAN_APPROVAL", "request_id": pending.req.request_id, "message": format_request(pending.req)}
+    pl, vols = session.pl, session.pl._volumes_of(resource_id, it.kind)
+    pl.request_seq += 1
+    now = session.clock.now()
+    req = ApprovalRequest(f"{pl.request_prefix}-{pl.request_seq:04d}", resource_id, it.action, it.reason, it.evidence,
+                          it.action == "stop", pl._backup_note(vols), now, now + pl.approval_ttl, False,   # 무응답 자동 승인은 MCP 경로에 없다
+                          session.policy_version, pl._stopped_since_start(it), it.tag_digest)    # 요청 때의 정책 버전(보안-1)·기동 시각(D-099)·확인 때의 태그 지문(D-101)
+    session.audit.append("owner_asked", request_id=req.request_id, resource_id=resource_id, code=it.action,
+                         details={"reason": it.reason, "backup": req.backup_note})
+    session.requests[req.request_id] = RequestRecord(req)
+    return {"status": "PENDING_HUMAN_APPROVAL", "request_id": req.request_id, "message": format_request(req)}
+
+
+def _not_ready(session: GuardSession, it: Item) -> dict[str, Any] | None:
+    """지금 사람에게 물을 수 없는 이유(감사 기록을 남긴 응답). 물어도 되면 None."""
+    resource_id = it.resource_id
     passed, ok, bad, unv = session.pl._verify(it)                                    # 근거가 수집값과 어긋나면 묻지도 않는다
     if not passed:
         session.audit.append("held", resource_id=resource_id, code="evidence_mismatch",
@@ -214,18 +235,10 @@ def _tool_request_approval(session: GuardSession, resource_id: str) -> dict[str,
         session.audit.append("denied", resource_id=resource_id, code="restore_failed", details={"volumes": failed})
         return {"status": "REFUSED", "code": "restore_failed"}
     pl = session.pl
-    if (unready := pl._delete_hold(it)) is not None:                          # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
+    if (unready := pl._delete_hold(it) or pl._lock_backups(it)) is not None:                          # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
         session.audit.append("held", resource_id=resource_id, code=unready)
         return {"status": "HELD", "code": unready}
-    pl.request_seq += 1
-    now = session.clock.now()
-    req = ApprovalRequest(f"{pl.request_prefix}-{pl.request_seq:04d}", resource_id, it.action, it.reason, it.evidence,
-                          it.action == "stop", pl._backup_note(vols), now, now + pl.approval_ttl, False,   # 무응답 자동 승인은 MCP 경로에 없다
-                          session.policy_version, pl._stopped_since_start(it), it.tag_digest)    # 요청 때의 정책 버전(보안-1)·기동 시각(D-099)·확인 때의 태그 지문(D-101)
-    session.audit.append("owner_asked", request_id=req.request_id, resource_id=resource_id, code=it.action,
-                         details={"reason": it.reason, "backup": req.backup_note})
-    session.requests[req.request_id] = RequestRecord(req)
-    return {"status": "PENDING_HUMAN_APPROVAL", "request_id": req.request_id, "message": format_request(req)}
+    return None
 
 
 def _stop_denial_code(session: GuardSession, resource_id: str, request_id: str) -> str | None:
