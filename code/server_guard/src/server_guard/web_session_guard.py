@@ -157,11 +157,11 @@ class SessionGuard:
         body = await asyncio.wait_for(self._body(scope, receive), BODY_SECONDS)
         if body is None:
             return await _refuse_size(send)
-        row = self.resolve(scope)
+        row = await asyncio.to_thread(self.resolve, scope)
         if row is None or row[1] != self.guard.epoch(row[0]):        # 지난 세대는 잠금 없이 거절한다
             raise PermissionError()
         with _operations(self.guard.path, row[0], row[1]):
-            check()                                                 # 잠금을 잡은 **뒤에** 세대를 다시 읽는다
+            await asyncio.to_thread(check)                          # 잠금을 잡은 **뒤에** 세대를 다시 읽는다
             await self.app(scope, _replay(body, receive), send)
 
     async def _body(self, scope, receive):
@@ -188,7 +188,7 @@ class SessionGuard:
             if message["type"] == "http.response.start":
                 for name, value in message.get("headers", ()):
                     if name.lower() == b"set-cookie":
-                        self._bind(value.decode("latin-1"))
+                        await asyncio.to_thread(self._bind, value.decode("latin-1"))
             await send(message)
 
         await self.app(scope, receive, tap)
@@ -201,6 +201,11 @@ class SessionGuard:
         if user is not None:
             self.bindings.add(token, user.github_id, self.guard.epoch(user.github_id), self.guard.clock())
 
+    def _lookup(self, token):
+        """(로그인한 사용자, 그 세션에 적힌 회수 세대)."""
+        user = self.auth.user_for(token) if token else None
+        return user, self.bindings.get(token) if user else None
+
     def _stale(self, bound):
         """적힌 세대가 없거나 수명이 지난 세션 — 다시 로그인한다."""
         return bound is None or self.guard.clock() - bound[2] >= self.max_age
@@ -209,8 +214,7 @@ class SessionGuard:
         """화면이 로그인 여부를 묻는 곳. 보호 API가 거절할 세션은 로그인하지 않은 것으로 답해야 로그인 버튼이 남는다."""
         token = _cookie(scope)
         try:
-            user = self.auth.user_for(token) if token else None
-            bound = self.bindings.get(token) if user else None
+            user, bound = await asyncio.to_thread(self._lookup, token)
             refused = user is None or self._stale(bound) or bound[0] != user.github_id or bound[1] != self.guard.epoch(bound[0])
         except (AuthStoreError, sqlite3.Error):
             return await _answer(send, "session", 503, "로그인 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.")
@@ -227,8 +231,7 @@ class SessionGuard:
         if group not in ("login", "callback"):
             token = _cookie(scope)
             try:
-                user = self.auth.user_for(token) if token else None
-                bound = self.bindings.get(token) if user else None
+                user, bound = await asyncio.to_thread(self._lookup, token)
             except (AuthStoreError, sqlite3.Error):
                 return await _answer(send, group, 503, "로그인 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.")
             if user is None:
