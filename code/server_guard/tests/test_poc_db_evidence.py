@@ -516,6 +516,14 @@ def test_a_file_that_cannot_be_read_shows_nothing(path, text):
     assert not _shows("postgres", path, text, 1, 2)
 
 
+@pytest.mark.parametrize("path", ["settings.ini", "app.cfg"])
+def test_a_continued_line_after_a_name_without_a_value_does_not_stop_the_run(path):
+    """Python 3.12까지의 `configparser`는 이런 파일에서 `AttributeError`를 낸다. 읽지 못한 파일로 보고 근거로 인정하지 않는다."""
+    text = "[cache]\nurl = redis://cache:6379/0\n"
+    assert connects("redis", path, text, [2])
+    assert not connects("redis", path, text + "[other]\nflag\n    more\n", [2])
+
+
 def test_citing_the_name_and_the_value_together_keeps_both():
     text = '[[env]]\nname = "%s"\nvalue = "postgres://db/x"'
     assert _shows("postgres", "a.toml", text % "DATABASE_URL", 2, 3)
