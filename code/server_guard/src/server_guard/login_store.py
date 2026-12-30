@@ -73,6 +73,9 @@ class SharedLogins:
             tx.execute("DELETE FROM sessions WHERE github_id = ?", (github_id,))
         self._write(work)
 
+    def clear(self) -> None:
+        self._write(lambda tx: tx.execute("DELETE FROM sessions"))
+
     def remove(self, token_hash: str) -> None:
         self._write(lambda tx: tx.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,)))
 
