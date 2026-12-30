@@ -99,3 +99,13 @@ def test_the_new_columns(course):
     _refused(lambda: insert("cloud_accounts", cloud_account_id="acc", institution_id="org", course_id="none", connection_version=1))
     insert("cloud_accounts", cloud_account_id="acc", institution_id="org", course_id="c1", connection_version=1)
     _change(course, "UPDATE invites SET cancelled_at = ? WHERE invite_id = ?", LATER, "link-c1")
+
+
+def test_the_time_a_member_left_a_team_may_be_unknown(course):
+    with course.transaction() as tx:
+        tx.insert("teams", team_id="t1", institution_id="org", course_id="c1", admin_generation=0, approver_set_version=0)
+        tx.insert("enrollments", enrollment_id="old", member_id="m1", team_id="t1")    # 시각을 모르는 옛 기록
+        tx.insert("enrollments", enrollment_id="e1", member_id="m1", team_id="t1", active_member_id="m1")
+    _change(course, "UPDATE enrollments SET left_at = ?, active_member_id = NULL WHERE enrollment_id = ?", LATER, "e1")
+    with course.transaction() as tx:
+        assert {r["enrollment_id"]: r["left_at"] for r in tx.all("SELECT enrollment_id, left_at FROM enrollments")} == {"old": None, "e1": LATER}

@@ -102,6 +102,7 @@ CREATE TABLE enrollments (
   team_id VARCHAR(191) NOT NULL,
   team_role VARCHAR(191),
   enrolled_at VARCHAR(40),
+  left_at VARCHAR(40),
   active_member_id VARCHAR(191),
   link_notice_confirmed_at VARCHAR(40),
   link_notice_version BIGINT,

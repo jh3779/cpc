@@ -86,6 +86,7 @@ Table enrollments {
   team_id text [not null]
   team_role text [note: '팀원 또는 승인자']
   enrolled_at text
+  left_at text [note: '팀에서 나간 시각. 비어 있으면 아직 팀원이거나 시각을 모르는 옛 기록(D-154)']
   active_member_id text [unique, note: '활동 중이면 member_id, 끝나면 NULL. 한 기관 안에서 한 사람은 한 팀(D-121 ③)']
   link_notice_confirmed_at text [note: '이 팀의 첫 연결 경고를 확인한 시각, 24시간(설정값) 뒤 삭제 승인을 엶']
   link_notice_version integer [note: 'users.first_link_version과 다르면 무효']

@@ -103,6 +103,7 @@ CREATE TABLE enrollments (
   team_id TEXT NOT NULL,
   team_role TEXT,
   enrolled_at TEXT,
+  left_at TEXT,
   active_member_id TEXT,
   link_notice_confirmed_at TEXT,
   link_notice_version INTEGER,
