@@ -51,7 +51,7 @@
 | `poc_agent_tools.py` | **2안·3안의 도구 목록**(#417 PoC, 팀 합의 ⬜): 분석 도구 ①~④와 파일 도구를 `agent_loop.Tool`로 묶는다. 분석 함수(`build`·`inspect_env`·`inspect_stack`)는 0안과 같은 이름의 인자로 받는다. **비교하려면 0안과 2안에 같은 함수를 직접 넘겨야 한다** — 그때 도구가 확정한 값이 0안과 같다. `inspect_stack`을 빼면 0안은 기존 규칙 분석기로 언어 등을 채우지만 2안·3안의 도구는 `unknown`(`not_implemented`)이라 결과가 달라진다 |
 | `poc_arm2.py` | **#417 PoC의 2안(에이전트 하나) 실행기**: 에이전트 하나가 필드 11개를 모두 맡는다. `run_agent`를 한 번 부르고 결과 기록 형식으로 옮긴다. 시험은 가짜 서버만 쓴다 — 실제 호출은 아직 0회이며 작업별 예산 승인(D-032) 뒤에만 한다 |
 | `poc_arm3.py` | **#417 PoC 3안 순차 실행**: 네 역할(①~④)마다 공통 실행 함수 `run_agent`를 한 번씩 부르고 코드로 11개 필드를 모은다. 인자와 ①③ 지시문은 2안과 같다. 전체 호출 상한(`llm_call_cap`)이나 감사 실패(`audit_failed`)가 오면 남은 역할을 부르지 않고, 읽을 수 없는 감사 줄은 사례 합계에만 한 번 더한다. 팀 합의 ⬜ |
-| `poc_scoring.py` | #417 PoC 필드 채점: 정확·오확정·누락·올바른 보류(집합 필드는 tp·fp·fn). 정답이 미확인일 때 후보를 내면 `needs_review`로 사람이 보고, 「해당 없음」을 내면 오확정이다 |
+| `poc_scoring.py` | #417 PoC 필드 채점: 정확·오확정·누락·올바른 보류(집합 필드는 tp·fp·fn). 정답이 미확인일 때 후보를 내면 `needs_review`로 사람이 보고, 「해당 없음」을 내면 오확정이다. 빌드 명령은 `yarn build`와 `yarn run build`를 같은 답으로 본다 |
 | `poc_db_scoring.py` | #417 PoC `db_candidates` 채점([#486](https://github.com/jh3779/cpc/issues/486)): 이름을 찾았는지(후보·확정 모두 센 tp·fp·fn)와 확정했는지(판정)를 따로 본다. `score_record`가 이 필드에 기본으로 쓴다 |
 | `poc_db_evidence.py` | **모델이 DB를 확정하며 댄 줄이 그 DB의 연결 코드나 접속 설정인지** 보는 검사(#417 PoC, 팀 합의 ⬜). 불러오기 줄·의존성 선언·컨테이너 이미지·주석·다른 DB의 연결은 인정하지 않는다. 글자 모양으로 보는 어림이라 직접 만든 연결 함수 등은 놓치며, 그때는 후보로 남는다. 1안(`poc_runner`)이 쓴다. 2안·3안은 아직 쓰지 않는다 ⬜ |
 | `poc_collect.py` | #417 PoC 결과 취합(C-10): 결과 JSON을 모아 빠짐·겹침·형식·비교 조건을 알리고, 정답으로 채점해 `scores.json`과 비교표·DB 이름 대조표·변화표(`report.md`)를 만든다. 원본은 고치지 않는다. `PYTHONPATH=src python -m server_guard.poc_collect --runs <결과 폴더> --answers tests/data/poc/answers --out <새 폴더>` |
