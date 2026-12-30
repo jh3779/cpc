@@ -306,7 +306,10 @@ class Chat:
     budget은 사례별 예산이다(#417 PoC). `reserve()`와 `record(usage)`가 있는 객체면 되고, 요청마다(재시도 포함) 감사 기록 예약보다 먼저 `reserve()`를,
     보낸 요청이 끝나면 `record()`를 한 번 부른다(사용량을 모르면 None). `reserve()`가 올린 예외는 바꾸지 않고 올린다 — 요청도 예약 줄도 없다.
     다만 앞서 센 호출이 감사 기록에서 사라졌으면 그 대신 `AuditFailed`를 올린다.
-    role은 감사 기록의 예약 줄에 남길 역할 이름이다. max_output_tokens는 요청 한 번의 출력 토큰 상한이다. 셋 다 없으면 요청과 기록이 예전과 같다."""
+    role은 감사 기록의 예약 줄에 남길 역할 이름이다. max_output_tokens는 요청 한 번의 출력 토큰 상한이다. 셋 다 없으면 요청과 기록이 예전과 같다.
+    요청과 응답의 모양은 `_payload`·`_received`·`_message`·`_turn_of`에만 있다. Responses API(`llm_responses.ResponsesChat`)는 이것과 주소, 대기 시간만 바꾼다."""
+
+    _timeout = 60
 
     def __init__(self, key: str, model: str, max_calls: int | None = None, audit_path: str | None = None, *,
                  budget: Any = None, role: str | None = None, max_output_tokens: int | None = None) -> None:
@@ -507,7 +510,32 @@ class Chat:
         messages = copy.deepcopy(messages)                       # 부르는 쪽이 목록을 이어 써도 이번 요청의 기록은 바뀌지 않게
         sha = hashlib.sha256(json.dumps(messages, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
         body = {"messages": messages, **({"tools": tools} if tools else {})}
-        return copy.deepcopy(self._send(messages, sha, body, _read_turn, strict=True))
+        return copy.deepcopy(self._send(messages, sha, body, self._turn_of, strict=True))
+
+    def _turn_of(self, message: Any) -> dict[str, Any]:
+        """`turn`이 돌려줄, 대화에 이어 붙일 메시지."""
+        return _read_turn(message)
+
+    def _address(self) -> str:
+        """보낼 주소. 클래스에 복사해 두면 시험이 `URL`을 바꿔도 실제 서버로 나가므로, 요청할 때마다 모듈에서 읽는다."""
+        return URL
+
+    def _payload(self, body: dict[str, Any]) -> dict[str, Any]:
+        """서버에 보낼 요청 본문."""
+        payload = {"model": self.model, "response_format": {"type": "json_object"}, **body}
+        if not self.model.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")):   # 추론 계열은 temperature=0을 받지 않는다(기본값 1만)
+            payload["temperature"] = 0
+        if self.max_output_tokens is not None:
+            payload["max_completion_tokens"] = self.max_output_tokens
+        return payload
+
+    def _received(self, data: Any) -> Any:
+        """받은 응답. `usage`·`model`·`finish_reason`을 여기 모양으로 읽는다. 해석할 수 없어도 예외를 내지 않는다(이미 과금된 응답이다)."""
+        return data
+
+    def _message(self, data: Any) -> Any:
+        """응답에서 모델 메시지를 꺼낸다."""
+        return data["choices"][0]["message"]
 
     def _send(self, prompt: Any, sha: str, body: dict[str, Any], read: Callable[[Any], Any], *, strict: bool) -> Any:
         """strict면 감사 기록 실패를 모두 `AuditFailed`로 올린다. 사용자의 중단(KeyboardInterrupt)은 가리지 않는다."""
@@ -545,19 +573,14 @@ class Chat:
 
     def _call(self, prompt: Any, sha: str, body: dict[str, Any], read: Callable[[Any], Any], cid: str) -> tuple[Any, Any]:
         """요청 **한 번**의 (답, 사용량)(재시도 없음 — 재시도는 _send가 새 예약으로 한다)."""
-        payload = {"model": self.model, "response_format": {"type": "json_object"}, **body}
-        if not self.model.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")):   # 추론 계열은 temperature=0을 받지 않는다(기본값 1만)
-            payload["temperature"] = 0
-        if self.max_output_tokens is not None:
-            payload["max_completion_tokens"] = self.max_output_tokens
-        req = urllib.request.Request(URL, data=json.dumps(payload).encode(), headers={
+        req = urllib.request.Request(self._address(), data=json.dumps(self._payload(body)).encode(), headers={
             "Authorization": f"Bearer {self._key}", "Content-Type": "application/json"})
         data, refusal = None, b""
         self._elapsed_ms, started = None, time.perf_counter()
         try:
             try:
-                with _open(req, timeout=60) as r:
-                    data = json.load(r)
+                with _open(req, timeout=self._timeout) as r:
+                    data = self._received(json.load(r))
             except urllib.error.HTTPError as e:
                 refusal = e.read()[:200]                         # 오류 본문이 늦게 오기도 해서, 다 읽을 때까지 잰다
                 raise
@@ -573,7 +596,7 @@ class Chat:
             raise _Billed(e, data) from None                     # 본문은 다 읽었는데 연결을 닫다가 멈췄다
         kind = _Billed
         try:                                                     # 응답은 받았다(과금) — 여기서부터는 해석·기록 실패나 사용자의 중단에도 받은 사용량을 들고 가고 상한에서 돌려주지 않는다
-            out = read(data["choices"][0]["message"])
+            out = read(self._message(data))
             entry = {"prompt": prompt, "output": out, "usage": data.get("usage", {}),
                      "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
                      "model_actual": data.get("model"), "prompt_sha256": sha, "elapsed_ms": self._elapsed_ms}
