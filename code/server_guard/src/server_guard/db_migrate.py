@@ -6,6 +6,7 @@
 알림 원본은 옮기기 전에 쓰기를 막는 트리거를 건다(옛 worker가 다시 켜져도 새 알림을 잡지 못한다). 대상에 넣지 못하면 푼다.
 옮긴 뒤 서버를 켜기 전에 `--compare`로 웹 DB와 공용 DB의 내용을 한 행씩 비교한다(`compare`).
 공용 DB를 쓰다가 설정을 뺀 동안 웹 DB에 생긴 계획은 `--add-plans`로 더한다(`add_plans`).
+로그인만 공용 DB에 두던 버전(#633)을 쓰다가 올릴 때는 웹 DB에 남은 작업 기록과 운영 변경 알림을 `--add-records`로 더한다(`add_records`).
 임대가 남은 전송(`sending`·`needs_check`)이 있으면 옮기지 않는다. 세션은 옮기지 않는다(모두 다시 로그인).
 """
 import argparse
@@ -24,6 +25,7 @@ from .discord_delivery_shared import alert_key, channel_alert_id
 
 _WEB_COPIED = ("users", "oauth_states", "plan_owners", "history", "ops_watches", "ops_notices", "ops_history")
 _ORG_COPIED = ("orgs", "members", "plans")
+_PLAN_COPIED = ("users", "plan_owners")    # `--add-plans`가 읽는 것. 옛 감시 표의 모양이 달라도 막지 않는다
 # 이 명령이 행을 넣는 새 표. 옮겨졌는지는 이 표를 모두 봐야 안다(history만 있는 원본도 있다)
 _TARGET_TABLES = ("users", "oauth_states", "institutions", "cloud_accounts", "members", "plan_owners", "history",
                   "ops_watches", "ops_notices", "ops_history", "bot_deliveries")
@@ -44,7 +46,7 @@ _COLUMNS = {
 }
 
 
-def _require(db, path, tables, role):
+def _require(db, path, tables, role, copied):
     """다른 SQLite 파일을 원본으로 받으면 빈 원본처럼 옮기고 성공하므로, 있어야 할 표나 열이 없으면 멈춘다."""
     present = set(tables)
     if role == "web":    # 로그인을 끈 서버의 파일에는 history만 있다. 로그인 표는 셋이 함께 만들어진다
@@ -54,7 +56,7 @@ def _require(db, path, tables, role):
         required = set(_ORG_COPIED)
     if missing := sorted(required - present):
         raise RuntimeError(f"--{role} file {Path(path).name} has no table: {', '.join(missing)}")
-    for table in sorted(present & set(_WEB_COPIED if role == "web" else _ORG_COPIED)):
+    for table in sorted(present & set(copied)):
         columns = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
         if missing := sorted(set(_COLUMNS[table].split()) - columns):
             raise RuntimeError(f"--{role} file {Path(path).name} has no column in {table}: {', '.join(missing)}")
@@ -70,7 +72,7 @@ def _read(path, copied):
         db.execute("BEGIN")
         tables = [r[0] for r in db.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
-        _require(db, path, tables, "web" if copied is _WEB_COPIED else "org")
+        _require(db, path, tables, "org" if copied is _ORG_COPIED else "web", copied)
         rows = {name: [dict(r) for r in db.execute(f"SELECT * FROM {name}")] if name in tables else []
                 for name in copied}
         left = {name: db.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0]
@@ -78,12 +80,12 @@ def _read(path, copied):
     return rows, {name: count for name, count in left.items() if count}
 
 
-def _ops_values(web):
+def _ops_values(web, owned=None):
     """운영 변경 알림 세 표의 새 행과, 계획의 주인이 없어 옮기지 않는 감시 대상의 계획.
 
     로그인을 끈 서버에서 만든 감시 대상은 주인이 없어, 공용 DB를 쓰는 서버에서는 아무도 열 수 없다.
     """
-    owned = {row["plan_id"] for row in web["plan_owners"]}
+    owned = {row["plan_id"] for row in web["plan_owners"]} if owned is None else owned
     watches = [row for row in web["ops_watches"] if row["plan_id"] in owned]
     if unknown := sum(not row["deployed_sha"] for row in watches):    # 기준 커밋(baseline_sha)은 「확인」하면 바뀌므로 대신 쓰지 않는다
         raise RuntimeError(f"감시 대상 {unknown}개에 처음 배포한 커밋(deployed_sha)이 없다. 배포 기록에서 확인한 값을 채운 뒤 다시 한다")
@@ -274,7 +276,7 @@ def add_plans(target, web_path):
     공용 DB의 세션은 모두 지운다 — 설정을 뺀 동안 회수한 사람의 옛 세션이 되살아나지 않게(이전 버전의 서버는 바꾼 흔적을 남기지 않는다).
     옮길 것이 없던 서버는 표만 만들고 끝났을 수 있어 행이 없어도 받는다. 표가 없으면 실패한다.
     """
-    web, _ = _read(web_path, _WEB_COPIED)
+    web, _ = _read(web_path, _PLAN_COPIED)
     with target.transaction() as tx:
         saved = {row["plan_id"]: row["github_id"] for row in tx.all("SELECT plan_id, github_id FROM plan_owners")}
         differ = sum(saved.get(row["plan_id"], row["github_id"]) != row["github_id"] for row in web["plan_owners"])
@@ -293,6 +295,59 @@ def add_plans(target, web_path):
     return {"added_plans": len(new), "already_there": len(web["plan_owners"]) - len(new)}
 
 
+def add_records(target, web_path):
+    """로그인과 계획의 주인만 공용 DB에 두던 서버(#633)가 웹 DB에 남긴 작업 기록과 운영 변경 알림을 더한다.
+
+    있던 행은 고치지 않는다. 같은 번호의 행이 서로 다르면 하나도 더하지 않는다. 감시 대상은 공용 DB에 계획의 주인이 있는 것만 더한다.
+    """
+    web, _ = _read(web_path, _WEB_COPIED)
+    _one_watch_per_plan(target)
+    report = {"added": {}, "already_there": {}}
+    with target.transaction() as tx:
+        owners = {row["plan_id"]: row["github_id"] for row in tx.all("SELECT plan_id, github_id FROM plan_owners")}
+        if left := sum(owners.get(row["plan_id"]) != row["github_id"] for row in web["plan_owners"]):
+            raise RuntimeError(f"계획 {left}개의 주인이 공용 DB에 없거나 다르다. `--add-plans`를 먼저 한다. 더한 것은 없다")
+        ops, report["ops_plans_without_owner_row"] = _ops_values(web, owners.keys())
+        users = {row["github_id"] for row in tx.all("SELECT github_id FROM users")}
+        for table, rows in {"history": _history(web), **ops}.items():
+            key = _KEYS[table]
+            saved = {row[key]: row for row in tx.all(f"SELECT * FROM {table}")}
+            if differ := sum(row[key] in saved and _differs(saved[row[key]], row) for row in rows):
+                raise RuntimeError(f"{table}의 {differ}개 행이 공용 DB의 같은 번호와 다르다. 더한 것은 없다")
+            new = [row for row in rows if row[key] not in saved]
+            for row in new:
+                person = row.get("github_id", row.get("responded_by_github_id"))
+                if person is not None and person not in users:
+                    tx.insert("users", github_id=person, revoke_epoch=0, link_version=0)
+                    users.add(person)
+                tx.insert(table, **row)
+            report["added"][table], report["already_there"][table] = len(new), len(rows) - len(new)
+    return report
+
+
+def _one_watch_per_plan(target):
+    """#633까지의 표에는 계획마다 감시 대상이 하나라는 조건이 없다. 없으면 더한다."""
+    name = "uq_ops_watches_plan_id"
+    with target.transaction() as tx:
+        if target.mysql:
+            found = tx.all("SELECT 1 AS found FROM information_schema.statistics WHERE table_schema = DATABASE() "
+                           "AND table_name = 'ops_watches' AND index_name = ?", (name,))
+        else:                                                         # 표를 만들 때 건 조건의 색인에는 우리가 지은 이름이 남지 않는다
+            found = [index for index in tx.all("SELECT name FROM pragma_index_list('ops_watches') WHERE \"unique\" = 1")
+                     if [row["name"] for row in tx.all("SELECT name FROM pragma_index_info(?)", (index["name"],))] == ["plan_id"]]
+        if not found:
+            tx.execute(f"CREATE UNIQUE INDEX {name} ON ops_watches (plan_id)")
+
+
+def _history(web):
+    """로그인 전에 만든 파일에는 `github_id` 칸이 없다. 그 기록은 주인이 없다."""
+    return [{"github_id": None, **row} for row in web["history"]]
+
+
+def _differs(saved, wanted):
+    return any(saved[name] != value for name, value in wanted.items())
+
+
 _KEYS = {"users": "github_id", "oauth_states": "state_hash", "plan_owners": "plan_id", "history": "id",
          "ops_watches": "watch_id", "ops_notices": "notice_id", "ops_history": "seq"}
 
@@ -300,14 +355,14 @@ _KEYS = {"users": "github_id", "oauth_states": "state_hash", "plan_owners": "pla
 def compare(target, web_path):
     """웹 DB의 행이 공용 DB에 같은 값으로 있는지 표별로 센다. 값은 돌려주지 않는다. 서버를 켠 뒤에는 새 행이 생겨 다르게 나온다."""
     web, _ = _read(web_path, _WEB_COPIED)
-    expected = {**web, **_ops_values(web)[0]}
+    expected = {**web, "history": _history(web), **_ops_values(web)[0]}
     report = {}
     with target.transaction() as tx:
         for table, key in _KEYS.items():
             saved = {row[key]: row for row in tx.all(f"SELECT * FROM {table}")}
             wanted = {row[key]: row for row in expected[table]}
             missing = [k for k in wanted if k not in saved]
-            different = [k for k, row in wanted.items() if k in saved and any(saved[k][name] != value for name, value in row.items())]
+            different = [k for k, row in wanted.items() if k in saved and _differs(saved[k], row)]
             extra = [k for k in saved if k not in wanted
                      and not (table == "users" and saved[k]["login"] is None)]    # 로그인한 적 없는 회원·기록의 주인은 번호만 만들었다
             report[table] = {"source": len(wanted), "missing": len(missing), "different": len(different), "extra": len(extra)}
@@ -321,20 +376,24 @@ def main(argv=None, env=None):
     parser.add_argument("--org", help="SERVER_GUARD_ORG_DB 파일")
     parser.add_argument("--delivery", help="알림 전달 기록(notification_delivery) 파일")
     parser.add_argument("--add-plans", action="store_true", help="이미 옮긴 공용 DB에, 웹 DB에만 있는 계획의 주인만 더하고 옛 세션을 지운다")
+    parser.add_argument("--add-records", action="store_true", help="로그인만 공용 DB에 두던 버전에서 올릴 때, 웹 DB에 남은 작업 기록과 운영 변경 알림을 더한다")
     parser.add_argument("--compare", action="store_true", help="옮긴 뒤 서버를 켜기 전에, 웹 DB와 공용 DB의 내용을 비교한다. 다르면 종료 코드 1")
     args = parser.parse_args(argv)
-    if args.add_plans + args.compare + bool(args.org or args.delivery) > 1:
-        parser.error("--add-plans와 --compare는 --web하고만 쓴다")
+    if args.add_plans + args.add_records + args.compare + bool(args.org or args.delivery) > 1:
+        parser.error("--add-plans, --add-records, --compare는 --web하고만 하나씩 쓴다")
     url = env.get(ENV_DB, "").strip()
     if not url:
         print(f"{ENV_DB}를 설정한다", file=sys.stderr)
         return 2
     try:
-        _read(args.web, _WEB_COPIED)    # 잘못 지정한 원본은 대상에 표를 만들기 전에 알린다
+        _read(args.web, _PLAN_COPIED if args.add_plans else _WEB_COPIED)    # 잘못 지정한 원본은 대상에 표를 만들기 전에 알린다
         _read(args.org, _ORG_COPIED)
         target = Database(url)
         if args.add_plans:
             print(json.dumps({**add_plans(target, args.web), "sessions_cleared": True}, ensure_ascii=False, indent=2))
+            return 0
+        if args.add_records:
+            print(json.dumps(add_records(target, args.web), ensure_ascii=False, indent=2))
             return 0
         if args.compare:
             report = compare(target, args.web)

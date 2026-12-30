@@ -1,10 +1,14 @@
 """작업 기록과 운영 변경 알림을 공용 DB에 적기, 옮기기, 비교. SQLite는 늘, MySQL은 `SERVER_GUARD_TEST_MYSQL_URL`이 있으면 돈다."""
 import inspect
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 import threading
 from contextlib import closing
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -12,8 +16,8 @@ import test_ops_bot_windows as bot_tests
 import test_ops_connect as connect_tests
 import test_ops_watch as watch_tests
 from server_guard import ops_watch as ow, web_auth as wa, web_history as wh
-from server_guard.db import Database
-from server_guard.db_migrate import add_plans, compare, main, migrate
+from server_guard.db import Database, Duplicate
+from server_guard.db_migrate import add_plans, add_records, compare, main, migrate
 from server_guard.plan_owner_store import SharedPlanOwners
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 from test_ops_change import f, record
@@ -336,3 +340,98 @@ def test_a_watch_without_the_first_deployed_commit_stops_the_move(db, tmp_path):
         migrate(db, path)
     assert not _all(db, "users")
     assert add_plans(db, path)["added_plans"] == 1                    # 계획만 더하는 일은 막지 않는다
+
+
+def test_a_history_without_an_owner_must_stay_without_one(db, tmp_path):  # noqa: F811
+    """로그인 전에 만든 파일에는 주인 칸이 없다. 옮긴 뒤 주인이 붙었으면 그 사람의 화면에 보인다."""
+    path, _ = _old_file(tmp_path)
+    with closing(sqlite3.connect(path)) as source, source:
+        source.execute("ALTER TABLE history DROP COLUMN github_id")
+    migrate(db, path)
+    assert compare(db, path)["history"] == {"source": 1, "missing": 0, "different": 0, "extra": 0}
+    _run(db, "UPDATE history SET github_id = ?", (ALICE,))
+    assert compare(db, path)["history"]["different"] == 1
+
+
+def test_an_old_watch_table_does_not_stop_adding_plans(tmp_path):
+    path, _ = _old_file(tmp_path)
+    env = {"SERVER_GUARD_DB": f"sqlite:///{tmp_path / 'new.db'}"}
+    assert main(["--web", str(path)], env) == 0
+    with closing(sqlite3.connect(path)) as source, source:            # 이전 버전으로 돌린 서버의 파일. 새 서버가 아직 열지 않았다
+        source.execute("ALTER TABLE ops_watches DROP COLUMN deployed_sha")
+        source.execute("INSERT INTO plan_owners VALUES ('plan-2', ?, ?)", (ALICE, NOW.isoformat()))
+    assert main(["--web", str(path), "--add-plans"], env) == 0
+    assert {row["plan_id"] for row in _all(Database(env["SERVER_GUARD_DB"]), "plan_owners")} == {"plan-1", "plan-2"}
+    assert main(["--web", str(path), "--compare"], env) == 1
+
+
+def _upgraded_from_633(db, tmp_path):
+    """#633으로 옮긴 뒤 계속 쓴 모양: 새 계획은 공용 DB에만, 작업 기록과 감시 대상은 파일에만 쌓였다."""
+    path, old = _old_file(tmp_path)
+    migrate(db, path)
+    for table in ("ops_history", "ops_notices", "ops_watches"):
+        _run(db, f"DELETE FROM {table}")
+    SharedPlanOwners(db).set_owner("plan-2", BOB, "bob", NOW)
+    wh.HistoryStore(path).record("deploy", mode="mock", project="쇼핑몰", plan_id="plan-2", github_id=BOB)
+    watch_tests.register(old, "plan-2")
+    return path, old
+
+
+def test_records_left_in_the_file_are_added_when_upgrading(db, tmp_path):  # noqa: F811
+    path, old = _upgraded_from_633(db, tmp_path)
+    assert add_records(db, path) == {"added": {"history": 1, "ops_watches": 2, "ops_notices": 1, "ops_history": 1},
+                                     "already_there": {"history": 1, "ops_watches": 0, "ops_notices": 0, "ops_history": 0},
+                                     "ops_plans_without_owner_row": []}
+    moved = ow.OpsWatchStore(database=db)
+    assert [moved.view(plan) for plan in ("plan-1", "plan-2")] == [old.view(plan) for plan in ("plan-1", "plan-2")]
+    assert [row["plan_id"] for row in wh.HistoryStore(database=db).recent(owner=BOB, owned_only=True)] == ["plan-2"]
+    assert not any(add_records(db, path)["added"].values())           # 다시 실행해도 같다
+
+
+@pytest.mark.parametrize(("statement", "message"), [
+    ("UPDATE history SET status = 'x'", "history"), ("DELETE FROM plan_owners WHERE plan_id = 'plan-1'", "--add-plans"),
+])
+def test_nothing_is_added_when_the_shared_database_differs(db, tmp_path, statement, message):  # noqa: F811
+    path, _ = _upgraded_from_633(db, tmp_path)
+    _run(db, statement)
+    with pytest.raises(RuntimeError, match=message):
+        add_records(db, path)
+    assert not _all(db, "ops_watches") and len(_all(db, "history")) == 1
+
+
+def test_the_upgrade_allows_only_one_watch_for_a_plan(db, tmp_path):  # noqa: F811
+    """#633까지의 표에는 이 조건이 없다."""
+    path, _ = _upgraded_from_633(db, tmp_path)
+    if db.mysql:
+        _run(db, "CREATE INDEX plain ON ops_watches (plan_id)")       # 외래 키에 색인이 있어야 조건을 뗄 수 있다
+        _run(db, "ALTER TABLE ops_watches DROP INDEX uq_ops_watches_plan_id")
+    else:
+        with db.transaction() as tx:
+            made = tx.one("SELECT sql FROM sqlite_master WHERE name = 'ops_watches'")["sql"]
+            old = made.replace("CONSTRAINT uq_ops_watches_plan_id UNIQUE (plan_id),", "")
+            assert old != made
+            tx.execute("DROP TABLE ops_watches")
+            tx.execute(old)
+    add_records(db, path)
+    add_records(db, path)
+    copy = {**_all(db, "ops_watches")[0], "watch_id": "another"}
+    with pytest.raises(Duplicate), db.transaction() as tx:
+        tx.insert("ops_watches", **copy)
+
+
+def test_loading_the_server_does_not_stop_the_watches(tmp_path):
+    """설치 전에 새 판을 불러와 보기만 할 때(`deploy/oci/install.sh`) 떠 있는 서버의 감시가 멈추면 안 된다. 켜면 멈춘다."""
+    url = f"sqlite:///{tmp_path / 'shared.db'}"
+    database = Database(url)
+    database.initialize_schema()
+    _Store(database=database).register(plan_id="plan-1", user_id="u1", repo="o/r", branch="main", baseline_sha=A, result=port(8000), backend="engine")
+    env = {**os.environ, "PYTHONPATH": str(Path(ow.__file__).parents[1]), "SERVER_GUARD_DB": url, "SERVER_GUARD_WEB_DB": str(tmp_path / "check.db"), "SERVER_GUARD_WEB_BACKEND": "engine",
+           "SERVER_GUARD_WEB_AUTH": "github", "SERVER_GUARD_WEB_PUBLIC_URL": "https://cpc.example.com", "SERVER_GUARD_GITHUB_CLIENT_ID": "x",
+           "SERVER_GUARD_GITHUB_CLIENT_SECRET": "x", "SERVER_GUARD_ALLOWED_GITHUB_IDS": "1"}
+
+    def state_after(code):
+        subprocess.run([sys.executable, "-c", code], env=env, check=True, capture_output=True, timeout=60)
+        return _all(database, "ops_watches")[0]["state"]
+    load = "from server_guard import api; assert api.AUTH.enabled"
+    assert state_after(load) == "active"
+    assert state_after(load + "\nfrom fastapi.testclient import TestClient\nwith TestClient(api.app): pass") == "closed"
