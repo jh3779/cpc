@@ -549,6 +549,9 @@ def test_a_value_over_several_lines_ends_where_it_ends(name, text, end):
     ("a.jsx", '<p>\n  image/*\n</p>\nconst %s = [`\nhunter22abc\n`, "hunter22abc"];\n/* 설명 ` */'), ("a.js", 'if (a) /`/.test(b);\nconst %s = [\n  "hunter22abc"\n];\nconst q = `a`;'),
     ("a.js", 'const h = `\n ${on ? `see https://a.b/c` : ""}\n`;\nconst %s = [\n  "hunter22abc"\n];\nconst q = `a`;'),
     ("a.js", 'const h = `\n ${xs.map((x) => { return `/* ${x}`; })}\n`;\nconst %s = [\n  "hunter22abc"\n];\nconst q = `a`;'),
+    ("a.js", 'if (a) {\n  f();\n} /`/.test(b);\nconst %s = [\n  `hunter22abc`,\n  "hunter22abc"\n];'), ("a.js", 'if (a) f(); else /`/g.exec(b);\nconst %s = [`hunter22abc`,\n  `hunter22abc`];'),
+    ("a.jsx", '<p>{n}/{t} Use the ` key</p>\nconst %s = [\n  `hunter22abc`,\n  "hunter22abc"\n];\nconst q = `a`;'), ("a.js", 'const r = (a) / 2 / f(`b`);\nconst %s = [`hunter22abc`,\n  "hunter22abc"];'),
+    ("a.js", 'const %s = ["' + "가나 다" * 300 + '",\n  "hunter22abc"];'), ("a.py", '%s = ["' + "가나 다" * 300 + '",\n    "hunter22abc"]'),
     ("a.js", 'const o = { a: on ? 1 : 2,\n  %s: `\nhunter22abc\n` };'), ("a.js", 'let a = on ? 1 : 2;\nconst o = {\n  %s:\n    "hunter22abc" };'),
 ])
 def test_what_surrounds_a_list_does_not_show_it(name, text, key):
@@ -564,6 +567,15 @@ def test_a_known_token_is_masked_however_long_the_line_is(name, size):
     """이름에 비밀 낱말이 없어도 아는 모양의 토큰은 1,000자 넘는 줄에서도 가린다."""
     token = "ghp_" + "aB3dE5gH7j" * 3 + "aB3dE5"
     assert token not in mask_values(f'data = "{token} {"가나 다" * size}"\nport = 8080\n', name)
+
+
+@pytest.mark.parametrize("key", ["API_KEYS", "stripeKeys"])
+@pytest.mark.parametrize("text", ['const data = "TOKEN", %s = ["LONG",\n  "hunter22abc"];', 'const %s = [`LONG`,\n  "hunter22abc"]; const data = "TOKEN";', 'const text = `\nTOKEN %s = ["LONG",\n  "hunter22abc"]`;'])
+def test_a_known_token_beside_a_long_list_is_masked(text, key):
+    """목록을 가리면 1,000자 넘던 줄이 짧아진다. 그 줄에 남는 토큰도 가린다."""
+    token = "ghp_" + "aB3dE5gH7j" * 3 + "aB3dE5"
+    masked = mask_values(text.replace("%s", key).replace("TOKEN", token).replace("LONG", "가나 다" * 300) + "\nconst port = 8080;\n", "a.js")
+    assert token not in masked and "hunter22abc" not in masked and masked.endswith("\nconst port = 8080;\n")
 
 
 @pytest.mark.parametrize("name, text", [
