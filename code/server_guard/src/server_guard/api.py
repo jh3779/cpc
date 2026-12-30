@@ -1848,3 +1848,11 @@ def compare_design_costs(req: CompareRequest) -> CompareResponse:
 # ---- 계획의 누적 예상 비용(`plan_cost_api`). 공용 DB와 수집을 서버에 연결하기 전이라 None이고 409로 답한다 ----
 PLAN_COSTS: plan_cost_api.PlanCosts | None = None
 app.include_router(plan_cost_api.router(lambda: PLAN_COSTS, lambda r, p: _own(r, p)))
+
+
+# ---- 기관 회원(3.1·3.3, 이슈 #603). 다른 문서가 이 파일의 줄 번호를 인용하므로 끝에 둔다 ----
+from . import org_members, org_members_api  # noqa: E402
+
+ORG_MEMBERS = org_members.from_env(os.environ) if AUTH.enabled else None          # `SERVER_GUARD_DB`가 있을 때만
+MANAGES_ORG = ORG_MEMBERS.manages if ORG_MEMBERS else None                        # (GitHub 숫자 ID, 기관 ID) → 지금 그 기관의 담당인가
+app.include_router(org_members_api.router(lambda: ORG_MEMBERS, _uid, _require_current))
