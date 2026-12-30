@@ -30,9 +30,11 @@ CREATE TABLE courses (
   budget_limit_usd TEXT,
   member_cap INTEGER NOT NULL DEFAULT 30,
   student_cap INTEGER,
+  settings_version INTEGER NOT NULL DEFAULT 1,
   CONSTRAINT fk_courses_institution_id FOREIGN KEY (institution_id) REFERENCES institutions (institution_id),
   CONSTRAINT ck_courses_member_cap CHECK (member_cap >= 1),
-  CONSTRAINT ck_courses_student_cap CHECK (student_cap >= 1)
+  CONSTRAINT ck_courses_student_cap CHECK (student_cap >= 1),
+  CONSTRAINT ck_courses_settings_version CHECK (settings_version >= 1)
 );
 
 CREATE TABLE cloud_accounts (
@@ -162,6 +164,19 @@ CREATE TABLE course_memberships (
   CONSTRAINT ck_course_memberships_active CHECK (is_active = 1),
   CONSTRAINT ck_course_memberships_left CHECK ((left_at IS NULL) = (is_active IS NOT NULL)),
   CONSTRAINT ck_course_memberships_readmitted CHECK (readmitted_at IS NULL OR left_at IS NOT NULL)
+);
+
+CREATE TABLE course_join_attempts (
+  course_join_attempt_id TEXT NOT NULL PRIMARY KEY,
+  course_id TEXT NOT NULL,
+  github_id INTEGER NOT NULL,
+  login TEXT,
+  failed_count INTEGER NOT NULL,
+  last_failed_at TEXT,
+  blocked_at TEXT,
+  CONSTRAINT uq_course_join_attempts_person UNIQUE (course_id, github_id),
+  CONSTRAINT fk_course_join_attempts_course_id FOREIGN KEY (course_id) REFERENCES courses (course_id),
+  CONSTRAINT ck_course_join_attempts_count CHECK (failed_count >= 0)
 );
 
 CREATE TABLE consents (

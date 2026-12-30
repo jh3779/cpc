@@ -91,11 +91,12 @@ def test_the_new_columns(course):
     _refused(lambda: insert("consents", **consent))                   # 어느 과정의 동의인지 모르면 적지 않는다
     insert("consents", **consent, course_id="c1")
     insert("courses", course_id="c3", institution_id="org")
-    for cap in (dict(student_cap=0), dict(member_cap=0), dict(member_cap=None)):
+    for cap in (dict(student_cap=0), dict(member_cap=0), dict(member_cap=None), dict(settings_version=None)):
         _refused(lambda cap=cap: insert("courses", course_id="c4", institution_id="org", **cap))
     insert("courses", course_id="c5", institution_id="org", student_cap=35)    # 정원이 상한보다 커도 적을 수 있다
     with course.transaction() as tx:
-        assert tx.one("SELECT member_cap, student_cap FROM courses WHERE course_id = 'c5'") == {"member_cap": 30, "student_cap": 35}
+        assert tx.one("SELECT member_cap, student_cap, settings_version FROM courses WHERE course_id = 'c5'") == {
+            "member_cap": 30, "student_cap": 35, "settings_version": 1}
     _refused(lambda: insert("cloud_accounts", cloud_account_id="acc", institution_id="org", course_id="none", connection_version=1))
     insert("cloud_accounts", cloud_account_id="acc", institution_id="org", course_id="c1", connection_version=1)
     _change(course, "UPDATE invites SET cancelled_at = ? WHERE invite_id = ?", LATER, "link-c1")
@@ -109,3 +110,20 @@ def test_the_time_a_member_left_a_team_may_be_unknown(course):
     _change(course, "UPDATE enrollments SET left_at = ?, active_member_id = NULL WHERE enrollment_id = ?", LATER, "e1")
     with course.transaction() as tx:
         assert {r["enrollment_id"]: r["left_at"] for r in tx.all("SELECT enrollment_id, left_at FROM enrollments")} == {"old": None, "e1": LATER}
+
+
+def test_failed_joins_are_kept_for_someone_who_is_not_a_user(course):
+    def add(key, **values):
+        with course.transaction() as tx:
+            tx.insert("course_join_attempts", **{**dict(course_join_attempt_id=key, course_id="c1", github_id=999, login="stranger",
+                                                       failed_count=1, last_failed_at=NOW), **values})
+    add("a")
+    with course.transaction() as tx:
+        assert tx.one("SELECT github_id FROM users WHERE github_id = 999") is None
+    with pytest.raises(Duplicate):
+        add("b")
+    add("b", course_id="c2")                                          # 다른 과정의 시도는 따로 센다
+    _refused(lambda: add("c", github_id=998, failed_count=-1))
+    _refused(lambda: add("c", github_id=998, course_id="none"))
+    _refused(lambda: add("c", github_id=None))
+    _change(course, "UPDATE course_join_attempts SET failed_count = 5, blocked_at = ? WHERE course_join_attempt_id = ?", LATER, "a")

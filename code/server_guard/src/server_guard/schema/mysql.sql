@@ -30,9 +30,11 @@ CREATE TABLE courses (
   budget_limit_usd DECIMAL(18,8),
   member_cap BIGINT NOT NULL DEFAULT 30,
   student_cap BIGINT,
+  settings_version BIGINT NOT NULL DEFAULT 1,
   CONSTRAINT fk_courses_institution_id FOREIGN KEY (institution_id) REFERENCES institutions (institution_id),
   CONSTRAINT ck_courses_member_cap CHECK (member_cap >= 1),
-  CONSTRAINT ck_courses_student_cap CHECK (student_cap >= 1)
+  CONSTRAINT ck_courses_student_cap CHECK (student_cap >= 1),
+  CONSTRAINT ck_courses_settings_version CHECK (settings_version >= 1)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE cloud_accounts (
@@ -161,6 +163,19 @@ CREATE TABLE course_memberships (
   CONSTRAINT ck_course_memberships_active CHECK (is_active = 1),
   CONSTRAINT ck_course_memberships_left CHECK ((left_at IS NULL) = (is_active IS NOT NULL)),
   CONSTRAINT ck_course_memberships_readmitted CHECK (readmitted_at IS NULL OR left_at IS NOT NULL)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE course_join_attempts (
+  course_join_attempt_id VARCHAR(191) NOT NULL PRIMARY KEY,
+  course_id VARCHAR(191) NOT NULL,
+  github_id BIGINT NOT NULL,
+  login VARCHAR(191),
+  failed_count BIGINT NOT NULL,
+  last_failed_at VARCHAR(40),
+  blocked_at VARCHAR(40),
+  CONSTRAINT uq_course_join_attempts_person UNIQUE (course_id, github_id),
+  CONSTRAINT fk_course_join_attempts_course_id FOREIGN KEY (course_id) REFERENCES courses (course_id),
+  CONSTRAINT ck_course_join_attempts_count CHECK (failed_count >= 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE consents (

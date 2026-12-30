@@ -74,7 +74,7 @@ def test_schema_has_every_table_and_refuses_a_used_database(db):
                           "WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'")
         else:
             rows = tx.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'sqlite_sequence'")
-    assert len(rows) == 43
+    assert len(rows) == 44
     with pytest.raises(RuntimeError):
         db.initialize_schema()
 

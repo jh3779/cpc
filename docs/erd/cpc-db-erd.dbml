@@ -1,4 +1,4 @@
-// CPC 공용 DB ERD — 표 43개, 외래 키 68개 (설계 단계, 구현 전)
+// CPC 공용 DB ERD — 표 44개, 외래 키 69개 (설계 단계, 구현 전)
 // D-128의 27개 표, D-139·D-141 추가분에 D-144(코드와 ERD 정합)·D-145(팀별 첫 연결 대기)를 반영했습니다. 팀 합의 미확인.
 // 새 표·칸의 이름은 DDL에서 바뀔 수 있습니다. 승인·허가·삭제 요청 표는 소유자 리뷰 뒤 확정합니다(D-131 ⑥).
 // 시각은 UTC ISO 8601 글자로 적었고 MySQL 자료형은 DDL에서 정합니다.
@@ -52,6 +52,7 @@ Table courses {
   budget_limit_usd text [note: '추가, 과정 예산 상한(USD), 과정 기간 전체에 하나(D-121 ③)']
   member_cap integer [not null, default: 30, note: '과정의 인원 상한, 서비스 제공자가 올림(D-154)']
   student_cap integer [note: '담당 기관이 정하는 과정 정원, 비어 있으면 정하지 않음(D-154)']
+  settings_version integer [not null, default: 1, note: '이름·기간·예산을 저장할 때마다 1씩 올리는 번호(D-154)']
 }
 
 Table teams {
@@ -133,6 +134,20 @@ Table course_memberships {
   indexes {
     (roster_entry_id, is_active) [unique]
     (course_id, member_id, is_active) [unique]
+  }
+}
+
+Table course_join_attempts {
+  course_join_attempt_id text [pk]
+  course_id text [not null]
+  github_id integer [not null, note: '가입하지 않은 사람이라 users를 가리키지 않음']
+  login text [note: 'GitHub 계정 이름, 담당 기관이 알아보는 용도']
+  failed_count integer [not null, note: '명단과 다른 이름을 적은 횟수. 적은 이름은 저장하지 않음']
+  last_failed_at text
+  blocked_at text [note: '값이 있으면 막힘. 풀거나 가입하면 행을 지움']
+
+  indexes {
+    (course_id, github_id) [unique]
   }
 }
 
@@ -572,6 +587,7 @@ Ref: members.member_id < consents.member_id
 Ref: courses.course_id < consents.course_id
 Ref: courses.course_id < cloud_accounts.course_id
 Ref: courses.course_id < course_roster.course_id
+Ref: courses.course_id < course_join_attempts.course_id
 Ref: members.member_id < course_memberships.member_id
 Ref: course_roster.(roster_entry_id, course_id) < course_memberships.(roster_entry_id, course_id)
 Ref: invites.invite_id < course_memberships.invite_id
