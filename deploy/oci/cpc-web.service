@@ -1,0 +1,40 @@
+# CPC 웹 API. 설치: deploy/oci/install.sh가 /etc/systemd/system/에 둔다.
+[Unit]
+Description=CPC web API
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+User=cpc
+Group=cpc
+# 패키지로 설치하지 않으므로 작업 폴더와 PYTHONPATH가 둘 다 있어야 뜬다.
+WorkingDirectory=/opt/cpc/current/code/server_guard
+EnvironmentFile=/etc/cpc/web.env
+Environment=PYTHONPATH=src PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+# 계획·가상 환경·GitHub 토큰이 프로세스 메모리에 있어 워커는 1개여야 한다. 바깥에는 443(Caddy)만 연다.
+ExecStart=/opt/cpc/current/venv/bin/python -m uvicorn server_guard.api:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# 로그인·기록 DB는 /var/lib/cpc에만 쓴다.
+StateDirectory=cpc
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=4G
+
+[Install]
+WantedBy=multi-user.target
