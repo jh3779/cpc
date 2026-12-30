@@ -1,0 +1,282 @@
+{
+  "case_id": "R17a",
+  "note": "정답 초안 — 고정 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "dockerfile",
+          "line_start": 52,
+          "line_end": 52
+        },
+        {
+          "path": "src/main.ts",
+          "line_start": 48,
+          "line_end": 48
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "javascript",
+          "evidence": [
+            {
+              "path": "dockerfile",
+              "line_start": 52,
+              "line_end": 52
+            }
+          ]
+        },
+        {
+          "value": "typescript",
+          "evidence": [
+            {
+              "path": "tsconfig.json",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "tsconfig_present"
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "24.19.0",
+          "evidence": [
+            {
+              "path": "dockerfile",
+              "line_start": 30,
+              "line_end": 30
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "docker_tag_only"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "nestjs",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main.ts",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "src/main.ts",
+          "line_start": 11,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/main.ts",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main.ts",
+          "line_start": 48,
+          "line_end": 48
+        },
+        {
+          "path": "dockerfile",
+          "line_start": 52,
+          "line_end": 52
+        },
+        {
+          "path": "tsconfig.json",
+          "line_start": 11,
+          "line_end": 11
+        },
+        {
+          "path": "package.json",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 4000,
+          "evidence": [
+            {
+              "path": "src/main.ts",
+              "line_start": 48,
+              "line_end": 48
+            },
+            {
+              "path": "dockerfile",
+              "line_start": 49,
+              "line_end": 49
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "ENABLE_SWAGGER",
+        "FRONTEND_HOST",
+        "HOST",
+        "MAILDEV_WEB_PORT",
+        "MAIL_HOST",
+        "MAIL_PASS",
+        "MAIL_PORT",
+        "MAIL_USER",
+        "NODE_ENV",
+        "PORT",
+        "POSTGRES_DB_NAME",
+        "POSTGRES_DEBUG_MODE",
+        "POSTGRES_HOST",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_PORT",
+        "POSTGRES_TIMEZONE",
+        "POSTGRES_USER",
+        "REDIS_HOST",
+        "REDIS_PASSWORD",
+        "REDIS_PORT"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/config/app.config.ts",
+          "line_start": 4,
+          "line_end": 25
+        },
+        {
+          "path": "src/main.ts",
+          "line_start": 18,
+          "line_end": 18
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "mikro-orm.config.ts",
+              "line_start": 9,
+              "line_end": 9
+            },
+            {
+              "path": "src/app.module.ts",
+              "line_start": 22,
+              "line_end": 22
+            }
+          ]
+        },
+        {
+          "value": "redis",
+          "evidence": [
+            {
+              "path": "src/redis/redis.service.ts",
+              "line_start": 24,
+              "line_end": 24
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "npm",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "dockerfile",
+          "line_start": 17,
+          "line_end": 17
+        },
+        {
+          "path": "package.json",
+          "line_start": 78,
+          "line_end": 78
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "confirmed",
+      "value": "npm run build",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    },
+    "start_command": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": {
+            "argv": [
+              "node",
+              "dist/src/main"
+            ],
+            "condition": "docker"
+          },
+          "evidence": [
+            {
+              "path": "dockerfile",
+              "line_start": 52,
+              "line_end": 52
+            }
+          ]
+        },
+        {
+          "value": {
+            "argv": [
+              "nest",
+              "start"
+            ],
+            "condition": "package_script"
+          },
+          "evidence": [
+            {
+              "path": "package.json",
+              "line_start": 6,
+              "line_end": 6
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "execution_condition_not_selected"
+    }
+  }
+}

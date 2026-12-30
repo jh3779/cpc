@@ -22,7 +22,8 @@ from pathlib import Path
 from typing import Any
 
 from .agent_loop import FILE_CALLS_PER_CASE, FILE_CALLS_PER_ROLE, LoopResult, Tool, ToolRun, run_left_out, run_loop
-from .llm_arm import Chat, load_key
+from .llm_arm import load_key
+from .llm_responses import ResponsesChat
 from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES, field
 from .poc_runner import (NOT_APPLICABLE_FIELDS, audit_attempts, audit_end, audit_usage, lower_to_candidate, names_case_folder, option_value, unproven_db,
                          usable, valid_value)
@@ -90,13 +91,13 @@ def run_agent(role: str | None, *, instructions: str, fields: Sequence[str], too
 
 
 def _chat(role: str | None, budget: Any, model: str, max_calls: int | None, audit_path: str | None,
-          max_output_tokens: int | None) -> tuple[Chat | None, str | None]:
+          max_output_tokens: int | None) -> tuple[ResponsesChat | None, str | None]:
     """(호출 객체, 시작하지 않는 이유). 사례 예산, 승인받은 전체 호출 상한, 감사 파일이 모두 있어야 시작한다."""
     if budget is None:
         return None, "llm_config_missing"
     try:
-        chat = Chat(load_key(), model, max_calls, audit_path, budget=budget if role is None else budget.for_role(role), role=role,
-                    max_output_tokens=max_output_tokens)
+        chat = ResponsesChat(load_key(), model, max_calls, audit_path, budget=budget if role is None else budget.for_role(role), role=role,
+                             max_output_tokens=max_output_tokens)
     except PermissionError:                                      # 배포된 서비스에서는 실험을 돌리지 않는다
         return None, "service_disabled"
     except SystemExit:                                           # 키가 없거나 상한이 숫자가 아니다

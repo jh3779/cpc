@@ -1867,3 +1867,11 @@ def _course_budget(request: Request) -> Any:
 # ---- 담당 기관이 교육 과정의 기간·예산을 정하는 경로(`course_settings_api`). 공용 DB를 아직 연결하지 않아 409로 답한다 ----
 COURSE_SETTINGS: course_settings_api.CourseSettings | None = None
 app.include_router(course_settings_api.router(lambda: COURSE_SETTINGS, lambda: MANAGES_ORG, _uid, _require_current))
+
+
+# ---- 기관 회원(3.1·3.3, 이슈 #603). 다른 문서가 이 파일의 줄 번호를 인용하므로 끝에 둔다 ----
+from . import org_members, org_members_api  # noqa: E402
+
+ORG_MEMBERS = org_members.from_env(os.environ) if AUTH.enabled else None          # `SERVER_GUARD_DB`가 있을 때만
+MANAGES_ORG = ORG_MEMBERS.manages if ORG_MEMBERS else None                        # (GitHub 숫자 ID, 기관 ID) → 지금 그 기관의 담당인가
+app.include_router(org_members_api.router(lambda: ORG_MEMBERS, _uid, _require_current))

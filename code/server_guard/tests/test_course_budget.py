@@ -53,11 +53,6 @@ class Class(World):
         with self.db.transaction() as tx:
             tx.execute(f"UPDATE {table} SET " + ", ".join(f"{c} = ?" for c in columns), tuple(columns.values()))
 
-    def call(self, name, state=cb.CONFIRMED, cost=None, reserved=1, adjusted=None, when=NOW, team="t1"):
-        with self.db.transaction() as tx:
-            tx.insert("llm_usage_records", llm_usage_id=name, request_id=name, team_id=team, state=state, called_at=when.isoformat(),
-                      cost_usd=None if cost is None else D(cost), reserved_cost_usd=D(reserved), adjusted_cost_usd=None if adjusted is None else D(adjusted))
-
     def running(self, key=SERVER, since=at(9), expires=None, plan="p1"):
         """디스크 없는 서버가 `since`부터 켜져 있다."""
         self.own(key, plan)
@@ -99,13 +94,12 @@ def test_a_course_that_ended_before_the_records_begin_is_unconfirmed(course):
     assert uc.NOT_COLLECTED in course.of().unconfirmed
 
 
-def test_the_course_adds_its_teams_cloud_cost_and_llm_cost(course):
+def test_the_course_adds_its_teams_cloud_cost(course):
     course.own(SERVER)
     course.life()
-    course.call("a", cost="2.5")
     found = course.of()
-    assert found.cloud.total == course.cost("p1").total and found.unconfirmed == {}
-    assert found.report.used == round(found.cloud.total + D("2.5"), 6) and found.report.remaining == 100 - found.report.used
+    assert found.cloud.total == course.cost("p1").total > 0 and found.unconfirmed == {}
+    assert found.report.used == round(found.cloud.total, 6) and found.report.remaining == 100 - found.report.used
     assert (found.report.stage, found.report.actions_held, found.planned) == (None, False, 0)
 
 
@@ -114,16 +108,13 @@ def test_plans_without_a_team_or_of_another_course_are_left_out(course):
     assert course.of().cloud.total == 0
     course.set("plan_owners", team_id="t0")
     assert course.of().cloud.total == 0
-    course.call("a", cost=3, team="t0")
-    assert course.of().llm.confirmed == 0
 
 
-def test_another_courses_plans_and_calls_are_left_out(course):
+def test_another_courses_plans_are_left_out(course):
     course.second("org", "c2", "t2")
     course.set("plan_owners", team_id="t2")
     course.running()
-    course.call("a", cost=3, team="t2")
-    assert (course.of().cloud.total, course.of().llm.confirmed, course.of().planned) == (0, 0, 0)
+    assert (course.of().cloud.total, course.of().planned) == (0, 0)
     assert course.budgets().of("c2").cloud.total == HOURLY * 6
 
 
@@ -228,40 +219,27 @@ def test_a_disk_without_a_price_for_its_type_leaves_the_budget_unconfirmed(cours
 
 
 # ---- CPC 사용료 ----
-def test_calls_without_a_known_cost_count_at_their_maximum(course):
-    course.call("done", cost="1.5", reserved=9)
-    course.call("open", cb.RESERVED, reserved=2)
-    course.call("lost", cb.LLM_UNCONFIRMED, reserved=4)
-    course.call("less", cb.LLM_UNCONFIRMED, reserved=5, adjusted=1)
-    course.call("gone", cb.CANCELLED, reserved=50)
-    found = course.of()
-    assert (found.llm.confirmed, found.llm.unconfirmed_max, found.llm.unconfirmed_counted, found.llm.unconfirmed_count) == (D("1.5"), 11, 7, 3)
-    assert found.report.used == D("8.5") and found.unconfirmed == {}
-
-
-def test_calls_outside_the_course_are_left_out(course):
-    start, end = course.of().course.start, course.of().course.end
-    for i, when in enumerate((start - timedelta(seconds=1), start, end - timedelta(seconds=1), end)):
-        course.call(str(i), cost=10 ** i, when=when)
-    course.until[ACCT, REGION] = end
-    assert course.of(now=end + timedelta(days=1)).llm.confirmed == 110
-
-
-@pytest.mark.parametrize("bad", [{"state": "모름"}, {"state": cb.CONFIRMED}, {"state": cb.LLM_UNCONFIRMED, "adjusted": 2},
-                                 {"cost": -1}, {"when": datetime(2026, 12, 27, 12)}])
-def test_a_call_that_cannot_be_read_stops_the_calculation(course, bad):
-    course.call("a", **bad)
-    with pytest.raises(UnreadableBudget):
-        course.of()
+def test_calls_to_the_llm_are_not_a_part_of_the_budget(course, site, monkeypatch):  # noqa: F811
+    """CPC 사용료는 아직 금액에 없다. 팀의 LLM 호출이 기록돼 있어도 사용액·단계·요청문이 그대로이고 응답에 호출 금액이 나오지 않는다."""
+    course.running()
+    course.set("courses", budget_limit_usd=D(10))
+    before, line = course.of(), course.line()
+    with course.db.transaction() as tx:
+        for name, state, cost in (("a", "확정", D(500)), ("b", "미확정", None)):
+            tx.insert("llm_usage_records", llm_usage_id=name, request_id=name, team_id="t1", state=state, called_at=NOW.isoformat(),
+                      cost_usd=cost, reserved_cost_usd=D(500))
+    assert (course.of(), course.line()) == (before, line) and line == f"과정 예산: {cb._VERDICTS[cb.WITHIN]}"
+    assert not [name for name in course_budget_api.CourseBudgetOut.model_fields if "llm" in name]
 
 
 # ---- 과정과 기관의 설정 ----
 def test_the_institution_can_move_the_steps(course):
-    course.call("a", cost=45)
+    course.running()
+    course.set("courses", budget_limit_usd=round(HOURLY * 6 / D("0.45"), 8))       # 지금까지 예산의 45%를 썼다
     assert course.of().report.stage is None
     course.set("institutions", notice_pct=40)
     assert course.of().report.stage == "notice"
-    course.set("institutions", notice_pct=10, warn_pct=20, block_pct=30, stop_pct=45)
+    course.set("institutions", notice_pct=10, warn_pct=20, block_pct=30, stop_pct=44)
     assert course.of().report.stage == "stop_running"
 
 
@@ -275,14 +253,14 @@ def test_settings_that_cannot_be_read_are_not_replaced_by_defaults(course, table
 
 def test_without_a_budget_there_is_an_amount_but_no_judgement(course):
     course.set("courses", budget_limit_usd=None)
-    course.call("a", cost=3)
-    assert course.of().report is None and course.of().llm.confirmed == 3
+    course.running()
+    assert course.of().report is None and course.of().cloud.total == HOURLY * 6
 
 
 # ---- 아직 기록하지 않는 것 ----
 def test_a_server_says_what_it_does_not_record_yet(course):
     found = CourseBudgets(course.db, lambda *_: course.began, lambda *_: NOW, now=lambda: NOW).of("c1")
-    assert found.unconfirmed == {cb.RESOURCES_NOT_LINKED: None, cb.LLM_NOT_RECORDED: None} and found.report.actions_held
+    assert found.unconfirmed == {cb.RESOURCES_NOT_LINKED: None, cb.CPC_FEE_NOT_RECORDED: None} and found.report.actions_held
     with pytest.raises(ValueError):
         course.budgets(not_recorded=("typo",))
 
@@ -298,10 +276,8 @@ def one_day():
 
 @pytest.mark.parametrize("extra,expected", [(D("0.01"), cb.WITHIN), (D(0), cb.REACHED), (D("-0.01"), cb.EXCEEDED)])
 def test_the_request_says_whether_this_plan_still_fits(course, extra, expected):
-    course.call("a", cost=5)
-    course.call("b", cb.LLM_UNCONFIRMED, reserved=4, adjusted=3)
     course.running(expires=NOW + timedelta(hours=10))
-    used = HOURLY * 6 + HOURLY * 10 + 8
+    used = HOURLY * 6 + HOURLY * 10
     course.set("courses", budget_limit_usd=round(used + one_day(), 8) + extra)
     assert course.line() == f"과정 예산: {cb._VERDICTS[expected]}"
 
@@ -314,8 +290,11 @@ def test_days_after_the_course_do_not_count_against_it(course):
 
 
 def test_an_unconfirmed_course_is_never_said_to_fit_or_exceed(course):
-    course.call("a", cost=500)
-    assert course.line(not_recorded=(cb.LLM_NOT_RECORDED,)) == course.line(specs=[ResourceSpec("db_instance", params={})], not_recorded=(cb.LLM_NOT_RECORDED,)) \
+    course.running()
+    course.set("courses", budget_limit_usd=D("0.01"))                 # 확정이면 초과다
+    assert course.line() == f"과정 예산: {cb._VERDICTS[cb.EXCEEDED]}"
+    missing = (cb.CPC_FEE_NOT_RECORDED,)
+    assert course.line(not_recorded=missing) == course.line(specs=[ResourceSpec("db_instance", params={})], not_recorded=missing) \
         == f"과정 예산: {cb._VERDICTS[cb.UNCONFIRMED]}"
 
 
@@ -342,7 +321,7 @@ def test_a_person_in_two_courses_is_not_guessed(course):
 
 
 def test_a_failure_to_read_does_not_stop_the_request(course, caplog):
-    course.call("secret-id", state="모름")
+    course.set("courses", ends_on="secret-id")
     assert course.line() == "과정 예산: 확인하지 못함(예산 기록을 읽지 못함)"
     assert "UnreadableBudget" in caplog.text and "secret-id" not in caplog.text
 
@@ -412,22 +391,20 @@ def test_without_a_current_login_nothing_is_shown(course, user, revoked, status)
     assert TestClient(app).get(PATH).status_code == status
 
 
-def test_the_answer_keeps_cloud_and_llm_apart(course, site, monkeypatch):  # noqa: F811
+def test_the_answer_says_what_was_used_and_what_is_missing(course, site, monkeypatch):  # noqa: F811
     gh, _ = site
     a = browser()
     login(a, gh, A)
     course.running(expires=NOW + timedelta(hours=10))
-    course.call("a", cost=50)
-    course.call("b", cb.LLM_UNCONFIRMED, reserved=3, adjusted=2)
-    monkeypatch.setattr(api, "COURSE_BUDGETS", course.budgets(not_recorded=(cb.RESOURCES_NOT_LINKED,)))
+    course.set("courses", budget_limit_usd=D("0.2"))
+    monkeypatch.setattr(api, "COURSE_BUDGETS", course.budgets(not_recorded=cb.NOT_YET))
     monkeypatch.setattr(api, "MANAGES_ORG", lambda *_: True)
     assert a.get(PATH).json() == {
         "course_id": "c1", "name": "1기", "starts_at": "2026-12-27T00:00:00+09:00", "ends_at": "2027-01-01T00:00:00+09:00",
         "calculated_at": "2026-12-27T15:00:00+00:00", "collected_until": "2026-12-27T14:40:00+00:00", "confirmed": False,
-        "limit_usd": "100.000000", "used_usd": "52.109200", "cloud_usd": "0.109200", "snapshot_usd": "0.000000", "llm_usd": "50.000000", "llm_unconfirmed_count": 1,
-        "llm_unconfirmed_max_usd": "3.000000", "llm_unconfirmed_counted_usd": "2.000000", "planned_usd": "0.182000", "rate_percent": "52.11",
-        "remaining_usd": "47.890800", "over_by_usd": "0.000000", "stage": "notice", "projected_over_by_usd": "0.000000",
-        "unconfirmed": [{"reason": cb.RESOURCES_NOT_LINKED, "resources": None, "message": cb.REASONS[cb.RESOURCES_NOT_LINKED]}],
+        "limit_usd": "0.200000", "used_usd": "0.109200", "cloud_usd": "0.109200", "snapshot_usd": "0.000000", "planned_usd": "0.182000", "rate_percent": "54.60",
+        "remaining_usd": "0.090800", "over_by_usd": "0.000000", "stage": "notice", "projected_over_by_usd": "0.091200",
+        "unconfirmed": [{"reason": r, "resources": None, "message": cb.REASONS[r]} for r in ("cpc_fee_not_recorded", "resources_not_linked")],
         "note": course_budget_api.NOTE}
     course.set("courses", budget_limit_usd=None)
     body = a.get(PATH).json()
@@ -457,7 +434,7 @@ def test_a_failure_to_read_is_not_an_amount(course, site, monkeypatch, caplog): 
     gh, _ = site
     a = browser()
     login(a, gh, A)
-    course.call("secret-id", state="모름")
+    course.set("courses", ends_on="secret-id")
     monkeypatch.setattr(api, "COURSE_BUDGETS", course.budgets())
     monkeypatch.setattr(api, "MANAGES_ORG", lambda *_: True)
     answer = a.get(PATH)
