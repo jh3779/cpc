@@ -495,7 +495,8 @@ def test_what_is_not_a_secret_under_such_a_name_is_kept(name, text):
 
 @pytest.mark.parametrize("name, text", [
     ("a.py", '# DB_PASS_PROD = """'), ("a.py", "x = 1  # db_creds = '''"), ("a.py", '"""예시\nsession_id: `abc\n"""'), ("a.toml", '# stripe_key_v2 = """'),
-    ("a.js", "// stripeKeyV2 = `"), ("a.js", "/* 예시\n * stripeKeyV2 = `\n */"),
+    ("a.js", "// stripeKeyV2 = `"), ("a.js", "/* 예시\n * stripeKeyV2 = `\n */"), ("a.js", "/*\n stripeKeyV2 = `\n*/"), ("a.js", "x = 1// stripeKeyV2 = `"),
+    ("a.py", 'x = 1# DB_PASS_PROD = """'), ("a.toml", "x = 1# db_creds = '''"), ("a.js", 'x = "// "; // stripeKeyV2 = `'),
 ])
 def test_an_example_in_a_comment_does_not_hide_the_rest(name, text):
     """주석과 설명에 적은 여는 따옴표는 값을 여는 것이 아니다. 아래에 짝이 있어도 그 뒤의 설정은 남긴다."""
@@ -515,6 +516,31 @@ def test_a_comment_or_a_condition_beside_the_value_does_not_show_it(name, text):
     """값 옆의 주석에 괄호나 따옴표가 있어도 값은 가리고, 그 뒤의 포트는 남긴다."""
     masked = mask_values(text + "\nport = 8080\n", name)
     assert "hunter22abc" not in masked and "port = 8080" in masked and masked.count("\n") == text.count("\n") + 2
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.js", 'const stripeKeys = ["/*", `*/\nhunter22abc\n`];'), ("a.js", 'const stripeKeys = [\n  "/*", `*/\nhunter22abc\n`];'), ("a.js", 'const stripeKeys = ["//", `\nhunter22abc\n`];'),
+    ("a.js", 'const stripeKeys = [ /* ] */ "hunter22abc", // ] `\n  "hunter22abc"];'), ("a.ts", "class A {\n  #stripeKeyV2 = `\nhunter22abc\n`;\n}"),
+    ("a.ts", 'const session_id: string[] = [ // 설명 (\n  "hunter22abc"\n];'), ("a.js", 'const stripeKeyLive =\n  "hunter22abc" +\n  "hunter22abc";'),
+    ("a.py", "db_creds = [  # ''' 설명 [\n    '''\nhunter22abc\n''',  # '''\n    '''hunter22abc\n''']  # ["), ("a.py", 'signature_v2 = (\n    "hunter22abc"  # )\n    "hunter22abc"\n)'),
+    ("a.toml", "stripe_key_list = [1# ]\n  , '''\nhunter22abc\n''', \"hunter22abc\"]"), ("a.yml", "session_id: [ # ] 설명\n  hunter22abc, 'hunter22abc' ] # ["),
+    ("a.kt", 'val db_creds = """\nhunter22abc\n"""'),
+])
+@pytest.mark.parametrize("end", ["\n", "\r\n"])
+def test_a_value_over_several_lines_ends_where_it_ends(name, text, end):
+    """주석과 문자열에 괄호, 따옴표, 주석 기호가 섞여 있어도 값이 끝나는 데까지만 가린다."""
+    rest = '\nport = 8080\nurl = "postgres://db/app"\nnote = """x"""\nother = `x`\n'
+    masked = mask_values((text + rest).replace("\n", end), name)
+    assert "hunter22abc" not in masked and masked.replace("\r\n", "\n").endswith(rest) and masked.count("\n") == (text + rest).count("\n")
+
+
+@pytest.mark.parametrize("name, text", [("a.py", 'url = "%s"'), ("a.js", "const url = `%s`;"), ("a.yml", "url: %s"), ("a.yml", 'url: "%s"'), (".env.example", "URL=%s")])
+@pytest.mark.parametrize("mark", ["&", ";"])
+@pytest.mark.parametrize("first", ["hunter22abc", "hunter22abc" * 50])
+def test_every_secret_option_of_an_address_is_masked(name, text, mark, first):
+    """비밀값인 옵션이 여럿이고 앞의 값이 길어도 모두 가리고, 뒤의 다른 옵션은 남긴다."""
+    masked = mask_values(text % mark.join(["https://host/?session_id=" + first, "signature_v2=hunter22abc", "region=seoul", "stripe_key_v2=hunter22abc", "zone=a"]), name)
+    assert "hunter22abc" not in masked and "region=seoul" in masked and "zone=a" in masked
 
 
 @pytest.mark.parametrize("name, line", [("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").split(",")[0]) in os.environ'),
