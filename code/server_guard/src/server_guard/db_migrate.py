@@ -239,6 +239,7 @@ def _copy(target, web, web_left, org, org_left, deliveries, committing=None):
 def add_plans(target, web_path):
     """이미 옮긴 공용 DB에, 웹 DB에만 있는 계획의 주인을 더한다. 있던 행은 고치지 않고, 주인이 다른 계획이 있으면 하나도 더하지 않는다.
 
+    공용 DB의 세션은 모두 지운다 — 설정을 뺀 동안 회수한 사람의 옛 세션이 되살아나지 않게(이전 버전의 서버는 바꾼 흔적을 남기지 않는다).
     옮길 것이 없던 서버는 표만 만들고 끝났을 수 있어 행이 없어도 받는다. 표가 없으면 실패한다.
     """
     web, _ = _read(web_path, _WEB_COPIED)
@@ -254,6 +255,7 @@ def add_plans(target, web_path):
             person = people.get(github_id, {})
             tx.insert("users", github_id=github_id, login=person.get("login"), first_seen=person.get("first_seen"),
                       last_seen=person.get("last_seen"), revoke_epoch=0, link_version=0)
+        tx.execute("DELETE FROM sessions")
         for row in new:
             tx.insert("plan_owners", plan_id=row["plan_id"], github_id=row["github_id"], created_at=row["created_at"], is_migrated=1)
     return {"added_plans": len(new), "already_there": len(web["plan_owners"]) - len(new)}
@@ -265,7 +267,7 @@ def main(argv=None, env=None):
     parser.add_argument("--web", required=True, help="SERVER_GUARD_WEB_DB 파일")
     parser.add_argument("--org", help="SERVER_GUARD_ORG_DB 파일")
     parser.add_argument("--delivery", help="알림 전달 기록(notification_delivery) 파일")
-    parser.add_argument("--add-plans", action="store_true", help="이미 옮긴 공용 DB에, 웹 DB에만 있는 계획의 주인만 더한다")
+    parser.add_argument("--add-plans", action="store_true", help="이미 옮긴 공용 DB에, 웹 DB에만 있는 계획의 주인만 더하고 옛 세션을 지운다")
     args = parser.parse_args(argv)
     if args.add_plans and (args.org or args.delivery):
         parser.error("--add-plans는 --web하고만 쓴다")
