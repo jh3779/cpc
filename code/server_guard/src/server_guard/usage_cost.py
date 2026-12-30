@@ -133,6 +133,7 @@ class Interval:
     public_ip: bool | None = None
     disputed: frozenset[str] = frozenset()    # 출처끼리 값이 달라 모르는 사양
     in_bin: bool = False                      # 지운 뒤 휴지통에 남아 있던 구간. 요금은 지우기 전과 같다
+    before: int = 0                           # 묻는 기간보다 앞서 이어진 시간(초). `start`는 기간의 시작으로 옮겨 둔다
 
     @property
     def confirmed(self) -> bool:
@@ -474,15 +475,16 @@ def timelines(events: Iterable[UsageEvent], *, as_of: datetime) -> dict[Resource
 def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Resource], *, as_of: datetime,
                collected_from: Mapping[tuple[str, str], datetime | None],
                collected_until: Mapping[tuple[str, str], datetime | None], allowed_lag: timedelta = timedelta(0),
-               prices: dict[tuple[str, str], Price] | None = None) -> UsageCost:
-    """`as_of`까지의 누적 예상 비용.
+               prices: dict[tuple[str, str], Price] | None = None, since: datetime | None = None) -> UsageCost:
+    """`as_of`까지의 누적 예상 비용. `since`를 주면 그때부터 쓴 것만 센다(그 전의 기록은 상태를 아는 데 계속 쓴다).
 
     `collected_until`은 봐야 할 (계정, 위치)마다 기록을 빠짐없이 읽은 마지막 시각이다. 읽지 못했으면 None을 넣는다.
     비어 있으면 아무것도 확인하지 못한 것이므로 미확정이다. 마지막 수집이 `allowed_lag`보다 늦으면 금액은 내되 미확정이다.
     `collected_from`은 그 기록을 읽기 시작한 시각이다. `as_of`가 그보다 앞이면 읽은 적이 없는 때라 읽지 못한 것과 같다. `as_of`가
-    뒤여도 읽기 시작하기 전에 지워진 자원은 금액에 없으므로, 기간의 비용을 내는 쪽이 기간의 시작을 이 시각과 견줘야 한다.
+    뒤여도 읽기 시작하기 전에 지워진 자원은 금액에 없다. `resources`에 넣은 자원이면 기록이 없다고(`no_events`) 알린다.
     """
     as_of = _utc(as_of, "as_of")
+    since = None if since is None else _utc(since, "since")
     if allowed_lag < timedelta(0):
         raise ValueError("allowed_lag")
     began = {scope: _utc(at, "collected_from") for scope, at in collected_from.items() if at is not None}
@@ -511,6 +513,10 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
         seen_until = until.get((key.account, key.location))
         intervals = []
         for item in line.intervals:
+            if since is not None and item.end is not None and item.end <= since:
+                continue
+            if since is not None and item.start < since:
+                item = replace(item, start=since, before=replace(item, end=None).seconds(since))
             why = set(item.reasons)
             if seen_until is None:
                 why.add(NOT_COLLECTED)
@@ -524,7 +530,8 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
             reasons.add(NOT_COLLECTED)
         elif line.alive and stale(seen_until):           # 꺼진 서버도 수집이 늦으면 그 사이 켜졌을 수 있다
             reasons.add(RECORDS_STALE)
-        return _cost(key, facts, tuple(intervals), line.last_life, tuple(sorted(reasons)), as_of, prices, unreadable, made_later, line.bin_unknown)
+        return _cost(key, facts, tuple(intervals), line.last_life, tuple(sorted(reasons)), as_of, prices, unreadable, made_later,
+                     line.bin_unknown, all_before=bool(line.intervals) and not intervals)
 
     costs = tuple(one(key) for key in sorted(lines.keys() | resources.keys()))
     behind = tuple(sorted(scope for scope, at in until.items() if stale(at)))
@@ -533,7 +540,7 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
 
 def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, ...], last_life: int,
           reasons: tuple[str, ...], as_of: datetime, prices: Mapping[tuple[str, str], Price], unreadable: bool,
-          made_later: bool, bin_unknown: bool) -> ResourceCost:
+          made_later: bool, bin_unknown: bool, *, all_before: bool) -> ResourceCost:
     server = address = storage = in_bin = Decimal(0)
     uncosted: set[str] = set()
     unverified: set[str] = set()
@@ -555,9 +562,9 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
         value = getattr(item, name)
         return value if value is not None or made_later or item.life != last_life else getattr(facts, name)
 
-    # 구간이 없어도 마지막 자원의 모르는 사실은 알린다. 그 자원이 아직 없던 때를 물었으면 알릴 것이 없다
+    # 구간이 없어도 마지막 자원의 모르는 사실은 알린다. 그 자원이 아직 없던 때나 묻는 기간 전에 끝난 자원이면 알릴 것이 없다
     spans = [(i, i.seconds(as_of)) for i in intervals]
-    if not spans and not made_later:
+    if not spans and not made_later and not all_before:
         spans = [(Interval(as_of, as_of, life=last_life), 0)]
     if unreadable:
         uncosted.add("price_table_unreadable")
@@ -571,7 +578,7 @@ def _cost(key: ResourceKey, facts: Resource | None, intervals: tuple[Interval, .
             if hourly is None:
                 uncosted.add("no_price")
             else:
-                server += server_cost(hourly, seconds)
+                server += server_cost(hourly, item.before + seconds) - server_cost(hourly, item.before)   # 최소 60초를 기간마다 다시 받지 않는다
             public = spec(item, "public_ip")
             if public is None:
                 uncosted.add("public_ip_unknown")
