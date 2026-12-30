@@ -15,7 +15,7 @@
 """
 from __future__ import annotations
 
-import dataclasses
+import asyncio, dataclasses  # noqa: E401 — 다른 문서가 이 파일의 줄 번호를 인용한다
 import hashlib
 import json
 import logging
@@ -214,7 +214,7 @@ async def _reject_disallowed_host_and_origin(request: Request, call_next):
         return JSONResponse({"detail": "같은 출처의 요청만 받습니다."}, status_code=403)
     if AUTH.enabled and request.method != "OPTIONS" and request.url.path not in PUBLIC_PATHS:   # 로그인을 켜면 공개 경로 밖은 모두 세션이 있어야 한다(새 경로도 기본으로 막힌다)
         try:
-            user = AUTH.user_for(request.cookies.get(SESSION_COOKIE))
+            user = await asyncio.to_thread(AUTH.user_for, request.cookies.get(SESSION_COOKIE))    # DB를 기다리는 동안 다른 요청을 막지 않는다
         except AuthStoreError:
             return JSONResponse({"detail": "로그인 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요."}, status_code=503)
         if user is None:

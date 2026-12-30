@@ -103,6 +103,90 @@ def test_a_session_from_the_file_must_sign_in_again(site, tmp_path):
     assert old.user_for(token) and api.AUTH.user_for(token) is None and api.AUTH.session_member(token) is None
 
 
+def _sign_in(auth, gh, user=A):
+    state, _ = auth.start_login()
+    return auth.finish_login(gh.code_for(user), state, state)[1]
+
+
+@pytest.mark.parametrize("first", ["file", "shared"])
+def test_switching_the_store_and_back_does_not_revive_a_session(site, first):
+    """그사이 회수한 사람의 세션도, 아무도 회수하지 않은 세션도 되살아나지 않는다. 같은 설정으로 다시 켜면 그대로 쓴다."""
+    gh, path = site
+    env = {"file": _env(path), "shared": _env(path, SERVER_GUARD_DB="shared")}
+    second = "shared" if first == "file" else "file"
+
+    def server(store):
+        return wa.WebAuth.from_env(env[store], github=gh)
+    auth = server(first)
+    alice, bob = _sign_in(auth, gh), _sign_in(auth, gh, B)
+    assert server(first).user_for(alice)
+    other = server(second)
+    assert other.user_for(alice) is None
+    other.revoke_user(A[0])                                          # 다른 쪽에는 회수할 세션이 없다
+    back = server(first)
+    assert back.user_for(alice) is None and back.user_for(bob) is None
+    assert server(first).user_for(_sign_in(back, gh))
+
+
+def test_a_refused_start_keeps_the_sessions_of_the_file(site, db):  # noqa: F811
+    gh, path = site
+    old = wa.WebAuth.from_env(_env(path), github=gh)
+    token = _sign_in(old, gh)
+    old.set_owner("p-not-moved", wa.User(*A))
+    with pytest.raises(wa.AuthConfigError, match="1개"):
+        wa.WebAuth.from_env(_env(path, SERVER_GUARD_DB="shared"), github=gh)
+    assert wa.WebAuth.from_env(_env(path), github=gh).user_for(token)
+
+
+@pytest.mark.parametrize("extra", ["none", "limits", "guard"])
+def test_other_requests_are_answered_while_the_session_lookup_waits(site, monkeypatch, tmp_path, extra):
+    """세션을 찾는 DB가 느려도 DB가 필요 없는 요청은 먼저 끝난다."""
+    import asyncio
+
+    import httpx
+
+    from server_guard import web_session_guard as wsg
+    from server_guard.web_worker_guard import WorkerGuard
+    from test_web_session_guard import WIDE
+    gh, _ = site
+    app = api.app
+    if extra == "limits":
+        from server_guard.web_limits import WebLimits
+        monkeypatch.setattr(api, "WEB_LIMITS", WebLimits(WIDE))
+    if extra == "guard":
+        app = wsg.SessionGuard(app, auth=api.AUTH, guard=WorkerGuard(str(tmp_path / "guard.db")), bindings=wsg.Bindings(str(tmp_path / "guard.db")),
+                               policy=wsg._policy(json.dumps(WIDE)), max_age=3600)
+    waiting, answer, asked = threading.Event(), threading.Event(), []
+    names = ("user_for", "session_member")
+
+    def slow(real):
+        def lookup(token):
+            asked.append(threading.current_thread())
+            waiting.set()
+            assert answer.wait(10)
+            return real(token)
+        return lookup
+    c = browser()
+    login(c, gh)
+    for name in names:
+        monkeypatch.setattr(api.AUTH, name, slow(getattr(api.AUTH, name)))
+
+    async def scenario():
+        cookies = {wa.SESSION_COOKIE: c.cookies.get(wa.SESSION_COOKIE)}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1", cookies=cookies) as client:
+            slow_request = asyncio.create_task(client.get("/api/github/repos"))
+            try:
+                while not waiting.is_set():
+                    await asyncio.sleep(0.01)
+                health = await asyncio.wait_for(client.get("/api/health"), 5)
+                assert health.status_code == 200 and not slow_request.done()
+            finally:
+                answer.set()
+            await slow_request
+    asyncio.run(scenario())
+    assert threading.main_thread() not in asked
+
+
 def test_two_servers_share_one_login(site, tmp_path):
     """서버마다 파일은 따로여도 세션은 함께 쓴다. 한쪽에서 로그아웃하면 다른 쪽에서도 끝난다."""
     gh, _ = site

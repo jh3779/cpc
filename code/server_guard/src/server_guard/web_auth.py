@@ -236,6 +236,27 @@ class WebAuth:
             raise AuthConfigError(f"{ENV_WEB_DB} 파일을 열지 못했다({type(exc).__name__})") from None
         if plans is not None:
             self._require_moved(plans)
+        try:
+            self._drop_sessions_of_the_other_store()
+        except sqlite3.Error as exc:
+            raise AuthConfigError(f"{ENV_WEB_DB}의 옛 세션을 정리하지 못했다({type(exc).__name__})") from None
+
+    def _drop_sessions_of_the_other_store(self) -> None:
+        """로그인을 두는 곳이 바뀌었으면 앞서 쓰던 세션을 모두 지운다 — 그사이 회수한 사람의 옛 세션이 되살아나지 않게.
+        파일의 `user_version`이 1이면 파일에 로그인을 두고 마지막으로 켠 것이다."""
+        logins = self._shared_logins
+        with contextlib.closing(self._connect()) as db, db:
+            if logins is None:
+                db.execute("PRAGMA user_version = 1")
+                return
+            if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+                try:
+                    logins.clear()
+                except Exception as exc:                             # 드라이버 문구에는 접속 정보가 들어 있을 수 있다
+                    raise AuthConfigError(f"{ENV_DB}의 옛 세션을 지우지 못했다({type(exc).__name__})") from None
+            db.execute("DELETE FROM sessions")
+            db.execute("DELETE FROM session_activity")
+            db.execute("PRAGMA user_version = 0")
 
     def _require_moved(self, plans: SharedPlanOwners) -> None:
         """옮기지 않은 계획이 있으면 시작하지 않는다 — 그 계획은 주인에게도 404가 된다."""
