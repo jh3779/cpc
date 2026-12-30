@@ -53,7 +53,7 @@ Table courses {
   budget_limit_usd text [note: '추가, 과정 예산 상한(USD), 과정 기간 전체에 하나(D-121 ③)']
   member_cap integer [not null, default: 30, note: '과정의 인원 상한, 30 이상, 서비스 제공자가 올리고 내림(D-154)']
   student_cap integer [note: '담당 기관이 정하는 과정 정원, 비어 있으면 정하지 않음(D-154)']
-  settings_version text [note: '이름·기간·예산을 저장할 때마다 새로 만드는 겹치지 않는 값(uuid), 한 번도 저장하지 않았으면 비어 있음(D-154)']
+  settings_version text [note: '이름·기간·예산을 저장할 때마다 새로 만드는 겹치지 않는 값(uuid), 한 번도 저장하지 않았으면 비어 있음. SQL로 직접 고칠 때도 새 값으로 바꿈(D-154)']
 }
 
 Table teams {
