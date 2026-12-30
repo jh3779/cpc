@@ -2029,6 +2029,12 @@ sdk = [
     { name = "mcp" },
     { name = "sqlalchemy" },
 ]
+web = [
+    { name = "boto3" },
+    { name = "fastapi" },
+    { name = "python-multipart" },
+    { name = "uvicorn" },
+]
 
 [package.metadata]
 
@@ -2054,6 +2060,12 @@ sdk = [
     { name = "langgraph-checkpoint", specifier = "==4.3.2" },
     { name = "mcp", specifier = "==2.3.0" },
     { name = "sqlalchemy", specifier = "==2.1.9" },
+]
+web = [
+    { name = "boto3", specifier = "==1.44.5" },
+    { name = "fastapi", specifier = "==0.120.1" },
+    { name = "python-multipart", specifier = "==0.0.34" },
+    { name = "uvicorn", specifier = "==0.38.0" },
 ]
 
 [[package]]
