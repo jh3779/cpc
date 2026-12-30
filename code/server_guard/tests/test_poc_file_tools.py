@@ -534,6 +534,37 @@ def test_a_value_over_several_lines_ends_where_it_ends(name, text, end):
     assert "hunter22abc" not in masked and masked.replace("\r\n", "\n").endswith(rest) and masked.count("\n") == (text + rest).count("\n")
 
 
+@pytest.mark.parametrize("key", ["API_KEYS", "authTokens", "stripeKeys"])
+@pytest.mark.parametrize("name, text", [
+    ("a.js", 'const %s = [\n  "hunter22abc", // `\n  "hunter22abc"\n];'), ("a.js", 'const %s = [ // `\n  "hunter22abc",\n  "hunter22abc"\n];'),
+    ("a.py", '%s = [\n    "hunter22abc",  # `\n    "hunter22abc",\n]'), ("a.py", "%s = [  # '''\n    \"hunter22abc\",\n    \"hunter22abc\",\n]"),
+    ("a.js", "const %s = [\n  'hunter22abc', /* don't ] ` */ 'hunter22abc', // it's\n  'hunter22abc'\n];"), ("a.js", "const %s = [/* db_creds = ''' */ 'hunter22abc'];"),
+    ("a.js", 'const %s = [`hunter22abc\n`, `hunter22abc\n`,\n  "hunter22abc"];'), ("a.js", "const %s = `\nhunter22abc\n` + `hunter22abc\n`;"),
+    ("a.js", 'const %s = [\n  "hunter22abc",\n  "hunter22abc"\n]; const fn = () => true;'), ("a.js", 'const %s = ["hunter22abc"]; const fn = () => true;'),
+    ("a.js", 'const %s = [\n  () => true,\n  "hunter22abc"\n];'), ("a.js", 'const %s = [() => true, "hunter22abc"];'), ("a.js", 'const %s = [ () => true,\n  "hunter22abc"\n];'),
+    ("a.js", 'const %s = [\n  "hunter22abc", function () { return 1; },\n  "hunter22abc"\n];'),
+    ("a.js", 'const re = /[/*]/;\nconst %s = [\n  "hunter22abc",\n  "hunter22abc"\n];\n/* 설명 */'), ("a.js", 'x.replace(/`/g, "");\nconst %s = [\n  "hunter22abc",\n  "hunter22abc"\n]; // `'),
+    ("a.js", 'const res = [\n    /["]/,\n    /[/*]/\n];\nconst %s = [\n  "hunter22abc"\n];\n/* 설명 */'), ("a.jsx", '<p>image/*</p>\nconst %s = [\n  "hunter22abc"\n];\n/* 설명 */'),
+    ("a.js", 'const o = { a: on ? 1 : 2,\n  %s: `\nhunter22abc\n` };'), ("a.js", 'let a = on ? 1 : 2;\nconst o = {\n  %s:\n    "hunter22abc" };'),
+])
+def test_what_surrounds_a_list_does_not_show_it(name, text, key):
+    """예전 이름과 새 이름 모두, 목록 앞뒤와 안쪽의 주석·함수·정규식 때문에 값이 보이거나 뒤의 설정이 사라지지 않는다."""
+    text, rest = text.replace("%s", key), '\nconst port = 8080;\nconst url = "postgres://db/app";\n' if name != "a.py" else '\nport = 8080\nurl = "postgres://db/app"\n'
+    masked = mask_values(text + rest, name)
+    assert "hunter22abc" not in masked and masked.endswith(rest) and masked.count("\n") == (text + rest).count("\n")
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.js", "const dbUrl = enabled ?\n  session_id :\n  `\npostgres://db/app\n`;"), ("a.js", "const dbUrl = enabled ?\n  session_id : `\npostgres://db/app\n`;"),
+    ("a.js", 'const label = enabled ? // a ? b :\n  stripeKeyLive : "Hello there";'), ("a.js", 'const label = enabled ?\n  db_creds :\n  "Hello there";'),
+    ("a.js", 'const m = url.match(/session_id=([^&]+)/) + "Hello there";'), ("a.js", "const sessionKeyPatterns = [\n  /^sk_live abc/,\n  /[/*]x/\n];"),
+    ("a.py", 'def f():\n    """설명\n    token 설명"""\n    port = 8080\n    url = "postgres://db/app"'), ("a.ts", "const text = `안내\n${token}`;\nconst port = 8080;"),
+])
+def test_a_condition_or_a_text_over_several_lines_is_kept(name, text):
+    """여러 줄로 적은 조건식의 다른 선택지와, 비밀 낱말이 있는 줄에서 닫힌 설명 뒤의 코드는 값이 아니다."""
+    assert mask_values(text, name) == text
+
+
 @pytest.mark.parametrize("name, text", [("a.py", 'url = "%s"'), ("a.js", "const url = `%s`;"), ("a.yml", "url: %s"), ("a.yml", 'url: "%s"'), (".env.example", "URL=%s")])
 @pytest.mark.parametrize("mark", ["&", ";"])
 @pytest.mark.parametrize("first", ["hunter22abc", "hunter22abc" * 50])
@@ -614,7 +645,7 @@ def test_a_long_text_cut_in_the_middle_is_masked_quickly(name) -> None:
     text = 'stripe_key_v2: "hunter22abc"\nx: "' + '\\"a' * 6600
     started = time.perf_counter()
     assert "hunter22abc" not in mask_values(text, name)
-    assert time.perf_counter() - started < 1
+    assert time.perf_counter() - started < 0.3
 
 
 @pytest.mark.parametrize("start", ["stripe_key_list", "db_creds", "sessions"])
