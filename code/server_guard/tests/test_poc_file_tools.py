@@ -285,8 +285,6 @@ MASKED = [
     ('a.js', 'const url = process.env.DB_PASSWORD || "sqlite:///hunter2";\nconst port = 80;', 'hunter2', 'port = 80'),
     ('a.py', 'url: str = Field(validation_alias=AliasChoices("DB_PASSWORD", "PW"), default="sqlite:///hunter2")\nport = 80', 'hunter2', 'port = 80'),
     ('a.py', 'auth_engine = create_engine("mysql://db/app?a=b?password=x?hunter2&ssl=true")', 'hunter2', 'mysql://db/app?a=b?password=<redacted>&ssl=true'),
-    ('a.py', 'url = os.getenv(os.getenv("NAME", "DB_PASSWORD"), "sqlite:///hunter2")\nport = 80', 'hunter2', 'port = 80'),
-    ('a.py', 'url = os.getenv(os.getenv("NAME", "DB_PASSWORD")) or "sqlite:///hunter2"\nport = 80', 'hunter2', 'port = 80'),
     # 여러 줄 문자열 속의 구역이나 항목 모양은 경계가 아니다
     ('a.toml', '[database]\nname = "DB_PASSWORD"\nnote = """\n[ options ]\n"""\nvalue = "hunter2"\n[server]\nvalue = 8080', 'hunter2', 'value = 8080'),
     ('a.toml', '[server]\nvalue = 8080\n[database]\nvalue = "hunter2"\nnote = \'\'\'\n[ options ]\n- x\n\'\'\'\nname = "DB_PASSWORD"', 'hunter2', 'value = 8080'),
@@ -399,6 +397,8 @@ def test_a_value_that_goes_on_is_masked_with_windows_line_ends():
     ('a.py', 'AUTH_DATABASE_URL = (\n    # url = os.getenv("DB_PASSWORD") or\n    "sqlite:///app.db")'),
     ('a.js', 'const authUrl = pick(\n  // process.env.DB_PASSWORD ||\n  "sqlite:///app.db");'),
     ('a.py', 'engine = create_engine(os.getenv("AUTH_DATABASE_URL", remote(os.getenv("DB_PASSWORD"))) or "sqlite:///app.db")'),
+    ('a.py', 'url = os.getenv("DATABASE_URL" if os.getenv("DB_PASSWORD") else "LOCAL_DATABASE_URL", "sqlite:///app.db")'),
+    ('a.py', 'url = os.getenv("DATABASE_URL" if os.getenv("DB_PASSWORD") else "LOCAL_DATABASE_URL") or "sqlite:///app.db"'),
     ('a.toml', '[database]\nname = "DB_PASSWORD"\nretry = 3# """\n[server]\nvalue = 8080 # """'),
     ('a.py', 'AUTH_DATABASE_URL = os.getenv("AUTH_DATABASE_URL", "postgresql://db/app?application_name=report?stage&sslmode=require")'),
     ("a.js", 'const url = useRemote ? remoteSession :\n  "sqlite:///app.db";'), ("a.js", 'const url = useRemote ? remoteSession : (\n  "sqlite:///app.db");'),

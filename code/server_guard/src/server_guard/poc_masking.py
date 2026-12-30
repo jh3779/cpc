@@ -58,7 +58,8 @@ _VALUE = re.compile(rf"""(?ix)(?:
   | (?:\bENV\s+[\w.-]*|--?[\w-]*) {_ANY}[\w-]* \s+ )$""")
 _FALLBACK = re.compile(r"(?:\|\||\?\?|\bor)\s*$")              # `조회 or "값"`. 조회의 첫 인자 안이면 값이 아니라 이름을 고르는 것이다
 _LOOKUP = re.compile(r"(?:getenv|getProperty|getOrDefault|\benv(?:iron)?(?:\.get)?)\s*$")
-_ENV_MEMBER = re.compile(r"\bprocess\s*\.\s*env\s*\.\s*(\w+)\s*$")
+# `조회 or "값"`의 조회가 찾는 이름. 이 값은 그 이름의 기본값이다
+_LOOKED_UP = re.compile(r"(?:(?:getenv|getProperty|\benv(?:iron)?(?:\.get)?)\s*[(\[]\s*[\"']([\w.-]+)[\"']\s*[)\]]|\bprocess\.env\.(\w+))\s*(?:\|\||\?\?|\bor)\s*$")
 # 결과에 이름이 그대로 남는 가공. 그 밖의 것은 가리는 쪽으로 둔다: `"_".join(…)`의 문자열은 구분자이고, `.map(…)`은 다른 이름을 만든다
 _SAME = (r"(?:[lr]?strip|upper|lower|casefold|title|capitalize|swapcase|[lr]just|center|zfill|expandtabs|translate|format(?:_map)?|remove(?:prefix|suffix)"
          r"|trim(?:Start|End|Left|Right)?|to(?:Locale)?(?:Upper|Lower)Case|toString|toWellFormed|valueOf|normalize|concat|pad(?:Start|End)|slice"
@@ -518,7 +519,7 @@ def _secret_target(raw: str, shape: str, after: str) -> bool:
     같은 문장 안에서 뒤에서부터 대입, 객체의 키, 함수 호출을 찾는다. 조건식의 `:`는 `?`와 짝을 맞춰 지나간다.
     이름이 `default`면 그것을 품은 호출이나 객체의 이름을 본다: `getenv("DB_PASSWORD", default="값")`."""
     raw = "".join(" " if blank == " " else char for char, blank in zip(raw, shape))       # 주석에 적은 이름은 보지 않는다
-    if any(map(_secret_name, _fallback_names(raw, shape))):
+    if (found := _LOOKED_UP.search(raw[-200:])) and _secret_name(found.group(1) or found.group(2)):
         return True
     depth, colons, choices = 0, [], 0
     listed = default = called = False                            # 쉼표를 지나 앞의 항목을 보는 중, `default`를 지나 바깥 괄호를 찾는 중, 함수의 인자
@@ -546,7 +547,9 @@ def _secret_target(raw: str, shape: str, after: str) -> bool:
             if char == "(" and _CALLED.search(shape, max(0, at - 40), at):
                 given = raw[at + 1:]
                 lookup = _LOOKUP.search(shape[max(0, at - 40):at]) is not None
-                names = [*_own_names(given, shape[at + 1:], lookup), *(_KEY_ARGUMENT.findall(after[:200]) if lookup or default else ())]
+                names = [*_own_names(given, shape[at + 1:]), *(_KEY_ARGUMENT.findall(after[:200]) if lookup or default else ())]
+                if lookup and (first := re.match(r"\s*(?:key\s*=\s*)?([\w.-]+)", given)):       # `getenv(DB_PASSWORD, "값")`
+                    names.append(first.group(1))
                 if _VALUE.search(raw[max(0, at - 200):at + 1]) or any(_secret_name(name) for name in names):
                     return True
                 called = called or not lookup and not default
@@ -575,37 +578,16 @@ def _secret_target(raw: str, shape: str, after: str) -> bool:
     return not colons and not called and _secret_name(raw[max(at + 1, start - 200):])       # `ENV DB_PASSWORD "값"`, `--token "값"`
 
 
-def _fallback_names(raw: str, shape: str) -> list[str]:
-    """`조회 or "값"`의 조회가 찾는 이름. 이 값은 그 이름의 기본값이다. 그런 자리가 아니면 빈 목록."""
-    if not (found := _FALLBACK.search(shape[-200:])):
-        return []
-    end = len(shape[:len(shape) - len(shape[-200:]) + found.start()].rstrip())
-    if member := _ENV_MEMBER.search(raw[max(0, end - 200):end]):
-        return [member.group(1)]
-    if shape[end - 1:end] not in (")", "]"):
-        return []
-    depth = 0
-    for at in range(end - 1, -1, -1):
-        depth += (shape[at] in ")]}") - (shape[at] in "([{")
-        if not depth:
-            return _own_names(raw[at + 1:end - 1], shape[at + 1:end - 1], True) if _LOOKUP.search(shape[max(0, at - 40):at]) else []
-    return []
-
-
-def _own_names(raw: str, shape: str, lookup: bool) -> list[str]:
-    """호출의 인자에 바로 적은 이름. `create_engine(원격(getenv("DB_PASSWORD")) or "주소")`처럼 안쪽 호출이 읽는 이름은 그 주소와 상관없다.
-    환경변수 조회(`lookup`)의 첫 인자는 다르다. `getenv(getenv("NAME", "DB_PASSWORD"), "값")`의 안쪽 호출은 찾을 이름을 고른다."""
-    first = re.match(r"\s*(?:key\s*=\s*)?([\w.-]+)", raw) if lookup else None       # `getenv(DB_PASSWORD, "값")`
-    names, inner, at = [first.group(1)] if first else [], [], 0       # inner: 열린 괄호마다 그 안의 이름을 세지 않는지
+def _own_names(raw: str, shape: str) -> list[str]:
+    """호출의 인자에 바로 적은 이름. `create_engine(원격(getenv("DB_PASSWORD")) or "주소")`처럼 안쪽 호출이 읽는 이름은 그 주소와 상관없다."""
+    names, inner, at = [], [], 0                                 # inner: 열린 괄호마다 그 안의 이름을 세지 않는지
     while at < len(shape):
         char = shape[at]
         if char in "([{":
             before = shape[max(0, at - 40):at]
-            inner.append(bool(inner and inner[-1]) or not lookup and _CALLED.search(before) is not None and not _NAMES_CALL.search(before))
+            inner.append(bool(inner and inner[-1]) or _CALLED.search(before) is not None and not _NAMES_CALL.search(before))
         elif char in ")]}" and inner:
             inner.pop()
-        elif char == "," and not inner:
-            lookup = False                                       # 첫 인자가 끝났다
         elif char == "x" and raw[at] in "\"'`" and (text := _STRING.match(raw, at)):       # `shape`에서 문자열은 따옴표까지 `x`다
             if not (inner and inner[-1]) and (name := _QUOTED_NAME.fullmatch(text.group())):
                 names.append(name.group(1))
