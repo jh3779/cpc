@@ -34,6 +34,12 @@ ENV_DB_DUTY = """
 담당 필드
 - env_names: 코드와 설정이 읽는 환경변수의 이름 목록. 값과 기본값은 적지 않는다. candidate면 candidates의 value 하나에 이름 하나를 담는다.
   테스트와 빌드 산출물 폴더의 코드는 세지 않는다. 이름을 알 수 없는 접근(process.env[key])이 있거나 읽지 못한 파일이 있으면 confirmed로 두지 않는다.
+  설정 클래스(pydantic BaseSettings나 그것을 물려받은 클래스)의 필드도 환경변수로 센다. 물려받은 필드와 설정은 부모 클래스에서 확인한다.
+  이 이름은 env_prefix를 앞에 붙여 대문자로 적는다(env_prefix가 app_이면 port는 APP_PORT). 별칭(alias, validation_alias)이 있으면
+  접두사 없이 별칭을 쓴다. 별칭과 case_sensitive=True인 클래스의 이름, 코드가 직접 읽는 이름은 코드에 적힌 대소문자를 그대로 둔다.
+  분석 도구나 규칙 결과의 이유가 settings_class면 도구가 필드 이름을 찾지 않은 것이다. 설정 클래스를 읽어 이름을 모두 확인해야 confirmed다.
+  이유가 no_signal이고 설정 클래스도 없으면 빈 목록([])으로 confirmed다. 근거에는 확인한 시작 파일의 줄을 적는다.
+  이유가 unread_kotlin이면 도구가 .kt 파일을 읽지 않은 것이다. .kt 파일까지 확인해 읽는 이름이 없을 때만 빈 목록으로 confirmed다.
 - db_candidates: 서비스가 쓰는 DB의 소문자 이름(예: postgres, mysql, mongodb, redis). candidates의 value 하나에 DB 하나를 담는다.
   드라이버를 의존성에 적은 것만으로는 candidate다. 실제로 연결하는 코드나 설정이 있어야 confirmed다.
   PostgreSQL은 postgres로 적는다. 찾지 못했으면 unknown이다.

@@ -68,6 +68,8 @@ ENTRY_PORT_DUTY = """
 담당 필드
 - entry: 시작 명령이 띄우는 진입점. Python ASGI·WSGI는 "모듈:객체", Node·Python 스크립트·Spring Boot는 루트 기준 파일 경로다.
   파일이 루트 안에 실제로 있어야 confirmed다. 컨테이너 안 경로가 저장소 경로와 같은지 확인하지 못하면 candidate다.
+  시작 명령이 빌드 결과(예: dist/main.js)를 실행하면 원본 파일(예: src/main.ts)을 적는다. 원본이 루트 안에 있고,
+  빌드 설정(tsconfig.json의 rootDir·outDir)이나 빌드 명령에서 둘의 연결이 보일 때만 confirmed, 아니면 candidate다.
 - port: 앱이 여는 내부 포트(정수). 명령 인자 → 직접 실행하는 파일의 코드 → Spring 설정 파일 순서로 본다.
   환경변수의 기본값만 있거나 다른 설정이 덮을 수 있으면 candidate다. EXPOSE만 있으면 unknown이다.
   프레임워크의 기본 포트를 추정하지 않는다.

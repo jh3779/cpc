@@ -212,6 +212,50 @@ def test_no_signal_is_unknown_not_an_empty_confirmation(tmp_path):
         assert (field["status"], field["value"], field["candidates"], field["reason"]) == ("unknown", None, [], "no_signal")
 
 
+PYDANTIC = "from pydantic_settings import BaseSettings\n"
+
+
+@pytest.mark.parametrize("files", [
+    {"config.py": PYDANTIC + "class Settings(BaseSettings):\n    region: str\n"},
+    {"config.py": "import pydantic_settings\nclass Settings(pydantic_settings.BaseSettings):\n    region: str\n"},
+    {"config.py": "from pydantic import BaseSettings as Env\nclass Settings(Env):\n    region: str\n"},
+    {"base.py": PYDANTIC + "class Shared(BaseSettings):\n    pass\n", "config.py": "from base import Shared as Base\nclass Settings(Base):\n    region: str\n"},
+    {"base.py": PYDANTIC + "class BaseSettings(BaseSettings):\n    pass\n", "config.py": "from base import BaseSettings\nclass Settings(BaseSettings):\n    region: str\n"},
+    {"compat.py": "class BaseSettings:\n    pass\n", "config.py": PYDANTIC + "class Settings(BaseSettings):\n    region: str\n"},
+])
+def test_a_settings_class_keeps_the_list_open(tmp_path, files):
+    """도구는 설정 클래스의 필드 이름을 찾지 않는다. 직접 읽는 이름만으로 확정하면 그 이름이 빠진다(#417)."""
+    root = _project(tmp_path, files)
+    field = _env(analyze_env_db(root))
+    assert (field["status"], field["candidates"], field["reason"]) == ("unknown", [], "settings_class")
+    _project(root, {"main.py": 'import os\nLEVEL = os.getenv("LOG_LEVEL")\n'})
+    field = _env(analyze_env_db(root))
+    assert (field["status"], [c["value"] for c in field["candidates"]], field["reason"]) == ("candidate", ["LOG_LEVEL"], "settings_class")
+
+
+@pytest.mark.parametrize("files", [
+    {"config.py": "class BaseSettings:\n    pass\nclass Settings(BaseSettings):\n    region: str\n"},
+    {"config.py": "from pydantic import BaseModel\nclass Settings(BaseModel):\n    region: str\n"},
+    {"tests/config.py": PYDANTIC + "class Settings(BaseSettings):\n    region: str\n"},
+])
+def test_other_classes_do_not_keep_the_list_open(tmp_path, files):
+    root = _project(tmp_path, {**files, "main.py": 'import os\nLEVEL = os.getenv("LOG_LEVEL")\n'})
+    assert (_env(analyze_env_db(root))["status"], _env(analyze_env_db(root))["value"]) == ("confirmed", ["LOG_LEVEL"])
+
+
+def test_kotlin_files_that_are_not_read_are_told_apart_from_no_signal(tmp_path):
+    root = _project(tmp_path, {"src/main/kotlin/App.kt": 'val x = System.getenv("REGION")\n'})
+    assert (_env(analyze_env_db(root))["status"], _env(analyze_env_db(root))["reason"]) == ("unknown", "unread_kotlin")
+
+
+def test_settings_files_follow_the_parents_and_put_the_fields_first(tmp_path):
+    root = _project(tmp_path, {
+        "a_empty.py": PYDANTIC + "class Unused(BaseSettings):\n    model_config = {}\n", "broken.py": "class (",
+        "core/base.py": PYDANTIC + "class Shared(BaseSettings):\n    model_config = {'env_prefix': 'APP_'}\n",
+        "core/zapp.py": "from core.base import Shared\nclass Settings(Shared):\n    region: str\n"})
+    assert db_env.settings_files(root) == ["core/zapp.py", "core/base.py", "a_empty.py"]
+
+
 def test_writing_an_env_var_is_not_reading_it(tmp_path):
     root = _project(tmp_path, {"app.py": 'import os\nos.environ["SET_HERE"] = "1"\n',
                                "server.js": 'process.env.ALSO_SET = "1";\n'})

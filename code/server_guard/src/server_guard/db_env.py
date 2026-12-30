@@ -15,10 +15,12 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
 - Spring의 `${이름}`은 설정 파일이 값을 줄 수도 있다. 같은 이름이 설정 파일의 `${…}` 밖에도 나오고 코드가 환경변수로 직접 읽지도 않으면 `env_names`를 확정하지 않는다. 이유는 `config_key`다. `application`·`bootstrap`이 아닌 설정 파일이 주는 값은 가리지 못한다.
 - YAML 설정에 여러 줄 글(`|`·`>`)이나 한 줄에서 짝이 맞지 않는 따옴표가 있으면 `#` 뒤가 글인지 주석인지 가리지 않는다. `#` 뒤에만 나오는 `${이름}`이 있으면 `env_names`를 확정하지 않는다. 이유는 `dynamic_name`이다. 설정 파일이 값을 주는 이름인지도 `#` 뒤까지 보고 정한다.
 - 신호가 없으면 `unknown`이다. 못 찾은 것이지 없다고 확인한 것이 아니다.
+- `pydantic` 설정 클래스(`BaseSettings`와 그것을 물려받은 클래스)가 있으면 `env_names`를 확정하지 않는다. 필드 이름은 찾지 않으므로 이유만 `settings_class`로 알린다.
+- 찾은 이름이 없고 `.kt` 파일이 있으면 이유가 `unread_kotlin`이다. `.kt`는 읽지 않아 없다고 볼 수 없다. 찾은 이름이 있을 때는 `.kt`가 있어도 확정을 막지 않는다.
 - 응답 모양은 `build_run_mock`(④)과 같고, 결과 기록 형식(docs/02_technical-design/PoC-결과기록-형식-20261224.md)을 따른다.
 - `test`·`build`·`dist`·`target` 같은 폴더는 서비스 실행에 쓰는 코드가 아니라고 보고 건너뛴다(②와 같은 목록).
 - 탐색 상한은 이 도구가 읽는 파일 2,000개와 폴더 2,000개다. 이미지·문서와 건너뛰는 폴더는 세지 않는다.
-- 확정하지 않는 것: DB 엔진(선언만으로는 후보), `pydantic` 설정 클래스의 환경변수, JS 템플릿 문자열 안의 `process.env`.
+- 확정하지 않는 것: DB 엔진(선언만으로는 후보), JS 템플릿 문자열 안의 `process.env`.
 - 놓치는 모양: `import os as o`의 `o.getenv`, `"X" in os.environ`, `process?.env?.X`, `import.meta.env.X`, `globalThis.process.env.X`(앞에 점이 붙은 `process`는 자체 설정 객체일 수 있어 읽지 않는다).
 - Java에서는 `environment.getProperty("X")`와, 설정 파일에 없이 환경변수로만 주는 점 있는 키(`@Value("${a.b}")`)도 놓친다.
 - 환경 전체를 읽는 `os.environ.items()`·`dict(os.environ)`·`Object.keys(process.env)`는 이름을 알 수 없는데도 확정을 막지 않는다.
@@ -34,7 +36,7 @@ import re
 import stat
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import (
@@ -93,12 +95,12 @@ def analyze_env_db(project_root: str | Path) -> dict[str, Any]:
     root = Path(project_root).resolve()
 
     errors: list[dict[str, Any]] = []
-    paths, truncated, unreadable = _collect(root)
+    paths, truncated, unreadable, kotlin = _collect(root)
     if truncated:
         errors.append({"code": "explore_limit", "path": None})
     errors += [{"code": "unreadable", "path": path} for path in unreadable]
     fields = {
-        "env_names": _find_env_names(root, paths, errors),
+        "env_names": _find_env_names(root, paths, errors, kotlin),
         "db_candidates": _find_db_candidates(root, paths, errors),
     }
     return _response("partial_failure" if errors else "success", fields, errors)
@@ -121,14 +123,14 @@ def _is_wanted(name: str) -> bool:
     return name.endswith((".py", ".java", *_JS_SUFFIXES)) or name in _DB_FILES or _SPRING_CONFIG.match(name) is not None
 
 
-def _collect(root: Path) -> tuple[list[Path], bool, list[str]]:
-    """(읽을 파일, 상한에 걸렸는지, 열지 못한 폴더). 얕은 폴더부터 보고, 링크 폴더와 건너뛸 폴더에는 들어가지 않는다."""
+def _collect(root: Path) -> tuple[list[Path], bool, list[str], bool]:
+    """(읽을 파일, 상한에 걸렸는지, 열지 못한 폴더, `.kt` 파일이 있는지). 얕은 폴더부터 보고, 링크 폴더와 건너뛸 폴더에는 들어가지 않는다."""
     found: list[Path] = []
     unreadable: list[str] = []
-    queue, seen = [root], 0
+    queue, seen, kotlin = [root], 0, False
     while seen < len(queue):
         if seen >= MAX_DIRS:
-            return found, True, unreadable
+            return found, True, unreadable, kotlin
         current = queue[seen]
         seen += 1
         try:
@@ -144,9 +146,10 @@ def _collect(root: Path) -> tuple[list[Path], bool, list[str]]:
                     queue.append(child)
             elif _is_wanted(entry.name.lower()) and _is_file(entry):
                 if len(found) >= MAX_READ_FILES:
-                    return found, True, unreadable
+                    return found, True, unreadable, kotlin
                 found.append(child)
-    return found, False, unreadable
+            kotlin = kotlin or entry.name.lower().endswith(".kt")
+    return found, False, unreadable, kotlin
 
 
 def _is_file(entry: os.DirEntry[str]) -> bool:
@@ -157,12 +160,13 @@ def _is_file(entry: os.DirEntry[str]) -> bool:
         return False
 
 
-def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]]) -> dict[str, Any]:
+def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]], kotlin: bool) -> dict[str, Any]:
     """C-02: `os.getenv`·`os.environ`·`process.env`·`System.getenv`·Java `@Value`와 Spring 설정의 `${이름}`에서 이름을 모은다."""
     found: list[tuple[str, str, int]] = []                              # (이름, 파일, 줄)
     unnamed = False                                                      # 이름을 읽지 못한 접근이 있었나
     direct: set[str] = set()                                             # 코드가 환경변수로 직접 읽는 이름
     supplied: set[str] = set()                                           # Spring 설정 파일의 `${…}` 밖에 나오는 이름
+    classes: list[_Class] = []
     for path in paths:
         name = path.name.lower()
         if name.endswith(".py"):
@@ -182,6 +186,8 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
             text, whole = _spring_texts(name, text)
         try:
             hits = scan(text)
+            if scan is _python_env:
+                classes += _classes(rel(root, path), text)
             if scan is _spring_env:
                 supplied |= _spring_names(text) | _spring_names(whole)
                 if set(_SPRING_PLACEHOLDER.findall(whole)) - {env for env, _ in hits}:
@@ -194,19 +200,85 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
             found += [(env, rel(root, path), line) for env, line in hits if env is not None]
         except (SyntaxError, ValueError, RecursionError):
             errors.append({"code": "parse_error", "path": rel(root, path)})
+    settings = bool(_settings(classes))
     if not found:       # 못 읽은 곳이 있으면 신호가 없는 것이 아니라 다 보지 못한 것이다
-        return _field("unknown", reason="incomplete_scan" if errors else "dynamic_name" if unnamed else "no_signal")
+        return _field("unknown", reason="incomplete_scan" if errors else "dynamic_name" if unnamed else "settings_class" if settings
+                      else "unread_kotlin" if kotlin else "no_signal")
     places = sorted({(path, line) for _, path, line in found})
     names = sorted({env for env, _, _ in found})
     evidence = [_ev(path, line) for path, line in places]
     from_config = bool(supplied.difference(direct).intersection(names))   # 환경변수인지 설정 파일의 값인지 알 수 없는 이름
-    if errors or unnamed or from_config:      # 다 보지 못했거나 가릴 수 없다. 확정값은 에이전트가 고칠 수 없어 후보로 남긴다
+    if errors or unnamed or from_config or settings:      # 다 보지 못했거나 가릴 수 없다. 확정값은 에이전트가 고칠 수 없어 후보로 남긴다
         candidates = [{"value": name, "evidence": [_ev(path, line) for path, line in
                                                    sorted({(p, n) for env, p, n in found if env == name})]}
                       for name in names]
         return _field("candidate", evidence=evidence, candidates=candidates,
-                      reason="incomplete_scan" if errors else "dynamic_name" if unnamed else "config_key")
+                      reason="incomplete_scan" if errors else "dynamic_name" if unnamed else "config_key" if from_config else "settings_class")
     return _field("confirmed", names, evidence)
+
+
+_PYDANTIC = "pydantic.BaseSettings"
+
+
+class _Class(NamedTuple):
+    """파이썬 클래스 하나. `parents`는 `import … as`를 되돌린 부모 이름이고, `fields`는 형을 적은 필드가 있는지다."""
+    path: str
+    name: str
+    parents: tuple[str, ...]
+    fields: bool
+
+
+def _classes(path: str, text: str) -> list[_Class]:
+    if "class" not in text:
+        return []
+    nodes = list(ast.walk(ast.parse(text.lstrip("\ufeff"))))
+    original: dict[str, str] = {}                                        # 가져온 이름 → 원래 이름. `pydantic`에서 온 것은 구분해 둔다
+    for node in nodes:
+        if isinstance(node, ast.ImportFrom):
+            ours = not node.level and (node.module or "").startswith("pydantic")
+            original.update({a.asname or a.name: _PYDANTIC if ours and a.name == "BaseSettings" else a.name for a in node.names})
+
+    def parent(node: ast.expr) -> str:
+        if isinstance(node, ast.Subscript):                              # `Base[T]`
+            node = node.value
+        if isinstance(node, ast.Attribute):
+            return _PYDANTIC if node.attr == "BaseSettings" and ast.unparse(node.value).startswith("pydantic") else node.attr
+        return original.get(node.id, node.id) if isinstance(node, ast.Name) else ""
+
+    def is_field(node: ast.stmt) -> bool:
+        return (isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and not node.target.id.startswith("_")
+                and node.target.id != "model_config" and "ClassVar" not in ast.unparse(node.annotation))
+
+    return [_Class(path, node.name, tuple(map(parent, node.bases)), any(map(is_field, node.body))) for node in nodes if isinstance(node, ast.ClassDef)]
+
+
+def _settings(classes: list[_Class]) -> list[_Class]:
+    """설정 클래스. 부모를 이름으로만 따라가므로, 이름이 같은 다른 클래스를 물려받은 것도 들어올 수 있다(확정을 덜 하는 쪽이다)."""
+    names = {_PYDANTIC} if any(c.name == "BaseSettings" for c in classes) else {_PYDANTIC, "BaseSettings"}      # 저장소가 직접 만든 같은 이름의 클래스는 다른 것이다
+    found: list[_Class] = []
+    while more := [c for c in classes if c not in found and names.intersection(c.parents)]:
+        found += more
+        names |= {c.name for c in more}
+    return found
+
+
+def settings_files(root: Path) -> list[str]:
+    """설정 클래스가 있는 파일. 필드가 있는 파일과 그 부모 클래스의 파일(접두사가 적혀 있을 수 있다)을 앞에 둔다."""
+    classes: list[_Class] = []
+    for path in _collect(root)[0]:
+        if path.name.lower().endswith(".py"):
+            try:
+                classes += _classes(rel(root, path), _read(path, root, []))
+            except (SyntaxError, ValueError, RecursionError):
+                continue
+    found = _settings(classes)
+    order: list[_Class] = []
+    for start in sorted(found, key=lambda c: not c.fields):
+        line = [start]
+        for item in line:                                                # 부모를 차례로 덧붙이며 위로 올라간다
+            line += [c for c in found if c.name in item.parents and c not in line]
+        order += line
+    return list(dict.fromkeys(item.path for item in order))
 
 
 def _names_from_os(tree: ast.AST) -> dict[str, str]:
