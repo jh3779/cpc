@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
+from .audit import AuditLogCorrupt
 from .executor import IntentLogUnreadable
 from .port import CloudError
 from .restore_budget import FileBudgetLedger, InMemoryBudgetLedger, RestoreCheckBudget
@@ -26,7 +27,7 @@ PAGES_PER_COMPARE, PAGES_PER_DAY = 20, 300       # `ListChangedBlocks` 요청 �
 _SNAPSHOT, _PAGE = "CreateSnapshot", "ListChangedBlocks"
 _POLL_SECONDS = 10
 
-CHANGED, UNKNOWN, STALE, NO_FENCE = "source_changed", "source_compare_unknown", "source_compare_stale", "source_fence_missing"
+CHANGED, UNKNOWN, STALE, NO_FENCE, NO_AUDIT = "source_changed", "source_compare_unknown", "source_compare_stale", "source_fence_missing", "source_compare_unaudited"
 
 
 class _CompareLimits:
@@ -136,7 +137,10 @@ def _compare(port: SourceComparePort, ledger: Any, audit: Any, work_id: str, vol
         """예약과 감사 기록을 저장한 뒤에만 부른다. 감사 기록의 요청 ID는 두 API 모두 이 작업의 ID라 예약과 정리 기록을 이어 볼 수 있다. 결과를 적지 못하면 예약은 센 채로 남고 대조는 보류로 끝난다."""
         day = now().astimezone(timezone.utc).strftime("%Y-%m-%d")
         reservation = ledger.reserve(check_id=check_id, api=api, day=day, account=account, region=region)
-        audit.append("intent", request_id=work_id, resource_id=volume_id, code=api, details={"reservation": reservation.rid, "backup": backup_id})
+        try:
+            audit.append("intent", request_id=work_id, resource_id=volume_id, code=api, details={"reservation": reservation.rid, "backup": backup_id})
+        except (OSError, AuditLogCorrupt):
+            raise _Hold(NO_AUDIT) from None
         try:
             value = call()
         except CloudError:

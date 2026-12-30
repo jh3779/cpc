@@ -5,9 +5,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from server_guard.audit import AuditLog
-from server_guard.executor import DurableIntentLog
-from server_guard.port import CloudTimeout, CloudUnavailable
+from server_guard.audit import AuditLog, AuditLogCorrupt
+from server_guard.clock import SimClock
+from server_guard.executor import DurableIntentLog, Ledger, resume
+from server_guard.fake_cloud import FakeCloud
+from server_guard.port import CloudTimeout, CloudUnavailable, Resource
 from server_guard.restore_budget import RestoreCheckBudget
 from server_guard.source_compare import (COMPARES_PER_BACKUP, COMPARES_PER_DAY, PAGES_PER_COMPARE, PAGES_PER_DAY, FileCompareLedger,
                                          InMemoryCompareLedger, SnapshotFacts, compared_source, recover_comparisons)
@@ -303,10 +305,13 @@ def test_every_paid_call_is_audited_first_under_one_work_id(port, intents):
     assert seen == [2, 3] and len({e["details"]["reservation"] for e in audit.entries}) == 3
 
 
-def test_an_unwritable_audit_log_means_no_paid_call(port, intents):
-    audit = _audit()
-    audit.append = lambda *a, **k: (_ for _ in ()).throw(OSError("disk"))
-    assert _hold(port, intents, audit=audit) == "source_compare_unknown"
+@pytest.mark.parametrize("error", [OSError("disk"), AuditLogCorrupt("chain")])
+def test_an_unusable_audit_log_means_no_paid_call(port, intents, error):
+    """기록이 깨진 것도 쓰지 못한 것과 같이 그 볼륨의 보류로 돌려준다 — 예외로 올리면 다른 볼륨의 처리까지 멈춘다."""
+    class Broken(AuditLog):
+        def append(self, *a, **kw):
+            raise error
+    assert _hold(port, intents, audit=Broken(lambda: START)) == "source_compare_unaudited"
     assert "snapshot" not in port.calls and _clean(port, intents)
 
 
@@ -331,3 +336,18 @@ def test_recovery_after_death_never_creates(port, intents, tmp_path, monkeypatch
 def test_recovery_ignores_other_kinds_of_work(port, intents):
     intents.record("r1", "delete", VOL)
     assert recover_comparisons(port, intents) == [] and port.calls == [] and len(intents.pending()) == 1
+
+
+@pytest.mark.parametrize("volume_left", [True, False])
+def test_the_delete_recovery_leaves_a_compare_for_its_own_recovery(port, intents, tmp_path, monkeypatch, volume_left):
+    """같은 기록 파일을 쓰는 삭제 복구가 먼저 돌아도 대조 기록을 닫거나 「삭제됨」으로 적지 않는다. 닫으면 차단 태그와 임시 스냅샷을 정리할 근거가 사라진다."""
+    port.fail["page"] = Died()
+    monkeypatch.setattr("server_guard.source_compare._clean_up", lambda *a: False)
+    with pytest.raises(Died):
+        _hold(port, intents)
+    monkeypatch.undo()
+    cloud, again, audit = FakeCloud(SimClock()), DurableIntentLog(tmp_path / "intents.json"), _audit()
+    if volume_left:
+        cloud._resources[VOL] = Resource(VOL, {"env": "test"}, START, kind="volume")
+    assert resume(cloud, Ledger(), again, audit) == {} and audit.entries == []
+    assert recover_comparisons(port, again) == [] and _clean(port, again)
