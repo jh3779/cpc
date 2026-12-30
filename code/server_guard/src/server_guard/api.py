@@ -43,7 +43,7 @@ from .natural_language import Choice, Hint, Interpretation
 from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
 from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
 from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
-from . import cost_compare, course_budget_api, design_compare, ops_watch_api, plan_cost_api
+from . import cost_compare, course_budget_api, course_settings_api, design_compare, ops_watch_api, plan_cost_api
 from .ops_connect import OpsConnect
 from .ops_watch import OpsWatchStore
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
@@ -1862,6 +1862,11 @@ def _course_budget(request: Request) -> Any:
     if source is None or uid is None:
         return None
     return lambda specs, region, days: source.request_line(uid, specs, region=region, days=days)
+
+
+# ---- 담당 기관이 교육 과정의 기간·예산을 정하는 경로(`course_settings_api`). 공용 DB를 아직 연결하지 않아 409로 답한다 ----
+COURSE_SETTINGS: course_settings_api.CourseSettings | None = None
+app.include_router(course_settings_api.router(lambda: COURSE_SETTINGS, lambda: MANAGES_ORG, _uid, _require_current))
 
 
 # ---- 기관 회원(3.1·3.3, 이슈 #603). 다른 문서가 이 파일의 줄 번호를 인용하므로 끝에 둔다 ----
