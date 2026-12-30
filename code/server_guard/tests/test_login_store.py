@@ -143,6 +143,32 @@ def test_a_refused_start_keeps_the_sessions_of_the_file(site, db):  # noqa: F811
     assert wa.WebAuth.from_env(_env(path), github=gh).user_for(token)
 
 
+def test_only_loading_the_server_does_not_clear_the_sessions(site):
+    """로그인 다음에 읽는 설정(요청 한도 등)이 틀려 시작하지 못하거나, 설치 전에 새 판을 불러와 보기만 한 경우다."""
+    gh, path = site
+    shared = _env(path, SERVER_GUARD_DB="shared")
+    kept = _sign_in(wa.WebAuth.from_env(shared, github=gh), gh)
+    wa.WebAuth.from_env(_env(path), github=gh)
+    assert wa.WebAuth.from_env(shared, github=gh).user_for(kept)
+    token = _sign_in(wa.WebAuth.from_env(_env(path), github=gh), gh)
+    wa.WebAuth.from_env(shared, github=gh)
+    assert wa.WebAuth.from_env(_env(path), github=gh).user_for(token)
+
+
+def test_nobody_is_let_in_until_the_old_sessions_are_cleared(site, monkeypatch):
+    gh, path = site
+    shared = _env(path, SERVER_GUARD_DB="shared")
+    token = _sign_in(wa.WebAuth.from_env(shared, github=gh), gh)
+    wa.WebAuth.from_env(_env(path), github=gh).revoke_user(A[0])
+    back = wa.WebAuth.from_env(shared, github=gh)
+    with monkeypatch.context() as broken:
+        broken.setattr(SharedLogins, "clear", lambda self: 1 / 0)
+        for _ in range(2):
+            with pytest.raises(wa.AuthStoreError):
+                back.user_for(token)
+    assert back.user_for(token) is None
+
+
 def test_coming_back_from_an_older_version_does_not_revive_a_session(site, db):  # noqa: F811
     """이전 버전의 서버는 파일에 흔적을 남기지 않는다. 다시 켜기 전에 실행하는 `--add-plans`가 옛 세션을 지운다."""
     gh, path = site

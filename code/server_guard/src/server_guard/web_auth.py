@@ -221,6 +221,7 @@ class WebAuth:
         self._gh_lock = threading.Lock()
         self._plans = plans
         self._shared_logins, self._file_logins = logins, _FileLogins(self._run)
+        self._settling, self._settled = threading.Lock(), False
         self._pkce: dict[str, tuple[str, datetime]] = {}
         self.idle_timeout = timedelta(minutes=30)
         if not enabled:
@@ -236,27 +237,24 @@ class WebAuth:
             raise AuthConfigError(f"{ENV_WEB_DB} 파일을 열지 못했다({type(exc).__name__})") from None
         if plans is not None:
             self._require_moved(plans)
-        try:
-            self._drop_sessions_of_the_other_store()
-        except sqlite3.Error as exc:
-            raise AuthConfigError(f"{ENV_WEB_DB}의 옛 세션을 정리하지 못했다({type(exc).__name__})") from None
 
     def _drop_sessions_of_the_other_store(self) -> None:
         """로그인을 두는 곳이 바뀌었으면 앞서 쓰던 세션을 모두 지운다 — 그사이 회수한 사람의 옛 세션이 되살아나지 않게.
-        파일의 `user_version`이 1이면 파일에 로그인을 두고 마지막으로 켠 것이다."""
-        logins = self._shared_logins
-        with contextlib.closing(self._connect()) as db, db:
-            if logins is None:
-                db.execute("PRAGMA user_version = 1")
+        서버를 켤 때가 아니라 로그인 정보를 처음 쓰기 직전에 한다: 다른 설정이 틀려 시작하지 못하거나 설치 전에 불러와 보기만 하면 지우지 않는다.
+        파일의 `user_version`이 1이면 파일에 로그인을 두고 마지막으로 쓴 것이다."""
+        with self._settling:
+            if self._settled:
                 return
-            if db.execute("PRAGMA user_version").fetchone()[0] == 1:
-                try:
-                    logins.clear()
-                except Exception as exc:                             # 드라이버 문구에는 접속 정보가 들어 있을 수 있다
-                    raise AuthConfigError(f"{ENV_DB}의 옛 세션을 지우지 못했다({type(exc).__name__})") from None
-            db.execute("DELETE FROM sessions")
-            db.execute("DELETE FROM session_activity")
-            db.execute("PRAGMA user_version = 0")
+            with contextlib.closing(self._connect()) as db, db:
+                if self._shared_logins is None:
+                    db.execute("PRAGMA user_version = 1")
+                else:
+                    if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+                        self._shared_logins.clear()
+                    db.execute("DELETE FROM sessions")
+                    db.execute("DELETE FROM session_activity")
+                    db.execute("PRAGMA user_version = 0")
+            self._settled = True
 
     def _require_moved(self, plans: SharedPlanOwners) -> None:
         """옮기지 않은 계획이 있으면 시작하지 않는다 — 그 계획은 주인에게도 404가 된다."""
@@ -334,6 +332,11 @@ class WebAuth:
 
     def _logins(self, fn):
         """공용 DB를 쓰면 공용 DB에서만 한다. 실패해도 파일로 넘어가지 않는다."""
+        if not self._settled:
+            try:
+                self._drop_sessions_of_the_other_store()
+            except Exception as exc:                                 # 옛 세션을 지우지 못하면 로그인도 받지 않는다
+                raise AuthStoreError(type(exc).__name__) from None
         if self._shared_logins is None:
             return fn(self._file_logins)
         try:

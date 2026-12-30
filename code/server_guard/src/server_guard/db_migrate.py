@@ -280,7 +280,7 @@ def main(argv=None, env=None):
         _read(args.org, _ORG_COPIED)
         target = Database(url)
         if args.add_plans:
-            print(json.dumps(add_plans(target, args.web), ensure_ascii=False, indent=2))
+            print(json.dumps({**add_plans(target, args.web), "sessions_cleared": True}, ensure_ascii=False, indent=2))
             return 0
         _check_delivery(args.delivery, target)
         target.initialize_schema()
