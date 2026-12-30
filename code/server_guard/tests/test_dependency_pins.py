@@ -5,7 +5,11 @@ Python 버전은 `.python-version`(3.12)과 CI 설정이 같아야 한다. 마�
 고정 버전과 같은지 본다 — 예전 가상환경으로 시험해 통과하는 일을 막는다(#165 자동 리뷰). 파일 대조 시험은 설치하지 않고 파일만 읽는다."""
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
+import sys
 import tomllib
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -112,3 +116,55 @@ def test_the_running_environment_has_the_pinned_versions():
     wrong += [f"{n}: 설치 {_installed(n)} ≠ 고정 {v}" for group in ("sdk", "mysql") for n, (_, v) in _group(group).items()
               if _installed(n) is not None and _installed(n) != v]
     assert not wrong, "시험 환경이 고정 버전과 다르다 — `uv sync --locked`(또는 pip install -r requirements*.txt) 뒤 다시 돌린다:\n" + "\n".join(wrong)
+
+
+# ── 웹 서버 실행용 묶음(`web`) — 배포 서버에는 이것만 설치한다 ──
+def _web_file() -> dict[str, str]:
+    text = (ROOT / "requirements-web.txt").read_text(encoding="utf-8")
+    return {_norm(n): v for n, v in re.findall(r"^([A-Za-z0-9_.\-]+)==([^\s;\\]+)", text, re.M)}
+
+
+def test_the_web_group_and_its_exported_file_match_the_lock():
+    """`requirements-web.txt`는 `web` 묶음과 그 의존성 전체를 uv.lock의 버전·해시로 고정한 파일이다."""
+    group, dev, exported = _group("web"), _group("dev"), _web_file()
+    assert all(dev[name] == pin for name, pin in group.items()), "시험하는 버전과 배포하는 버전이 다르다"
+    packages = {_norm(p["name"]): p for p in LOCK["package"]}
+    needed, queue = set(), list(group)
+    while queue:
+        name = queue.pop()
+        if name not in needed:
+            needed.add(name)
+            queue += [_norm(d["name"]) for d in packages[name].get("dependencies", []) if "marker" not in d]
+    assert needed <= set(exported)
+    assert exported == {name: packages[name]["version"] for name in exported}
+    hashes = set(re.findall(r"--hash=(sha256:[0-9a-f]{64})", (ROOT / "requirements-web.txt").read_text(encoding="utf-8")))
+    for name in exported:
+        assert hashes & {w["hash"] for w in packages[name]["wheels"]}, f"{name}의 해시가 없다 — 다시 내보낸다"
+
+
+_BLOCKED_IMPORT = """
+import re, sys
+from importlib.metadata import packages_distributions
+allowed = set(sys.argv[1].split(","))
+blocked = {m for m, ds in packages_distributions().items() if not {re.sub(r"[-_.]+", "-", d).lower() for d in ds} & allowed}
+class Block:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in blocked:
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+sys.meta_path.insert(0, Block())
+import server_guard.api
+"""
+
+
+def _import_api_with(packages: set[str]) -> subprocess.CompletedProcess[str]:
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": "src", "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run([sys.executable, "-c", _BLOCKED_IMPORT, ",".join(sorted(packages))], cwd=ROOT, env=env,
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_the_api_starts_with_only_the_web_packages():
+    """배포 묶음에 없는 패키지를 막아도 API를 불러올 수 있다. 새 import가 묶음에 빠지면 서버가 시작하지 못한다."""
+    done = _import_api_with(set(_web_file()))
+    assert done.returncode == 0, done.stderr
+    missing = _import_api_with(set(_web_file()) - {"httpx"})                     # 막는 장치가 실제로 막는지
+    assert missing.returncode != 0 and "httpx" in missing.stderr
