@@ -149,6 +149,7 @@ def test_coming_back_from_an_older_version_does_not_revive_a_session(site, db): 
     gh, path = site
     shared = _env(path, SERVER_GUARD_DB="shared")
     token = _sign_in(wa.WebAuth.from_env(shared, github=gh), gh)
+    wh.HistoryStore.from_env(_env(path))
     wa.WebAuth.from_env(_env(path), github=gh).revoke_user(A[0])
     with sqlite3.connect(path) as file:
         file.execute("PRAGMA user_version = 0")                      # 이전 버전으로 돌린 것과 같다
