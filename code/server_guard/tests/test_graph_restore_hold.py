@@ -41,7 +41,7 @@ def _run(monkeypatch, status):
     monkeypatch.setattr(graph, "BackupVerifier", _verifier_returning(status))
     w = World()
     vid = w.fake.add_volume(tags={"env": "test", "expires": "2000-01-01"}, age=timedelta(days=12), data_manifest=build_manifest(ENTRIES))
-    w.fake.seed_snapshot(vid, age=timedelta(hours=1), corrupted=False, tags={})
+    w.fake.seed_snapshot(vid, age=timedelta(hours=1), corrupted=False, tags={"env": "test"})
     rt = GuardRuntime(w.cloud, w.clock, ScriptedChannel(w.clock, {vid: (1, "approve", "owner")}), proposer=ExpiryProposer())
     with tempfile.TemporaryDirectory() as d:
         out = run_to_completion(rt, Path(d) / "ck.pkl")
