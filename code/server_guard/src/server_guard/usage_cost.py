@@ -516,7 +516,7 @@ def usage_cost(events: Iterable[UsageEvent], resources: Mapping[ResourceKey, Res
             if since is not None and item.end is not None and item.end <= since:
                 continue
             if since is not None and item.start < since:
-                item = replace(item, start=since, before=item.seconds(since))
+                item = replace(item, start=since, before=replace(item, end=None).seconds(since))
             why = set(item.reasons)
             if seen_until is None:
                 why.add(NOT_COLLECTED)

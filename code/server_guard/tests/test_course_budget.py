@@ -219,6 +219,30 @@ def test_the_shortest_charge_is_counted_once(course):
     assert course.of(now=NOW + timedelta(seconds=30)).planned == D("0.005") * 10 / 3600
 
 
+@pytest.mark.parametrize("stopped,seconds", [(100, 100), (45, 45), (None, 21600)])
+@pytest.mark.parametrize("early", [60, 3600])
+def test_a_server_already_past_the_shortest_charge_adds_only_its_time_in_the_course(course, early, stopped, seconds):
+    """과정이 시작하기 전부터 켜져 있던 서버. 끈 기록이 있든 없든 과정에서 켜져 있던 시간만 센다."""
+    begins = at(15)                                                   # 12/28 0시(한국)
+    course.set("courses", starts_on="2026-12-28")
+    course.running(since=begins - timedelta(seconds=early))
+    if stopped is not None:
+        course.save(changed(SERVER, uc.STOPPED, begins + timedelta(seconds=stopped), AUDIT))
+    now = course.until[ACCT, REGION] = begins + timedelta(hours=6)
+    assert round(course.of(now=now).cloud.server, 12) == round(D("0.0132") * seconds / 3600, 12)
+
+
+@pytest.mark.parametrize("stopped,seconds", [(100, 60), (30, 0)])
+def test_the_shortest_charge_before_the_course_is_not_taken_again(course, stopped, seconds):
+    """과정이 시작하기 20초 전에 켰다가 시작한 뒤에 껐다. 과정 전에 이미 낸 최소 60초를 뺀 만큼만 센다."""
+    begins = at(15)
+    course.set("courses", starts_on="2026-12-28")
+    course.running(since=begins - timedelta(seconds=20))
+    course.save(changed(SERVER, uc.STOPPED, begins + timedelta(seconds=stopped), AUDIT))
+    now = course.until[ACCT, REGION] = begins + timedelta(hours=6)
+    assert round(course.of(now=now).cloud.server, 12) == round(D("0.0132") * seconds / 3600, 12)
+
+
 def test_what_is_still_to_come_can_go_over_the_budget(course):
     course.set("courses", budget_limit_usd=D(1))
     course.running()
