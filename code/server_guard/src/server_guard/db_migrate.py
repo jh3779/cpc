@@ -4,6 +4,7 @@
 웹 서버, 기관 운영 명령, 알림 worker를 모두 멈춘 뒤 실행한다. 대상은 `initialize_schema`로 만든 빈 DB다.
 웹·기관 원본은 읽기 전용으로 열고, 대상에는 한 트랜잭션으로 넣는다(실패하면 아무것도 남지 않는다).
 알림 원본은 옮기기 전에 쓰기를 막는 트리거를 건다(옛 worker가 다시 켜져도 새 알림을 잡지 못한다). 대상에 넣지 못하면 푼다.
+옮긴 뒤 서버를 켜기 전에 `--compare`로 웹 DB와 공용 DB의 내용을 한 행씩 비교한다(`compare`).
 공용 DB를 쓰다가 설정을 뺀 동안 웹 DB에 생긴 계획은 `--add-plans`로 더한다(`add_plans`).
 임대가 남은 전송(`sending`·`needs_check`)이 있으면 옮기지 않는다. 세션은 옮기지 않는다(모두 다시 로그인).
 """
@@ -21,11 +22,11 @@ from pathlib import Path
 from .db import ENV_DB, Database, timestamp
 from .discord_delivery_shared import alert_key, channel_alert_id
 
-_WEB_COPIED = ("users", "oauth_states", "plan_owners", "history")
+_WEB_COPIED = ("users", "oauth_states", "plan_owners", "history", "ops_watches", "ops_notices", "ops_history")
 _ORG_COPIED = ("orgs", "members", "plans")
 # 이 명령이 행을 넣는 새 표. 옮겨졌는지는 이 표를 모두 봐야 안다(history만 있는 원본도 있다)
 _TARGET_TABLES = ("users", "oauth_states", "institutions", "cloud_accounts", "members", "plan_owners", "history",
-                  "bot_deliveries")
+                  "ops_watches", "ops_notices", "ops_history", "bot_deliveries")
 ALERT_ID_MAX = 255    # schema/mysql.sql의 bot_deliveries.alert_id 길이. SQLite 칸에는 제한이 없다
 
 
@@ -33,6 +34,11 @@ ALERT_ID_MAX = 255    # schema/mysql.sql의 bot_deliveries.alert_id 길이. SQLi
 _COLUMNS = {
     "users": "github_id login first_seen last_seen", "oauth_states": "state_hash expires_at",
     "plan_owners": "plan_id github_id created_at", "history": "id at kind mode project plan_id status detail",
+    "ops_watches": "watch_id plan_id repo branch state is_public pending_sha pending_since last_seen_sha last_checked_at head_observed_at "
+                   "deployed_sha backend baseline_sha baseline_result latest_sha latest_result revision",
+    "ops_notices": "notice_id watch_id kind change_key fields baseline_sha created_at status superseded_at delivered_at response reason "
+                   "responded_by responded_at",
+    "ops_history": "seq watch_id baseline_sha sha observed_at changes",
     "orgs": "org account_id tag_prefix external_id template region connection_version active",
     "members": "org member role membership_version active", "plans": "plan_id org",
 }
@@ -69,7 +75,26 @@ def _read(path, copied):
                 for name in copied}
         left = {name: db.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0]
                 for name in tables if name not in copied}
+    if unknown := sum(not row["deployed_sha"] for row in rows.get("ops_watches", ())):
+        raise RuntimeError(f"감시 대상 {unknown}개에 처음 배포한 커밋(deployed_sha)이 없다. 배포 기록에서 확인한 값을 채운 뒤 다시 한다")
     return rows, {name: count for name, count in left.items() if count}
+
+
+def _ops_values(web):
+    """운영 변경 알림 세 표의 새 행과, 계획의 주인이 없어 옮기지 않는 감시 대상의 계획.
+
+    로그인을 끈 서버에서 만든 감시 대상은 주인이 없어, 공용 DB를 쓰는 서버에서는 아무도 열 수 없다.
+    """
+    owned = {row["plan_id"] for row in web["plan_owners"]}
+    watches = [row for row in web["ops_watches"] if row["plan_id"] in owned]
+    moved = {row["watch_id"] for row in watches}
+    values = {"ops_watches": [{name: row[name] for name in _COLUMNS["ops_watches"].split()} for row in watches]}
+    for table in ("ops_notices", "ops_history"):
+        values[table] = [{name: row[name] for name in _COLUMNS[table].split()} for row in web[table] if row["watch_id"] in moved]
+    for row in values["ops_notices"]:
+        person = (row.pop("responded_by") or "").removeprefix("github:")
+        row["responded_by_github_id"] = int(person) if person.isdecimal() else None
+    return values, sorted(row["plan_id"] for row in web["ops_watches"] if row["plan_id"] not in owned)
 
 
 _BLOCKS = [(f"moved_{table}_{action.lower()}", table, action)
@@ -168,7 +193,7 @@ def migrate(target, web_path, org_path=None, delivery_path=None, *, now=None):
 
 def _copy(target, web, web_left, org, org_left, deliveries, committing=None):
     report = {"copied": {}, "left_in_source": {**web_left, **org_left},
-              "disconnected_orgs": [], "plans_without_owner_row": []}
+              "disconnected_orgs": [], "plans_without_owner_row": [], "ops_plans_without_owner_row": []}
     migrated_at = datetime.now(timezone.utc).isoformat()
     with target.transaction() as tx:
         if any(tx.all(f"SELECT 1 FROM {t} LIMIT 1") for t in _TARGET_TABLES):
@@ -229,6 +254,13 @@ def _copy(target, web, web_left, org, org_left, deliveries, committing=None):
                 need_user(row["github_id"])
             add("history", **row)
 
+        ops, report["ops_plans_without_owner_row"] = _ops_values(web)
+        for table, rows in ops.items():
+            for row in rows:
+                if row.get("responded_by_github_id") is not None:
+                    need_user(row["responded_by_github_id"])
+                add(table, **row)
+
         for row in deliveries:
             add("bot_deliveries", **_delivery_values(row))
         if committing is not None:
@@ -259,6 +291,27 @@ def add_plans(target, web_path):
     return {"added_plans": len(new), "already_there": len(web["plan_owners"]) - len(new)}
 
 
+_KEYS = {"users": "github_id", "oauth_states": "state_hash", "plan_owners": "plan_id", "history": "id",
+         "ops_watches": "watch_id", "ops_notices": "notice_id", "ops_history": "seq"}
+
+
+def compare(target, web_path):
+    """웹 DB의 행이 공용 DB에 같은 값으로 있는지 표별로 센다. 값은 돌려주지 않는다. 서버를 켠 뒤에는 새 행이 생겨 다르게 나온다."""
+    web, _ = _read(web_path, _WEB_COPIED)
+    expected = {**web, **_ops_values(web)[0]}
+    report = {}
+    with target.transaction() as tx:
+        for table, key in _KEYS.items():
+            saved = {row[key]: row for row in tx.all(f"SELECT * FROM {table}")}
+            wanted = {row[key]: row for row in expected[table]}
+            missing = [k for k in wanted if k not in saved]
+            different = [k for k, row in wanted.items() if k in saved and any(saved[k][name] != value for name, value in row.items())]
+            extra = [k for k in saved if k not in wanted
+                     and not (table == "users" and saved[k]["login"] is None)]    # 로그인한 적 없는 회원·기록의 주인은 번호만 만들었다
+            report[table] = {"source": len(wanted), "missing": len(missing), "different": len(different), "extra": len(extra)}
+    return report
+
+
 def main(argv=None, env=None):
     env = os.environ if env is None else env
     parser = argparse.ArgumentParser(prog="python -m server_guard.db_migrate")
@@ -266,9 +319,10 @@ def main(argv=None, env=None):
     parser.add_argument("--org", help="SERVER_GUARD_ORG_DB 파일")
     parser.add_argument("--delivery", help="알림 전달 기록(notification_delivery) 파일")
     parser.add_argument("--add-plans", action="store_true", help="이미 옮긴 공용 DB에, 웹 DB에만 있는 계획의 주인만 더한다")
+    parser.add_argument("--compare", action="store_true", help="옮긴 뒤 서버를 켜기 전에, 웹 DB와 공용 DB의 내용을 비교한다. 다르면 종료 코드 1")
     args = parser.parse_args(argv)
-    if args.add_plans and (args.org or args.delivery):
-        parser.error("--add-plans는 --web하고만 쓴다")
+    if args.add_plans + args.compare + bool(args.org or args.delivery) > 1:
+        parser.error("--add-plans와 --compare는 --web하고만 쓴다")
     url = env.get(ENV_DB, "").strip()
     if not url:
         print(f"{ENV_DB}를 설정한다", file=sys.stderr)
@@ -280,6 +334,12 @@ def main(argv=None, env=None):
         if args.add_plans:
             print(json.dumps(add_plans(target, args.web), ensure_ascii=False, indent=2))
             return 0
+        if args.compare:
+            report = compare(target, args.web)
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            wrong = sum(counts[name] for counts in report.values() for name in ("missing", "different", "extra"))
+            print(f"다른 행 {wrong}개", file=sys.stderr)
+            return 1 if wrong else 0
         _check_delivery(args.delivery, target)
         target.initialize_schema()
         report = migrate(target, args.web, args.org, args.delivery)

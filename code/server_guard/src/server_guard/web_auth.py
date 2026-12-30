@@ -34,9 +34,8 @@ from typing import Any, Mapping, Protocol
 from .db import ENV_DB, Database
 from .login_store import SharedLogins
 from .plan_owner_store import PlanOwnerRefused, SharedPlanOwners
-from .web_history import ENV_WEB_DB
+from .web_history import ENV_AUTH, ENV_WEB_DB
 
-ENV_AUTH = "SERVER_GUARD_WEB_AUTH"
 ENV_CLIENT_ID = "SERVER_GUARD_GITHUB_CLIENT_ID"
 ENV_CLIENT_SECRET = "SERVER_GUARD_GITHUB_CLIENT_SECRET"
 ENV_ALLOWED = "SERVER_GUARD_ALLOWED_GITHUB_IDS"
