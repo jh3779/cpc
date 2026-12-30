@@ -84,11 +84,17 @@
       "reason": "not_declared"
     },
     "env_names": {
-      "status": "unknown",
-      "value": null,
+      "status": "confirmed",
+      "value": [],
       "candidates": [],
-      "evidence": [],
-      "reason": "no_signal"
+      "evidence": [
+        {
+          "path": "src/main/kotlin/org/ktorm/example/Application.kt",
+          "line_start": 10,
+          "line_end": 10
+        }
+      ],
+      "reason": null
     },
     "db_candidates": {
       "status": "confirmed",

@@ -96,30 +96,9 @@
       "reason": null
     },
     "entry": {
-      "status": "candidate",
-      "value": null,
-      "candidates": [
-        {
-          "value": "src/index.ts",
-          "evidence": [
-            {
-              "path": "Dockerfile",
-              "line_start": 35,
-              "line_end": 35
-            },
-            {
-              "path": "package.json",
-              "line_start": 47,
-              "line_end": 50
-            },
-            {
-              "path": "src/index.ts",
-              "line_start": 4,
-              "line_end": 4
-            }
-          ]
-        }
-      ],
+      "status": "confirmed",
+      "value": "src/index.ts",
+      "candidates": [],
       "evidence": [
         {
           "path": "Dockerfile",
@@ -137,7 +116,7 @@
           "line_end": 4
         }
       ],
-      "reason": "built_output"
+      "reason": null
     },
     "port": {
       "status": "candidate",

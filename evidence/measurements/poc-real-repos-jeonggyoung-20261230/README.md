@@ -1,6 +1,6 @@
 # #417 PoC 실제 저장소 답안지 초안 — 규모를 섞은 20개, 2026-12-30(수)
 
-> **한 줄 요약**: 규모가 다른 공개 저장소 20개의 정답을 미리 적은 초안이다. 서비스 20개, 판정 필드 11개씩 모두 220칸이다. **아직 다른 사람이 검토하지 않았고(⬜), 이 답안지로 잰 결과도 없다.**
+> **한 줄 요약**: 규모가 다른 공개 저장소 20개의 정답을 미리 적은 초안이다. 서비스 20개, 판정 필드 11개씩 모두 220칸이다. T07, T14, T16은 `jh3779`가 [검토했고](https://github.com/jh3779/cpc/pull/628#issuecomment-8205839872) 그 의견을 반영했다. `Moreumi`의 검토는 ⬜다. **나머지 17개는 아직 다른 사람이 검토하지 않았고(⬜), 이 답안지로 잰 결과도 없다.**
 
 - `answers/<번호>.json` — 서비스마다 정답 하나. 모양은 합성 사례의 정답(`code/server_guard/tests/data/poc/answers`)과 같다.
 - `repos.json` — 저장소 이름, 고정한 커밋, 라이선스, 서비스 폴더. 받은 코드는 이 저장소에 넣지 않는다.
@@ -49,9 +49,9 @@
 ## 어떻게 적었나
 
 - Claude가 고정한 커밋의 파일을 읽고 적었다. 저장소 코드는 실행하지 않았고, 이 저장소들에 분석기나 PoC 방식을 돌리지 않았다.
-- ⬜ **이 작업에 대한 D-032 확인은 받지 않았다.** Claude에 전달된 것은 위 공개 저장소 20개의 고정한 커밋에 있는 파일 내용이다. #620과 #623의 초안 작성은 소유자(`jh3779`)가 #623에서 사후에 인정했지만, 이 20개도 같은지는 확인이 필요하다.
+- ✅ **D-032**: Claude에 전달된 것은 위 공개 저장소 20개의 고정한 커밋에 있는 파일 내용이다. 답안지 초안을 만든 이 작업은 소유자(`jh3779`)가 [사후에 인정했다](https://github.com/jh3779/cpc/pull/628#issuecomment-8205839872). 이 저장소들의 코드를 0안~3안의 LLM에 보내는 것은 여기에 들어가지 않으며 따로 승인받아야 한다.
 - 기준은 `poc_field_rules.py`와 `poc_role_prompts.py`의 필드 기준(`main` `5c078e84`)이다. 표기가 갈리는 곳은 #620과 #623의 답안지를 참고했다.
-- ✅ 근거 524곳이 고정한 커밋에 실제로 있는지 자동으로 대조했다. ⬜ 값의 판단이 맞는지는 사람이 봐야 한다.
+- ✅ 근거 533곳이 고정한 커밋에 실제로 있는지 자동으로 대조했다. ⬜ 값의 판단이 맞는지는 사람이 봐야 한다.
 - 환경변수 이름은 코드를 따로 검색해 빠진 것이 없는지 대조했다. 이름마다 읽는 줄 하나만 근거로 적었다.
 - `.env`로 시작하는 파일은 근거로 쓰지 않았다.
 
@@ -93,18 +93,26 @@
 
 4개 서비스(T01, T11, T13, T20)는 [#486](https://github.com/jh3779/cpc/issues/486)의 합의대로 `not_applicable`, 이유는 `no_database`로 적었다. #623과 같은 방식이고, 방식을 비교하는 표에서는 이 4칸을 합계에서 빼고 따로 집계한다.
 
+⚠️ 지금 취합기(`poc_collect.py`)는 이 4칸을 저절로 빼지 않는다. 정답에 적힌 필드만 채점하므로 아래 순서로 뺀다.
+
+1. `answers/`를 다른 폴더에 복사하고, 복사본의 T01, T11, T13, T20에서 `fields.db_candidates`를 지운다. 원본은 고치지 않는다.
+2. 방식을 비교하는 표는 네 방식 모두 복사본으로 취합한다.
+3. 뺀 4칸은 원본으로 한 번 더 취합해 방식별 결과를 따로 적는다.
+
+✅ 네 사례의 DB 답을 `unknown`, `not_applicable`, 후보로 바꿔 가며 채점해, 복사본으로는 합계가 달라지지 않는 것을 확인했다. ⬜ 실제 실행 결과로는 확인하지 않았다.
+
 ## 환경변수 이름이 없을 때의 표기
 
-4개 서비스(T01, T16, T19, T20)는 읽는 환경변수 이름을 찾지 못해 `unknown`(`no_signal`)으로 적었다. #623의 S20과 같은 방식이다. #620은 빈 목록으로 확정해 서로 다르므로 하나로 맞춰야 한다.
+4개 서비스(T01, T16, T19, T20)는 코드와 설정에 읽는 환경변수가 없고 설정 클래스도 없어 빈 목록으로 확정했다. 근거로는 시작 파일의 줄을 적었다. [#417](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166)에서 세 명이 합의한 10번 기준이다. T19는 Kotlin이라 `.kt` 파일 10개까지 확인했다. CI 설정만 쓰는 이름과 `gradlew`가 읽는 이름은 세지 않았다.
 
 ## 팀이 정할 것
 
-지시문만으로 답이 하나로 정해지지 않는 곳이다. 초안은 오른쪽 칸의 방식으로 적었고, 팀이 다르게 정하면 고친다.
+지시문만으로 답이 하나로 정해지지 않는 곳이다. ✅가 붙은 3가지는 팀이 정했다. 나머지 10가지는 오른쪽 칸의 방식으로 적었고, 팀이 다르게 정하면 고친다. 그중 T07, T14, T16에 걸리는 5가지는 [`jh3779`가 동의했다](https://github.com/jh3779/cpc/pull/628#issuecomment-8205839872).
 
 | 정할 것 | 걸리는 서비스 | 초안에 적은 방식 |
 |---|---|---|
-| 읽는 환경변수가 없을 때 빈 목록으로 확정할지, 미확인으로 둘지 | T01, T16, T19, T20 | 미확인 |
-| 설정 클래스의 필드 이름을 환경변수로 확정할지(#620의 R03은 후보, #623의 S04는 확정) | T05, T06 | 확정 |
+| 읽는 환경변수가 없을 때 빈 목록으로 확정할지, 미확인으로 둘지 | T01, T16, T19, T20 | 빈 목록으로 확정. ✅ [#417 합의](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166) 10번 |
+| 설정 클래스의 필드 이름을 환경변수로 확정할지 | T05, T06 | 확정. ✅ [#417 합의](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166) 4번. 두 저장소에는 접두어나 별칭이 없음 |
 | 환경변수 전체를 스키마로 검사할 때 스키마의 이름을 확정할지 | T13, T14 | 확정 |
 | 서비스가 아닌 도우미 코드가 읽는 환경변수를 셀지 | T07 | 넣음. #623과 같음 |
 | Gradle이 만들어 주는 `gradlew`가 읽는 `JAVA_HOME` 등을 셀지 | T16, T18, T19 | 넣지 않음 |
@@ -115,7 +123,7 @@
 | 설치 외의 단계(번역 파일, 정적 파일 모으기)만 있을 때 빌드 명령으로 볼지 | T03, T08 | 미확인. #623의 S12와 같음 |
 | CI나 README에만 있는 빌드 명령을 어떻게 적을지 | T16, T17 | 후보 |
 | `.tool-versions`를 버전 선언으로 볼지 | T13 | 봄 |
-| 빌드 전 파일(`src/index.ts`)을 시작 파일로 볼지 | T13, T14 | 후보 |
+| 빌드 전 파일(`src/index.ts`)을 시작 파일로 볼지 | T13, T14 | 실행 파일과의 연결이 보여 확정. ✅ [#417 합의](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166) 5번 |
 
 ## 갈릴 수 있는 칸
 
@@ -138,7 +146,7 @@
 | T06 | `env_names` | 이름 23개 | `Settings` 클래스의 필드와, 같은 폴더에 있는 화면 코드가 읽는 `VITE_API_URL`을 넣었습니다. |
 | T07 | `framework` | 후보 `fastapi`, `streamlit` (프레임워크가 둘) | 한 폴더에 API 서버(FastAPI)와 화면 서버(Streamlit)가 함께 있습니다. |
 | T07 | `entry` | 후보 `src/run_service.py`, `src/streamlit_app.py` (근거끼리 다름) | 위와 같은 이유로 시작 파일이 둘입니다. |
-| T07 | `port` | 후보 `8080` (환경변수 기본값) | API 서버의 기본값만 적었습니다. 화면 서버의 8501은 compose의 포트 연결에만 있습니다. |
+| T07 | `port` | 후보 `8080`, `8501` (근거끼리 다름) | 8080은 API 서버의 기본값이고, 8501은 화면 서버의 포트로 compose의 포트 연결과 상태 확인에 있습니다. 서버가 둘이라 둘 다 적었습니다. |
 | T07 | `env_names` | 후보 이름 66개 (이름을 알 수 없는 접근이 있음) | `scripts/check_live_models.py:43`이 실행할 때 받은 이름의 환경변수를 읽어 후보로 뒀습니다. `scripts/`의 도우미 코드가 읽는 이름도 넣었고, `.claude/`의 스크립트가 읽는 이름은 넣지 않았습니다. |
 | T07 | `db_candidates` | 후보 `sqlite`, `postgres`, `mongodb` (설정에 따라 다름) | `DATABASE_TYPE` 값에 따라 셋 중 하나를 씁니다. 검색용으로 따로 설치하는 Chroma는 넣지 않았습니다. |
 | T07 | `start_command` | 후보 `python run_service.py` (docker), `streamlit run streamlit_app.py` (docker) (실행 명령이 둘) | `docker/`에 Dockerfile이 둘이고 어느 쪽이 이 서비스인지 고를 근거가 없습니다. |
@@ -158,9 +166,9 @@
 | T12 | `env_names` | `DATABASE_URL`, `JWT_SECRET`, `PORT`, `SENDGRID_API_KEY`, `SENDGRID_FROM_EMAIL` | `config/db.js:5-9`의 `DB_*` 다섯 개는 주석 안에 있어 넣지 않았습니다. |
 | T12 | `db_candidates` | `postgres` | `redis`는 의존성에만 있고 쓰는 코드가 없어 넣지 않았습니다. |
 | T13 | `version` | `23.11.1` | `.tool-versions`에 적힌 값입니다. 지시문의 예시에는 없는 파일이지만 저장소가 선언한 버전으로 봤습니다. |
-| T13 | `entry` | 후보 `src/index.ts` (실행하는 것은 빌드 결과물) | 실행하는 것은 `dist/index.js`라 빌드 전 파일을 후보로 뒀습니다. |
+| T13 | `entry` | `src/index.ts` | 실행하는 것은 `dist/index.js`지만, `package.json`의 tsup 설정이 `src/index.ts`를 `dist`로 빌드한다고 적어 원본을 확정했습니다. |
 | T13 | `env_names` | `COMMON_RATE_LIMIT_MAX_REQUESTS`, `COMMON_RATE_LIMIT_WINDOW_MS`, `CORS_ORIGIN`, `HOST`, `NODE_ENV`, `PORT` | 환경변수 전체를 스키마로 검사합니다. 스키마에 적힌 이름만 쓰므로 확정했습니다. |
-| T14 | `entry` | 후보 `src/index.ts` (실행하는 것은 빌드 결과물) | 실행하는 것은 `dist/index.js`라 빌드 전 파일을 후보로 뒀습니다. |
+| T14 | `entry` | `src/index.ts` | 실행하는 것은 `dist/index.js`지만, 빌드 명령과 tsconfig가 `src`를 `dist`로 빌드한다고 적어 원본을 확정했습니다. |
 | T14 | `port` | 후보 `3000`, `4000`, `4040` (근거끼리 다름) | Dockerfile은 3000, 코드의 기본값은 4000, compose는 4040입니다. |
 | T14 | `env_names` | 이름 17개 | 환경변수 전체를 스키마로 검사합니다. 스키마에 적힌 이름과 `schema.prisma`가 읽는 이름을 적었습니다. |
 | T14 | `start_command` | 후보 `dumb-init node dist/index.js` (docker) (한쪽에서만 명령을 얻음) | `scripts.start`는 `&&`로 빌드와 실행을 이어 붙여 쓸 수 없습니다. Docker 쪽 명령만 후보로 뒀습니다. |
@@ -170,7 +178,7 @@
 | T17 | `build_command` | 후보 `mvn -B package --file pom.xml`, `mvn clean install` (근거끼리 다름) | CI와 README의 명령이 다릅니다. Dockerfile에는 jar를 만드는 명령이 없습니다. |
 | T18 | `db_candidates` | `postgres` | DB 주소는 환경변수로 바꿀 수 있지만 실행용 드라이버가 PostgreSQL용 하나라 확정했습니다. H2는 시험용 의존성입니다. |
 | T19 | `version` | 미확인 (선언 없음) | Java 버전 선언이 없습니다. Kotlin의 버전(2.0.21)은 적지 않았습니다. |
-| T20 | `env_names` | 미확인 (읽는 이름 없음) | 화면만 있고 읽는 이름이 없습니다. |
+| T20 | `env_names` | 없음 (빈 목록으로 확정) | 화면만 있고 코드와 설정에 읽는 이름이 없습니다. 근거는 화면을 띄우는 줄입니다. |
 
 ## 서비스별 초안
 
@@ -184,7 +192,7 @@
 | 프레임워크 `framework` | `flask` | [app.py:2](https://github.com/kylegallatin/machine-translation-service/blob/b53b9a77964dd1191ff1cddd0b68bdc6eea07b09/app.py#L2), [app.py:6](https://github.com/kylegallatin/machine-translation-service/blob/b53b9a77964dd1191ff1cddd0b68bdc6eea07b09/app.py#L6), [requirements.txt:4](https://github.com/kylegallatin/machine-translation-service/blob/b53b9a77964dd1191ff1cddd0b68bdc6eea07b09/requirements.txt#L4) |
 | 시작 파일 `entry` | `app.py` | [Dockerfile:10](https://github.com/kylegallatin/machine-translation-service/blob/b53b9a77964dd1191ff1cddd0b68bdc6eea07b09/Dockerfile#L10), [app.py:36](https://github.com/kylegallatin/machine-translation-service/blob/b53b9a77964dd1191ff1cddd0b68bdc6eea07b09/app.py#L36) |
 | 포트 `port` | 미확인 (선언 없음) | [app.py:36](https://github.com/kylegallatin/machine-translation-service/blob/b53b9a77964dd1191ff1cddd0b68bdc6eea07b09/app.py#L36) |
-| 환경변수 이름 `env_names` | 미확인 (읽는 이름 없음) | — |
+| 환경변수 이름 `env_names` | 없음 (빈 목록으로 확정) | [app.py:36](https://github.com/kylegallatin/machine-translation-service/blob/b53b9a77964dd1191ff1cddd0b68bdc6eea07b09/app.py#L36) |
 | DB `db_candidates` | 해당 없음 (DB 없음) | — |
 | 빌드 도구 `build_tool` | `pip` | [Dockerfile:6](https://github.com/kylegallatin/machine-translation-service/blob/b53b9a77964dd1191ff1cddd0b68bdc6eea07b09/Dockerfile#L6) |
 | 빌드 명령 `build_command` | 해당 없음 (설치 명령만 있음) | [Dockerfile:6](https://github.com/kylegallatin/machine-translation-service/blob/b53b9a77964dd1191ff1cddd0b68bdc6eea07b09/Dockerfile#L6), [Dockerfile:10](https://github.com/kylegallatin/machine-translation-service/blob/b53b9a77964dd1191ff1cddd0b68bdc6eea07b09/Dockerfile#L10) |
@@ -279,7 +287,7 @@
 | 언어 버전 `version` | `>=3.12,<3.15` | [pyproject.toml:16](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/pyproject.toml#L16) |
 | 프레임워크 `framework` | 후보 `fastapi`, `streamlit` (프레임워크가 둘) | [src/service/service.py:10](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/service/service.py#L10), [src/service/service.py:123](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/service/service.py#L123), [docker/Dockerfile.app:22](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/docker/Dockerfile.app#L22), [pyproject.toml:55](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/pyproject.toml#L55) |
 | 시작 파일 `entry` | 후보 `src/run_service.py`, `src/streamlit_app.py` (근거끼리 다름) | [docker/Dockerfile.service:20](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/docker/Dockerfile.service#L20), [docker/Dockerfile.service:18](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/docker/Dockerfile.service#L18), [docker/Dockerfile.app:22](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/docker/Dockerfile.app#L22), [docker/Dockerfile.app:20](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/docker/Dockerfile.app#L20) |
-| 포트 `port` | 후보 `8080` (환경변수 기본값) | [src/core/settings.py:78](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L78), [src/run_service.py:34](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/run_service.py#L34) |
+| 포트 `port` | 후보 `8080`, `8501` (근거끼리 다름) | [src/core/settings.py:78](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L78), [src/run_service.py:34](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/run_service.py#L34), [compose.yaml:59](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/compose.yaml#L59), [compose.yaml:63](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/compose.yaml#L63) |
 | 환경변수 이름 `env_names` | 후보 `AGENT_RECURSION_LIMIT`, `AGENT_URL`, `ANTHROPIC_API_KEY`, `AUTH_SECRET`, `AVAILABLE_MODELS`, `AWS_KB_ID`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_API_VERSION`, `AZURE_OPENAI_DEPLOYMENT_MAP`, `AZURE_OPENAI_ENDPOINT`, `CHROMIUM_EXECUTABLE`, `COMPATIBLE_API_KEY`, `COMPATIBLE_BASE_URL`, `COMPATIBLE_MODEL`, `DATABASE_TYPE`, `DEEPGRAM_API_KEY`, `DEEPSEEK_API_KEY`, `DEFAULT_MODEL`, `E2E_LIVE_MODEL`, `ELEVENLABS_API_KEY`, `GITHUB_PAT`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `GRACEFUL_SHUTDOWN_TIMEOUT`, `GROQ_API_KEY`, `HOST`, `IGNORE_DOTENV`, `LANGCHAIN_API_KEY`, `LANGCHAIN_ENDPOINT`, `LANGCHAIN_PROJECT`, `LANGCHAIN_TRACING_V2`, `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_TRACING`, `LIVE_APP_URL`, `LOG_LEVEL`, `MCP_GITHUB_SERVER_URL`, `MODE`, `MONGO_AUTH_SOURCE`, `MONGO_DB`, `MONGO_HOST`, `MONGO_PASSWORD`, `MONGO_PORT`, `MONGO_TLS`, `MONGO_USER`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `OPENWEATHERMAP_API_KEY`, `PORT`, `POSTGRES_APPLICATION_NAME`, `POSTGRES_DB`, `POSTGRES_HOST`, `POSTGRES_MAX_CONNECTIONS_PER_POOL`, `POSTGRES_MIN_CONNECTIONS_PER_POOL`, `POSTGRES_PASSWORD`, `POSTGRES_PORT`, `POSTGRES_USER`, `SQLITE_DB_PATH`, `THREAD_ID`, `USE_AWS_BEDROCK`, `USE_FAKE_MODEL`, `VOICE_STT_PROVIDER`, `VOICE_TTS_PROVIDER` (이름을 알 수 없는 접근이 있음) | [scripts/agui-client/client.mjs:19-20](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/scripts/agui-client/client.mjs#L19-L20), [scripts/e2e_ui_tests.py:91](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/scripts/e2e_ui_tests.py#L91), [scripts/e2e_ui_tests.py:360](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/scripts/e2e_ui_tests.py#L360), [scripts/e2e_ui_tests.py:406](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/scripts/e2e_ui_tests.py#L406), [src/agents/knowledge_base_agent.py:31](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/agents/knowledge_base_agent.py#L31), [src/core/settings.py:69](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L69), [src/core/settings.py:75](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L75), [src/core/settings.py:77-79](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L77-L79), [src/core/settings.py:81-82](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L81-L82), [src/core/settings.py:84](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L84), [src/core/settings.py:86-96](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L86-L96), [src/core/settings.py:99-100](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L99-L100), [src/core/settings.py:103-105](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L103-L105), [src/core/settings.py:107](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L107), [src/core/settings.py:110-111](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L110-L111), [src/core/settings.py:113-115](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L113-L115), [src/core/settings.py:118](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L118), [src/core/settings.py:120-123](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L120-L123), [src/core/settings.py:126](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L126), [src/core/settings.py:129](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L129), [src/core/settings.py:132-139](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L132-L139), [src/core/settings.py:142-148](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L142-L148), [src/core/settings.py:151-154](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L151-L154), [src/voice/stt.py:71](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/voice/stt.py#L71), [src/voice/stt.py:131](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/voice/stt.py#L131), [src/voice/tts.py:73](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/voice/tts.py#L73), [src/voice/tts.py:139](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/voice/tts.py#L139) |
 | DB `db_candidates` | 후보 `sqlite`, `postgres`, `mongodb` (설정에 따라 다름) | [src/core/settings.py:126-129](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/core/settings.py#L126-L129), [src/memory/__init__.py:24-25](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/memory/__init__.py#L24-L25), [src/memory/__init__.py:20-21](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/memory/__init__.py#L20-L21), [pyproject.toml:47](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/pyproject.toml#L47), [src/memory/__init__.py:22-23](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/memory/__init__.py#L22-L23), [src/memory/mongodb.py:73](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/src/memory/mongodb.py#L73) |
 | 빌드 도구 `build_tool` | `uv` | [uv.lock:1](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/uv.lock#L1), [docker/Dockerfile.service:11](https://github.com/JoshuaC215/agent-service-toolkit/blob/67431d3191005d06d4eaf2d3be1e352739f76f95/docker/Dockerfile.service#L11) |
@@ -374,7 +382,7 @@
 | 언어 `language` | 후보 `javascript`, `typescript` (`tsconfig.json`이 있음) | [tsconfig.json:1](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/tsconfig.json#L1) |
 | 언어 버전 `version` | `23.11.1` | [.tool-versions:1](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/.tool-versions#L1), [Dockerfile:23](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/Dockerfile#L23) |
 | 프레임워크 `framework` | `express` | [src/server.ts:2](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/src/server.ts#L2), [src/server.ts:14](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/src/server.ts#L14), [package.json:22](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/package.json#L22) |
-| 시작 파일 `entry` | 후보 `src/index.ts` (실행하는 것은 빌드 결과물) | [Dockerfile:35](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/Dockerfile#L35), [package.json:47-50](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/package.json#L47-L50), [src/index.ts:4](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/src/index.ts#L4) |
+| 시작 파일 `entry` | `src/index.ts` | [Dockerfile:35](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/Dockerfile#L35), [package.json:47-50](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/package.json#L47-L50), [src/index.ts:4](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/src/index.ts#L4) |
 | 포트 `port` | 후보 `8080` (환경변수 기본값) | [src/common/utils/envConfig.ts:11](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/src/common/utils/envConfig.ts#L11), [src/index.ts:4](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/src/index.ts#L4) |
 | 환경변수 이름 `env_names` | `COMMON_RATE_LIMIT_MAX_REQUESTS`, `COMMON_RATE_LIMIT_WINDOW_MS`, `CORS_ORIGIN`, `HOST`, `NODE_ENV`, `PORT` | [src/common/utils/envConfig.ts:7](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/src/common/utils/envConfig.ts#L7), [src/common/utils/envConfig.ts:9](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/src/common/utils/envConfig.ts#L9), [src/common/utils/envConfig.ts:11](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/src/common/utils/envConfig.ts#L11), [src/common/utils/envConfig.ts:13](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/src/common/utils/envConfig.ts#L13), [src/common/utils/envConfig.ts:15](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/src/common/utils/envConfig.ts#L15), [src/common/utils/envConfig.ts:17](https://github.com/edwinhern/express-typescript/blob/983fa0413659cd921c5754b00f7817903eb91364/src/common/utils/envConfig.ts#L17) |
 | DB `db_candidates` | 해당 없음 (DB 없음) | — |
@@ -390,7 +398,7 @@
 | 언어 `language` | 후보 `javascript`, `typescript` (`tsconfig.json`이 있음) | [tsconfig.json:1](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/tsconfig.json#L1) |
 | 언어 버전 `version` | 후보 `18` (버전이 Dockerfile에만 있음) | [Dockerfile:26](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/Dockerfile#L26) |
 | 프레임워크 `framework` | `express` | [src/app.ts:1](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/src/app.ts#L1), [src/app.ts:16](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/src/app.ts#L16), [package.json:33](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/package.json#L33) |
-| 시작 파일 `entry` | 후보 `src/index.ts` (실행하는 것은 빌드 결과물) | [Dockerfile:64](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/Dockerfile#L64), [package.json:12](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/package.json#L12), [src/index.ts:5](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/src/index.ts#L5) |
+| 시작 파일 `entry` | `src/index.ts` | [Dockerfile:64](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/Dockerfile#L64), [Dockerfile:23](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/Dockerfile#L23), [package.json:12](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/package.json#L12), [tsconfig.build.json:6](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/tsconfig.build.json#L6), [tsconfig.json:11](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/tsconfig.json#L11), [src/index.ts:5](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/src/index.ts#L5) |
 | 포트 `port` | 후보 `3000`, `4000`, `4040` (근거끼리 다름) | [Dockerfile:55](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/Dockerfile#L55), [src/config/config.ts:11](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/src/config/config.ts#L11), [docker-compose.yml:18](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/docker-compose.yml#L18) |
 | 환경변수 이름 `env_names` | `ACCESS_TOKEN_EXPIRE`, `ACCESS_TOKEN_SECRET`, `CORS_ORIGIN`, `DATABASE_URL`, `EMAIL_FROM`, `MYSQL_DATABASE`, `MYSQL_ROOT_PASSWORD`, `NODE_ENV`, `PORT`, `REFRESH_TOKEN_COOKIE_NAME`, `REFRESH_TOKEN_EXPIRE`, `REFRESH_TOKEN_SECRET`, `SERVER_URL`, `SMTP_HOST`, `SMTP_PASSWORD`, `SMTP_PORT`, `SMTP_USERNAME` | [src/config/config.ts:10-26](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/src/config/config.ts#L10-L26) |
 | DB `db_candidates` | `mysql` | [prisma/schema.prisma:8-11](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/prisma/schema.prisma#L8-L11), [docker-compose.yml:17](https://github.com/Louis3797/express-ts-auth-service/blob/fc6722badf8b43c02adba9de7e11bb342c09a6f1/docker-compose.yml#L17) |
@@ -424,7 +432,7 @@
 | 프레임워크 `framework` | `spring` | [build.gradle:31](https://github.com/CircleCI-Public/circleci-demo-java-spring/blob/6072533ffe13c1808c8447e1b097bd86e5085a41/build.gradle#L31), [src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java:6](https://github.com/CircleCI-Public/circleci-demo-java-spring/blob/6072533ffe13c1808c8447e1b097bd86e5085a41/src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java#L6) |
 | 시작 파일 `entry` | `src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java` | [src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java:6-11](https://github.com/CircleCI-Public/circleci-demo-java-spring/blob/6072533ffe13c1808c8447e1b097bd86e5085a41/src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java#L6-L11) |
 | 포트 `port` | 미확인 (선언 없음) | — |
-| 환경변수 이름 `env_names` | 미확인 (읽는 이름 없음) | — |
+| 환경변수 이름 `env_names` | 없음 (빈 목록으로 확정) | [src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java:10](https://github.com/CircleCI-Public/circleci-demo-java-spring/blob/6072533ffe13c1808c8447e1b097bd86e5085a41/src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java#L10) |
 | DB `db_candidates` | 후보 `postgres`, `h2` (설정에 따라 다름) | [src/main/resources/application.properties:1](https://github.com/CircleCI-Public/circleci-demo-java-spring/blob/6072533ffe13c1808c8447e1b097bd86e5085a41/src/main/resources/application.properties#L1), [build.gradle:39](https://github.com/CircleCI-Public/circleci-demo-java-spring/blob/6072533ffe13c1808c8447e1b097bd86e5085a41/build.gradle#L39), [src/main/resources/application-local.properties:1](https://github.com/CircleCI-Public/circleci-demo-java-spring/blob/6072533ffe13c1808c8447e1b097bd86e5085a41/src/main/resources/application-local.properties#L1), [build.gradle:40](https://github.com/CircleCI-Public/circleci-demo-java-spring/blob/6072533ffe13c1808c8447e1b097bd86e5085a41/build.gradle#L40), [build.gradle:51](https://github.com/CircleCI-Public/circleci-demo-java-spring/blob/6072533ffe13c1808c8447e1b097bd86e5085a41/build.gradle#L51) |
 | 빌드 도구 `build_tool` | `gradle` | [build.gradle:1](https://github.com/CircleCI-Public/circleci-demo-java-spring/blob/6072533ffe13c1808c8447e1b097bd86e5085a41/build.gradle#L1), [.circleci/config.yml:18](https://github.com/CircleCI-Public/circleci-demo-java-spring/blob/6072533ffe13c1808c8447e1b097bd86e5085a41/.circleci/config.yml#L18) |
 | 빌드 명령 `build_command` | 후보 `./gradlew build -x test`, `./gradlew assemble` (CI 설정에만 있음) | [.circleci/config.yml:18](https://github.com/CircleCI-Public/circleci-demo-java-spring/blob/6072533ffe13c1808c8447e1b097bd86e5085a41/.circleci/config.yml#L18), [.circleci/config.yml:80](https://github.com/CircleCI-Public/circleci-demo-java-spring/blob/6072533ffe13c1808c8447e1b097bd86e5085a41/.circleci/config.yml#L80) |
@@ -472,7 +480,7 @@
 | 프레임워크 `framework` | `spring` | [build.gradle.kts:20](https://github.com/kotlin-orm/ktorm-example-spring-boot/blob/79af5561968d1d6b481d8b2f8a2bb2de84128296/build.gradle.kts#L20), [src/main/kotlin/org/ktorm/example/Application.kt:6](https://github.com/kotlin-orm/ktorm-example-spring-boot/blob/79af5561968d1d6b481d8b2f8a2bb2de84128296/src/main/kotlin/org/ktorm/example/Application.kt#L6) |
 | 시작 파일 `entry` | `src/main/kotlin/org/ktorm/example/Application.kt` | [src/main/kotlin/org/ktorm/example/Application.kt:6-11](https://github.com/kotlin-orm/ktorm-example-spring-boot/blob/79af5561968d1d6b481d8b2f8a2bb2de84128296/src/main/kotlin/org/ktorm/example/Application.kt#L6-L11) |
 | 포트 `port` | 미확인 (선언 없음) | — |
-| 환경변수 이름 `env_names` | 미확인 (읽는 이름 없음) | — |
+| 환경변수 이름 `env_names` | 없음 (빈 목록으로 확정) | [src/main/kotlin/org/ktorm/example/Application.kt:10](https://github.com/kotlin-orm/ktorm-example-spring-boot/blob/79af5561968d1d6b481d8b2f8a2bb2de84128296/src/main/kotlin/org/ktorm/example/Application.kt#L10) |
 | DB `db_candidates` | `mysql` | [src/main/resources/application.yml:9](https://github.com/kotlin-orm/ktorm-example-spring-boot/blob/79af5561968d1d6b481d8b2f8a2bb2de84128296/src/main/resources/application.yml#L9), [build.gradle.kts:23](https://github.com/kotlin-orm/ktorm-example-spring-boot/blob/79af5561968d1d6b481d8b2f8a2bb2de84128296/build.gradle.kts#L23) |
 | 빌드 도구 `build_tool` | `gradle` | [build.gradle.kts:2](https://github.com/kotlin-orm/ktorm-example-spring-boot/blob/79af5561968d1d6b481d8b2f8a2bb2de84128296/build.gradle.kts#L2), [gradle/wrapper/gradle-wrapper.properties:3](https://github.com/kotlin-orm/ktorm-example-spring-boot/blob/79af5561968d1d6b481d8b2f8a2bb2de84128296/gradle/wrapper/gradle-wrapper.properties#L3) |
 | 빌드 명령 `build_command` | 미확인 (빌드 명령이 적혀 있지 않음) | — |
@@ -488,7 +496,7 @@
 | 프레임워크 `framework` | 미확인 (서버가 아님) | — |
 | 시작 파일 `entry` | 미확인 (서버가 아님) | — |
 | 포트 `port` | 미확인 (서버가 아님) | — |
-| 환경변수 이름 `env_names` | 미확인 (읽는 이름 없음) | — |
+| 환경변수 이름 `env_names` | 없음 (빈 목록으로 확정) | [src/main.tsx:6](https://github.com/WebDevSimplified/youtube-react-ts-tailwind-home-page/blob/2b3c72b0ef52c98114bd3bc557d6c177313b092d/src/main.tsx#L6) |
 | DB `db_candidates` | 해당 없음 (DB 없음) | — |
 | 빌드 도구 `build_tool` | `npm` | [package-lock.json:1](https://github.com/WebDevSimplified/youtube-react-ts-tailwind-home-page/blob/2b3c72b0ef52c98114bd3bc557d6c177313b092d/package-lock.json#L1) |
 | 빌드 명령 `build_command` | `npm run build` | [package.json:8](https://github.com/WebDevSimplified/youtube-react-ts-tailwind-home-page/blob/2b3c72b0ef52c98114bd3bc557d6c177313b092d/package.json#L8) |

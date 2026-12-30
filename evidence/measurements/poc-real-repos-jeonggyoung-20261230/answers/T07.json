@@ -187,6 +187,21 @@
               "line_end": 34
             }
           ]
+        },
+        {
+          "value": 8501,
+          "evidence": [
+            {
+              "path": "compose.yaml",
+              "line_start": 59,
+              "line_end": 59
+            },
+            {
+              "path": "compose.yaml",
+              "line_start": 63,
+              "line_end": 63
+            }
+          ]
         }
       ],
       "evidence": [
@@ -199,9 +214,19 @@
           "path": "src/run_service.py",
           "line_start": 34,
           "line_end": 34
+        },
+        {
+          "path": "compose.yaml",
+          "line_start": 59,
+          "line_end": 59
+        },
+        {
+          "path": "compose.yaml",
+          "line_start": 63,
+          "line_end": 63
         }
       ],
-      "reason": "env_default"
+      "reason": "conflicting_evidence"
     },
     "env_names": {
       "status": "candidate",

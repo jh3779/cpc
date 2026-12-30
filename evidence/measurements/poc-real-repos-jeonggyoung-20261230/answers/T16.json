@@ -90,11 +90,17 @@
       "reason": "not_declared"
     },
     "env_names": {
-      "status": "unknown",
-      "value": null,
+      "status": "confirmed",
+      "value": [],
       "candidates": [],
-      "evidence": [],
-      "reason": "no_signal"
+      "evidence": [
+        {
+          "path": "src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java",
+          "line_start": 10,
+          "line_end": 10
+        }
+      ],
+      "reason": null
     },
     "db_candidates": {
       "status": "candidate",

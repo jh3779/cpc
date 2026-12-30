@@ -117,11 +117,17 @@
       "reason": "not_declared"
     },
     "env_names": {
-      "status": "unknown",
-      "value": null,
+      "status": "confirmed",
+      "value": [],
       "candidates": [],
-      "evidence": [],
-      "reason": "no_signal"
+      "evidence": [
+        {
+          "path": "app.py",
+          "line_start": 36,
+          "line_end": 36
+        }
+      ],
+      "reason": null
     },
     "db_candidates": {
       "status": "not_applicable",
