@@ -28,7 +28,10 @@ SHIMS = {
     "id": '[ "$1" = -u ] && echo 0; exit 0',
     "stat": "echo '0 600'",
     "systemd-run": '[ ! -e "$T/badenv" ]',
-    "curl": '''case "$*" in
+    # cutoff: 이 주소는 200을 받은 뒤 본문을 받다가 끊긴다(curl은 200을 출력하고 28로 끝난다). hang: 443이 제한 시간을 다 쓰고 답하지 않는다
+    "curl": '''if [ -e "$T/cutoff" ]; then case "$*" in *"$(cat "$T/cutoff")"*) echo 200; exit 28;; esac; fi
+    if [ -e "$T/hang" ]; then case "$*" in *https://*) t="$*"; t=${t#*--max-time }; t=${t%% *}; echo "$t" >> "$T/waited"; /bin/sleep "$t"; echo 000; exit 28;; esac; fi
+    case "$*" in
       *https://*) if [ -e "$T/running" ] && [ "$(cat "$T/running")" != "$(cat "$T/noTLS" 2>/dev/null)" ]; then echo 200; else echo 000; fi;;
       *api/backend*) echo 401;;
       *) if [ -e "$T/running" ] && [ "$(cat "$T/running")" != "$(cat "$T/bad" 2>/dev/null)" ]; then echo 200; else echo 000; fi;; esac''',
@@ -228,6 +231,37 @@ def test_an_install_is_not_finished_until_the_public_address_answers(upgraded):
 def test_a_first_install_without_a_certificate_is_closed(server):
     assert server.install(A, noTLS=A).returncode == 1
     assert server.is_closed()
+
+
+def test_a_link_that_could_not_go_back_does_not_start_on_boot(upgraded):
+    upgraded.install(B, cut="KILL:enable cpc-web")                # 끝나기 직전이라 자동 시작이 켜져 있다
+    assert upgraded.starts_on_boot()
+    folder = upgraded.current.parent
+    folder.chmod(0o555)
+    try:
+        done = upgraded.install(B)
+        if os.access(folder, os.W_OK):
+            pytest.skip("root에게는 쓰기 금지가 통하지 않는다")
+    finally:
+        folder.chmod(0o755)
+    assert done.returncode == 1 and upgraded.current.readlink().name == B
+    assert not upgraded.starts_on_boot() and upgraded.pending.is_symlink()
+
+
+@pytest.mark.parametrize("address", [f"https://{DOMAIN}/api/health", "http://127.0.0.1:8000/api/health"])
+def test_a_reply_that_was_cut_off_is_not_an_answer(upgraded, address):
+    assert upgraded.install(B, cutoff=address).returncode == 1
+    assert upgraded.current.readlink().name == A
+
+
+def test_waiting_for_the_public_address_has_one_deadline(upgraded):
+    """요청마다 제한 시간을 다 써도 기다린 시간의 합은 정한 값을 넘지 않는다. 시험에서는 120초를 3초로 줄인다."""
+    script = upgraded.script.read_text(encoding="utf-8")
+    assert script.count("wait_public 120 ") == 1
+    upgraded.script.write_text(script.replace("wait_public 120 ", "wait_public 3 ").replace("wait_public 10;", "false;"), encoding="utf-8")
+    assert upgraded.install(B, hang="1").returncode == 1
+    waited = [int(line) for line in (upgraded.state / "waited").read_text().split()]
+    assert 0 < sum(waited) <= 3
 
 
 def test_a_mark_without_its_record_stops_the_install(upgraded):

@@ -16,16 +16,21 @@ db=/var/lib/cpc/web.db                  # 서비스가 쓸 수 있는 곳은 /va
 for c in "$python" caddy curl flock runuser sha256sum systemctl systemd-run; do command -v "$c" >/dev/null || die "$c 명령이 없다"; done
 id caddy >/dev/null 2>&1 || die "caddy 계정이 없다(Caddy를 패키지로 설치하면 생긴다)"
 
-status() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: $domain" "http://127.0.0.1:8000$1" || true; }
-wait_healthy() { for _ in $(seq 30); do code=$(status /api/health); [ "$code" != 200 ] || return 0; sleep 1; done; return 1; }
-# 밖에서 들어오는 경로(443, 인증서 검증 포함)로 본다. $1번까지 2초 간격으로
-wait_public() {
-  for _ in $(seq "$1"); do
-    [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 --resolve "$domain:443:127.0.0.1" "https://$domain/api/health" || true)" != 200 ] || return 0
-    sleep 2
+# reply <초> <curl 인자> — 응답을 끝까지 받았을 때만 그 상태 코드를, 아니면 000을 낸다
+reply() { local limit=$1 got; shift; got=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$limit" "$@") && echo "$got" || echo 000; }
+# wait_200 <초> <curl 인자> — 200이 올 때까지 다시 묻는다. 요청에 걸린 시간까지 합쳐 정한 초를 넘기지 않는다
+wait_200() {
+  local seconds=$1 end=$((SECONDS + $1)) left; shift
+  for _ in $(seq "$seconds"); do
+    left=$((end - SECONDS)); [ "$left" -gt 0 ] || return 1
+    code=$(reply "$((left < 5 ? left : 5))" "$@")
+    [ "$code" != 200 ] || return 0
+    sleep 1
   done
   return 1
 }
+wait_healthy() { wait_200 30 -H "Host: $domain" http://127.0.0.1:8000/api/health; }
+wait_public() { wait_200 "$1" --resolve "$domain:443:127.0.0.1" "https://$domain/api/health"; }    # 밖에서 들어오는 경로(인증서 검증 포함)
 # 바꾸는 동안에만 있는 표시. 이번에 남긴 사본 폴더를 가리키고, 그 안의 previous에 되돌릴 판이 적혀 있다(첫 설치면 비어 있다)
 pending=/opt/cpc/installing
 # $previous와 $backup대로 되돌린다. 끝까지 되돌렸을 때만 표시를 지운다.
@@ -38,16 +43,15 @@ restore() {
   systemctl stop cpc-web
   # 멈춘 것을 확인하지 못하면 확인하지 않은 판이 떠 있다고 본다
   case "$(systemctl show -p ActiveState --value cpc-web)" in inactive|failed) ;; *) ok=0 ;; esac
+  if [ -f "$unit" ]; then systemctl disable cpc-web || ok=0; fi    # 되돌리지 못한 채 재부팅돼도 저절로 뜨지 않게
   if [ -n "$previous" ]; then
     ln -sfn "$previous" /opt/cpc/current || ok=0
     cp -p "$backup/cpc-web.service" "$unit" || ok=0
     systemctl daemon-reload || ok=0
-    systemctl enable cpc-web || ok=0
     systemctl reset-failed cpc-web         # 새 판이 다 쓴 시작 횟수를 비운다
     # 시작 결과는 ok에 넣지 않는다 — 직전 판이 뜨지 않아도 되돌릴 대상은 그 판이고, 여기서 막으면 고친 판도 설치할 수 없다
-    if [ "$ok" = 1 ]; then systemctl start cpc-web; fi
+    if [ "$ok" = 1 ]; then systemctl enable cpc-web || ok=0; systemctl start cpc-web; fi
   else
-    if [ -f "$unit" ]; then systemctl disable cpc-web || ok=0; fi    # 재부팅 때 저절로 뜨지 않게
     rm -f /opt/cpc/current || ok=0
   fi
   if [ -f "$backup/Caddyfile" ]; then
@@ -57,7 +61,7 @@ restore() {
   fi
   if [ "$ok" = 0 ]; then :
   elif [ -z "$previous" ]; then echo "직전 판이 없어 서비스를 멈춰 두었다" >&2
-  elif wait_healthy && wait_public 5; then echo "직전 판으로 되돌렸고 443으로 응답한다: $previous" >&2
+  elif wait_healthy && wait_public 10; then echo "직전 판으로 되돌렸고 443으로 응답한다: $previous" >&2
   else echo "직전 판으로 되돌렸지만 응답하지 않는다 — 직접 확인한다: systemctl status cpc-web caddy" >&2
   fi
   if [ "$ok" = 1 ]; then rm -f "$pending" || ok=0; fi
@@ -159,14 +163,14 @@ systemctl reset-failed cpc-web || true
 systemctl start cpc-web
 
 wait_healthy || { echo "건강 확인 응답: $code" >&2; rollback; }
-code=$(status /api/backend)
+code=$(reply 5 -H "Host: $domain" http://127.0.0.1:8000/api/backend)
 [ "$code" = 401 ] || { echo "로그인 없이 /api/backend가 $code 다(401이어야 한다)" >&2; rollback; }
 
 # 4. API가 정상일 때만 밖으로 연다
 mv "$caddyfile.new" "$caddyfile"
 systemctl enable caddy
 systemctl reload-or-restart caddy        # 떠 있으면 다시 읽기만 해서, 실패해도 옛 설정으로 계속 연다
-wait_public 60 || { echo "https://$domain 이 응답하지 않는다 — 도메인·80·443·인증서를 본다: journalctl -u caddy -n 50" >&2; rollback; }    # 첫 설치는 인증서를 받는 동안 기다린다
+wait_public 120 || { echo "https://$domain 이 응답하지 않는다 — 도메인·80·443·인증서를 본다: journalctl -u caddy -n 50" >&2; rollback; }    # 첫 설치는 인증서를 받는 동안 기다린다
 systemctl enable cpc-web                 # 모두 확인한 판만 재부팅 때 저절로 뜬다
 trap '' HUP INT TERM PIPE
 rm -f "$pending"                         # 여기까지 와야 끝난 설치다
