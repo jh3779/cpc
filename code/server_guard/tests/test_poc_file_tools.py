@@ -702,6 +702,15 @@ def test_a_long_text_cut_in_the_middle_is_masked_quickly(name) -> None:
     assert time.perf_counter() - started < 0.3
 
 
+@pytest.mark.parametrize("joined", [" +\n+ 1", "+\n"])
+def test_a_sum_over_several_lines_is_masked_quickly(joined) -> None:
+    """백틱 앞의 계산식이 여러 줄일 때. 줄바꿈 하나를 두 가지로 읽으면 한 줄마다 두 배로 느려진다."""
+    text = "const x = 1" + joined * 22 + " f(`\ntoken = [`.length);\nconst port = 8080;"
+    started = time.perf_counter()
+    mask_values(text, "a.js")
+    assert time.perf_counter() - started < 1
+
+
 def test_a_template_cut_in_the_middle_is_masked_quickly() -> None:
     """닫히지 않은 백틱 문자열. 안의 백틱마다 끝까지 다시 찾으면 글자 수의 제곱으로 느려진다."""
     for unit in ("${`a`}", "${f(`a`)} "):

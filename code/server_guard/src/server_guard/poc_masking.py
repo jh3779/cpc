@@ -134,7 +134,7 @@ _STATEMENT = re.compile(r"\s*\n\s*(?:export|import|const|let|var|(?:async[ \t]+)
 _ENDED = re.compile(r"\.[a-zA-Z]|[ \t]*\n|[ \t]+(?:as|satisfies)[ \t]")
 _ASSIGNED = re.compile(r"(?:^|\n)[ \t]*(?:export[ \t]+default|(?:case\b[^`\n]*:[ \t]*)?return|"
                        r"(?:(?:export[ \t]+)?(?:const|let|var)[ \t]+[\w$]+(?:[ \t]*:[^=\n`]*)?|[\w$.]+)\s*=(?!=)"
-                       r"(?:(?:[^`;<\n]|\n(?=[ \t]*[+?:])|(?<=[+?:])\n)*(?:[+?:]|=>))?)\s*[\w$.]*$")
+                       r"(?:(?:[^`;<\n]|\n(?:(?=[ \t]*[+?:])|(?<=[+?:]\n)(?![ \t]*[+?:])))*(?:[+?:]|=>))?)\s*[\w$.]*$")
 # 백틱 안의 백틱을 보지 않고 읽는 것. 닫히지 않은 백틱이 있는 글에서 백틱마다 끝까지 다시 찾으면 느려진다
 _FLAT = {style: re.compile(_PIECES[style].pattern.replace(_SCRIPT, f"|{_PLAIN_TEMPLATE}|" + _REGEX)) for style in ("//", "/")}
 _OUTER = re.compile(_DIRECT.pattern.replace(r"\s*", r"[ \t]*"))  # 파일 전체에서 볼 때는 다음 줄까지 넘어가지 않는다
