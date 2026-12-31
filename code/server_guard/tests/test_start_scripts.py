@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from server_guard import start_scripts
 from server_guard.db_env import analyze_env_db
 from server_guard.start_scripts import find_start_scripts, shell_env
 
@@ -123,6 +124,8 @@ def test_a_word_that_only_looks_like_env_is_not_a_reader():
     ('if a; then exec "$@"; fi', False), ('[ a ] && exec "$@"', False), ('f() { exec "$@"; }', False),       # 늘 실행하는지 알 수 없다
     ('if [ "$1" = /run.sh ]; then exec printf x; fi\nexec "$@"', False), ('[ a ] && exec node x.js\nexec "$@"', False),         # 다른 명령으로 바뀔 수 있다
     *((f'if a; then exec {other} "$@"; fi\nexec "$@"', False) for other in ("printf '%s'", "python manage.py", "gosu app printf", 'printf "$0"', "bash -c 'echo x'")),       # 넘기기만 한다
+    *((f'if a; then exec {option} "$@"; fi\nexec "$@"', False) for option in ("sh -n", "gosu app sh -n", "sh -en", "bash -s", "bash --version", "bash -x -n", "tini --version")),       # 실행하지 않는 옵션
+    *((f'if a; then exec {option} "$@"; fi\nexec "$@"', True) for option in ("sh", "bash -eu", "bash -l", "bash --login", "bash -x -e --", "tini -g --", "dumb-init -c --")),
     ('(exec printf x)\nif a; then exec node x.js; fi\nexec "$@"', False),
     ('case $1 in a) exec node x.js;; esac\nexec "$@"', False), ('f() { exec node x.js; }\n[ a ] && f\nexec "$@"', False),
     ('set -- node "$@"\nexec "$@"', False), ('shift\nexec "$@"', False), ('[ a ] && set -- node "$@"\nexec "$@"', False),       # 첫 인자가 바뀐다
@@ -222,6 +225,20 @@ def test_finding_a_name_does_not_walk_the_copied_folders(tmp_path, monkeypatch):
     assert _runs(root) == [("start.sh", True)]
 
 
+@pytest.mark.parametrize(("copies", "most", "expected"), [
+    ("COPY plain /x{}\n", 2000, [("start.sh", True)]),                         # 시작 스크립트와 관계없는 `COPY`는 되풀이해 견주지 않는다
+    ("COPY web /x{}\n", 2000, [("start.sh", False), ("start.sh", False)]),
+    ("COPY web /x{}\nCOPY plain /\n", 2000, [(None, True)]),                   # 다 견주지 못했다
+])
+def test_many_copies_are_matched_only_so_many_times(tmp_path, monkeypatch, copies, most, expected):
+    monkeypatch.setattr(start_scripts, "_MOST_MATCHES", most)
+    lines = "".join(copies.format(number) for number in range(600))
+    root = _project(tmp_path, {"Dockerfile": f'FROM a\nCOPY start.sh /usr/local/bin/\n{lines}ENTRYPOINT ["start.sh"]\n', "plain": "", "start.sh": "echo $A\n", "web/start.sh": "echo $B\n"})
+    found = find_start_scripts(root, lambda path: path.read_text(encoding="utf-8"))
+    assert [(script.path and script.path.name, script.runs) for script in found] == expected
+    assert _env(root)["status"] == ("confirmed" if expected == [("start.sh", True)] else "candidate" if len(expected) == 2 else "unknown")
+
+
 def test_the_docker_rules_we_borrow_still_hold(tmp_path):
     """`start_command`의 비공개 함수에 기대는 동작. 그쪽이 바뀌면 여기서 먼저 드러나야 한다."""
     root = _project(tmp_path, {"a.sh": "", "b.sh": "", "Dockerfile": ""})
@@ -245,6 +262,10 @@ def test_the_docker_rules_we_borrow_still_hold(tmp_path):
     ('ENTRYPOINT ["/passes.sh"]\nCMD ["cat", "/b.sh"]', [("passes.sh", True), ("b.sh", False)]),
     ('ENTRYPOINT ["/prints.sh"]\nCMD ["/b.sh"]', [("prints.sh", True), ("b.sh", False)]),
     ('CMD ["tini", "--", "bash", "/b.sh"]', [("b.sh", True)]),
+    *((f'CMD [{words}, "/b.sh"]', [("b.sh", True)]) for words in ('"bash", "-eu"', '"bash", "-lc"', '"bash", "--login"', '"tini", "-g", "--"')),
+    *((f'CMD [{words}, "/b.sh"]', [("b.sh", False)]) for words in ('"sh", "-n"', '"bash", "-s"', '"bash", "--version"', '"tini", "--version"')),       # 실행하지 않는 옵션
+    ('CMD sh -n /b.sh && /b.sh', [("b.sh", True)]),                          # 한 번은 실행한다
+    ('ENTRYPOINT ["/passes.sh"]\nCMD ["sh", "-n", "/b.sh"]', [("passes.sh", True), ("b.sh", False)]),
     ('CMD cd / && MODE=1 ./b.sh', [("b.sh", True)]), ('CMD if [ -f /x ]; then ./b.sh; fi', [("b.sh", True)]),
     ('CMD cat /b.sh; /a.sh', [("b.sh", False), ("a.sh", True)]),
 ])

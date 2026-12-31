@@ -10,6 +10,7 @@ shell_env(text) -> ShellEnv                          스크립트가 밖에서 �
 - 실행하는 것이 분명한 스크립트만 `runs`다: 프로그램 자리에 적은 것과, 받은 인자를 `exec "$@"`로 늘 실행하는 시작 스크립트의 첫 인자다.
   그 앞에 받은 인자를 실행하지 않는 다른 명령을 `exec`하는 길이 있으면(`if …; then exec node x.js; fi`) 늘 실행하는 것이 아니다.
   인자를 실행한다고 보는 것은 셸, `gosu`·`su-exec`·`tini`·`dumb-init`과 자기 자신(`"$0" "$@"`)뿐이다. `exec printf '%s' "$@"`는 아니다.
+  `sh -n`처럼 실행하지 않을 수도 있는 옵션이 있으면 아니다. 그대로 실행하는 것으로 아는 옵션은 `_RUNS_ON`에 있다.
   `cat info.sh`나 `gosu app start.sh`처럼 다른 명령의 인자로만 나온 것은 실행되는지 알 수 없다. Docker 버전에 따라 다르게 읽히는 `Dockerfile`에서 한쪽에만 나온 것도 같다.
 - 스크립트 안에서 만든 변수는 뺀다. 값을 주기 전에 읽은 이름(`PORT=${PORT:-8000}`)은 밖에서 받는 것이다.
 - 어느 길로 가도 값을 준 이름만 스크립트 안의 변수로 본다(`if`와 `else` 양쪽). 한쪽에서만 값을 준 이름을 뒤에서 읽으면 밖에서 받는지 알 수 없다(`unnamed`).
@@ -19,6 +20,8 @@ shell_env(text) -> ShellEnv                          스크립트가 밖에서 �
   기본 이미지의 `PATH`는 보통의 폴더들로 보되 순서는 모르는 것으로 두어, 그 폴더들과 `COPY`로 넣은 자리에 이름이 같은 다른 파일이 남으면 모두 `runs`가 아니다.
 - 한계: 기본 이미지 안의 파일은 저장소에 없어 알 수 없다. 기본 이미지에 이름이 같은 파일이 있고 그 폴더를 먼저 찾으면, 실행되지 않는 저장소의 파일이 `runs`가 된다.
   `COPY`로 넣은 폴더의 하위 폴더에만 이름이 같은 다른 파일이 있고 기본 이미지의 `PATH`가 그 하위 폴더를 먼저 찾을 때도 같다. 폴더 안을 뒤지지 않기 때문이다.
+  스크립트가 `exec >log node x.js`처럼 출력 설정을 명령 앞에 쓰면 다른 명령을 `exec`하는 것을 놓친다.
+- `COPY`가 아주 많아 정한 횟수(`_MOST_MATCHES`) 안에 다 견주지 못하면 `path`가 None이다.
 - `eval`·`${!이름}`·`envsubst`와, 새 셸에 넘기는 명령(`sh -c '…$X…'`, `sh -c 'printenv X'`, `sh -c "$X"`, `su … -c`, `trap`)은 이름을 읽을 수 없고(`unnamed`), 다른 스크립트를 부르면 다 보지 못한 것이다(`calls_script`).
 - 셸이나 컨테이너가 스스로 주는 이름(`PWD`·`HOME`·`PATH`·`HOSTNAME` 등)은 뺀다.
 - 글자 모양으로 읽는 어림이다. `(( ))` 안에 `$` 없이 쓴 이름과, 같은 명령에만 준 값(`A=1 cmd $A`)의 바깥 이름, `[[ -v 이름 ]]`과
@@ -49,6 +52,9 @@ _DOCKER_VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 _NAME = re.compile(r"[A-Za-z_]\w*")
 _ASSIGN = re.compile(r"([A-Za-z_]\w*)(?:\[[^\]\n]*\])?\+?=")
 _ARGUMENTS = re.compile(r'("?)\$(?:@|\{@\})\1')                    # `"$@"`
+_RUNS_ON = {**dict.fromkeys(_SHELLS, re.compile(r"-[celuvx]+|--|--login")),      # 뒤의 파일을 그대로 실행하는 옵션. `sh -n`은 문법만 본다
+            **dict.fromkeys(_INIT_WRAPPERS, re.compile(r"-[cgsvw]+|--|--single-child|--verbose"))}
+_MOST_MATCHES = 20_000                                               # `COPY`와 견주는 횟수. 넘으면 찾지 못한 것으로 둔다
 _TAKES_CODE = re.compile(r"-\w*c")                                 # `sh -c`·`bash -lc`
 # 새 셸이 읽을 이름이나, 변수에서 온 명령이나, 환경변수를 읽는 프로그램
 _UNREAD_CODE = re.compile(r"\$[A-Za-z_{]|`|(?:^|[;&|(\n])[ \t]*(?:exec[ \t]+)?\0|(?<![\w.-])(?:printenv|env|envsubst)(?![\w./=-])")
@@ -141,7 +147,7 @@ def _scripts_in(root: Path, read: Callable[[Path], str], dockerfile: str, instru
         runs = program or (first and passes)
         paths = files.find(args, by_path=runs and not opened)
         certain = len(paths) < 2
-        if not named:                                                    # 확장자가 없는 프로그램은 첫 줄로 가린다
+        if not named and files.matches_left:                             # 확장자가 없는 프로그램은 첫 줄로 가린다
             paths = [path for path in paths if _SHELL_SHEBANG.match(read(path))]
             if not paths:
                 continue
@@ -166,6 +172,7 @@ def _start_words(entrypoint: _Start | None, command: _Start | None) -> Iterator[
     used = [item for item in (entrypoint, command) if item is not None]
     if entrypoint is not None and entrypoint.args and entrypoint.items is None:
         used = [entrypoint]
+    wrapper = ""                                                         # 바로 앞의 셸이나 `tini`
     program_seen = argument_seen = opens_file = False                    # `opens_file`: `sh start.sh`처럼 셸이 파일을 연다. `PATH`보다 작업 폴더가 먼저다
     for one in used:
         own_command = not program_seen                                    # 앞의 ENTRYPOINT가 프로그램을 정했으면 CMD는 모두 그 인자다
@@ -177,6 +184,11 @@ def _start_words(entrypoint: _Start | None, command: _Start | None) -> Iterator[
                     base, after_shell = word.rsplit("/", 1)[-1], opens_file
                     wraps = word.startswith("-") or base in _SHELLS or base in _INIT_WRAPPERS or base == "exec" or word in _LEADS or _ASSIGN.match(word) is not None
                     opens_file = base in _SHELLS or (opens_file and wraps and _TAKES_CODE.fullmatch(word) is None)
+                    if word.startswith("-"):                             # 실행하지 않을 수도 있는 옵션이면 뒤의 파일은 프로그램도 첫 인자도 아니다
+                        if wrapper not in _RUNS_ON or not _RUNS_ON[wrapper].fullmatch(word):
+                            program_seen = argument_seen = True
+                    else:
+                        wrapper = base
                     program, first = not wraps and not program_seen, not wraps and program_seen and not argument_seen
                     yield word, one.start, one.end, program, first, after_shell
                     program_seen, argument_seen = program_seen or program, argument_seen or first
@@ -208,6 +220,7 @@ class _ImageFiles:
         folders = path.replace("${PATH}", "$PATH").split(":")
         known = folders.index("$PATH") if "$PATH" in folders else len(folders)
         self.inherits_path = "$PATH" in folders
+        self.matches_left = _MOST_MATCHES
         self.path: list[tuple[str, bool]] = []                           # 프로그램을 찾는 폴더들과, 그 앞에 모르는 폴더가 없는지. 값을 모르는 변수가 있으면 비어 있다
         if not any("$" in folder and folder != "$PATH" for folder in folders):
             self.path = [(place, number < known) for number, folder in enumerate(folders) for place in (_PROGRAM_DIRS if folder == "$PATH" else (folder,))]
@@ -247,23 +260,27 @@ class _ImageFiles:
             if path is not None and sure:                                # 앞에 모르는 폴더가 없으면 이 파일이 실행된다. 있으면 뒤의 폴더도 본다
                 return found
         if found and named_only and self.inherits_path:                  # 물려받은 `PATH`가 `COPY`로 넣은 자리를 먼저 찾을 수도 있다
-            places = [place for _, target, _ in self.copies for place in (target, posixpath.join(target, word)) if posixpath.basename(place) == word]
-            found += [path for path, _ in map(self._last_at, places) if path is not None]
-        return list(dict.fromkeys(found))
+            places = {place for sources, target, folder in self.copies for place in (target, posixpath.join(target, word))
+                      if posixpath.basename(place) == word and any(self._match(place, source, target, folder) for source in sources or ())}
+            found += [path for path, _ in map(self._last_at, sorted(places)) if path is not None]
+        return list(dict.fromkeys(found)) if self.matches_left else []
 
     def _last_at(self, place: str) -> tuple[Path | None, bool]:
         """컨테이너의 `place`에 마지막으로 남은 저장소의 파일과, 다른 단계에서 가져온 파일이 그 자리를 덮었을 수 있는지."""
         for sources, target, folder in reversed(self.copies):             # 같은 자리에 두 번 넣으면 뒤의 것이 남는다
-            if sources is None:
-                if not posixpath.relpath(place, target).startswith(".."):
-                    return None, True
+            if place != target and not place.startswith(target.rstrip("/") + "/"):
                 continue
+            if sources is None:
+                return None, True
             for source in reversed(sources):
                 if (path := self._match(place, source, target, folder)) is not None:
                     return path, False
         return None, False
 
     def _match(self, place: str, source: str, target: str, folder: bool) -> Path | None:
+        if not self.matches_left:
+            return None
+        self.matches_left -= 1
         source = posixpath.normpath(source.lstrip("/") or ".")
         if source.startswith(".."):
             return None
@@ -354,9 +371,9 @@ def _runs_what_it_was_given(words: list[str], raw: list[str]) -> bool:
         program = before[0].rsplit("/", 1)[-1]
         if program in _USER_SWITCHES:
             before = before[2:]
-        elif program in _INIT_WRAPPERS or program in _SHELLS:
+        elif program in _RUNS_ON:
             before = before[1:]
-            while before and before[0].startswith("-"):
+            while before and _RUNS_ON[program].fullmatch(before[0]):
                 before = before[1:]
         else:
             return False
