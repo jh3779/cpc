@@ -1,6 +1,6 @@
 """기관 AWS 계정 연결의 등록 API(WBS 1.1.2, D-137 ①). `org_registration`의 흐름을 웹 경로로 연다.
 
-`build_router`를 부르는 곳은 아직 없다 — 「이 사람이 이 기관의 담당인가」를 주는 쪽이 생기면 연결 저장(`org_connection_store`)과 함께 붙인다.
+서버에는 `org_registration_server`가 연결 저장(`org_connection_store`)과 함께 붙인다.
 로그인을 켠 서버에만 붙인다. 앱의 미들웨어(`api.py`)가 로그인·Host·Origin을 먼저 확인하고 응답에 `no-store`를 붙인다.
 
 - 요청한 사람이 그 기관의 담당인지와 로그인이 살아 있는지를 **저장소를 읽고 쓸 때마다** 다시 본다. 점검이 몇 초 걸리는 사이에
