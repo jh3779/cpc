@@ -43,7 +43,9 @@ class DeleteWatchLog(DurableRecords):
                                "restore_requested_at", "alerts", "closed"})
 
     def reserve(self, volume_id: str, *, compared_at: datetime, now: datetime, approver: str, admins: set[str]) -> str:
-        """삭제 전에 부른다. 저장하지 못하거나, 알릴 다른 관리자가 없거나, 같은 볼륨을 되살리는 중이면 예외가 나가고, 그러면 지우지 않는다."""
+        """삭제 전에 부른다. 저장하지 못하거나, 알릴 다른 관리자가 없거나, 같은 볼륨을 되살리는 중이면 예외가 나가고, 그러면 지우지 않는다.
+
+        같은 볼륨의 결과를 모르는 앞 예약은 닫지 않는다. 응답만 잃고 지워졌을 수 있다."""
         others = sorted(a for a in admins if a and a != approver)
         if not approver or not others:
             raise NotPermitted("second_admin_missing")
@@ -53,7 +55,6 @@ class DeleteWatchLog(DurableRecords):
                 if row["volume_id"] == volume_id and row["closed"] is None:
                     if row["restore_reason"] or row["delete_request_id"]:        # 지웠던 볼륨이 돌아온 것을 아직 확인하지 않았다
                         raise NotPermitted("restore_pending")
-                    row["closed"] = "not_deleted"            # 같은 볼륨을 다시 지우려 한다 = 앞의 삭제는 일어나지 않았다
             rows.append({"id": watch_id, "volume_id": volume_id, "since": compared_at.isoformat(), "at": now.isoformat(), "approver": approver,
                          "other_admin": others[0], "delete_request_id": None, "read_at": None, "restore_reason": None, "restore_requested_at": None,
                          "alerts": {}, "closed": None})
@@ -69,8 +70,17 @@ class DeleteWatchLog(DurableRecords):
         return False
 
     def deleted(self, watch_id: str, request_id: str) -> None:
-        """삭제 응답의 AWS 요청 ID를 남긴다. 6일째에 이 ID의 기록이 보여야 우리 삭제로 인정하므로, 남기지 못하면 그때 되살아난다."""
-        self.update(watch_id, delete_request_id=request_id)
+        """삭제 응답의 AWS 요청 ID를 남긴다. 6일째에 이 ID의 기록이 보여야 우리 삭제로 인정하므로, 남기지 못하면 그때 되살아난다.
+
+        응답이 늦게 와서 이미 「지우지 않음」으로 닫혔으면 다시 연다. 같은 볼륨의 앞 예약 가운데 요청 ID가 없는 것은 닫는다. 이번에 지워졌으니 그때는 지워지지 않았다."""
+        with self._rows() as rows:
+            row = next(r for r in rows if r["id"] == watch_id)
+            if row["closed"] not in (None, "not_deleted"):
+                return
+            row.update(delete_request_id=request_id, closed=None)
+            for other in rows:
+                if other["volume_id"] == row["volume_id"] and other["closed"] is None and not other["delete_request_id"] and not other["restore_reason"]:
+                    other["closed"] = "not_deleted"
 
     def begin_restore(self, watch_id: str, reason: str, now: datetime) -> bool:
         """되살리기를 부르기 직전에 남긴다. 관리자가 먼저 그만두기로 했으면 False이고, 그러면 부르지 않는다."""

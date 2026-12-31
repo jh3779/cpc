@@ -326,10 +326,58 @@ def test_a_damaged_log_is_an_error_not_an_empty_list(world):
         world.reserve()
 
 
-def test_reserving_again_replaces_the_unused_reservation(world):
+def test_a_retry_after_a_lost_response_keeps_watching_the_first_deletion(world):
+    """첫 삭제의 응답을 잃었지만 지워졌고, 다시 시도한 삭제는 「없음」으로 거절됐다."""
+    world.reserve(request_id=None)
+    second = world.reserve(request_id=None)
+    world.log().not_deleted(second)
+    assert world.closed() == [None, "not_deleted"]
+    world.run(6 * DAY)
+    assert world.restored_at
+
+
+def test_a_late_response_to_the_first_deletion_is_still_recorded(world):
+    first, second = world.reserve(request_id=None), world.reserve(request_id=None)
+    world.log().not_deleted(second)
+    world.log().deleted(first, "req-1")
+    world.run(6 * DAY)
+    assert world.closed() == ["unchanged", "not_deleted"] and world.restored_at == []
+
+
+def test_a_successful_retry_ends_the_reservation_whose_deletion_never_happened(world):
+    """앞 예약을 열어 두면 요청 ID가 없어 6일째에 제대로 지운 볼륨을 되살린다."""
     world.reserve(request_id=None)
     world.reserve()
     assert world.closed() == ["not_deleted", None]
+    world.run(6 * DAY)
+    assert world.closed() == ["not_deleted", "unchanged"] and world.restored_at == []
+
+
+def test_an_accepted_deletion_reopens_a_reservation_closed_as_not_deleted(world):
+    first, _ = world.reserve(request_id=None), world.reserve(request_id="req-2")
+    assert world.closed() == ["not_deleted", None]
+    world.log().deleted(first, "req-1")
+    assert world.closed() == [None, None]
+
+
+def test_an_accepted_deletion_does_not_undo_the_admins_decision(world):
+    wid = world.reserve(request_id=None)
+    world.log().give_up(wid, admin="lee", reason="필요 없음")
+    world.log().deleted(wid, "req-1")
+    assert world.closed() == ["given_up"]
+
+
+def test_a_restore_under_way_is_not_ended_by_a_later_deletion(world):
+    first, second = world.reserve(request_id=None), world.reserve(request_id=None)
+    assert world.log().begin_restore(first, "attached_before_delete", world.now)
+    world.log().deleted(second, "req-1")
+    assert world.closed() == [None, None]
+
+
+def test_a_successful_deletion_leaves_other_volumes_alone(world):
+    world.log().reserve("vol-2", compared_at=COMPARED, now=DELETED, approver="kim", admins={"lee"})
+    world.reserve()
+    assert world.closed() == [None, None]
 
 
 def test_giving_up_needs_a_named_admin_and_a_reason(world):
