@@ -8,7 +8,7 @@ shell_env(text) -> ShellEnv                          스크립트가 밖에서 �
 - 컨테이너 경로는 마지막 단계(와 그 단계가 이어받은 단계)의 `WORKDIR`·`COPY`·`ADD`로 저장소의 파일에 잇는다. 잇지 못하면 `path`가 None이다.
   다른 단계에서 가져온 파일(`--from`)과 `RUN`이 만들거나 옮긴 파일은 잇지 않는다. `--from`이 앞에서 넣은 파일을 덮어썼을 수 있으면 앞의 파일로 잇지 않는다. 빌드 폴더는 `Dockerfile`이 있는 폴더라고 본다.
 - 실행하는 것이 분명한 스크립트만 `runs`다: 프로그램 자리에 적은 것과, `"$@"`로 인자를 받는 시작 스크립트의 인자다. `cat info.sh`나 `gosu app start.sh`처럼
-  다른 명령의 인자로만 나온 것은 실행되는지 알 수 없다.
+  다른 명령의 인자로만 나온 것은 실행되는지 알 수 없다. Docker 버전에 따라 다르게 읽히는 `Dockerfile`에서 한쪽에만 나온 것도 같다.
 - 스크립트 안에서 만든 변수는 뺀다. 값을 주기 전에 읽은 이름(`PORT=${PORT:-8000}`)은 밖에서 받는 것이다.
 - 어느 길로 가도 값을 준 이름만 스크립트 안의 변수로 본다(`if`와 `else` 양쪽). 한쪽에서만 값을 준 이름을 뒤에서 읽으면 밖에서 받는지 알 수 없다(`unnamed`).
 - 파이프로 이은 명령(`… | read X`, `… | while read X`)이 준 값은 뒤에 남는지 셸마다 달라, 뒤에서 읽으면 알 수 없다(`unnamed`). `&`로 따로 돌린 명령도 같다.
@@ -26,10 +26,10 @@ import posixpath
 import re
 import shlex
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .start_command import dockerfile_exec_form, dockerfile_final_stage, dockerfile_instructions
+from .start_command import dockerfile_exec_form, dockerfile_final_stage, dockerfile_readings
 
 _SHELLS = frozenset({"sh", "bash", "dash", "ash", "zsh", "ksh"})
 _INIT_WRAPPERS = frozenset({"tini", "dumb-init"})
@@ -96,10 +96,11 @@ class _Branches:
 
 # ---- `start_command`에서 빌려 쓰는 부분. 그 파일의 함수가 바뀌면 이 함수와 import만 고친다 ----
 
-def _read_dockerfile(text: str) -> tuple[list[_Instruction], _Start | None, _Start | None]:
-    """(명령 목록, 마지막 단계의 ENTRYPOINT, CMD)."""
-    entrypoint, command = (None if used is None else _Start(used[0], dockerfile_exec_form(used[0]), used[1], used[2]) for used in dockerfile_final_stage(text))
-    return dockerfile_instructions(text), entrypoint, command
+def _read_dockerfile(text: str) -> Iterator[tuple[list[_Instruction], _Start | None, _Start | None]]:
+    """(명령 목록, 마지막 단계의 ENTRYPOINT, CMD). Docker 버전에 따라 다르게 읽히는 파일이면 둘이다."""
+    for instructions in dockerfile_readings(text):
+        entrypoint, command = (None if used is None else _Start(used[0], dockerfile_exec_form(used[0]), used[1], used[2]) for used in dockerfile_final_stage(instructions))
+        yield instructions, entrypoint, command
 
 
 # ---- Dockerfile이 가리키는 스크립트 ----
@@ -109,7 +110,16 @@ def find_start_scripts(root: Path, read: Callable[[Path], str], dockerfile: str 
     if not (root / dockerfile).exists():
         return []
     text = read(root / dockerfile).replace("\r\n", "\n")
-    instructions, entrypoint, command = _read_dockerfile(text)
+    readings = [_scripts_in(root, read, dockerfile, *reading) for reading in _read_dockerfile(text)]
+    sure = set.intersection(*({script.path for script in scripts if script.runs} for scripts in readings))
+    out: dict[Path | None, StartScript] = {}
+    for script in (script for scripts in readings for script in scripts):
+        out.setdefault(script.path, replace(script, runs=script.path in sure))       # 같은 스크립트는 처음 나온 것 하나만 남긴다
+    return list(out.values())
+
+
+def _scripts_in(root: Path, read: Callable[[Path], str], dockerfile: str, instructions: list[_Instruction],
+                entrypoint: _Start | None, command: _Start | None) -> list[StartScript]:
     files = _ImageFiles(root, instructions)
     out: list[StartScript] = []
     passes = False                                                       # 지금 명령의 프로그램이 받은 인자를 실행하는 스크립트인가

@@ -177,6 +177,18 @@ def test_a_script_that_is_only_an_argument_may_not_run(tmp_path, start, expected
     assert [(script.path.name, script.runs) for script in found] == expected
 
 
+@pytest.mark.parametrize(("lines", "expected"), [
+    ('CMD ["/a.sh"]\nCOPY in<< <<EOF /tmp/\nCMD ["/b.sh"]\nEOF', {"a.sh": False, "b.sh": False}),
+    ('CMD ["/a.sh"]\nCOPY in<< <<EOF /tmp/\nCMD ["/a.sh"]\nEOF', {"a.sh": True}),           # 어느 쪽으로 읽어도 같은 스크립트다
+    ('CMD ["/a.sh"]\nCOPY <<EOF /tmp/x\nCMD ["/b.sh"]\nEOF', {"a.sh": True}),               # 한 가지로만 읽힌다
+])
+def test_a_script_only_one_docker_version_starts_may_not_run(tmp_path, lines, expected):
+    root = _project(tmp_path, {"Dockerfile": f"FROM a\nCOPY *.sh /\n{lines}\n", "a.sh": "echo $A\n", "b.sh": "echo $B\n"})
+    found = find_start_scripts(root, lambda path: path.read_text(encoding="utf-8"))
+    assert {script.path.name: script.runs for script in found} == expected
+    assert _env(root)["status"] == ("confirmed" if all(expected.values()) else "candidate")
+
+
 @pytest.mark.parametrize(("code", "status", "reason"), [("SEEN", "candidate", "execution_condition_not_selected"), ("ONLY", "confirmed", None)])
 def test_names_only_an_argument_script_reads_are_not_confirmed(tmp_path, code, status, reason):
     root = _project(tmp_path, {"Dockerfile": 'FROM a\nCOPY b.sh /b.sh\nENTRYPOINT ["cat"]\nCMD ["/b.sh"]\n', "b.sh": "echo $ONLY\n",
