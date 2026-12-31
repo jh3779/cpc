@@ -18,6 +18,8 @@ from server_guard.audit import AuditLog
 from server_guard.source_compare import InMemoryCompareLedger, compared_source, recover_comparisons
 from server_guard.source_compare_aws import FENCE_TAG, AwsSourceCompare
 
+PLAN, RUN = "plan-1", "0" * 32
+
 
 class _Ec2:
     def __init__(self, real) -> None:
@@ -60,7 +62,7 @@ class World:
     def port(self):
         cloud = SimpleNamespace(ec2=self.ec2, _session=SimpleNamespace(client=self.client), _trail=lambda name, since, wanted: [
             {"CloudTrailEvent": json.dumps(b)} for n, b in self.trail if n == name and wanted(b)])
-        return AwsSourceCompare(cloud, self.ebs, CreationJournal(self.path / "j.json"), now=lambda: self.now, sleep=lambda s: None)
+        return AwsSourceCompare(cloud, self.ebs, CreationJournal(self.path / "j.json"), plan_id=PLAN, now=lambda: self.now, sleep=lambda s: None)
 
     def client(self, name, config):
         assert config.retries["total_max_attempts"] == 1
@@ -70,7 +72,7 @@ class World:
         return DurableIntentLog(self.path / "i.json")
 
     def compared(self):
-        return compared_source(self.port(), InMemoryCompareLedger(), self.intents(), AuditLog(lambda: datetime.now(timezone.utc)), volume_id=self.volume, backup_id=self.backup,
+        return compared_source(self.port(), InMemoryCompareLedger(), self.intents(), AuditLog(lambda: datetime.now(timezone.utc)), run_id=RUN, volume_id=self.volume, backup_id=self.backup,
                                account="acct", region="ap-northeast-2", now=lambda: self.now, sleep=lambda s: None)
 
     def hold(self):
@@ -97,13 +99,13 @@ def test_two_empty_pages_pass_and_only_our_snapshot_and_tag_disappear(world):
     with world.compared() as r:
         assert r.hold(world.volume, world.backup, world.now) is None
         (latest,) = world.snapshots()
-        assert world.tags()[FENCE_TAG].startswith("compare-")
+        assert world.tags()[FENCE_TAG] == f"compare-{RUN}"
     assert world.tags() == {"project": "p"} and not world.snapshots() and not world.intents().pending()
     assert [(a["FirstSnapshotId"], a["SecondSnapshotId"], a.get("NextToken")) for a in world.ebs.asked] == [
         (world.backup, latest, None), (world.backup, latest, "t")]
     kw = next(kw for name, kw in world.ec2.calls if name == "create_snapshot")
     named = {t["Key"]: t["Value"] for t in kw["TagSpecifications"][0]["Tags"]}
-    assert (named["env"], named["purpose"]) == ("test", "restore-check") and kw["Description"] == creation_note(named["creation-token"])
+    assert (named["env"], named["purpose"]) == ("test", "restore-check") and named["provision-id"] == f"check-of-{PLAN}" and kw["Description"] == creation_note(named["creation-token"])
 
 
 @pytest.mark.parametrize("page, code", [
@@ -151,7 +153,7 @@ def test_a_lost_snapshot_not_yet_listed_is_found_in_the_call_history_by_descript
     note = next(kw["Description"] for name, kw in world.ec2.calls if name == "create_snapshot")
     world.trail = [("CreateSnapshot", {"requestParameters": {"description": "someone else"}, "responseElements": {"snapshotId": world.backup}}),
                    ("CreateSnapshot", {"requestParameters": {"description": note}, "responseElements": {"snapshotId": sid}})]
-    assert recover_comparisons(world.port(), world.intents()) == []
+    assert recover_comparisons(lambda run, volume: world.port(), world.intents()) == []
     assert not world.snapshots() and not world.intents().pending()
     assert world.real.describe_snapshots(SnapshotIds=[world.backup])["Snapshots"]
     world.ec2.get_paginator = real_pages
@@ -162,7 +164,7 @@ def test_time_alone_never_closes_a_lost_creation(world):
     world.ec2.get_paginator = lambda name: SimpleNamespace(paginate=lambda Filters: [{"Snapshots": []}])
     world.hold()
     world.now += SETTLED_AFTER + timedelta(days=30)
-    assert len(recover_comparisons(world.port(), world.intents())) == 1
+    assert len(recover_comparisons(lambda run, volume: world.port(), world.intents())) == 1
 
 
 @pytest.mark.parametrize("change, gone", [({}, True), ({"errorCode": "Client.UnauthorizedOperation"}, False), ({"requestParameters": {"snapshotId": "snap-other"}}, False)])

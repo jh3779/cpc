@@ -52,7 +52,8 @@
         "StringEquals": {
           "aws:RequestTag/env": "test",
           "aws:RequestTag/purpose": "restore-check",
-          "ec2:VolumeType": "gp3"
+          "ec2:VolumeType": "gp3",
+          "aws:RequestTag/provision-id": "check-of-${aws:PrincipalTag/provision-id}"
         },
         "NumericLessThanEquals": {
           "ec2:VolumeSize": "20"
@@ -64,6 +65,7 @@
           "aws:TagKeys": [
             "env",
             "purpose",
+            "provision-id",
             "cleanup-request-id",
             "content-check",
             "isolated",
@@ -84,7 +86,8 @@
           "aws:RequestTag/env": "test",
           "aws:RequestTag/purpose": "restore-check",
           "ec2:InstanceType": "t3.micro",
-          "ec2:MetadataHttpTokens": "required"
+          "ec2:MetadataHttpTokens": "required",
+          "aws:RequestTag/provision-id": "check-of-${aws:PrincipalTag/provision-id}"
         },
         "StringNotEquals": {
           "ec2:InstanceMarketType": "spot"
@@ -97,6 +100,7 @@
           "aws:TagKeys": [
             "env",
             "purpose",
+            "provision-id",
             "cleanup-request-id",
             "content-check",
             "isolated",
@@ -115,7 +119,8 @@
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/env": "test",
-          "aws:RequestTag/purpose": "restore-check"
+          "aws:RequestTag/purpose": "restore-check",
+          "aws:RequestTag/provision-id": "check-of-${aws:PrincipalTag/provision-id}"
         },
         "NumericLessThanEquals": {
           "ec2:VolumeSize": "20"
@@ -127,6 +132,7 @@
           "aws:TagKeys": [
             "env",
             "purpose",
+            "provision-id",
             "cleanup-request-id",
             "content-check",
             "isolated",
@@ -197,7 +203,8 @@
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/env": "test",
-          "aws:RequestTag/purpose": "restore-check"
+          "aws:RequestTag/purpose": "restore-check",
+          "aws:RequestTag/provision-id": "check-of-${aws:PrincipalTag/provision-id}"
         },
         "Null": {
           "aws:TagKeys": "false"
@@ -206,6 +213,7 @@
           "aws:TagKeys": [
             "env",
             "purpose",
+            "provision-id",
             "cleanup-request-id",
             "content-check",
             "isolated",
@@ -233,7 +241,8 @@
             "CreateVolume",
             "RunInstances",
             "CreateSnapshot"
-          ]
+          ],
+          "aws:RequestTag/provision-id": "check-of-${aws:PrincipalTag/provision-id}"
         },
         "Null": {
           "aws:TagKeys": "false"
@@ -242,6 +251,7 @@
           "aws:TagKeys": [
             "env",
             "purpose",
+            "provision-id",
             "cleanup-request-id",
             "content-check",
             "isolated",
@@ -261,13 +271,12 @@
         "StringEquals": {
           "aws:ResourceTag/env": "test",
           "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
-          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
-        },
-        "StringLike": {
-          "aws:RequestTag/delete-lock": "compare-*"
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}",
+          "aws:RequestTag/delete-lock": "compare-${aws:PrincipalTag/check-run}"
         },
         "Null": {
-          "aws:TagKeys": "false"
+          "aws:TagKeys": "false",
+          "aws:ResourceTag/delete-lock": "true"
         },
         "ForAllValues:StringEquals": {
           "aws:TagKeys": [
@@ -287,7 +296,8 @@
         "StringEquals": {
           "aws:ResourceTag/env": "test",
           "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
-          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}",
+          "aws:ResourceTag/delete-lock": "compare-${aws:PrincipalTag/check-run}"
         },
         "Null": {
           "aws:TagKeys": "false"
@@ -324,7 +334,8 @@
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/env": "test",
-          "aws:ResourceTag/purpose": "restore-check"
+          "aws:ResourceTag/purpose": "restore-check",
+          "aws:ResourceTag/provision-id": "check-of-${aws:PrincipalTag/provision-id}"
         }
       }
     },
@@ -346,7 +357,8 @@
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/env": "test",
-          "aws:ResourceTag/purpose": "restore-check"
+          "aws:ResourceTag/purpose": "restore-check",
+          "aws:ResourceTag/provision-id": "check-of-${aws:PrincipalTag/provision-id}"
         }
       }
     },
@@ -380,7 +392,8 @@
         "ec2:DeleteSnapshot",
         "ec2:RestoreVolumeFromRecycleBin",
         "ec2:GetConsoleOutput",
-        "ebs:ListChangedBlocks"
+        "ebs:ListChangedBlocks",
+        "cloudtrail:LookupEvents"
       ],
       "Resource": "*",
       "Condition": {
@@ -404,7 +417,8 @@
         "ec2:DeleteSnapshot",
         "ec2:RestoreVolumeFromRecycleBin",
         "ec2:GetConsoleOutput",
-        "ebs:ListChangedBlocks"
+        "ebs:ListChangedBlocks",
+        "cloudtrail:LookupEvents"
       ],
       "Resource": "*",
       "Condition": {
@@ -426,7 +440,7 @@
       "Resource": "*",
       "Condition": {
         "StringNotEquals": {
-          "aws:ResourceTag/purpose": "restore-check"
+          "aws:ResourceTag/provision-id": "check-of-${aws:PrincipalTag/provision-id}"
         }
       }
     },

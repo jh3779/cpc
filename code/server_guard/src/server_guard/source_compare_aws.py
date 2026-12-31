@@ -15,8 +15,8 @@ _PAGE_SIZE = 10_000
 class AwsSourceCompare(AwsTemps):
     """`ebs`는 자동 재시도를 끈 클라이언트여야 한다(`boto3_ebs.ebs_client`). 재시도는 원장에 없는 유료 호출이 된다."""
 
-    def __init__(self, cloud: Any, ebs: Any, journal: CreationJournal, **clock: Any) -> None:
-        super().__init__(cloud, journal, **clock)
+    def __init__(self, cloud: Any, ebs: Any, journal: CreationJournal, **options: Any) -> None:
+        super().__init__(cloud, journal, **options)
         if ebs.meta.config.retries.get("total_max_attempts") != 1:
             raise ValueError("EBS 클라이언트는 총 시도 1회여야 한다")
         self._ebs = ebs

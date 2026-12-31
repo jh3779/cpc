@@ -12,10 +12,14 @@ from types import SimpleNamespace
 
 import pytest
 from moto import mock_aws
-from test_org_deploy_role import OWNER, PLAN, REGION, SESSION, _tagged, allowed
+from test_cfn_org_setup_template import _doc
+from test_org_deploy_role import OWNER, PLAN, REGION, _tagged, allowed
+from test_org_deploy_role import SESSION as PLAN_SESSION
 from test_restore_port_aws import World as CheckWorld
+from test_source_compare_aws import RUN
 from test_source_compare_aws import World as CompareWorld
 
+from server_guard import aws_temps
 from server_guard.backup_lock import LOCK_DAYS
 from server_guard.boto3_cloud import Boto3Cloud
 from server_guard.executor import ensure_snapshot
@@ -23,8 +27,9 @@ from server_guard.executor import ensure_snapshot
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "build_cfn_backup_template.py"
 PARAMS = {"TagPrefix": "cpc-", "ExternalId": "EXAMPLE-EXTERNAL-ID-0001", "BrokerPrincipalArn": "arn:aws:iam::BROKER-ACCOUNT:role/broker",
           "AWS::AccountId": "ACCOUNT", "CheckerSubnet": "subnet-check", "CheckerSecurityGroup": "sg-check"}
+SESSION = {**PLAN_SESSION, "aws:PrincipalTag/check-run": RUN}
 PLANNED = {"env": "test", "provision-id": PLAN, "cpc-owner": OWNER}
-TEMP = {"env": "test", "purpose": "restore-check"}
+TEMP = {"env": "test", "purpose": "restore-check", "provision-id": aws_temps.temp_mark(PLAN)}
 VOLUME, SNAPSHOT, INSTANCE = f"{REGION}:ACCOUNT:volume/vol-1", f"{REGION}::snapshot/snap-1", f"{REGION}:ACCOUNT:instance/i-1"
 
 
@@ -41,15 +46,16 @@ def template(script):
     return json.loads(script.OUT_FILE.read_text(encoding="utf-8"))
 
 
-def _policy(template, rid):
+def _policy(template, rid, params=PARAMS):
     (policy,) = template["Resources"][rid]["Properties"]["Policies"]
-    text = "".join(p if isinstance(p, str) else PARAMS[p["Ref"]] for p in policy["PolicyDocument"]["Fn::Join"][1])
+    text = "".join(p if isinstance(p, str) else params[p["Ref"]] for p in policy["PolicyDocument"]["Fn::Join"][1])
     return json.loads(text)
 
 
 @pytest.fixture(scope="module")
-def check(template):
-    return _policy(template, "CheckRole")
+def check(template, ports):
+    """네트워크 자리에는 포트가 받은 서브넷·보안 그룹 ID를 넣는다."""
+    return _policy(template, "CheckRole", {**PARAMS, **ports.network})
 
 
 @pytest.fixture(scope="module")
@@ -72,19 +78,25 @@ def _requests(real, name, kw):
         where, asked = f"{REGION}:{'' if kind == 'snapshot' else 'ACCOUNT'}:{kind}/*", {**SESSION, **_tagged("RequestTag", tags), "aws:TagKeys": list(tags)}
         return [(f"ec2:{action}", where, {**asked, **extra}), ("ec2:CreateTags", where, {**asked, "ec2:CreateAction": action})]
 
+    def snapshot_size(rid):
+        return real.describe_snapshots(SnapshotIds=[rid])["Snapshots"][0]["VolumeSize"]
+
     if name.startswith("describe_"):
         return [("ec2:" + "".join(w.title() for w in name.split("_")), "*", dict(SESSION))]
     if name == "create_volume":
-        return [existing("ec2:CreateVolume", "snapshot", kw["SnapshotId"]), *new("CreateVolume", "volume", **{"ec2:VolumeType": kw["VolumeType"], "ec2:VolumeSize": 1})]
+        return [existing("ec2:CreateVolume", "snapshot", kw["SnapshotId"]), *new("CreateVolume", "volume", **{"ec2:VolumeType": kw["VolumeType"],
+                                                                                                   "ec2:VolumeSize": kw.get("Size") or snapshot_size(kw["SnapshotId"])})]
     if name == "run_instances":
         assert "IamInstanceProfile" not in kw
-        (nic,) = kw["NetworkInterfaces"]
+        (nic,), (image,) = kw["NetworkInterfaces"], real.describe_images(ImageIds=[kw["ImageId"]])["Images"]
+        sizes = {d["DeviceName"]: d["Ebs"]["VolumeSize"] for d in [*image["BlockDeviceMappings"], *kw.get("BlockDeviceMappings", ())]}      # 요청에 적은 크기가 이미지의 크기를 대신한다
         return [*new("RunInstances", "instance", **{"ec2:InstanceType": kw["InstanceType"], "ec2:MetadataHttpTokens": kw["MetadataOptions"]["HttpTokens"],
                                                     "ec2:InstanceMarketType": "on-demand"}),
-                *new("RunInstances", "volume", **{"ec2:VolumeSize": 8}),
-                ("ec2:RunInstances", f"{REGION}:ACCOUNT:subnet/subnet-check", dict(SESSION)), ("ec2:RunInstances", f"{REGION}:ACCOUNT:security-group/sg-check", dict(SESSION)),
+                *(r for size in sizes.values() for r in new("RunInstances", "volume", **{"ec2:VolumeSize": size})),
+                ("ec2:RunInstances", f"{REGION}:ACCOUNT:subnet/{nic['SubnetId']}", dict(SESSION)),
+                *(("ec2:RunInstances", f"{REGION}:ACCOUNT:security-group/{g}", dict(SESSION)) for g in nic["Groups"]),
                 ("ec2:RunInstances", f"{REGION}:ACCOUNT:network-interface/*", {**SESSION, "ec2:AssociatePublicIpAddress": nic["AssociatePublicIpAddress"]}),
-                ("ec2:RunInstances", f"{REGION}::image/{kw['ImageId']}", {**SESSION, "ec2:Owner": "amazon"})]
+                ("ec2:RunInstances", f"{REGION}::image/{kw['ImageId']}", {**SESSION, "ec2:Owner": image["ImageOwnerAlias"]})]
     if name == "attach_volume":
         return [existing("ec2:AttachVolume", "volume", kw["VolumeId"]), existing("ec2:AttachVolume", "instance", kw["InstanceId"])]
     if name == "create_snapshot":
@@ -110,26 +122,45 @@ class _Listen(list):
         self.seen += _requests(self.real, *call)
 
 
+def _altered_runs(kw):
+    """실제로 나간 서버 만들기 요청에서 값 하나만 바꾼 것."""
+    (nic,) = kw["NetworkInterfaces"]
+    root = {"DeviceName": "/dev/sda1", "Ebs": {"VolumeSize": 21}}
+    return {"subnet": {**kw, "NetworkInterfaces": [{**nic, "SubnetId": "subnet-other"}]}, "group": {**kw, "NetworkInterfaces": [{**nic, "Groups": ["sg-other"]}]},
+            "extra-group": {**kw, "NetworkInterfaces": [{**nic, "Groups": [*nic["Groups"], "sg-other"]}]}, "public": {**kw, "NetworkInterfaces": [{**nic, "AssociatePublicIpAddress": True}]},
+            "big-root": {**kw, "BlockDeviceMappings": [root]}, "big-second-disk": {**kw, "BlockDeviceMappings": [{**root, "DeviceName": "/dev/sdb"}]}, "type": {**kw, "InstanceType": "t3.large"}}
+
+
 @pytest.fixture(scope="module")
-def sent(tmp_path_factory):
+def ports(tmp_path_factory):
     """검사 한 번과 마지막 대조 한 번에서 나간 요청 전부. 콘솔 읽기·블록 비교·되살리기는 대역이 받지 않아 손으로 더한다."""
     seen = []
     planned = [{"Key": k, "Value": v} for k, v in PLANNED.items()]
-    with mock_aws():
+    with mock_aws(), pytest.MonkeyPatch.context() as patch:
+        patch.setattr(aws_temps, "temp_mark", lambda plan, real=aws_temps.temp_mark: real(PLAN))       # 두 시험 환경의 계획 이름을 이 세션의 계획으로 맞춘다
         world = CheckWorld(tmp_path_factory.mktemp("check"))
         world.real.create_tags(Resources=[world.source, world.snapshot], Tags=planned)
         world.ec2.calls = _Listen(world.real)
         assert world.check().check.status == "SUCCEEDED" and world.left() == []
         seen += world.ec2.calls.seen
-    with mock_aws():
+        network = {"CheckerSubnet": world.network.subnet_id, "CheckerSecurityGroup": world.network.security_group_id}
+        altered = {name: _requests(world.real, "run_instances", kw) for name, kw in _altered_runs(world.made("run_instances")).items()}
+    with mock_aws(), pytest.MonkeyPatch.context() as patch:
+        patch.setattr(aws_temps, "temp_mark", lambda plan, real=aws_temps.temp_mark: real(PLAN))
         world = CompareWorld(tmp_path_factory.mktemp("compare"))
         world.real.create_tags(Resources=[world.volume, world.backup], Tags=planned)
         world.ec2.calls = _Listen(world.real)
         assert world.hold() is None
         seen += world.ec2.calls.seen
     own, temp = {**SESSION, **_tagged("ResourceTag", PLANNED)}, {**SESSION, **_tagged("ResourceTag", TEMP)}
-    return seen + [("ec2:GetConsoleOutput", INSTANCE, temp), ("ebs:ListChangedBlocks", SNAPSHOT, own), ("ebs:ListChangedBlocks", SNAPSHOT, temp),
-                   ("ec2:RestoreVolumeFromRecycleBin", VOLUME, own), ("ec2:ListVolumesInRecycleBin", "*", dict(SESSION)), ("cloudtrail:LookupEvents", "*", dict(SESSION))]
+    seen += [("ec2:GetConsoleOutput", INSTANCE, temp), ("ebs:ListChangedBlocks", SNAPSHOT, own), ("ebs:ListChangedBlocks", SNAPSHOT, temp),
+             ("ec2:RestoreVolumeFromRecycleBin", VOLUME, own), ("ec2:ListVolumesInRecycleBin", "*", dict(SESSION)), ("cloudtrail:LookupEvents", "*", dict(SESSION))]
+    return SimpleNamespace(sent=seen, network=network, altered=altered)
+
+
+@pytest.fixture(scope="module")
+def sent(ports):
+    return ports.sent
 
 
 def _backup_requests(extra_tags=PLANNED):
@@ -158,10 +189,12 @@ def _wrong(requests):
         if where == "*":
             continue
         for key, value in ctx.items():
-            irrelevant = key in FREE or (key.startswith("aws:ResourceTag/") and key.split("/")[1] not in {**PLANNED, **TEMP})
+            tag = key.split("/")[-1]
+            fence = action in ("ec2:CreateTags", "ec2:DeleteTags") and "delete-lock" in ctx.get("aws:TagKeys", ())
+            irrelevant = key in FREE or (key.startswith("aws:ResourceTag/") and tag not in {**PLANNED, **TEMP, "delete-lock": ""}) or (tag in ("check-run", "delete-lock") and not fence)
             if irrelevant:
                 continue
-            if key.startswith("aws:PrincipalTag/") and "aws:ResourceTag/provision-id" not in ctx:       # 임시 자원에는 계획 태그가 없다. 세션 태그는 있기만 하면 된다
+            if key.startswith("aws:PrincipalTag/") and tag != "check-run" and not {f"aws:ResourceTag/{tag}", f"aws:RequestTag/{tag}"} & ctx.keys():       # 비교할 태그가 없는 자원에서는 세션 태그가 있기만 하면 된다
                 yield action, where, {k: v for k, v in ctx.items() if k != key}
                 continue
             yield action, where, {**ctx, key: [*value, "keep"] if key == "aws:TagKeys" else OTHER.get(key, "other")}
@@ -203,12 +236,64 @@ def test_the_checker_server_cannot_have_a_role(check, sent, extra):
     assert not allowed(check, action, where, {**ctx, extra[0]: extra[1]})
 
 
-@pytest.mark.parametrize("where", [f"{REGION}:ACCOUNT:subnet/subnet-other", f"{REGION}:ACCOUNT:security-group/sg-other"])
-def test_the_checker_server_only_fits_in_the_closed_network(check, where):
-    assert not allowed(check, "ec2:RunInstances", where, dict(SESSION))
+@pytest.mark.parametrize("name", ["subnet", "group", "extra-group", "public", "big-root", "big-second-disk", "type"])
+def test_a_server_request_with_one_changed_value_is_refused(check, ports, name):
+    """요청의 ID와 크기가 판정까지 그대로 전달되는지도 함께 본다."""
+    assert any(not allowed(check, *r) for r in ports.altered[name])
 
 
 ORIGINAL = {**SESSION, **_tagged("ResourceTag", PLANNED)}
+TEMP_ACTIONS = [("ec2:AttachVolume", VOLUME), ("ec2:AttachVolume", INSTANCE), ("ec2:GetConsoleOutput", INSTANCE), ("ec2:TerminateInstances", INSTANCE), ("ec2:DeleteVolume", VOLUME),
+                ("ec2:DeleteSnapshot", SNAPSHOT)]
+
+
+@pytest.mark.parametrize("tags", [{**PLANNED, "purpose": "restore-check"}, {**PLANNED, "purpose": "restore-check", "provision-id": "plan-other", "cpc-owner": "student-0002"},
+                                  {**TEMP, "provision-id": aws_temps.temp_mark("plan-other")}, {"env": "test", "purpose": "restore-check"}],
+                         ids=["own-original", "other-students-original", "other-plans-temporary", "no-mark"])
+def test_the_purpose_tag_alone_never_makes_a_resource_temporary(check, tags):
+    """학생은 자기 원본에도 `purpose=restore-check`를 붙일 수 있다."""
+    ctx = {**SESSION, **_tagged("ResourceTag", tags)}
+    assert [a for a in TEMP_ACTIONS if allowed(check, *a, ctx)] == []
+
+
+def test_a_student_cannot_write_the_mark_or_the_fence():
+    """표식의 근거. 기관 설정 템플릿의 학생 정책이 두 키를 쓰거나 지우는 요청을 거부한다."""
+    text = (SCRIPT.parents[3] / "docs/02_technical-design/policies/IAM정책-기관설정-학생-v02.json").read_text(encoding="utf-8")
+    (rule,) = [st for st in json.loads(text)["Statement"] if st["Sid"] == "DenyWritingServiceOnlyTags"]
+    assert rule["Effect"] == "Deny" and rule["Resource"] == "*" and rule["Condition"].keys() == {"ForAnyValue:StringEqualsIgnoreCase"}
+    assert {"ec2:CreateTags", "ec2:DeleteTags", "ec2:RunInstances", "ec2:CreateVolume", "ec2:CreateSnapshot"} <= set(rule["Action"])
+    assert {"provision-id", "delete-lock"} <= set(rule["Condition"]["ForAnyValue:StringEqualsIgnoreCase"]["aws:TagKeys"])
+
+
+OTHER_LOCKS = ["true", "compare-" + "f" * 32, "compare-", ""]
+
+
+@pytest.mark.parametrize("value", OTHER_LOCKS)
+def test_the_check_role_keeps_locks_that_other_people_or_runs_wrote(check, value):
+    locked = {**ORIGINAL, "aws:ResourceTag/delete-lock": value, "aws:TagKeys": ["delete-lock"]}
+    assert not allowed(check, "ec2:DeleteTags", VOLUME, locked)
+    assert not allowed(check, "ec2:CreateTags", VOLUME, {**locked, "aws:RequestTag/delete-lock": f"compare-{RUN}"})      # 덮어쓰기
+
+
+def _trusted(template, rid, action, tags):
+    doc = _doc(template["Resources"][rid]["Properties"]["AssumeRolePolicyDocument"], PARAMS)
+    ctx = {"sts:ExternalId": PARAMS["ExternalId"], **_tagged("RequestTag", tags), **({"aws:TagKeys": list(tags)} if tags else {})}
+    return allowed({"Statement": [{**st, "Resource": "*"} for st in doc["Statement"]]}, action, "*", ctx)
+
+
+@pytest.mark.parametrize("rid", ["BackupRole", "CheckRole"])
+def test_the_roles_need_both_session_tags(template, rid):
+    both = {"provision-id": PLAN, "cpc-owner": OWNER}
+    for tags in (both, {**both, "check-run": RUN}):
+        assert _trusted(template, rid, "sts:AssumeRole", tags) and _trusted(template, rid, "sts:TagSession", tags)
+    for tags in ({}, {"provision-id": PLAN}, {"cpc-owner": OWNER}, {**both, "provision-id": ""}, {**both, "cpc-owner": ""}):
+        assert not _trusted(template, rid, "sts:AssumeRole", tags), tags
+    assert not _trusted(template, rid, "sts:TagSession", {**both, "team": "x"})
+
+
+@pytest.mark.parametrize("gone", ["provision-id", "cpc-owner"])
+def test_the_audit_log_is_closed_to_a_session_without_a_plan_or_owner(check, gone):
+    assert not allowed(check, "cloudtrail:LookupEvents", "*", {k: v for k, v in SESSION.items() if k != f"aws:PrincipalTag/{gone}"})
 
 
 @pytest.mark.parametrize("action, where", [("ec2:AttachVolume", VOLUME), ("ec2:DeleteVolume", VOLUME), ("ec2:DeleteSnapshot", SNAPSHOT), ("ec2:UnlockSnapshot", SNAPSHOT),
@@ -227,7 +312,8 @@ def test_removing_any_allow_condition_is_noticed(check, backup, sent):
     survived = []
     run = next(r for r in sent if r[0] == "ec2:RunInstances" and ":instance/" in r[1])
     with_role = (*run[:2], {**run[2], "ec2:InstanceProfile": "x"})
-    for doc, wrong in ((check, [*_wrong(sent), with_role]), (backup, _backup_wrong())):
+    relocked = ("ec2:CreateTags", VOLUME, {**ORIGINAL, "aws:ResourceTag/delete-lock": "true", "aws:RequestTag/delete-lock": f"compare-{RUN}", "aws:TagKeys": ["delete-lock"]})
+    for doc, wrong in ((check, [*_wrong(sent), with_role, relocked]), (backup, _backup_wrong())):
         for i, st in enumerate(doc["Statement"]):
             for op, kv in st.get("Condition", {}).items() if st["Effect"] == "Allow" else ():
                 for key in kv:
@@ -235,7 +321,7 @@ def test_removing_any_allow_condition_is_noticed(check, backup, sent):
                     del broken["Statement"][i]["Condition"][op][key]
                     if not any(allowed(broken, *w) for w in wrong):
                         survived.append((st["Sid"], op, key))
-    twice = {("UseAndRemoveOnlyTemporaryResources", "StringEquals", "aws:ResourceTag/purpose")}      # `DenyTouchingAnythingNotTemporary`가 한 번 더 막는다
+    twice = {("UseAndRemoveOnlyTemporaryResources", "StringEquals", "aws:ResourceTag/provision-id")}      # `DenyTouchingAnythingNotTemporary`가 한 번 더 막는다
     assert {s for s in survived if s[1:] != ("Null", "aws:TagKeys")} == twice, survived              # 태그 없는 요청은 요청 태그 비교가 이미 막는다
 
 
@@ -275,11 +361,13 @@ def test_the_network_is_closed(template):
     assert props["CheckerSecurityGroup"]["SecurityGroupEgress"] == [{"IpProtocol": "-1", "CidrIp": "127.0.0.1/32"}] and "SecurityGroupIngress" not in props["CheckerSecurityGroup"]
 
 
-def test_the_roles_trust_the_same_broker_as_the_main_template(script, template):
-    main = script.org.build_org()
+def test_the_roles_trust_only_the_broker_with_the_external_id(script, template):
     for rid in ("BackupRole", "CheckRole"):
-        assert template["Resources"][rid]["Properties"]["AssumeRolePolicyDocument"] == main["Resources"]["DeleteRole"]["Properties"]["AssumeRolePolicyDocument"]
-    assert template["Parameters"].items() <= main["Parameters"].items()
+        doc = _doc(template["Resources"][rid]["Properties"]["AssumeRolePolicyDocument"], PARAMS)
+        assert all(st["Principal"] == {"AWS": PARAMS["BrokerPrincipalArn"]} for st in doc["Statement"])
+        (assume,) = [st for st in doc["Statement"] if st["Action"] == "sts:AssumeRole"]
+        assert assume["Condition"]["StringEquals"] == {"sts:ExternalId": PARAMS["ExternalId"]}
+    assert template["Parameters"].items() <= script.org.build_org()["Parameters"].items()
 
 
 def test_it_fits_the_aws_limits(script, template):
