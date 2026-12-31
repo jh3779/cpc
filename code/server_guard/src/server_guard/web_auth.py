@@ -34,9 +34,8 @@ from typing import Any, Mapping, Protocol
 from .db import ENV_DB, Database
 from .login_store import SharedLogins
 from .plan_owner_store import PlanOwnerRefused, SharedPlanOwners
-from .web_history import ENV_WEB_DB
+from .web_history import ENV_AUTH, ENV_WEB_DB
 
-ENV_AUTH = "SERVER_GUARD_WEB_AUTH"
 ENV_CLIENT_ID = "SERVER_GUARD_GITHUB_CLIENT_ID"
 ENV_CLIENT_SECRET = "SERVER_GUARD_GITHUB_CLIENT_SECRET"
 ENV_ALLOWED = "SERVER_GUARD_ALLOWED_GITHUB_IDS"
@@ -239,9 +238,9 @@ class WebAuth:
             self._require_moved(plans)
 
     def _drop_sessions_of_the_other_store(self) -> None:
-        """로그인을 두는 곳이 바뀌었으면 앞서 쓰던 세션을 모두 지운다 — 그사이 회수한 사람의 옛 세션이 되살아나지 않게.
+        """로그인을 두는 곳이 바뀌었으면 앞서 쓰던 세션을 못 쓰게 한다 — 그사이 회수한 사람의 옛 세션이 되살아나지 않게.
         서버를 켤 때가 아니라 로그인 정보를 처음 쓰기 직전에 한다: 다른 설정이 틀려 시작하지 못하거나 설치 전에 불러와 보기만 하면 지우지 않는다.
-        파일의 `user_version`이 1이면 파일에 로그인을 두고 마지막으로 쓴 것이다."""
+        파일의 `user_version`이 1이면 파일에 로그인을 두고 마지막으로 쓴 것이다. 공용 DB의 행은 이 표시를 보고 공용 DB를 다시 쓸 때 지운다."""
         with self._settling:
             if self._settled:
                 return
@@ -295,7 +294,7 @@ class WebAuth:
             except Exception as exc:
                 raise AuthConfigError(f"{ENV_DB}가 올바르지 않다({type(exc).__name__})") from None
             plans, logins = SharedPlanOwners(database), SharedLogins(database)
-        idle = env.get("SERVER_GUARD_IDLE_SECONDS")                   # 서버를 만들면 옛 세션을 지우므로 설정 검사를 먼저 끝낸다
+        idle = env.get("SERVER_GUARD_IDLE_SECONDS")                   # 옛 세션은 로그인 정보를 처음 쓰기 직전에 지운다. 틀린 설정은 그 전에 여기서 거른다
         if idle and (not idle.isascii() or not idle.isdecimal() or not 0 < int(idle) <= SESSION_TTL.total_seconds()):
             raise AuthConfigError("invalid idle timeout")
         auth = cls(enabled=True, db_path=Path(db).expanduser(), client_id=client_id, allowed=frozenset(int(p) for p in parts), public_url=public,

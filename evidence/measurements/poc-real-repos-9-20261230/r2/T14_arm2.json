@@ -1,0 +1,565 @@
+{
+  "schema_version": "draft-1",
+  "case_id": "T14",
+  "arm": 2,
+  "commit": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "service_root": ".",
+  "rule_version": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "model_config": "gpt-6-luna",
+  "run_status": "success",
+  "stop_reason": null,
+  "errors": [
+    {
+      "code": "too_large",
+      "path": "yarn-error.log"
+    },
+    {
+      "code": "too_large",
+      "path": "yarn.lock"
+    },
+    {
+      "code": "too_large",
+      "path": "assets/refresh_token_rotation_flow_diagram.png"
+    }
+  ],
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/index.ts",
+          "line_start": 5,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "javascript",
+          "evidence": [
+            {
+              "path": "package.json",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        },
+        {
+          "value": "typescript",
+          "evidence": [
+            {
+              "path": "tsconfig.json",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "tsconfig.json",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": "start_command_unrecognized"
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "18",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 26,
+              "line_end": 26
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 26,
+          "line_end": 26
+        }
+      ],
+      "reason": "docker_base_image"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "express",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/app.ts",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/index.ts",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/index.ts",
+          "line_start": 1,
+          "line_end": 5
+        },
+        {
+          "path": "package.json",
+          "line_start": 12,
+          "line_end": 12
+        },
+        {
+          "path": "tsconfig.build.json",
+          "line_start": 6,
+          "line_end": 7
+        },
+        {
+          "path": "tsconfig.json",
+          "line_start": 11,
+          "line_end": 11
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 49,
+          "line_end": 49
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 64,
+          "line_end": 64
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 3000,
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 55,
+              "line_end": 55
+            },
+            {
+              "path": "src/config/config.ts",
+              "line_start": 11,
+              "line_end": 11
+            },
+            {
+              "path": "src/config/config.ts",
+              "line_start": 44,
+              "line_end": 44
+            },
+            {
+              "path": "src/index.ts",
+              "line_start": 5,
+              "line_end": 5
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 55,
+          "line_end": 55
+        },
+        {
+          "path": "src/config/config.ts",
+          "line_start": 11,
+          "line_end": 11
+        },
+        {
+          "path": "src/config/config.ts",
+          "line_start": 44,
+          "line_end": 44
+        },
+        {
+          "path": "src/index.ts",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "NODE_ENV",
+        "PORT",
+        "SERVER_URL",
+        "CORS_ORIGIN",
+        "ACCESS_TOKEN_SECRET",
+        "ACCESS_TOKEN_EXPIRE",
+        "REFRESH_TOKEN_SECRET",
+        "REFRESH_TOKEN_EXPIRE",
+        "REFRESH_TOKEN_COOKIE_NAME",
+        "MYSQL_DATABASE",
+        "MYSQL_ROOT_PASSWORD",
+        "DATABASE_URL",
+        "SMTP_HOST",
+        "SMTP_PORT",
+        "SMTP_USERNAME",
+        "SMTP_PASSWORD",
+        "EMAIL_FROM"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/config/config.ts",
+          "line_start": 9,
+          "line_end": 31
+        },
+        {
+          "path": "src/index.ts",
+          "line_start": 1,
+          "line_end": 5
+        },
+        {
+          "path": "prisma/schema.prisma",
+          "line_start": 8,
+          "line_end": 10
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "mysql",
+          "evidence": [
+            {
+              "path": "prisma/schema.prisma",
+              "line_start": 8,
+              "line_end": 10
+            },
+            {
+              "path": "src/config/prisma.ts",
+              "line_start": 9,
+              "line_end": 9
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "prisma/schema.prisma",
+          "line_start": 8,
+          "line_end": 10
+        },
+        {
+          "path": "src/config/prisma.ts",
+          "line_start": 9,
+          "line_end": 9
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "yarn",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "yarn.lock",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 11,
+          "line_end": 17
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 23,
+          "line_end": 23
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 46,
+          "line_end": 46
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 58,
+          "line_end": 58
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "confirmed",
+      "value": "yarn build",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 12,
+          "line_end": 12
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 23,
+          "line_end": 23
+        }
+      ],
+      "reason": null
+    },
+    "start_command": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "argv": [
+            "dumb-init",
+            "node",
+            "dist/index.js"
+          ],
+          "condition": "docker",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 64,
+              "line_end": 64
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 64,
+          "line_end": 64
+        }
+      ],
+      "reason": "dynamic_or_multi_step"
+    }
+  },
+  "measurements": {
+    "elapsed_ms": 25781,
+    "cpu_ms": 415,
+    "max_memory_mb": 101.8,
+    "modules": [
+      {
+        "module": "llm",
+        "calls": 5,
+        "elapsed_ms": 25542.8,
+        "cpu_ms": 177.4
+      },
+      {
+        "module": "analyze_stack",
+        "calls": 1,
+        "elapsed_ms": 8.4,
+        "cpu_ms": 8.4
+      },
+      {
+        "module": "analyze_entry_port",
+        "calls": 1,
+        "elapsed_ms": 0.7,
+        "cpu_ms": 0.7
+      },
+      {
+        "module": "analyze_env_db",
+        "calls": 1,
+        "elapsed_ms": 9.1,
+        "cpu_ms": 9.1
+      },
+      {
+        "module": "analyze_build_run",
+        "calls": 1,
+        "elapsed_ms": 1.7,
+        "cpu_ms": 1.7
+      },
+      {
+        "module": "list_files",
+        "calls": 1,
+        "elapsed_ms": 3.4,
+        "cpu_ms": 3.5
+      },
+      {
+        "module": "read_file",
+        "calls": 12,
+        "elapsed_ms": 17.6,
+        "cpu_ms": 17.6
+      },
+      {
+        "module": "search_files",
+        "calls": 4,
+        "elapsed_ms": 190.0,
+        "cpu_ms": 190.0
+      }
+    ],
+    "github_api_calls": 0
+  },
+  "usage": {
+    "calls": 5,
+    "input_tokens": 36595,
+    "output_tokens": 5015,
+    "cost_usd": 0.007081875,
+    "unmeasured_calls": 0,
+    "tool_calls": 17,
+    "tool_calls_rejected": 0
+  },
+  "llm_calls": [
+    {
+      "call_id": "0e2863ae3f024c18b46d8ab8e951a6f1",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:53:17.781337+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "efb2456df0e3335ffcda6069b786161e384ff85cda070a17a00aec76360f3474",
+      "usage": {
+        "prompt_tokens": 2900,
+        "completion_tokens": 87,
+        "total_tokens": 2987,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 2897
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 768
+    },
+    {
+      "call_id": "52d60d962b70484ba8085d1df3fbe423",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:53:19.028399+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "47fd9282f0a8f6f5311a1cd65e3dd0d84627dc17252e4de45fc75215b3d15cac",
+      "usage": {
+        "prompt_tokens": 3830,
+        "completion_tokens": 148,
+        "total_tokens": 3978,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 3827
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 46
+        }
+      },
+      "elapsed_ms": 1172
+    },
+    {
+      "call_id": "28f724e8734a4e5caf5b3d9c60932b50",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:53:22.240005+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "85593ab917ada269d902e596b4ea53834faba5218fff02b61777ed391b4605e5",
+      "usage": {
+        "prompt_tokens": 7205,
+        "completion_tokens": 549,
+        "total_tokens": 7754,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 3375,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 3375
+          },
+          "cached_tokens": 3827
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 369
+        }
+      },
+      "elapsed_ms": 3169
+    },
+    {
+      "call_id": "9ecb3832ecb74949be1b169f5436da25",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:53:24.538052+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "82622548ec73f5bd7ceb3cbd1bc4ccfcafd3f94e9a6d1eb9e603cea338acc06b",
+      "usage": {
+        "prompt_tokens": 10115,
+        "completion_tokens": 368,
+        "total_tokens": 10483,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 2910,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 2910
+          },
+          "cached_tokens": 7202
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 206
+        }
+      },
+      "elapsed_ms": 2197
+    },
+    {
+      "call_id": "872b15bd950d4ed38f750530b7640c0d",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:53:42.747981+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "7529467f5b141ec1a2ad58974d5788f2e02c8e3694d35d4d10aa08814af3d256",
+      "usage": {
+        "prompt_tokens": 12545,
+        "completion_tokens": 3863,
+        "total_tokens": 16408,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 2430,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 2430
+          },
+          "cached_tokens": 10112
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 3044
+        }
+      },
+      "elapsed_ms": 18026
+    }
+  ]
+}
