@@ -20,7 +20,7 @@ __all__ = ["mask_values"]
 
 _MAX_LINE = 1000                                                 # 이보다 긴 줄은 정규식이 느려진다
 _MISSES = 5                                                      # 백틱의 짝을 이만큼 못 찾으면 백틱 안의 백틱은 보지 않는다
-_CHECKS = 10                                                     # 잘못 읽은 백틱인지 살피는 횟수와, 그때 보는 글자 수
+_LOOKED = 100_000                                               # 잘못 읽은 백틱인지 살피는 글자 수의 합과, 한 번에 보는 글자 수
 _INSIDE_LENGTH = 5000
 _NEAR = 500                                                      # 여러 줄로 적은 조건식의 `?`를 찾는 거리
 _BARE_LIST = (".py", ".rb")                                  # 괄호 없이 `"A", "B"`로 목록을 만들고 `#`로 주석을 다는 언어. 자바스크립트의 쉼표 뒤는 별도의 식이다
@@ -919,8 +919,8 @@ def _read(text: str, style: str) -> tuple[list[re.Match[str]], str]:
             out.append(found[:found.index("/") + 1].replace("/", "x"))
             at = match.start() + found.index("/") + 1
             continue
-        if found[0] == "`" and style in ("//", "/") and checked < _CHECKS and not _AFTER.match(text, at):
-            checked += 1
+        if found[0] == "`" and style in ("//", "/") and checked < _LOOKED and not _AFTER.match(text, at):
+            checked += min(len(found), _INSIDE_LENGTH)
             if _cut_short(found[1:-1]):                          # 닫는 것으로 본 백틱이 값을 여는 백틱이다. 여는 것으로 본 백틱은 문자열이 아니다
                 out.append("x")
                 at = match.start() + 1

@@ -556,6 +556,7 @@ def test_a_value_over_several_lines_ends_where_it_ends(name, text, end):
     ("a.js", 'if (a) /[/*]/.test(b);\nconst %s = `*/\nhunter22abc\n`;'), ("a.js", 'const h = `\n안내\n`; const %s = [`hunter22abc`,\n  "hunter22abc"];'),
     ("a.js", 'log(`%s = [` + rows.join(sep) + `]`);\nconst token = "hunter22abc";'),
     ("a.js", 'const r = (a) / [%s = ["hunter22abc", "hunter22abc"]][0] / o.test("x");'), ("a.jsx", '<p>Use the ` key</p>\nconst %s = `hunter22abc`;'),
+    ("a.jsx", "<p>Use the ` key</p>\n" + "const u = `a`;\n" * 40 + 'const %s = [\n  `hunter22abc`,\n  "hunter22abc"\n];'), ("a.js", "if (a) f();\n/`/.exec(b) + /`/.source;\n" + "f(`a`, `b`);\n" * 40 + "const %s = `hunter22abc`;"),
     ("a.js", 'const o = { a: on ? 1 : 2,\n  %s: `\nhunter22abc\n` };'), ("a.js", 'let a = on ? 1 : 2;\nconst o = {\n  %s:\n    "hunter22abc" };'),
 ])
 def test_what_surrounds_a_list_does_not_show_it(name, text, key):
@@ -587,7 +588,7 @@ def test_a_known_token_beside_a_long_list_is_masked(text, key):
     ("a.js", 'const label = enabled ? // a ? b :\n  stripeKeyLive : "Hello there";'), ("a.js", 'const label = enabled ?\n  db_creds :\n  "Hello there";'),
     ("a.js", 'const m = url.match(/session_id=([^&]+)/) + "Hello there";'), ("a.js", "const sessionKeyPatterns = [\n  /^sk_live abc/,\n  /[/*]x/\n];"),
     ("a.py", 'def f():\n    """설명\n    token 설명"""\n    port = 8080\n    url = "postgres://db/app"'), ("a.ts", "const text = `안내\n${token}`;\nconst port = 8080;"),
-    ("a.js", 'const text = `\n안내\n`;\n/* 예시\n token = [\n*/\nconst conf = { port: "8080", host: "db.local" };'),
+    ("a.js", 'const text = `\n안내\n`;\n/* 예시\ntoken = [\n*/\nconst conf = {\n  port: "8080",\n  host: "db.local",\n};'),
 ])
 def test_a_condition_or_a_text_over_several_lines_is_kept(name, text):
     """여러 줄로 적은 조건식의 다른 선택지와, 비밀 낱말이 있는 줄에서 닫힌 설명 뒤의 코드는 값이 아니다."""
