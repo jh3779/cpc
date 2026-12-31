@@ -3,6 +3,7 @@
 SQL은 `?` 자리표시자로 쓰고 값은 반드시 인자로 넘긴다(문장 안에 `?`·`%` 글자를 넣지 않는다).
 기능별 읽기·쓰기 코드는 이 위에 따로 둔다. 시각은 UTC ISO 8601 글자, 금액은 `Decimal`로 다룬다.
 """
+import functools
 import os
 import re
 import sqlite3
@@ -16,6 +17,7 @@ ENV_DB = "SERVER_GUARD_DB"
 _SCHEMA = Path(__file__).with_name("schema")
 _MYSQL_DUPLICATE, _MYSQL_DEADLOCK = 1062, 1213
 _SQLITE_DUPLICATE = ("SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONSTRAINT_PRIMARYKEY")
+_ATTEMPTS = 5
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 
 
@@ -64,6 +66,19 @@ def timestamp(value):
 def is_deadlock(error):
     """MySQL이 교착한 한쪽을 골라 전부 되돌렸다. 저장된 것이 없어 다시 해도 된다."""
     return error.args[:1] == (_MYSQL_DEADLOCK,)
+
+
+def retried(method):
+    """겹치거나 교착해 저장된 것이 없으면 새 트랜잭션에서 다시 한다. 트랜잭션 하나로 끝나는 함수에만 붙인다."""
+    @functools.wraps(method)
+    def again(*args, **kwargs):
+        for attempt in range(_ATTEMPTS):
+            try:
+                return method(*args, **kwargs)
+            except Exception as error:
+                if attempt == _ATTEMPTS - 1 or not (isinstance(error, Duplicate) or is_deadlock(error)):
+                    raise
+    return again
 
 
 def money(value):
