@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .start_command import _exec_form, _final_stage, dockerfile_instructions
+from .start_command import dockerfile_exec_form, dockerfile_final_stage, dockerfile_instructions
 
 _SHELLS = frozenset({"sh", "bash", "dash", "ash", "zsh", "ksh"})
 _INIT_WRAPPERS = frozenset({"tini", "dumb-init"})
@@ -88,7 +88,7 @@ class _Branches:
 
 def _read_dockerfile(text: str) -> tuple[list[_Instruction], _Start | None, _Start | None]:
     """(명령 목록, 마지막 단계의 ENTRYPOINT, CMD)."""
-    entrypoint, command = (None if used is None else _Start(used[0], _exec_form(used[0]), used[1], used[2]) for used in _final_stage(text))
+    entrypoint, command = (None if used is None else _Start(used[0], dockerfile_exec_form(used[0]), used[1], used[2]) for used in dockerfile_final_stage(text))
     return dockerfile_instructions(text), entrypoint, command
 
 
