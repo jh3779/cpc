@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 
 import pytest
@@ -217,6 +218,9 @@ SPRING = "src/main/resources/application"
     ({f"{SPRING}.properties": "# spring.datasource.url=${DB_URL:jdbc:mysql://old/app}\nspring.datasource.url=jdbc:h2:mem:app\n"}, {"h2": [(f"{SPRING}.properties", 2)]}),
     ({f"{SPRING}.yml": "spring:\n  datasource:\n    # url: ${DB_URL:jdbc:mysql://old/app}\n    url: jdbc:h2:mem:app\n"}, {"h2": [(f"{SPRING}.yml", 4)]}),
     ({"db.py": 'import os, sqlite3\nDB_URL = os.getenv("DB_URL")  # "mysql://old/app"\nconn = sqlite3.connect("app.db")\n'}, {"sqlite": [("db.py", 3)]}),
+    # 문자열 안의 `#`은 주석이 아니다. 같은 따옴표를 겹쳐 쓴 것은 3.12부터 읽힌다
+    ({"db.py": 'import sqlite3\nlabel = f"{ \'# prod\' }"; conn = sqlite3.connect("app.db")\n'}, {"sqlite": [("db.py", 2)]}),
+    *([({"db.py": 'import sqlite3\nlabel = f"{ "# prod" }"\nconn = sqlite3.connect("app.db")\n'}, {"sqlite": [("db.py", 3)]})] if sys.version_info >= (3, 12) else []),
 ])
 def test_a_single_connected_database_is_confirmed(tmp_path, files, expected):
     response = analyze_env_db(_project(tmp_path, files))

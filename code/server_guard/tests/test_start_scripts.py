@@ -91,7 +91,8 @@ def test_names_the_script_takes_from_outside(text, names):
                                   "if a; then (exit 0); else V=1; fi\necho $V", "if a; then x=`exit 0`; else V=1; fi\necho $V",
                                   'sh -c "echo \\$IN"', 'sh -c "$COMMAND"', "sh -c \"cd /app && $COMMAND\"", "sh -c 'echo '\"$A\"' $IN'",
                                   "exec sh -c 'echo $IN'", "gosu app bash -lc 'echo $IN'", "bash -eo pipefail -c 'echo $IN'",
-                                  "su app -c 'echo $IN'", "trap 'echo $IN' EXIT"])
+                                  "su app -c 'echo $IN'", "trap 'echo $IN' EXIT",
+                                  "sh -c 'printenv IN'", "sh -c 'cd / && /usr/bin/env | sort'", "sh -c 'envsubst < a > b'"])       # `$` 없이 환경변수를 읽는다
 def test_names_that_cannot_be_settled_are_marked(text):
     assert shell_env(text).unnamed
 
@@ -99,6 +100,23 @@ def test_names_that_cannot_be_settled_are_marked(text):
 @pytest.mark.parametrize("text", [". ./lib.sh", "source lib.sh", "exec ./run.sh", "bash scripts/run", "exec gosu app ./run.sh", "exec bash scripts/run", "exec sh -c './run.sh'"])
 def test_calling_another_script_is_marked(text):
     assert shell_env(text).calls_script
+
+
+def test_a_word_that_only_looks_like_env_is_not_a_reader():
+    assert not shell_env("sh -c 'node --env-file=.env app.js --env dev && cat /app/env/x'").unnamed
+
+
+@pytest.mark.parametrize(("text", "runs"), [
+    ('set -e\nexec "$@"', True), ("exec $@", True), ('A=1 exec "${@}"', True),
+    ('if a; then exec node x.js; fi\nexec "$@"', True),
+    ('f() { shift; }\nf 1\nexec "$@"', True),                                 # 함수 안의 `shift`는 함수의 인자만 옮긴다
+    ("printf '%s\\n' \"$@\"", False), ('# exec "$@"', False), ("echo 'exec \"$@\"'", False), ("cat <<'E'\nexec \"$@\"\nE", False),
+    ('exec gosu app "$@"', False), ("exec '$@'", False),
+    ('if a; then exec "$@"; fi', False), ('[ a ] && exec "$@"', False), ('f() { exec "$@"; }', False),       # 늘 실행하는지 알 수 없다
+    ('set -- node "$@"\nexec "$@"', False), ('shift\nexec "$@"', False), ('[ a ] && set -- node "$@"\nexec "$@"', False),       # 첫 인자가 바뀐다
+])
+def test_whether_the_script_always_runs_what_it_was_given(text, runs):
+    assert shell_env(text).runs_arguments is runs
 
 
 def test_the_line_of_each_name_is_kept():
@@ -138,15 +156,41 @@ def test_a_script_that_cannot_be_traced_has_no_path(tmp_path, dockerfile):
 @pytest.mark.parametrize(("lines", "expected"), [
     ('ENV PATH=/usr/local/bin:/usr/bin\nENTRYPOINT ["start.sh"]', "bin.sh"),             # 작업 폴더에 같은 이름이 있어도 PATH에서 찾는다
     ('ENV PATH=/app:$PATH\nENTRYPOINT ["start.sh"]', "app.sh"),
-    ('ENV PATH=$PATH:/app\nENTRYPOINT ["start.sh"]', "bin.sh"),
     ('ENV PATH=/usr/bin\nENTRYPOINT ["start.sh"]', None),                               # PATH에 없으면 알 수 없다
     ('ENV PATH=$TOOLS:$PATH\nENTRYPOINT ["start.sh"]', None),
+    ('ENV PATH=/usr/local/bin\nARG PATH=/app\nENTRYPOINT ["start.sh"]', "bin.sh"),       # `ARG`는 이미지를 만들 때만 쓴다
+    ('ARG DIR=/app\nENV PATH=$DIR:/usr/bin\nENTRYPOINT ["start.sh"]', None), ('ARG PATH=/app\nENV PATH=$PATH:/usr/bin\nENTRYPOINT ["start.sh"]', None),
+    ('ARG DIR=/app\nENV TOOLS=$DIR\nENV PATH=$TOOLS\nENTRYPOINT ["start.sh"]', None),
+    ('ENV DIR=/usr/local\nENV PATH=${DIR}/bin\nENTRYPOINT ["start.sh"]', "bin.sh"),
     ('ENTRYPOINT ["./start.sh"]', "app.sh"), ('CMD ["sh", "start.sh"]', "app.sh"), ('CMD bash -e start.sh', "app.sh"),
-    ('CMD ["sh", "-c", "start.sh"]', "bin.sh"), ('CMD start.sh', "bin.sh"),
+    ('ENV PATH=$TOOLS:$PATH\nENTRYPOINT ["/bin/bash", "start.sh"]', "app.sh"),           # 셸은 PATH를 몰라도 작업 폴더의 파일을 연다
 ])
 def test_a_program_without_a_path_is_looked_up_in_path(tmp_path, lines, expected):
     root = _project(tmp_path, {"Dockerfile": f"FROM a\nWORKDIR /app\nCOPY app.sh /app/start.sh\nCOPY bin.sh /usr/local/bin/start.sh\n{lines}\n", "app.sh": "", "bin.sh": ""})
     assert [path for path, _ in _scripts(root)] == [expected]
+
+
+@pytest.mark.parametrize("lines", ['ENV PATH=$PATH:/app\nENTRYPOINT ["start.sh"]', 'ARG PATH=/app\nENTRYPOINT ["start.sh"]',
+                                   'CMD ["sh", "-c", "start.sh"]', 'CMD start.sh'])
+def test_a_name_two_files_share_is_not_settled_by_an_unknown_path(tmp_path, lines):
+    """기본 이미지의 PATH에 작업 폴더가 먼저 있을 수도 있다."""
+    root = _project(tmp_path, {"Dockerfile": f"FROM a\nWORKDIR /app\nCOPY app.sh /app/start.sh\nCOPY bin.sh /usr/local/bin/start.sh\n{lines}\n",
+                               "app.sh": "echo $APP_SETTING\n", "bin.sh": "echo $BIN_SETTING\n"})
+    found = find_start_scripts(root, lambda path: path.read_text(encoding="utf-8"))
+    assert [(script.path.name, script.runs) for script in found] == [("bin.sh", False), ("app.sh", False)]
+    assert (_env(root)["status"], [c["value"] for c in _env(root)["candidates"]]) == ("candidate", ["APP_SETTING", "BIN_SETTING"])
+
+
+@pytest.mark.parametrize(("copies", "certain"), [
+    ("COPY docker/start.sh /usr/local/bin/", True),
+    ("COPY . /app\nCOPY docker/start.sh /usr/local/bin/", False),               # 다른 폴더에도 같은 이름이 있다
+    ("COPY docker /app\nCOPY docker/start.sh /usr/local/bin/", True),           # 같은 파일을 두 자리에 넣었다
+    ("COPY docker/*.sh web/*.sh /usr/local/bin/", False),
+])
+def test_a_name_only_one_file_has_is_settled_by_the_usual_path(tmp_path, copies, certain):
+    root = _project(tmp_path, {"Dockerfile": f'FROM a\n{copies}\nENTRYPOINT ["start.sh"]\n', "docker/start.sh": "", "web/start.sh": ""})
+    found = find_start_scripts(root, lambda path: path.read_text(encoding="utf-8"))
+    assert [script.runs for script in found] == ([True] if certain else [False, False])
 
 
 def test_the_docker_rules_we_borrow_still_hold(tmp_path):
@@ -167,12 +211,17 @@ def test_the_docker_rules_we_borrow_still_hold(tmp_path):
     ('CMD ["gosu", "app", "/b.sh"]', [("b.sh", False)]),                      # 실행해 주지만 그런 명령을 모두 알지는 못한다
     ('ENTRYPOINT ["/a.sh"]\nCMD ["/b.sh"]', [("a.sh", True), ("b.sh", False)]),
     ('ENTRYPOINT ["/passes.sh"]\nCMD ["/b.sh"]', [("passes.sh", True), ("b.sh", True)]),
+    ('ENTRYPOINT ["/passes.sh"]\nCMD ["/b.sh", "/a.sh"]', [("passes.sh", True), ("b.sh", True), ("a.sh", False)]),       # 첫 인자만 실행한다
+    ('ENTRYPOINT ["/passes.sh"]\nCMD ["bash", "/b.sh", "/a.sh"]', [("passes.sh", True), ("b.sh", True), ("a.sh", False)]),
+    ('ENTRYPOINT ["/passes.sh"]\nCMD ["cat", "/b.sh"]', [("passes.sh", True), ("b.sh", False)]),
+    ('ENTRYPOINT ["/prints.sh"]\nCMD ["/b.sh"]', [("prints.sh", True), ("b.sh", False)]),
     ('CMD ["tini", "--", "bash", "/b.sh"]', [("b.sh", True)]),
     ('CMD cd / && MODE=1 ./b.sh', [("b.sh", True)]), ('CMD if [ -f /x ]; then ./b.sh; fi', [("b.sh", True)]),
     ('CMD cat /b.sh; /a.sh', [("b.sh", False), ("a.sh", True)]),
 ])
 def test_a_script_that_is_only_an_argument_may_not_run(tmp_path, start, expected):
-    root = _project(tmp_path, {"Dockerfile": f"FROM a\nCOPY . /\n{start}\n", "a.sh": "", "b.sh": "", "passes.sh": 'exec "$@"\n'})
+    root = _project(tmp_path, {"Dockerfile": f"FROM a\nCOPY . /\n{start}\n", "a.sh": "", "b.sh": "", "passes.sh": 'exec "$@"\n',
+                               "prints.sh": "printf '%s\\n' \"$@\"\n"})
     found = find_start_scripts(root, lambda path: path.read_text(encoding="utf-8"))
     assert [(script.path.name, script.runs) for script in found] == expected
 
