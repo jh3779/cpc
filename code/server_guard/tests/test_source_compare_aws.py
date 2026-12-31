@@ -12,7 +12,7 @@ from moto import mock_aws
 
 from server_guard.aws_temps import SETTLED_AFTER, creation_note
 from server_guard.executor import DurableIntentLog
-from server_guard.port import CloudError, CloudUnavailable
+from server_guard.port import AccessDenied, CloudError, CloudUnavailable
 from server_guard.restore_journal import CreationJournal
 from server_guard.audit import AuditLog
 from server_guard.source_compare import InMemoryCompareLedger, compared_source, recover_comparisons
@@ -194,3 +194,49 @@ def test_a_client_that_retries_is_refused(world):
     world.ebs = _Ebs([], attempts=5)
     with pytest.raises(ValueError):
         world.port()
+
+
+def _guarded(world):
+    """검사 역할처럼, 지금 값이 이 실행의 값일 때만 태그 삭제를 받아 준다(`IAM정책-기관백업-검사-v01.json`)."""
+    real = world.ec2.real
+
+    class Guarded:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def delete_tags(self, Resources, Tags):
+            if world.tags().get(FENCE_TAG) != f"compare-{RUN}":
+                raise ClientError({"Error": {"Code": "UnauthorizedOperation", "Message": ""}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "DeleteTags")
+            return real.delete_tags(Resources=Resources, Tags=Tags)
+    world.ec2.real = Guarded()
+
+
+def test_an_admin_lock_does_not_leave_the_cleanup_open_when_the_role_refuses(world):
+    """열린 채 남으면 관리자가 잠금을 푼 뒤에도 이 디스크를 다시 대조할 수 없다."""
+    _guarded(world)
+    world.real.create_tags(Resources=[world.volume], Tags=[{"Key": FENCE_TAG, "Value": "true"}])
+    assert world.hold() == "source_locked" and world.tags() == {FENCE_TAG: "true"} and not world.intents().pending()
+    world.real.delete_tags(Resources=[world.volume], Tags=[{"Key": FENCE_TAG}])
+    assert world.hold() is None and world.tags() == {}
+
+
+@pytest.mark.parametrize("volume_left", [True, False])
+def test_a_run_that_stopped_before_writing_the_fence_is_closed(world, volume_left):
+    _guarded(world)
+    world.intents().record(f"compare-{RUN}", "source_compare", world.volume)
+    if not volume_left:
+        world.tags = dict                                             # 없는 볼륨의 태그는 권한 판정에 쓸 수 없다
+        world.real.delete_volume(VolumeId=world.volume)
+    assert recover_comparisons(lambda run, volume: world.port(), world.intents()) == [] and not world.intents().pending()
+
+
+@pytest.mark.parametrize("blind", [False, True], ids=["still-there", "cannot-read"])
+def test_a_refusal_is_an_error_while_our_fence_may_remain(world, blind):
+    port = world.port()
+    port.set_fence(world.volume, f"compare-{RUN}")
+
+    def refuse(**kw):
+        raise ClientError({"Error": {"Code": "UnauthorizedOperation", "Message": ""}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "op")
+    world.ec2.real = SimpleNamespace(delete_tags=refuse, describe_volumes=refuse if blind else world.real.describe_volumes)
+    with pytest.raises(AccessDenied if blind else CloudUnavailable):
+        port.clear_fence(world.volume, f"compare-{RUN}")

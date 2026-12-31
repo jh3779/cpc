@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from .aws_temps import AwsTemps, aws_errors, creation_note, tag_spec
-from .port import CloudUnavailable, NotFound
+from .port import AccessDenied, CloudUnavailable, NotFound
 from .restore_journal import CreationJournal
 from .source_compare import SnapshotFacts
 
@@ -39,8 +39,11 @@ class AwsSourceCompare(AwsTemps):
 
     def clear_fence(self, volume_id: str, value: str) -> None:
         try:
-            with aws_errors():
-                self._ec2.delete_tags(Resources=[volume_id], Tags=[{"Key": FENCE_TAG, "Value": value}])   # 값을 함께 주면 그 값일 때만 지운다
+            try:
+                with aws_errors():
+                    self._ec2.delete_tags(Resources=[volume_id], Tags=[{"Key": FENCE_TAG, "Value": value}])   # 값을 함께 주면 그 값일 때만 지운다
+            except AccessDenied:
+                pass                                                 # 검사 역할은 지금 값이 이 실행의 값이 아니면 거부된다. 지울 것이 남았는지는 아래에서 읽어 정한다
             if self.fence(volume_id) == value:
                 raise CloudUnavailable("fence_not_cleared")
         except NotFound:
