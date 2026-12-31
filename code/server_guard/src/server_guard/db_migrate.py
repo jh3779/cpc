@@ -5,6 +5,7 @@
 웹·기관 원본은 읽기 전용으로 열고, 대상에는 한 트랜잭션으로 넣는다(실패하면 아무것도 남지 않는다).
 알림 원본은 옮기기 전에 쓰기를 막는 트리거를 건다(옛 worker가 다시 켜져도 새 알림을 잡지 못한다). 대상에 넣지 못하면 푼다.
 옮긴 뒤 서버를 켜기 전에 `--compare`로 웹 DB와 공용 DB의 내용을 한 행씩 비교한다(`compare`).
+`--check`는 서버를 멈추기 전에, 웹 DB에 옮기지 않은 것이 남았는지 읽기만 하고 알린다(`not_moved`).
 공용 DB를 쓰다가 설정을 뺀 동안 웹 DB에 생긴 계획은 `--add-plans`로 더한다(`add_plans`).
 로그인만 공용 DB에 두던 버전(#633)을 쓰다가 올릴 때는 웹 DB에 남은 작업 기록과 운영 변경 알림을 `--add-records`로 더한다(`add_records`).
 임대가 남은 전송(`sending`·`needs_check`)이 있으면 옮기지 않는다. 세션은 옮기지 않는다(모두 다시 로그인).
@@ -49,9 +50,9 @@ _COLUMNS = {
 def _require(db, path, tables, role, copied):
     """다른 SQLite 파일을 원본으로 받으면 빈 원본처럼 옮기고 성공하므로, 있어야 할 표나 열이 없으면 멈춘다."""
     present = set(tables)
-    if role == "web":    # 로그인을 끈 서버의 파일에는 history만 있다. 로그인 표는 셋이 함께 만들어진다
+    if role == "web":    # 로그인을 끈 서버의 파일에는 history만, 처음부터 공용 DB를 쓴 서버의 파일에는 로그인 표만 있다. 로그인 표는 셋이 함께 만들어진다
         login = {"users", "oauth_states", "plan_owners"}
-        required = {"history"} | (login if login & present else set())
+        required = login if login & present else {"history"}
     else:
         required = set(_ORG_COPIED)
     if missing := sorted(required - present):
@@ -369,6 +370,17 @@ def compare(target, web_path):
     return report
 
 
+def not_moved(target, web_path):
+    """공용 DB로 켜면 화면에서 사라질 웹 DB의 행을 표별로 센다. 읽기만 하고, 서버가 도는 중에 해도 된다.
+
+    공용 DB에만 있는 행과, 옮긴 뒤 서버가 고친 행은 세지 않는다. 사용자와 로그인 시도는 다시 로그인하면 생긴다.
+    """
+    report = compare(target, web_path)
+    left = {table: report[table]["missing"] for table in ("plan_owners", "history", "ops_watches", "ops_notices", "ops_history")}
+    left["plan_owners"] += report["plan_owners"]["different"]    # 주인이 다르면 웹 DB의 주인은 열지 못한다
+    return left
+
+
 def main(argv=None, env=None):
     env = os.environ if env is None else env
     parser = argparse.ArgumentParser(prog="python -m server_guard.db_migrate")
@@ -378,9 +390,10 @@ def main(argv=None, env=None):
     parser.add_argument("--add-plans", action="store_true", help="이미 옮긴 공용 DB에, 웹 DB에만 있는 계획의 주인만 더하고 옛 세션을 지운다")
     parser.add_argument("--add-records", action="store_true", help="로그인만 공용 DB에 두던 버전에서 올릴 때, 웹 DB에 남은 작업 기록과 운영 변경 알림을 더한다")
     parser.add_argument("--compare", action="store_true", help="옮긴 뒤 서버를 켜기 전에, 웹 DB와 공용 DB의 내용을 비교한다. 다르면 종료 코드 1")
+    parser.add_argument("--check", action="store_true", help="서버를 멈추기 전에, 웹 DB에 옮기지 않은 것이 남았는지 읽기만 하고 알린다. 남았으면 종료 코드 1")
     args = parser.parse_args(argv)
-    if args.add_plans + args.add_records + args.compare + bool(args.org or args.delivery) > 1:
-        parser.error("--add-plans, --add-records, --compare는 --web하고만 하나씩 쓴다")
+    if args.add_plans + args.add_records + args.compare + args.check + bool(args.org or args.delivery) > 1:
+        parser.error("--add-plans, --add-records, --compare, --check는 --web하고만 하나씩 쓴다")
     url = env.get(ENV_DB, "").strip()
     if not url:
         print(f"{ENV_DB}를 설정한다", file=sys.stderr)
@@ -395,6 +408,11 @@ def main(argv=None, env=None):
         if args.add_records:
             print(json.dumps(add_records(target, args.web), ensure_ascii=False, indent=2))
             return 0
+        if args.check:
+            report = not_moved(target, args.web)
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            print(f"옮기지 않은 행 {sum(report.values())}개", file=sys.stderr)
+            return 1 if any(report.values()) else 0
         if args.compare:
             report = compare(target, args.web)
             print(json.dumps(report, ensure_ascii=False, indent=2))
