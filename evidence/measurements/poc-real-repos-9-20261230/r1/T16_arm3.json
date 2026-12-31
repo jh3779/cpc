@@ -1,0 +1,780 @@
+{
+  "schema_version": "draft-1",
+  "case_id": "T16",
+  "arm": 3,
+  "commit": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "service_root": ".",
+  "rule_version": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "model_config": "gpt-6-luna",
+  "run_status": "success",
+  "stop_reason": null,
+  "errors": [],
+  "roles": {
+    "language": {
+      "run_status": "success",
+      "stop_reason": null,
+      "calls": 2,
+      "input_tokens": 3173,
+      "output_tokens": 173,
+      "elapsed_ms": 1658,
+      "tool_calls": 0,
+      "tool_calls_rejected": 0
+    },
+    "entrypoint": {
+      "run_status": "success",
+      "stop_reason": null,
+      "calls": 4,
+      "input_tokens": 9941,
+      "output_tokens": 1431,
+      "elapsed_ms": 9671,
+      "tool_calls": 7,
+      "tool_calls_rejected": 0
+    },
+    "db_env": {
+      "run_status": "success",
+      "stop_reason": null,
+      "calls": 5,
+      "input_tokens": 15131,
+      "output_tokens": 1339,
+      "elapsed_ms": 9111,
+      "tool_calls": 13,
+      "tool_calls_rejected": 0
+    },
+    "build_run": {
+      "run_status": "success",
+      "stop_reason": null,
+      "calls": 4,
+      "input_tokens": 13082,
+      "output_tokens": 698,
+      "elapsed_ms": 5505,
+      "tool_calls": 5,
+      "tool_calls_rejected": 0
+    }
+  },
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 31,
+          "line_end": 31
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 2,
+          "line_end": 2
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "1.11",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 14,
+          "line_end": 14
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "spring",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 31,
+          "line_end": 31
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "README.md",
+          "line_start": 26,
+          "line_end": 29
+        },
+        {
+          "path": "build.gradle",
+          "line_start": 45,
+          "line_end": 52
+        },
+        {
+          "path": "src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java",
+          "line_start": 6,
+          "line_end": 10
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 8080,
+          "evidence": [
+            {
+              "path": "README.md",
+              "line_start": 28,
+              "line_end": 31
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "README.md",
+          "line_start": 28,
+          "line_end": 31
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/java/com/circleci/demojavaspring/DemoJavaSpringApplication.java",
+          "line_start": 9,
+          "line_end": 10
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "src/main/resources/application.properties",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        },
+        {
+          "value": "h2",
+          "evidence": [
+            {
+              "path": "src/main/resources/application-local.properties",
+              "line_start": 1,
+              "line_end": 2
+            },
+            {
+              "path": "build.gradle",
+              "line_start": 45,
+              "line_end": 52
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "src/main/resources/application-local.properties",
+          "line_start": 1,
+          "line_end": 2
+        },
+        {
+          "path": "build.gradle",
+          "line_start": 45,
+          "line_end": 52
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "gradle",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "confirmed",
+      "value": "./gradlew build -x test",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".circleci/config.yml",
+          "line_start": 16,
+          "line_end": 18
+        }
+      ],
+      "reason": null
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_run_command"
+    }
+  },
+  "measurements": {
+    "elapsed_ms": 25945,
+    "cpu_ms": 444,
+    "max_memory_mb": 93.1,
+    "github_api_calls": 0,
+    "modules": [
+      {
+        "role": "language",
+        "module": "llm",
+        "calls": 2,
+        "elapsed_ms": 1652.1,
+        "cpu_ms": 50.1
+      },
+      {
+        "role": "language",
+        "module": "analyze_stack",
+        "calls": 1,
+        "elapsed_ms": 5.2,
+        "cpu_ms": 5.2
+      },
+      {
+        "role": "entrypoint",
+        "module": "llm",
+        "calls": 4,
+        "elapsed_ms": 9659.9,
+        "cpu_ms": 92.2
+      },
+      {
+        "role": "entrypoint",
+        "module": "analyze_entry_port",
+        "calls": 1,
+        "elapsed_ms": 0.3,
+        "cpu_ms": 0.3
+      },
+      {
+        "role": "entrypoint",
+        "module": "list_files",
+        "calls": 1,
+        "elapsed_ms": 3.4,
+        "cpu_ms": 3.4
+      },
+      {
+        "role": "entrypoint",
+        "module": "read_file",
+        "calls": 6,
+        "elapsed_ms": 5.7,
+        "cpu_ms": 5.7
+      },
+      {
+        "role": "db_env",
+        "module": "llm",
+        "calls": 5,
+        "elapsed_ms": 9060.0,
+        "cpu_ms": 117.8
+      },
+      {
+        "role": "db_env",
+        "module": "analyze_env_db",
+        "calls": 1,
+        "elapsed_ms": 5.6,
+        "cpu_ms": 5.6
+      },
+      {
+        "role": "db_env",
+        "module": "list_files",
+        "calls": 1,
+        "elapsed_ms": 2.7,
+        "cpu_ms": 2.7
+      },
+      {
+        "role": "db_env",
+        "module": "read_file",
+        "calls": 9,
+        "elapsed_ms": 11.8,
+        "cpu_ms": 11.8
+      },
+      {
+        "role": "db_env",
+        "module": "search_files",
+        "calls": 3,
+        "elapsed_ms": 23.5,
+        "cpu_ms": 23.5
+      },
+      {
+        "role": "build_run",
+        "module": "llm",
+        "calls": 4,
+        "elapsed_ms": 5486.6,
+        "cpu_ms": 97.4
+      },
+      {
+        "role": "build_run",
+        "module": "analyze_build_run",
+        "calls": 1,
+        "elapsed_ms": 0.6,
+        "cpu_ms": 0.6
+      },
+      {
+        "role": "build_run",
+        "module": "list_files",
+        "calls": 1,
+        "elapsed_ms": 3.7,
+        "cpu_ms": 3.7
+      },
+      {
+        "role": "build_run",
+        "module": "read_file",
+        "calls": 4,
+        "elapsed_ms": 12.3,
+        "cpu_ms": 12.3
+      }
+    ],
+    "parallel_estimate_ms": 9671
+  },
+  "usage": {
+    "calls": 15,
+    "input_tokens": 41327,
+    "output_tokens": 3641,
+    "cost_usd": 0.006986375,
+    "unmeasured_calls": 0,
+    "tool_calls": 25,
+    "tool_calls_rejected": 0
+  },
+  "llm_calls": [
+    {
+      "call_id": "6aa9a46ecaf04f65bb7fbedaaa596a65",
+      "role": "language",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:37:37.614006+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "b03f2d135ea92019d85f90a5a68d9d2f2e626531d6548481f1abaf5b769d58cc",
+      "usage": {
+        "prompt_tokens": 1462,
+        "completion_tokens": 20,
+        "total_tokens": 1482,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1459
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 579
+    },
+    {
+      "call_id": "3a71fa6e008e4f8cbc215d3a3ece7546",
+      "role": "language",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:37:38.668016+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "5c15190ea0081e209294f2ef5328fb5d52fb8a684ba1b4339c78d6478927c49c",
+      "usage": {
+        "prompt_tokens": 1711,
+        "completion_tokens": 153,
+        "total_tokens": 1864,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 249,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 249
+          },
+          "cached_tokens": 1459
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 1021
+    },
+    {
+      "call_id": "14d7e92729fc407587376501f90abac3",
+      "role": "entrypoint",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:37:39.362663+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "68e9955b6a4bc16ff1936943d93743159d3044f47b6cea987d89243076e723af",
+      "usage": {
+        "prompt_tokens": 1421,
+        "completion_tokens": 21,
+        "total_tokens": 1442,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1418
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 669
+    },
+    {
+      "call_id": "14a6dcdeadd846d3ae9407a8bebabd6b",
+      "role": "entrypoint",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:37:40.280440+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "f92b1ff521b412e54a50f192e931547314e2f996e591c25b134ca941e454926a",
+      "usage": {
+        "prompt_tokens": 1535,
+        "completion_tokens": 81,
+        "total_tokens": 1616,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1532
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 56
+        }
+      },
+      "elapsed_ms": 892
+    },
+    {
+      "call_id": "0764c44d252840009d67849c0a5674f3",
+      "role": "entrypoint",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:37:42.181546+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "6496496fcc6987b833e99f957f57821f2f79d0da06d2b6f07ab3e092c6ce34d1",
+      "usage": {
+        "prompt_tokens": 1872,
+        "completion_tokens": 199,
+        "total_tokens": 2071,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 337,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 337
+          },
+          "cached_tokens": 1532
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 31
+        }
+      },
+      "elapsed_ms": 1875
+    },
+    {
+      "call_id": "ae5092dd84b14dfe856236f01ae1041d",
+      "role": "entrypoint",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:37:48.337809+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "8e38e3bccd175c897942f6b07f634927a0465621d04ec0b8d39bc20127d307fc",
+      "usage": {
+        "prompt_tokens": 5113,
+        "completion_tokens": 1130,
+        "total_tokens": 6243,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 3241,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 3241
+          },
+          "cached_tokens": 1869
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 975
+        }
+      },
+      "elapsed_ms": 6127
+    },
+    {
+      "call_id": "88ac580de035433b99a1511dc0bfff0e",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:37:49.149816+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "314abc735daccba2a9227bbdc6a0ec05187755927ef0c380d281b63c6700781b",
+      "usage": {
+        "prompt_tokens": 1617,
+        "completion_tokens": 21,
+        "total_tokens": 1638,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1614
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 784
+    },
+    {
+      "call_id": "2fe0e0a820534a07b17b951a43c03fa3",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:37:50.069861+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "786c10eef6f8a17768129a28d1e0e6dd712398df849e1e10965b12f194891e02",
+      "usage": {
+        "prompt_tokens": 1765,
+        "completion_tokens": 82,
+        "total_tokens": 1847,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 148,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 148
+          },
+          "cached_tokens": 1614
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 57
+        }
+      },
+      "elapsed_ms": 887
+    },
+    {
+      "call_id": "23b78ceb8dc941b1adb3999a96c8ec36",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:37:51.485130+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "7cccb3912a4251e05874d4186cb855832769d636c47b604fe87167177a033be7",
+      "usage": {
+        "prompt_tokens": 2103,
+        "completion_tokens": 221,
+        "total_tokens": 2324,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 338,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 338
+          },
+          "cached_tokens": 1762
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 24
+        }
+      },
+      "elapsed_ms": 1390
+    },
+    {
+      "call_id": "d2158bc556c64d8dbf20a2b7ded110a3",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:37:54.495686+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "894929ae7c53891511f95a4be0f0131439bc93d7a079edb7adf6b5f38c92c7fe",
+      "usage": {
+        "prompt_tokens": 4061,
+        "completion_tokens": 522,
+        "total_tokens": 4583,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 1958,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 1958
+          },
+          "cached_tokens": 2100
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 334
+        }
+      },
+      "elapsed_ms": 2972
+    },
+    {
+      "call_id": "0ffdda95e6cc47348d9e471d9b4240c4",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:37:57.442770+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "f5d27cd45e1dfa6c3ff29c39143093e86d9c2b88d10ba772e1617e5ee85be668",
+      "usage": {
+        "prompt_tokens": 5585,
+        "completion_tokens": 493,
+        "total_tokens": 6078,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 1524,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 1524
+          },
+          "cached_tokens": 4058
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 338
+        }
+      },
+      "elapsed_ms": 2888
+    },
+    {
+      "call_id": "bb67919d6876494f88702fc91eb1e11e",
+      "role": "build_run",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:37:58.077477+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "11cf3027c93b651e1356230f16460c6b341d12aa6e3762bf120e0b1925c6d991",
+      "usage": {
+        "prompt_tokens": 1703,
+        "completion_tokens": 21,
+        "total_tokens": 1724,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1700
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 601
+    },
+    {
+      "call_id": "c923b51532924c2e920120d2118c1ca3",
+      "role": "build_run",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:37:58.828452+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "dd5f33ebc98c70409c4eb6c0547ccfece1d42e2e26f4fffa8673a15152549b62",
+      "usage": {
+        "prompt_tokens": 1871,
+        "completion_tokens": 53,
+        "total_tokens": 1924,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 168,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 168
+          },
+          "cached_tokens": 1700
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 28
+        }
+      },
+      "elapsed_ms": 726
+    },
+    {
+      "call_id": "03d3f1d3d79546ae877d14a128a2b0f2",
+      "role": "build_run",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:37:59.902653+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "7806c40a80ced80126ef564fd4fefdda87fa62ce88183ec856340eb540dcc46c",
+      "usage": {
+        "prompt_tokens": 2180,
+        "completion_tokens": 138,
+        "total_tokens": 2318,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 309,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 309
+          },
+          "cached_tokens": 1868
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 33
+        }
+      },
+      "elapsed_ms": 1044
+    },
+    {
+      "call_id": "15ed073a10bc43a2972203ca5e22831a",
+      "role": "build_run",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:38:02.952141+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "0644c3426a13ecbc485ea3e4faa9ac4bbb7c475372e0a11f7c013e4ec740aa33",
+      "usage": {
+        "prompt_tokens": 7328,
+        "completion_tokens": 486,
+        "total_tokens": 7814,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 5148,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 5148
+          },
+          "cached_tokens": 2177
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 372
+        }
+      },
+      "elapsed_ms": 3010
+    }
+  ]
+}
