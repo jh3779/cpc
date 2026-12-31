@@ -82,8 +82,22 @@ class DeleteWatchLog(DurableRecords):
                 if other["volume_id"] == row["volume_id"] and other["closed"] is None and not other["delete_request_id"] and not other["restore_reason"]:
                     other["closed"] = "not_deleted"
 
-    def begin_restore(self, watch_id: str, reason: str, now: datetime) -> bool:
-        """되살리기를 부르기 직전에 남긴다. 관리자가 먼저 그만두기로 했으면 False이고, 그러면 부르지 않는다."""
+    def restore(self, watch_id: str, reason: str, now: datetime, call: Callable[[], None]) -> None:
+        """되살리는 이유를 남기고 `call`을 부른다. 관리자가 먼저 그만두기로 했으면 부르지 않는다. `call`은 예외를 내지 않아야 하고 이 기록을 쓰면 안 된다.
+
+        저장만 안 될 때는 잠근 채로 다시 확인하고 부른 뒤 예외를 낸다. 그만두는 결정은 부르기 전이나 뒤에만 들어온다. 읽지도 못하면 그만뒀는지 알 수 없어 부르지 않는다."""
+        try:
+            if not self._begin(watch_id, reason, now):
+                return
+        except CloudUnavailable:
+            with self._rows() as rows:
+                if next(r for r in rows if r["id"] == watch_id)["closed"] is not None:
+                    return
+                call()
+            raise
+        call()
+
+    def _begin(self, watch_id: str, reason: str, now: datetime) -> bool:
         with self._rows() as rows:
             row = next(r for r in rows if r["id"] == watch_id)
             if row["closed"] is None:
@@ -92,7 +106,7 @@ class DeleteWatchLog(DurableRecords):
         return False
 
     def not_deleted(self, watch_id: str) -> None:
-        """삭제 요청이 확실히 거절됐을 때만 부른다. 결과를 모르면 부르지 않는다."""
+        """삭제 요청이 확실히 거절됐을 때만 부른다. 결과를 모르면 부르지 않는다. 정기 확인은 스스로 이렇게 닫지 않는다."""
         self.update(watch_id, closed="not_deleted")
 
     def give_up(self, watch_id: str, *, admin: str, reason: str) -> bool:
@@ -169,18 +183,17 @@ class _Review:
             return None
 
     def _still_here(self) -> None:
-        """볼륨이 있다. 지운 적이 있으면 돌아온 것이고, 없으면 6일째에 닫는다. 되살린 이유를 저장하지 못했을 수 있어 이유만 보고 정하지 않는다."""
+        """볼륨이 있다. 지운 적이 있으면 돌아온 것이다. 지운 증거가 6일째에도 없으면 지우지 않았다고 단정하지 않고 관리자에게 맡긴다."""
         back = bool(self._row["restore_reason"] or (self._row["delete_request_id"] and self._age >= _CHECKS[0]))   # 요청 직후에는 아직 보일 수 있다
         if not back:
             if self._age < _LAST:
                 return
             try:
                 back = any(e.error_code is None for e in self._delete_calls())
-            except Exception:                             # noqa: BLE001
-                self._alert("delete_result_unknown", None, self._row["approver"])
-                return
+            except Exception:                             # noqa: BLE001 — 읽지 못한 것도 증거가 없는 것이다
+                back = False
         if not back:
-            self._save(closed="not_deleted")
+            self._alert("delete_result_unknown", None, self._row["approver"])
         elif self._alert("restored", None, self._row["approver"]):
             self._save(closed="restored")
 
@@ -211,20 +224,31 @@ class _Review:
 
     def _restore(self, reason: str, place: Place | None) -> None:
         """기록을 저장하지 못해도 되살리기와 두 관리자의 알림까지 마친 뒤에 예외를 낸다."""
+        sent: list[bool] = []                             # 비어 있으면 부르지 않았다. 아니면 받아들여졌는지
+
+        def call() -> None:
+            try:
+                self._port.restore(self._volume)
+                sent.append(True)
+            except Exception:                             # noqa: BLE001 — 어떤 실패든 알리고 다음에 다시 부른다
+                sent.append(False)
+
         unsaved: CloudUnavailable | None = None
         try:
-            if not self._log.begin_restore(self._row["id"], reason, self._now):
-                return
+            self._log.restore(self._row["id"], reason, self._now, call)
         except CloudUnavailable as exc:
             unsaved = exc
-        try:
-            self._port.restore(self._volume)
-        except Exception:                                 # noqa: BLE001 — 어떤 실패든 알리고 다음에 다시 부른다
-            for admin in (self._row["approver"], self._row["other_admin"]):
-                try:
-                    self._alert("restore_failed", place and place.leaves_bin_at, admin)
-                except CloudUnavailable as exc:
-                    unsaved = exc
+        if sent == [False]:
+            code = "restore_failed"
+        elif unsaved is not None:
+            code = "restore_not_recorded" if sent else "restore_on_hold"
+        else:
+            return
+        for admin in (self._row["approver"], self._row["other_admin"]):
+            try:
+                self._alert(code, place and place.leaves_bin_at if code != "restore_not_recorded" else None, admin)
+            except CloudUnavailable as exc:
+                unsaved = exc
         if unsaved is not None:
             raise unsaved
 

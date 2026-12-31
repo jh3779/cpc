@@ -1,6 +1,7 @@
 """삭제 뒤 확인과 자동 되살리기(D-149 ⑥). 시계를 옮기며 1시간마다 부르는 운영을 흉내 낸다."""
 from __future__ import annotations
 
+import fcntl
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -214,22 +215,96 @@ def test_the_last_check_reports_a_volume_that_is_not_in_the_bin(world, where, co
         assert world.run(6 * DAY + 2 * HOUR) == [] and world.closed() == ["unchanged"]
 
 
-def test_a_volume_that_was_never_deleted_is_only_closed_at_the_end(world):
+def _disk_full(*args):
+    raise OSError("disk full")
+
+
+def test_a_live_volume_without_any_evidence_is_left_to_the_admin(world):
+    """지운 기록이 없다는 것만으로 「지우지 않음」이라고 하지 않는다. 기록이 늦거나 빠졌을 수 있다."""
+    wid = world.reserve(request_id=None)
+    world.where, world.recorded = "live", []
+    assert world.run(5 * DAY) == [VOL] and not world.mail
+    assert world.run(6 * DAY) == [VOL] and world.mail == [("kim", "delete_result_unknown", None)]
+    world.log().give_up(wid, admin="kim", reason="볼륨이 그대로 있음")
+    assert world.log().open() == []
+
+
+def test_a_volume_restored_without_any_record_left_is_not_called_undeleted(world, monkeypatch):
+    """요청 ID도, 되살린 이유도, 호출 기록도 없다."""
     world.reserve(request_id=None)
-    world.where, world.recorded = "live", None
-    assert world.run(6 * DAY - HOUR) == [VOL]
-    assert world.run(6 * DAY) == [] and world.closed() == ["not_deleted"] and not world.restored_at
+    world.recorded, world.now = [], DELETED + 6 * DAY
+    monkeypatch.setattr(DeleteWatchLog, "_save", _disk_full)
+    with pytest.raises(CloudUnavailable):
+        review_deletions(world, world.log(), world.notify, world.now)
+    assert world.where == "live"
+    monkeypatch.undo()
+    world.now += HOUR
+    assert review_deletions(world, world.log(), world.notify, world.now) == [VOL] and world.mail[-1] == ("kim", "delete_result_unknown", None)
+
+
+@pytest.mark.parametrize("given_up", [True, False])
+def test_nothing_is_restored_while_the_log_cannot_be_read(world, monkeypatch, given_up):
+    wid, real = world.reserve(), world.attach_events
+    def then_unreadable(*args):
+        if given_up:
+            assert world.log().give_up(wid, admin="lee", reason="필요 없음") is False
+        monkeypatch.setattr(DeleteWatchLog, "_load", _disk_full)
+        return real(*args)
+    world.attached, world.now = [Event(DELETED, "AttachVolume", VOL, "a")], DELETED + HOUR
+    monkeypatch.setattr(world, "attach_events", then_unreadable)
+    with pytest.raises(CloudUnavailable):
+        review_deletions(world, world.log(), world.notify, world.now)
+    assert not world.restored_at and world.mail == [(a, "restore_on_hold", DELETED + 7 * DAY) for a in ("kim", "lee")]
+    monkeypatch.undo()
+    world.now += HOUR
+    world.run(3 * HOUR)
+    assert bool(world.restored_at) is not given_up
+
+
+def test_giving_up_between_the_failed_save_and_the_restore_is_final(world, monkeypatch):
+    wid, real = world.reserve(), DeleteWatchLog._save
+    def fail_once_then_give_up(log, records):
+        monkeypatch.setattr(DeleteWatchLog, "_save", real)
+        raise OSError("disk full")
+    begin = DeleteWatchLog._begin
+    def begin_then_give_up(log, *args):
+        try:
+            return begin(log, *args)
+        finally:
+            assert world.log().give_up(wid, admin="lee", reason="필요 없음") is False
+    world.attached, world.now = [Event(DELETED, "AttachVolume", VOL, "a")], DELETED + HOUR
+    monkeypatch.setattr(world, "attach_events", lambda *a: monkeypatch.setattr(DeleteWatchLog, "_save", fail_once_then_give_up) or world.attached)
+    monkeypatch.setattr(DeleteWatchLog, "_begin", begin_then_give_up)
+    review_deletions(world, world.log(), world.notify, world.now)
+    assert not world.restored_at and world.closed() == ["given_up"]
+
+
+def test_giving_up_waits_for_an_unrecorded_restore_already_being_sent(world, monkeypatch):
+    world.reserve()
+    held = []
+    def restore(volume_id):
+        with open(f"{world.path}.lock") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                held.append(volume_id)
+    world.attached, world.now = [Event(DELETED, "AttachVolume", VOL, "a")], DELETED + HOUR
+    monkeypatch.setattr(world, "restore", restore)
+    monkeypatch.setattr(DeleteWatchLog, "_save", _disk_full)
+    with pytest.raises(CloudUnavailable):
+        review_deletions(world, world.log(), world.notify, world.now)
+    assert held == [VOL]
 
 
 def test_a_lost_reason_does_not_stop_the_restore(world, monkeypatch):
     world.reserve()
     world.attached = [Event(DELETED, "AttachVolume", VOL, "a")]
     world.now += HOUR
-    monkeypatch.setattr(DeleteWatchLog, "update", lambda *a, **k: (_ for _ in ()).throw(CloudUnavailable("disk")))
-    monkeypatch.setattr(DeleteWatchLog, "begin_restore", lambda *a, **k: (_ for _ in ()).throw(CloudUnavailable("disk")))
+    monkeypatch.setattr(DeleteWatchLog, "_save", _disk_full)
     with pytest.raises(CloudUnavailable):                                          # 되살렸어도 기록하지 못했다는 것은 부른 쪽이 안다
         review_deletions(world, world.log(), world.notify, world.now)
-    assert world.where == "live"
+    assert world.where == "live" and world.mail == [("kim", "restore_not_recorded", None), ("lee", "restore_not_recorded", None)]
+    world.mail.clear()
     monkeypatch.undo()                                                             # 다시 시작하면 저장된 내용만 남는다
     world.now += HOUR
     assert world.run(3 * HOUR) == [] and world.closed() == ["restored"] and world.mail == [("kim", "restored", None)]
@@ -259,8 +334,7 @@ def test_both_admins_are_told_even_if_the_first_alert_cannot_be_recorded(world, 
     world.reserve()
     world.attached, world.restore_fails = [Event(DELETED, "AttachVolume", VOL, "a")], True
     world.now += HOUR
-    for name in ("update", "begin_restore"):
-        monkeypatch.setattr(DeleteWatchLog, name, lambda *a, **k: (_ for _ in ()).throw(CloudUnavailable("disk")))
+    monkeypatch.setattr(DeleteWatchLog, "_save", _disk_full)
     with pytest.raises(CloudUnavailable):
         review_deletions(world, world.log(), world.notify, world.now)
     assert [admin for admin, code, _ in world.mail if code == "restore_failed"] == ["kim", "lee"]
@@ -369,7 +443,7 @@ def test_an_accepted_deletion_does_not_undo_the_admins_decision(world):
 
 def test_a_restore_under_way_is_not_ended_by_a_later_deletion(world):
     first, second = world.reserve(request_id=None), world.reserve(request_id=None)
-    assert world.log().begin_restore(first, "attached_before_delete", world.now)
+    world.log().restore(first, "attached_before_delete", world.now, lambda: None)
     world.log().deleted(second, "req-1")
     assert world.closed() == [None, None]
 
