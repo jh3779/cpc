@@ -19,6 +19,7 @@ from .secret_values import REDACTED, redact_secrets
 __all__ = ["mask_values"]
 
 _MAX_LINE = 1000                                                 # 이보다 긴 줄은 정규식이 느려진다
+_NESTED = 20                                                     # 긴 줄에서 닫히지 않은 괄호를 바깥부터 이만큼만 본다
 _MISSES = 5                                                      # 백틱의 짝을 이만큼 못 찾으면 백틱 안의 백틱은 보지 않는다
 _LOOKED = 100_000                                               # 잘못 읽은 백틱인지 살피는 글자 수의 합과, 한 번에 보는 글자 수
 _INSIDE_LENGTH = 5000
@@ -126,6 +127,8 @@ _PIECES = {"#": re.compile(_PIECE + r"|`(?:\\.|[^`\\\n])*`|(#.*)"),             
 # 잘못 읽었을지 모르는 백틱 문자열의 안쪽을 볼 때. 문자열과 주석이 모두 한 줄에서 끝난다
 _INSIDE = re.compile(_PIECE.replace(r"[\s\S]", ".").replace(r"[^\\])*?", r"[^\\\n])*?") + r"|/\*[^*\n]*\*/|//.*")
 _AFTER = re.compile(r"\s*(?:[;,.)\]}+?:&|=<>!]|$)")              # 문자열이 끝난 뒤에 올 수 있는 글자
+# 여러 줄을 품은 백틱 문자열은 더 좁게 본다. `!값`과 `+값`처럼 기호에 글자가 붙어 있으면 값의 첫 글자일 수 있다
+_AFTER_LINES = re.compile(r"\s*(?:[;,.)\]}+?:&|=<>](?!\w)|\.\w+\(|!(?=[=.;,)\]])|$)|\s+[;,.)\]}+?:&|=<>!]")
 # 백틱 안의 백틱을 보지 않고 읽는 것. 닫히지 않은 백틱이 있는 글에서 백틱마다 끝까지 다시 찾으면 느려진다
 _FLAT = {style: re.compile(_PIECES[style].pattern.replace(_SCRIPT, f"|{_PLAIN_TEMPLATE}|" + _REGEX)) for style in ("//", "/")}
 _OUTER = re.compile(_DIRECT.pattern.replace(r"\s*", r"[ \t]*"))  # 파일 전체에서 볼 때는 다음 줄까지 넘어가지 않는다
@@ -398,8 +401,8 @@ def _masked_code(lines: list[str], bare: bool, tight: bool, style: str) -> list[
             out.append(REDACTED)
             short, plain = _shortened(line, blank[begins[number]:begins[number] + len(line)])
             stack = None if stack is None else _walk(plain, stack)
-            if stack is None:                                    # 값이 다음 줄로 이어지거나, 앞의 값이 끝나고 새 값이 시작할 수 있다. 줄여도 길면 끝부분만 본다
-                stack, start = _opened(short[-_MAX_LINE:], plain[-_MAX_LINE:], bare, _following(lines, blank, begins, number), ""), _outset(line, plain)
+            if stack is None:                                    # 값이 다음 줄로 이어지거나, 앞의 값이 끝나고 새 값이 시작할 수 있다
+                stack, start = _opened_long(short, plain, bare, _following(lines, blank, begins, number)), _outset(line, plain)
             continue
         at = 0 if until is None else until - begins[number]      # 앞줄에서 이어진 문자열이 이 줄에서 닫힌 자리
         head, joined = REDACTED + _mark(line[:at]) if at else "", at
@@ -501,6 +504,22 @@ def _opened(line: str, plain: str, bare: bool, following: str, near: str) -> lis
     if loose and not chosen and not (bare and loose.group(3) and not loose.group(1)):
         return ["("] if plain.rstrip().endswith("(") else []
     return None
+
+
+def _opened_long(line: str, plain: str, bare: bool, following: str) -> list[str] | None:
+    """긴 줄의 `_opened`. 줄이 끝나도 닫히지 않은 괄호마다 그 앞 1,000자를, 없으면 줄의 끝 1,000자를 본다."""
+    left: list[int] = []
+    for found in _BRACKET.finditer(plain):
+        if found.group() in "([{":
+            left.append(found.start())
+        elif left:
+            left.pop()
+    for order, at in enumerate(left[:_NESTED], 1):
+        since = max(0, at + 1 - _MAX_LINE)
+        stack = _opened(line[since:at + 1], plain[since:at + 1], bare, "", "")
+        if stack is not None:
+            return stack + [plain[more] for more in left[order:]]
+    return _opened(line[-_MAX_LINE:], plain[-_MAX_LINE:], bare, following, "")
 
 
 def _walk(plain: str, stack: list[str], begins: bool = False) -> list[str] | None:
@@ -918,7 +937,7 @@ def _read(text: str, style: str) -> tuple[list[re.Match[str]], str]:
             out.append(found[:found.index("/") + 1].replace("/", "x"))
             at = match.start() + found.index("/") + 1
             continue
-        if found[0] == "`" and style in ("//", "/") and checked < _LOOKED and not _AFTER.match(text, at):
+        if found[0] == "`" and style in ("//", "/") and checked < _LOOKED and not (_AFTER_LINES if "\n" in found else _AFTER).match(text, at):
             checked += min(len(found), _INSIDE_LENGTH)
             if _cut_short(found[1:-1]):                          # 닫는 것으로 본 백틱이 값을 여는 백틱이다. 여는 것으로 본 백틱은 문자열이 아니다
                 out.append("x")
