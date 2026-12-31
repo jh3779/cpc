@@ -37,21 +37,34 @@ class ExpiryNotice:
     dashboard_url: str
     # 서버가 기록한 만든 사람의 Discord 숫자 ID(D-120 ③). 없으면 멘션 없이 올린다(설계 6-2절).
     creator_discord_id: str | None = None
+    # 글(`text`) 안에 적은 다른 멘션: 만든 사람의 다른 계정, 승인자, 관리자
+    also_mention: tuple[str, ...] = ()
+    # 대시보드 링크 버튼의 이름. 있으면 `text`가 완성된 글이라 멘션과 주소를 덧붙이지 않는다
+    link_button: str | None = None
 
     def __post_init__(self) -> None:
         if self.creator_discord_id is not None and not SNOWFLAKE.fullmatch(self.creator_discord_id):
             raise ValueError("만든 사람 ID는 Discord 숫자 ID여야 합니다")
+        if not all(SNOWFLAKE.fullmatch(person) for person in self.also_mention):
+            raise ValueError("멘션할 사람 ID는 Discord 숫자 ID여야 합니다")
 
     @property
     def allowed_mentions(self) -> dict:
-        # parse: []는 그대로 두고 만든 사람 한 명만 연다. 본문 속 @everyone 등은 호출되지 않는다.
-        if self.creator_discord_id is None:
-            return {"parse": []}
-        return {"parse": [], "users": [self.creator_discord_id]}
+        # parse: []는 그대로 두고 적어 둔 사람만 연다. 본문 속 @everyone 등은 호출되지 않는다.
+        people = list(dict.fromkeys(person for person in (self.creator_discord_id, *self.also_mention) if person))
+        return {"parse": [], "users": people} if people else {"parse": []}
+
+    @property
+    def components(self) -> list[dict]:
+        """대시보드로 가는 링크 버튼. 누름이 서버로 오지 않아 서명 검사 없이 쓸 수 있다."""
+        if self.link_button is None:
+            return []
+        return [{"type": 1, "components": [{"type": 2, "style": 5, "label": self.link_button, "url": self.dashboard_url}]}]
 
     def render(self, notice_id: str) -> str:
         mention = f"<@{self.creator_discord_id}> " if self.creator_discord_id else ""
-        content = f"{mention}{self.text}\n대시보드: {self.dashboard_url}\n알림 ID: {notice_id}"
+        content = (f"{self.text}\n-# 알림 ID: {notice_id}" if self.link_button is not None
+                   else f"{mention}{self.text}\n대시보드: {self.dashboard_url}\n알림 ID: {notice_id}")
         if len(content) > MAX_CONTENT:
             raise ValueError("Discord 알림이 메시지 길이 한도를 넘었습니다")
         return content
@@ -416,7 +429,8 @@ class NotificationDelivery:
         try:
             code, body = self.transport.request(
                 "POST", f"/channels/{destination.channel_id}/messages",
-                body={"content": content, "allowed_mentions": notice.allowed_mentions},
+                body={"content": content, "allowed_mentions": notice.allowed_mentions,
+                      **({"components": notice.components} if notice.components else {})},
             )
         except TransportError:
             return self._finish(notice, destination, token, DeliveryState.NEEDS_CHECK, review_deadline=review_deadline)

@@ -80,7 +80,7 @@ def test_a_created_resource_is_recorded_until_the_end_of_its_day(seeded):
 
 
 def test_a_kept_resource_has_no_expiry(seeded):
-    number, result = _record(seeded, _tags(keep="true"))
+    number, result = _record(seeded, _tags("", keep="true"))
     row = _row(seeded, number)
     assert result is ExpiryRecord.SAME and row["expires_at"] is None and row["kept_at"] is not None
 
@@ -111,9 +111,29 @@ def test_a_date_changed_in_aws_is_followed_until_someone_answers(seeded):
     assert _row(seeded, number)["expires_at"] == "2027-01-27T15:00:00+00:00"
 
 
-def test_a_keep_tag_added_later_is_reported_and_not_recorded(seeded):
+def test_the_date_wins_over_a_keep_tag(seeded):
+    number, result = _record(seeded, _tags(keep="true"))
+    row = _row(seeded, number)
+    assert (result, row["expires_at"], row["kept_at"]) == (ExpiryRecord.SAME, "2027-01-08T15:00:00+00:00", None)
+
+
+def test_a_date_that_replaces_a_keep_tag_is_followed_unless_a_person_kept_it(seeded):
+    number, _ = _record(seeded, _tags("", keep="true"))
+    assert _record(seeded) == (number, ExpiryRecord.SAME)
+    row = _row(seeded, number)
+    assert (row["expires_at"], row["kept_at"]) == ("2027-01-08T15:00:00+00:00", None)
+
+
+def test_a_backup_made_by_cpc_gets_no_expiry(seeded):
+    tags = _tags(**{"cleanup-request-id": "bk-1"})
+    assert record_expiry(seeded, cloud_account_id="acc", location="ap-northeast-2", resource_type="snapshot", resource_id="snap-1",
+                         tags=tags, now=NOW) is None
+    assert _record(seeded, tags) is not None             # 스냅샷이 아닌 자원은 같은 태그가 있어도 적는다
+
+
+def test_a_keep_tag_that_replaced_the_date_is_reported_and_not_recorded(seeded):
     number, _ = _record(seeded)
-    assert _record(seeded, _tags(keep="true")) == (number, ExpiryRecord.DIFFERENT)
+    assert _record(seeded, _tags("", keep="true")) == (number, ExpiryRecord.DIFFERENT)
     row = _row(seeded, number)
     assert (row["expires_at"], row["kept_at"]) == ("2027-01-08T15:00:00+00:00", None)
 
@@ -151,9 +171,51 @@ def test_a_resource_whose_tag_was_removed_is_still_there(seeded):
 
 def test_the_sweep_reports_a_different_tag_and_a_resource_without_a_team(seeded):
     _sweep(seeded, _resource())
-    result = _sweep(seeded, _resource(tags=_tags(keep="true")), _resource("i-2", tags=_tags(plan="plan-unknown")))
+    result = _sweep(seeded, _resource(tags=_tags("", keep="true")), _resource("i-2", tags=_tags(plan="plan-unknown")))
     assert len(result.different) == 1 and len(result.without_team) == 1
     assert result.different != result.without_team
+
+
+# ---------- 알리지 않을 자원과 `keep` 태그 ----------
+@pytest.mark.parametrize("tags,answered,silent", [
+    ({}, 0, False), ({"env": "prod"}, 0, True), ({"env": "prod"}, 1, True), ({"env": ""}, 1, True),
+    ({"expires": ""}, 0, True), ({"expires": "soon"}, 0, True), ({"expires": "", "keep": "true"}, 0, True), ({"expires": ""}, 1, False),
+])
+def test_the_tags_now_on_a_resource_decide_whether_it_is_silent(seeded, tags, answered, silent):
+    _sweep(seeded, _resource())
+    with seeded.transaction() as tx:                     # 1이면 사람이 CPC에서 연장한 자원이다
+        tx.execute("UPDATE resources SET response_gen = ?", (answered,))
+    result, row = _sweep(seeded, _resource(tags=_tags(**tags))), _rows(seeded)["i-1"]
+    assert (result.silent == {row["resource_no"]}, bool(result.silent)) == (silent, silent)
+    assert row["expires_at"] == "2027-01-08T15:00:00+00:00"                  # DB의 만료일은 지우지 않는다
+    assert _sweep(seeded, _resource()).silent == frozenset()                 # 태그가 돌아오면 다시 알린다
+
+
+def test_a_snapshot_that_became_a_backup_is_silent(seeded):
+    _sweep(seeded, _resource("snap-1", "snapshot"))
+    result = _sweep(seeded, _resource("snap-1", "snapshot", _tags(**{"cleanup-request-id": "bk-1"})))
+    assert result.silent == {_rows(seeded)["snap-1"]["resource_no"]}
+
+
+def test_a_kind_whose_tags_are_not_read_is_not_called_silent(seeded):
+    _sweep(seeded, _resource("fn", "function"))
+    assert _sweep(seeded, _resource("fn", "function", {})).silent == frozenset()
+
+
+def test_a_keep_tag_beside_a_date_is_listed(seeded):
+    result = _sweep(seeded, _resource(tags=_tags(keep="true")), _resource("i-2"), _resource("i-3", tags=_tags(keep="true", env="prod")))
+    assert result.keep_tagged == {_rows(seeded)["i-1"]["resource_no"]}
+
+
+def test_a_keep_recorded_while_reading_is_not_undone(seeded):
+    class Changing(Cloud):
+        def list_inventory(self, kinds=None):
+            if SWEEP_KINDS[-1] in kinds:                 # 옛 태그를 읽은 뒤 다른 코드가 「유지」를 적었다
+                _record(seeded, _tags("", keep="true"))
+            return super().list_inventory(kinds)
+    _sweep_cloud(seeded, Changing(_resource()))
+    row = _rows(seeded)["i-1"]
+    assert row["expires_at"] is None and row["kept_at"] is not None
 
 
 def test_one_bad_resource_does_not_stop_the_sweep(seeded):
