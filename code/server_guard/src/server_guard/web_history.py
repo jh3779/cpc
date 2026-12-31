@@ -1,9 +1,10 @@
-"""웹 화면의 작업 기록을 로컬 SQLite 파일에 남긴다(표준 라이브러리만). 서버를 다시 켜도 기록이 남는다.
+"""웹 화면의 작업 기록을 로컬 SQLite 파일이나 공용 DB에 남긴다. 서버를 다시 켜도 기록이 남는다.
 
-이것은 **보여 주기용 기록**이다. 게이트의 감사 로그나 상태 복원이 아니며, 승인 판정과 정리는 이 파일을 읽지 않는다
+이것은 **보여 주기용 기록**이다. 게이트의 감사 로그나 상태 복원이 아니며, 승인 판정과 정리는 이 기록을 읽지 않는다
 (서버를 다시 켜면 보관하던 계획과 가상 환경은 사라지고 기록만 남는다).
 
 - `SERVER_GUARD_WEB_DB`(파일 경로)를 줄 때만 저장한다. 경로를 줬는데 열지 못하면 서버를 시작하지 않는다.
+- 로그인을 켜고 `SERVER_GUARD_DB`(공용 DB 주소)를 주면 공용 DB의 `history`에만 적고 읽는다. 파일로 넘어가지 않는다.
 - 시작한 뒤 쓰기에 실패해도 화면의 동작은 막지 않는다(이미 끝난 작업을 실패로 바꾸지 않는다). 대신 `/api/history`가 실패를 알린다.
 - 저장하지 않는 것: 역할 ARN·계정 번호(가린다)·분석한 폴더의 경로·프로젝트 파일의 원문(분석 근거 문장).
 """
@@ -20,7 +21,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Mapping, TypedDict
 
+from .db import ENV_DB, Database, retried
+
 ENV_WEB_DB = "SERVER_GUARD_WEB_DB"
+ENV_AUTH = "SERVER_GUARD_WEB_AUTH"
 KINDS = ("analysis", "design", "deploy", "cleanup_backup", "cleanup_approval", "cleanup_result")
 MAX_LIMIT = 200
 
@@ -100,12 +104,25 @@ def mask(text: str) -> str:
     return _PLAN_ID_OR_ACCOUNT.sub(keep, _ARN.sub("<ARN>", text))
 
 
+def shared_database(env: Mapping[str, str]) -> Database | None:
+    """웹 서버가 기록을 둘 공용 DB. 로그인을 끈 서버(이 컴퓨터의 혼자 쓰는 서버)는 주소가 있어도 쓰지 않는다 — 기록의 주인이 없다."""
+    url = env.get(ENV_DB, "").strip() if env.get(ENV_AUTH, "").strip() else ""
+    return Database(url) if url else None
+
+
 class HistoryStore:
-    def __init__(self, path: Path | None = None):
-        self.path = path
+    def __init__(self, path: Path | None = None, *, database: Database | None = None):
+        self.path, self._database = path, database
+        self._failures = (OSError, sqlite3.Error, TypeError, ValueError) if database is None else (Exception,)    # 드라이버마다 예외가 다르다
         self.read_error = ""                                          # 마지막 읽기 실패(다음 읽기가 성공하면 지운다)
         self.missed_writes = 0                                        # 놓친 기록 수 — 뒤 기록이 성공해도 지우지 않는다(서버를 다시 켤 때까지 알린다)
         self._last_write_error = ""
+        if database is not None:
+            try:
+                self._rows("SELECT id FROM history LIMIT 1")
+            except Exception as exc:                                 # 드라이버 문구에는 접속 정보가 들어 있을 수 있다
+                raise HistoryConfigError(f"{ENV_DB}의 작업 기록 표를 읽지 못했다({type(exc).__name__})") from None
+            return
         if path is None:
             return
         try:
@@ -120,17 +137,31 @@ class HistoryStore:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "HistoryStore":
-        raw = (os.environ if env is None else env).get(ENV_WEB_DB, "").strip()
+        env = os.environ if env is None else env
+        try:
+            database = shared_database(env)
+        except Exception as exc:
+            raise HistoryConfigError(f"{ENV_DB}가 올바르지 않다({type(exc).__name__})") from None
+        if database is not None:
+            return cls(database=database)
+        raw = env.get(ENV_WEB_DB, "").strip()
         return cls(Path(raw).expanduser() if raw else None)
 
     @property
     def enabled(self) -> bool:
-        return self.path is not None
+        return self.path is not None or self._database is not None
 
     _factory: type[sqlite3.Connection] = sqlite3.Connection           # 시험이 느린 연결로 바꿔 끼운다
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path, timeout=5, factory=self._factory)   # 요청마다 새로 연다(요청은 여러 스레드에서 온다)
+
+    def _rows(self, query: str, params: tuple = ()) -> list[tuple]:
+        if self._database is not None:
+            with self._database.transaction() as tx:
+                return [tuple(row.values()) for row in tx.all(query, params)]
+        with contextlib.closing(self._connect()) as db:
+            return db.execute(query, params).fetchall()
 
     @property
     def write_error(self) -> str:
@@ -150,6 +181,10 @@ class HistoryStore:
         try:
             row = (kind, mask(mode), mask(project), mask(plan_id), mask(status),
                    mask(json.dumps(dict(detail or {}), ensure_ascii=False, sort_keys=True, default=str)))
+            at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            if self._database is not None:
+                self._record_shared(at, row, github_id, once)
+                return
             with contextlib.closing(self._connect()) as db:
                 db.isolation_level = None
                 db.execute("BEGIN IMMEDIATE")                         # 확인과 쓰기를 한 번에: 같은 결과를 동시에 조회해도 한 줄만 남는다
@@ -159,41 +194,57 @@ class HistoryStore:
                                         (row[3], github_id)).fetchone() if once else None
                     if not (once and latest == row):
                         db.execute("INSERT INTO history (at, kind, mode, project, plan_id, status, detail, github_id) VALUES (?,?,?,?,?,?,?,?)",
-                                   (datetime.now(timezone.utc).isoformat(timespec="seconds"), *row, github_id))
+                                   (at, *row, github_id))
                     db.execute("COMMIT")
                 except BaseException:
                     db.execute("ROLLBACK")
                     raise
-        except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        except self._failures as exc:
             self.missed_writes += 1
             self._last_write_error = type(exc).__name__
             print(f"⚠️ 웹 기록을 저장하지 못했다({type(exc).__name__}): {kind}")
 
+    @retried
+    def _record_shared(self, at: str, row: tuple, github_id: int | None, once: bool) -> None:
+        with self._database.transaction() as tx:
+            if once:                                                  # 사람의 행을 잠가, 같은 결과를 동시에 조회해도 한 줄만 남긴다
+                tx.all("SELECT github_id FROM users WHERE github_id = ?" + tx.for_update, (github_id,))
+                mine, args = ("IS NULL", ()) if github_id is None else ("= ?", (github_id,))
+                latest = tx.one("SELECT kind, mode, project, plan_id, status, detail FROM history "
+                                f"WHERE plan_id = ? AND github_id {mine} ORDER BY id DESC LIMIT 1", (row[3], *args))
+                if latest is not None and tuple(latest.values()) == row:
+                    return
+            tx.insert("history", at=at, github_id=github_id, **dict(zip(("kind", "mode", "project", "plan_id", "status", "detail"), row)))
+
     def deployment_events(self, *, owner: int | None = None, owned_only: bool = False) -> list[DeploymentEvent]:
         """배포 줄과 같은 계획·소유자의 최근 설계 이름을 읽는다."""
-        if self.path is None:
+        if not self.enabled:
             raise HistoryReadError("History is disabled")
-        design_scope = "AND github_id = :owner" if owned_only else ""
-        deploy_scope = "AND deploy.github_id = :owner" if owned_only else ""
+        design_scope = "AND github_id = ?" if owned_only else ""
+        deploy_scope = "AND deploy.github_id = ?" if owned_only else ""
+        same = "<=>" if self._database is not None and self._database.mysql else "IS"     # 둘 다 비어 있어도 같다
+        args = (owner, owner) if owned_only else ()
         query = f"""
             WITH latest_design AS (
                 SELECT plan_id, github_id, MAX(id) AS id FROM history
                 WHERE kind = 'design' AND plan_id <> '' AND project <> '' {design_scope}
                 GROUP BY plan_id, github_id
             )
-            SELECT deploy.plan_id, deploy.at, COALESCE(design.project, ''), deploy.status, deploy.detail
+            SELECT deploy.plan_id, deploy.at, COALESCE(design.project, '') AS title, deploy.status, deploy.detail
             FROM history AS deploy
             LEFT JOIN latest_design AS latest
-                ON latest.plan_id = deploy.plan_id AND latest.github_id IS deploy.github_id
+                ON latest.plan_id = deploy.plan_id AND latest.github_id {same} deploy.github_id
             LEFT JOIN history AS design ON design.id = latest.id
             WHERE deploy.kind = 'deploy' AND deploy.plan_id <> '' {deploy_scope}
             ORDER BY deploy.id
         """
         try:
+            if self._database is not None:
+                return [_deployment_event(*row) for row in self._rows(query, args)]
             uri = self.path.absolute().as_uri() + "?mode=ro"
             with contextlib.closing(sqlite3.connect(uri, timeout=5, uri=True, factory=self._factory)) as db:
-                return [_deployment_event(*row) for row in db.execute(query, {"owner": owner})]
-        except (OSError, sqlite3.Error, TypeError, ValueError, RecursionError) as exc:
+                return [_deployment_event(*row) for row in db.execute(query, args)]
+        except (*self._failures, RecursionError) as exc:
             raise HistoryReadError("Deployment history is unavailable") from exc
 
     def recent(self, limit: int = 50, *, owner: int | None = None, owned_only: bool = False) -> list[dict[str, Any]]:
@@ -201,13 +252,12 @@ class HistoryStore:
         if not self.enabled:
             return []
         try:
-            with contextlib.closing(self._connect()) as db:
-                where, args = ("WHERE github_id = ?", (owner,)) if owned_only else ("", ())
-                rows = db.execute(f"SELECT id, at, kind, mode, project, plan_id, status, detail FROM history {where} ORDER BY id DESC LIMIT ?",
-                                  (*args, max(1, min(limit, MAX_LIMIT)))).fetchall()
+            where, args = ("WHERE github_id = ?", (owner,)) if owned_only else ("", ())
+            rows = self._rows(f"SELECT id, at, kind, mode, project, plan_id, status, detail FROM history {where} ORDER BY id DESC LIMIT ?",
+                              (*args, max(1, min(limit, MAX_LIMIT))))
             self.read_error = ""
             return [{"id": r[0], "at": r[1], "kind": r[2], "mode": r[3], "project": r[4], "plan_id": r[5], "status": r[6], "detail": json.loads(r[7])} for r in rows]
-        except (OSError, sqlite3.Error, ValueError) as exc:
+        except self._failures as exc:
             self.read_error = f"기록을 읽지 못했다({type(exc).__name__})"
             return []
 

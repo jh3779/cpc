@@ -15,7 +15,7 @@
 """
 from __future__ import annotations
 
-import dataclasses
+import asyncio, dataclasses  # noqa: E401 — 다른 문서가 이 파일의 줄 번호를 인용한다
 import hashlib
 import json
 import logging
@@ -43,7 +43,7 @@ from .natural_language import Choice, Hint, Interpretation
 from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
 from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
 from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
-from . import cost_compare, course_budget_api, design_compare, ops_watch_api, plan_cost_api
+from . import cost_compare, course_budget_api, course_settings_api, design_compare, ops_watch_api, plan_cost_api
 from .ops_connect import OpsConnect
 from .ops_watch import OpsWatchStore
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
@@ -89,9 +89,9 @@ def _disabled_natural_language_service() -> NaturalLanguageService:
 
 @asynccontextmanager
 async def _lifespan(application: FastAPI):
-    service = _natural_language_service_from_env() if os.environ.get(
-        "SERVER_GUARD_NATURAL_LANGUAGE_ENABLED"
-    ) == "1" else _disabled_natural_language_service()
+    _close_lost_watches()
+    service = (_natural_language_service_from_env() if os.environ.get("SERVER_GUARD_NATURAL_LANGUAGE_ENABLED") == "1"
+               else _disabled_natural_language_service())
     application.state.natural_language_service = service
     try:
         yield
@@ -214,7 +214,7 @@ async def _reject_disallowed_host_and_origin(request: Request, call_next):
         return JSONResponse({"detail": "같은 출처의 요청만 받습니다."}, status_code=403)
     if AUTH.enabled and request.method != "OPTIONS" and request.url.path not in PUBLIC_PATHS:   # 로그인을 켜면 공개 경로 밖은 모두 세션이 있어야 한다(새 경로도 기본으로 막힌다)
         try:
-            user = AUTH.user_for(request.cookies.get(SESSION_COOKIE))
+            user = await asyncio.to_thread(AUTH.user_for, request.cookies.get(SESSION_COOKIE))    # DB를 기다리는 동안 다른 요청을 막지 않는다
         except AuthStoreError:
             return JSONResponse({"detail": "로그인 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요."}, status_code=503)
         if user is None:
@@ -1763,7 +1763,7 @@ def _close_lost_watches() -> None:
         OPS_WATCH.close_backend("engine")
 
 
-_close_lost_watches()
+# 위 함수는 서버가 뜰 때 부른다(`_lifespan`). 여기서 부르면 설치 전에 불러와 보기만 해도, 같은 DB를 쓰는 떠 있는 서버의 감시가 멈춘다.
 if BACKEND.deploy is not None:
     BACKEND.deploy.follow_removals(_close_watch)                           # 배포를 되돌리면 그 저장소를 더 확인하지 않는다
 
@@ -1862,6 +1862,11 @@ def _course_budget(request: Request) -> Any:
     if source is None or uid is None:
         return None
     return lambda specs, region, days: source.request_line(uid, specs, region=region, days=days)
+
+
+# ---- 담당 기관이 교육 과정의 기간·예산을 정하는 경로(`course_settings_api`). 공용 DB를 아직 연결하지 않아 409로 답한다 ----
+COURSE_SETTINGS: course_settings_api.CourseSettings | None = None
+app.include_router(course_settings_api.router(lambda: COURSE_SETTINGS, lambda: MANAGES_ORG, _uid, _require_current))
 
 
 # ---- 기관 회원(3.1·3.3, 이슈 #603). 다른 문서가 이 파일의 줄 번호를 인용하므로 끝에 둔다 ----
