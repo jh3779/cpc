@@ -1,0 +1,340 @@
+{
+  "schema_version": "draft-1",
+  "case_id": "T14",
+  "arm": 1,
+  "commit": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "service_root": ".",
+  "rule_version": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "model_config": "gpt-6-luna",
+  "run_status": "success",
+  "stop_reason": null,
+  "errors": [],
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/index.ts",
+          "line_start": 5,
+          "line_end": 7
+        }
+      ],
+      "reason": "llm"
+    },
+    "language": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "javascript",
+          "evidence": [
+            {
+              "path": "package.json",
+              "line_start": 1,
+              "line_end": 1
+            },
+            {
+              "path": "tsconfig.json",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        },
+        {
+          "value": "typescript",
+          "evidence": [
+            {
+              "path": "package.json",
+              "line_start": 1,
+              "line_end": 1
+            },
+            {
+              "path": "tsconfig.json",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "tsconfig.json",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": "llm"
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "18",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 26,
+              "line_end": 26
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 26,
+          "line_end": 26
+        }
+      ],
+      "reason": "llm"
+    },
+    "framework": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "express",
+          "evidence": [
+            {
+              "path": "package.json",
+              "line_start": 33,
+              "line_end": 33
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 33,
+          "line_end": 33
+        }
+      ],
+      "reason": "llm"
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/index.ts",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 64,
+          "line_end": 64
+        },
+        {
+          "path": "tsconfig.build.json",
+          "line_start": 6,
+          "line_end": 7
+        },
+        {
+          "path": "tsconfig.json",
+          "line_start": 11,
+          "line_end": 11
+        },
+        {
+          "path": "src/index.ts",
+          "line_start": 1,
+          "line_end": 7
+        }
+      ],
+      "reason": "llm"
+    },
+    "port": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "expose_only"
+    },
+    "env_names": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_signal"
+    },
+    "db_candidates": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_signal"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "yarn",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "yarn.lock",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 11,
+          "line_end": 17
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 23,
+          "line_end": 23
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 46,
+          "line_end": 46
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 58,
+          "line_end": 58
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 12,
+          "line_end": 12
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 23,
+          "line_end": 23
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 58,
+          "line_end": 58
+        }
+      ],
+      "reason": "dynamic_or_multi_step"
+    },
+    "start_command": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "argv": [
+            "dumb-init",
+            "node",
+            "dist/index.js"
+          ],
+          "condition": "docker",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 64,
+              "line_end": 64
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 64,
+          "line_end": 64
+        }
+      ],
+      "reason": "llm"
+    }
+  },
+  "measurements": {
+    "elapsed_ms": 8979,
+    "cpu_ms": 45,
+    "max_memory_mb": 73.3,
+    "modules": [
+      {
+        "module": "analyze_start_command",
+        "calls": 1,
+        "elapsed_ms": 0.7,
+        "cpu_ms": 0.7
+      },
+      {
+        "module": "analyze_entry_port",
+        "calls": 1,
+        "elapsed_ms": 0.6,
+        "cpu_ms": 0.6
+      },
+      {
+        "module": "analyze_stack",
+        "calls": 1,
+        "elapsed_ms": 3.7,
+        "cpu_ms": 3.7
+      },
+      {
+        "module": "analyze_build_run",
+        "calls": 1,
+        "elapsed_ms": 1.2,
+        "cpu_ms": 1.2
+      },
+      {
+        "module": "analyze_env_db",
+        "calls": 1,
+        "elapsed_ms": 9.1,
+        "cpu_ms": 9.1
+      },
+      {
+        "module": "llm",
+        "calls": 1,
+        "elapsed_ms": 8956.5,
+        "cpu_ms": 22.8
+      }
+    ],
+    "github_api_calls": 0
+  },
+  "usage": {
+    "calls": 1,
+    "input_tokens": 4813,
+    "output_tokens": 1841,
+    "cost_usd": 0.001522125,
+    "unmeasured_calls": 0,
+    "tool_calls": 0,
+    "tool_calls_rejected": 0
+  },
+  "llm_calls": [
+    {
+      "call_id": "6d276cd7b3fb4a75972f345cc2c4dfc6",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:36:15.451013+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "ccba93867f5facc4757106ab6d85d4a630fb889ee0307201a871eb527999a64c",
+      "usage": {
+        "prompt_tokens": 4813,
+        "completion_tokens": 1841,
+        "total_tokens": 6654,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 4810,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 4810
+          },
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 1337
+        }
+      },
+      "elapsed_ms": 8933
+    }
+  ]
+}
