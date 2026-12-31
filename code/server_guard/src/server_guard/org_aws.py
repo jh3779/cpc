@@ -173,9 +173,14 @@ def assume_org_role(account: OrgCloudAccount, purpose: str, *, sts: Any, session
     if purpose not in PURPOSES:
         raise OrgAwsError("역할 목적은 read·delete·tag 중 하나다")
     tags = _session_tags(account, purpose, plan_id, owner_ref)
-    _check_call_inputs(sts=sts, session_name=session_name, region=region, duration_seconds=duration_seconds)
+    return assume_named_role(account, purpose, tags, sts=sts, session_name=session_name, region=region, duration_seconds=duration_seconds)
 
-    role_arn = account.role_arn(purpose)
+
+def assume_named_role(account: OrgCloudAccount, purpose: str, tags: list[dict[str, str]], *, sts: Any, session_name: str, region: str,
+                      duration_seconds: int) -> AwsSession:
+    """`<접두어><purpose>` 역할을 맡는 마지막 단계(위의 ②·③). 목적과 세션 태그는 부르는 쪽이 먼저 검사한다(`assume_org_role`, `org_backup.assume_backup_role`)."""
+    _check_call_inputs(sts=sts, session_name=session_name, region=region, duration_seconds=duration_seconds)
+    role_arn = f"arn:aws:iam::{account.account_id}:role/{account.tag_prefix}{purpose}"
     extra: dict[str, Any] = {"Tags": tags} if tags else {}
     try:
         resp = sts.assume_role(RoleArn=role_arn, RoleSessionName=session_name, DurationSeconds=duration_seconds,
@@ -223,6 +228,10 @@ CHECK_CODES = frozenset({
     "trust_deny_blocks",           # 거부 문장이 브로커의 역할 맡기·세션 태그·소스 신원을 막을 수 있다(명시적 거부가 허용보다 앞선다)
     "trust_tag_keys_mismatch",     # `sts:TagSession` 허용이 `provision-id`·`<접두어>owner` 두 키로만 묶여 있지 않다
     "trust_deploy_open",           # 배포 역할의 신뢰 정책이 모든 주체를 거부하는 모양이 아니다(이 버전은 아무도 맡지 못해야 한다)
+    "trust_mismatch",              # 백업 스택의 신뢰 정책이 템플릿과 다르다(`org_backup`)
+    "network_missing",             # 검사용 서브넷·보안 그룹이 없다(`org_backup`)
+    "network_unreadable",          # 검사용 네트워크를 끝까지 읽지 못했다(`org_backup`)
+    "network_open",                # 검사용 네트워크가 열려 있거나 서로 다른 VPC다(`org_backup`)
     "trust_server_mismatch",       # 서버용 역할의 신뢰 정책이 EC2 하나만 허용하는 모양이 아니다
     "profile_missing",             # 배포를 켰는데 서버용 인스턴스 프로파일이 없다
     "profile_mismatch",            # 그 프로파일에 서버용 역할 하나만 들어 있지 않거나 ARN이 다르다
@@ -474,7 +483,7 @@ def _iam_call_finding(exc: Exception, purpose: str, what: str) -> CheckFinding:
     if isinstance(exc, ClientError):
         code = str(exc.response.get("Error", {}).get("Code", "unknown"))
         if code in ("AccessDenied", "AccessDeniedException"):
-            return CheckFinding("read_denied", purpose, f"읽기 역할로 {what}할 수 없다(템플릿의 정책 조회 허용 확인)")
+            return CheckFinding("read_denied", purpose, f"점검하는 역할로 {what}할 수 없다(템플릿의 정책 조회 허용 확인)")
         return CheckFinding("iam_error", purpose, f"{what} 실패: {code}")
     return CheckFinding("iam_error", purpose, f"{what} 실패: {type(exc).__name__}")
 

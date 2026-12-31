@@ -306,7 +306,23 @@
        "Fn::Join": [
         "",
         [
-         "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"ReadForCheckAndWatch\",\"Effect\":\"Allow\",\"Action\":[\"ec2:DescribeVolumes\",\"ec2:DescribeSnapshots\",\"ec2:DescribeInstances\",\"ec2:DescribeSubnets\",\"ec2:DescribeSecurityGroups\",\"ec2:DescribeLockedSnapshots\",\"ec2:ListVolumesInRecycleBin\",\"cloudtrail:LookupEvents\",\"rbin:ListRules\",\"rbin:GetRule\"],\"Resource\":\"*\"},{\"Sid\":\"ReadPublicImageParameter\",\"Effect\":\"Allow\",\"Action\":[\"ssm:GetParameter\"],\"Resource\":\"arn:aws:ssm:*::parameter/aws/service/ami-amazon-linux-latest/*\"},{\"Sid\":\"RestoreOnlyThisPlansBackups\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateVolume\"],\"Resource\":\"arn:aws:ec2:*::snapshot/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+         "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"ReadForCheckAndWatch\",\"Effect\":\"Allow\",\"Action\":[\"ec2:DescribeVolumes\",\"ec2:DescribeSnapshots\",\"ec2:DescribeInstances\",\"ec2:DescribeSubnets\",\"ec2:DescribeSecurityGroups\",\"ec2:DescribeLockedSnapshots\",\"ec2:ListVolumesInRecycleBin\",\"cloudtrail:LookupEvents\",\"rbin:ListRules\",\"rbin:GetRule\"],\"Resource\":\"*\"},{\"Sid\":\"ReadThisStacksRolesForConnectionCheck\",\"Effect\":\"Allow\",\"Action\":[\"iam:GetRole\",\"iam:ListRolePolicies\",\"iam:GetRolePolicy\",\"iam:ListAttachedRolePolicies\"],\"Resource\":[\"arn:aws:iam::",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":role/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "backup\",\"arn:aws:iam::",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":role/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "check\"]},{\"Sid\":\"ReadPublicImageParameter\",\"Effect\":\"Allow\",\"Action\":[\"ssm:GetParameter\"],\"Resource\":\"arn:aws:ssm:*::parameter/aws/service/ami-amazon-linux-latest/*\"},{\"Sid\":\"RestoreOnlyThisPlansBackups\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateVolume\"],\"Resource\":\"arn:aws:ec2:*::snapshot/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
          {
           "Ref": "TagPrefix"
          },

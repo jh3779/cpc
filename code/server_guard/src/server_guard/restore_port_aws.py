@@ -34,6 +34,11 @@ def _goes_nowhere(rule: dict[str, Any]) -> bool:
     return targets.keys() == {"IpRanges"} and all(r["CidrIp"] == "127.0.0.1/32" for r in rule["IpRanges"])
 
 
+def closed_group(group: dict[str, Any]) -> bool:
+    """들어오는 규칙이 없고 서버 밖으로 나가는 규칙도 없는 보안 그룹인가."""
+    return not group["IpPermissions"] and all(_goes_nowhere(rule) for rule in group["IpPermissionsEgress"])
+
+
 class AwsIsolatedRestore(AwsTemps):
     """`content_check.IsolatedRestorePort`."""
 
@@ -56,7 +61,7 @@ class AwsIsolatedRestore(AwsTemps):
     def launch_checker(self, volume_id: str, tags: dict[str, str]) -> str:
         with aws_errors():
             group = self._ec2.describe_security_groups(GroupIds=[self._network.security_group_id])["SecurityGroups"][0]
-            if group["IpPermissions"] or not all(_goes_nowhere(rule) for rule in group["IpPermissionsEgress"]):
+            if not closed_group(group):
                 raise NotSupported("임시 서버의 보안 그룹이 열려 있다")
         self._wait(lambda: self._state("volume", volume_id) == "available", _READY_SECONDS, "volume_not_ready")
         nonce = new_nonce()
