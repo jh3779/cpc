@@ -42,7 +42,7 @@ class DeleteWatchLog(DurableRecords):
     REQUIRED_KEYS = frozenset({"id", "volume_id", "since", "at", "approver", "other_admin", "read_at", "restore_reason", "alerts", "closed"})
 
     def reserve(self, volume_id: str, *, compared_at: datetime, now: datetime, approver: str, admins: set[str]) -> str:
-        """삭제 전에 부른다. 저장하지 못하거나 알릴 다른 관리자가 없으면 예외가 나가고, 그러면 지우지 않는다."""
+        """삭제 전에 부른다. 저장하지 못하거나, 알릴 다른 관리자가 없거나, 같은 볼륨을 되살리는 중이면 예외가 나가고, 그러면 지우지 않는다."""
         others = sorted(a for a in admins if a and a != approver)
         if not approver or not others:
             raise NotPermitted("second_admin_missing")
@@ -50,6 +50,8 @@ class DeleteWatchLog(DurableRecords):
         with self._rows() as rows:
             for row in rows:
                 if row["volume_id"] == volume_id and row["closed"] is None:
+                    if row["restore_reason"]:
+                        raise NotPermitted("restore_pending")
                     row["closed"] = "not_deleted"            # 같은 볼륨을 다시 지우려 한다 = 앞의 삭제는 일어나지 않았다
             rows.append({"id": watch_id, "volume_id": volume_id, "since": compared_at.isoformat(), "at": now.isoformat(), "approver": approver,
                          "other_admin": others[0], "read_at": None, "restore_reason": None, "alerts": {}, "closed": None})
@@ -88,15 +90,15 @@ Notify = Callable[[str, str, str, "datetime | None"], None]       # (관리자, 
 
 
 def review_deletions(port: DeleteWatchPort, log: DeleteWatchLog, notify: Notify, now: datetime) -> list[str]:
-    """열린 기록을 한 번씩 본다. 아직 열려 있는 볼륨 ID를 돌려준다. 기록을 저장하지 못하면 나머지 볼륨까지 본 뒤 예외를 낸다."""
-    failed: CloudUnavailable | None = None
+    """열린 기록을 한 번씩 본다. 아직 열려 있는 볼륨 ID를 돌려준다. 기록을 읽거나 저장하지 못한 볼륨이 있으면 나머지까지 본 뒤 예외를 낸다."""
+    failed: Exception | None = None
     for row in log.open():
         try:
             _Review(port, log, notify, now, row).run()
-        except CloudUnavailable as exc:
+        except Exception as exc:                          # noqa: BLE001 — 값이 깨진 기록 하나가 다른 볼륨의 되살리기를 막지 않는다
             failed = exc
     if failed is not None:
-        raise failed
+        raise CloudUnavailable("delete_watch_incomplete") from failed
     return [r["volume_id"] for r in log.open()]
 
 
@@ -152,16 +154,23 @@ class _Review:
         return None
 
     def _restore(self, reason: str, place: Place | None) -> None:
+        """기록을 저장하지 못해도 되살리기와 두 관리자의 알림까지 마친 뒤에 예외를 낸다."""
+        unsaved: CloudUnavailable | None = None
         if not self._row["restore_reason"]:
             try:
                 self._save(restore_reason=reason)
-            except CloudUnavailable:
-                pass                                      # 이유를 저장하지 못해도 되살리기를 미루지 않는다. 다음에 다시 판단한다
+            except CloudUnavailable as exc:
+                unsaved = exc
         try:
             self._port.restore(self._volume)
         except Exception:                                 # noqa: BLE001 — 어떤 실패든 알리고 다음에 다시 부른다
             for admin in (self._row["approver"], self._row["other_admin"]):
-                self._alert("restore_failed", place and place.leaves_bin_at, admin)
+                try:
+                    self._alert("restore_failed", place and place.leaves_bin_at, admin)
+                except CloudUnavailable as exc:
+                    unsaved = exc
+        if unsaved is not None:
+            raise unsaved
 
     def _alert(self, code: str, leaves_bin_at: datetime | None, admin: str) -> bool:
         """같은 알림은 하루에 한 번. 보냈거나 오늘 이미 보냈으면 True. 보내지 못한 알림은 다음에 다시 보낸다."""

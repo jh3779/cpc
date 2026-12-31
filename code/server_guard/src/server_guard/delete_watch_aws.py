@@ -30,10 +30,13 @@ class AwsDeleteWatch:
     def _leaves_bin_at(self, volume_id: str) -> datetime | None:
         try:
             with aws_errors():
-                found = self._ec2.list_volumes_in_recycle_bin(VolumeIds=[volume_id])["Volumes"]
-                return next((v["RecycleBinExitTime"] for v in found if v["VolumeId"] == volume_id), None)
+                page = self._ec2.list_volumes_in_recycle_bin(VolumeIds=[volume_id])
+                found = next((v["RecycleBinExitTime"] for v in page["Volumes"] if v["VolumeId"] == volume_id), None)
         except NotFound:
             return None
+        if found is None and page.get("NextToken"):
+            raise CloudUnavailable("recycle_bin_not_read_to_the_end")
+        return found
 
     def restore(self, volume_id: str) -> None:
         with aws_errors():

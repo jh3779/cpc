@@ -188,8 +188,40 @@ def test_a_lost_reason_does_not_stop_the_restore(world, monkeypatch):
     world.attached = [Event(DELETED, "AttachVolume", VOL, "a")]
     world.now += HOUR
     monkeypatch.setattr(DeleteWatchLog, "update", lambda *a, **k: (_ for _ in ()).throw(CloudUnavailable("disk")))
-    review_deletions(world, world.log(), world.notify, world.now)
+    with pytest.raises(CloudUnavailable):                                          # 되살렸어도 기록하지 못했다는 것은 부른 쪽이 안다
+        review_deletions(world, world.log(), world.notify, world.now)
     assert world.where == "live"
+
+
+def test_both_admins_are_told_even_if_the_first_alert_cannot_be_recorded(world, monkeypatch):
+    world.reserve()
+    world.attached, world.restore_fails = [Event(DELETED, "AttachVolume", VOL, "a")], True
+    world.now += HOUR
+    monkeypatch.setattr(DeleteWatchLog, "update", lambda *a, **k: (_ for _ in ()).throw(CloudUnavailable("disk")))
+    with pytest.raises(CloudUnavailable):
+        review_deletions(world, world.log(), world.notify, world.now)
+    assert [admin for admin, code, _ in world.mail if code == "restore_failed"] == ["kim", "lee"]
+
+
+@pytest.mark.parametrize("damage", [{"at": "?"}, {"alerts": None}, {"read_at": "?"}])
+def test_a_record_with_damaged_values_does_not_stop_the_others(world, damage):
+    first = world.reserve()
+    world.log().reserve("vol-2", compared_at=COMPARED, now=DELETED, approver="kim", admins={"lee"})
+    world.log().update(first, **damage)
+    seen, real = [], world.place
+    world.place = lambda volume_id: seen.append(volume_id) or real(volume_id)
+    world.restore_fails, world.where, world.now = True, "gone", DELETED + HOUR
+    with pytest.raises(CloudUnavailable):
+        review_deletions(world, world.log(), world.notify, world.now)
+    assert "vol-2" in seen and world.closed() == [None, None]
+
+
+def test_a_volume_waiting_to_be_restored_cannot_be_reserved_again(world):
+    wid = world.reserve()
+    world.log().update(wid, restore_reason="attached_before_delete")
+    with pytest.raises(NotPermitted):
+        world.reserve()
+    assert world.closed() == [None]
 
 
 def test_one_broken_record_does_not_stop_the_others(world):
@@ -271,8 +303,9 @@ def test_a_volume_in_the_bin_or_nowhere():
     assert _aws(describe_volumes=_missing, list_volumes_in_recycle_bin=lambda VolumeIds: {"Volumes": [entry]}).place(VOL) == Place("bin", DELETED)
     for listing in (_missing, lambda VolumeIds: {"Volumes": []}, lambda VolumeIds: {"Volumes": [{**entry, "VolumeId": "vol-9"}]}):
         assert _aws(describe_volumes=_missing, list_volumes_in_recycle_bin=listing).place(VOL) == Place("gone")
-    with pytest.raises(CloudError):
-        _aws(describe_volumes=_missing, list_volumes_in_recycle_bin=lambda VolumeIds: {}).place(VOL)
+    for unclear in ({}, {"Volumes": [], "NextToken": "more"}):                     # 다 읽지 못한 목록은 「없음」이 아니다
+        with pytest.raises(CloudError):
+            _aws(describe_volumes=_missing, list_volumes_in_recycle_bin=lambda VolumeIds, a=unclear: a).place(VOL)
 
 
 def test_only_an_accepted_restore_counts():
