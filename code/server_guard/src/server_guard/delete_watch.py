@@ -6,9 +6,10 @@
 `DeleteWatchLog.reserve`를 삭제 **전에**, `deleted`를 삭제 요청이 받아들여진 직후에 부른다. `review_deletions`는 그 뒤 한 번, 이어서 1시간마다 부른다. 상태는 모두 파일에 있어 재시작해도 이어진다."""
 from __future__ import annotations
 
+import threading
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
@@ -39,6 +40,7 @@ class DeleteWatchPort(Protocol):
 
 
 class DeleteWatchLog(DurableRecords):
+    _thread_lock = threading.Lock()                       # 되살리기를 부르는 동안 잠그므로 다른 원장과 나눈다
     REQUIRED_KEYS = frozenset({"id", "volume_id", "since", "at", "approver", "other_admin", "delete_request_id", "read_at", "restore_reason",
                                "restore_requested_at", "alerts", "closed"})
 
@@ -85,25 +87,15 @@ class DeleteWatchLog(DurableRecords):
     def restore(self, watch_id: str, reason: str, now: datetime, call: Callable[[], None]) -> None:
         """되살리는 이유를 남기고 `call`을 부른다. 관리자가 먼저 그만두기로 했으면 부르지 않는다. `call`은 예외를 내지 않아야 하고 이 기록을 쓰면 안 된다.
 
-        저장만 안 될 때는 잠근 채로 다시 확인하고 부른 뒤 예외를 낸다. 그만두는 결정은 부르기 전이나 뒤에만 들어온다. 읽지도 못하면 그만뒀는지 알 수 없어 부르지 않는다."""
-        try:
-            if not self._begin(watch_id, reason, now):
-                return
-        except CloudUnavailable:
-            with self._rows() as rows:
-                if next(r for r in rows if r["id"] == watch_id)["closed"] is not None:
-                    return
-                call()
-            raise
-        call()
-
-    def _begin(self, watch_id: str, reason: str, now: datetime) -> bool:
+        기록을 잠근 채 부르므로 그만두는 결정은 부르기 전이나 뒤에만 들어온다. 저장하지 못하면 부른 뒤 예외를 내고, 읽지 못하면 그만뒀는지 알 수 없어 부르지 않고 예외를 낸다."""
         with self._rows() as rows:
             row = next(r for r in rows if r["id"] == watch_id)
-            if row["closed"] is None:
-                row.update(restore_reason=row["restore_reason"] or reason, restore_requested_at=now.isoformat())
-                return True
-        return False
+            if row["closed"] is not None:
+                return
+            row.update(restore_reason=row["restore_reason"] or reason, restore_requested_at=now.isoformat())
+            with suppress(OSError):
+                self._save(rows)                          # 부르기 전에 남긴다. 실패하면 나갈 때 한 번 더 저장해 본다
+            call()
 
     def not_deleted(self, watch_id: str) -> None:
         """삭제 요청이 확실히 거절됐을 때만 부른다. 결과를 모르면 부르지 않는다. 정기 확인은 스스로 이렇게 닫지 않는다."""
@@ -238,15 +230,15 @@ class _Review:
             self._log.restore(self._row["id"], reason, self._now, call)
         except CloudUnavailable as exc:
             unsaved = exc
-        if sent == [False]:
-            code = "restore_failed"
-        elif unsaved is not None:
+        if unsaved is not None:                           # 응답을 잃은 것과 거절을 구별하지 못하므로, 보냈는데 기록이 없으면 「실패」라고 하지 않는다
             code = "restore_not_recorded" if sent else "restore_on_hold"
+        elif sent == [False]:
+            code = "restore_failed"
         else:
             return
         for admin in (self._row["approver"], self._row["other_admin"]):
             try:
-                self._alert(code, place and place.leaves_bin_at if code != "restore_not_recorded" else None, admin)
+                self._alert(code, place and place.leaves_bin_at, admin)
             except CloudUnavailable as exc:
                 unsaved = exc
         if unsaved is not None:
