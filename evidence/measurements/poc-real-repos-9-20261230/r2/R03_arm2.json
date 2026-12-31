@@ -1,0 +1,479 @@
+{
+  "schema_version": "draft-1",
+  "case_id": "R03",
+  "arm": 2,
+  "commit": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "service_root": ".",
+  "rule_version": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "model_config": "gpt-6-luna",
+  "run_status": "success",
+  "stop_reason": null,
+  "errors": [],
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "app/main.py",
+          "line_start": 3,
+          "line_end": 3
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": ">=3.15,<3.16",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 17,
+          "line_end": 17
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "fastapi",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 3,
+          "line_end": 3
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 4,
+          "line_end": 4
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "app.main:app",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 43,
+          "line_end": 43
+        },
+        {
+          "path": "init.sh",
+          "line_start": 7,
+          "line_end": 8
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 15,
+          "line_end": 22
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 8000,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 43,
+          "line_end": 43
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "SECURITY__JWT_ISSUER",
+        "SECURITY__JWT_SECRET_KEY",
+        "SECURITY__JWT_ACCESS_TOKEN_EXPIRE_SECS",
+        "SECURITY__JWT_REFRESH_TOKEN_EXPIRE_SECS",
+        "SECURITY__JWT_ALGORITHM",
+        "SECURITY__PASSWORD_BCRYPT_ROUNDS",
+        "SECURITY__ALLOWED_HOSTS",
+        "SECURITY__BACKEND_CORS_ORIGINS",
+        "DATABASE__HOSTNAME",
+        "DATABASE__USERNAME",
+        "DATABASE__PASSWORD",
+        "DATABASE__PORT",
+        "DATABASE__DB",
+        "PROMETHEUS__ENABLED",
+        "PROMETHEUS__PORT",
+        "PROMETHEUS__ADDR",
+        "PROMETHEUS__STOP_DELAY_SECS",
+        "LOG_LEVEL"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "app/core/config.py",
+          "line_start": 28,
+          "line_end": 39
+        },
+        {
+          "path": "app/core/config.py",
+          "line_start": 42,
+          "line_end": 53
+        },
+        {
+          "path": "app/core/config.py",
+          "line_start": 57,
+          "line_end": 63
+        },
+        {
+          "path": "app/core/config.py",
+          "line_start": 76,
+          "line_end": 80
+        },
+        {
+          "path": "app/main.py",
+          "line_start": 9,
+          "line_end": 10
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "app/core/config.py",
+              "line_start": 67,
+              "line_end": 74
+            },
+            {
+              "path": "app/core/database_session.py",
+              "line_start": 23,
+              "line_end": 25
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "app/core/config.py",
+          "line_start": 67,
+          "line_end": 74
+        },
+        {
+          "path": "app/core/database_session.py",
+          "line_start": 23,
+          "line_end": 25
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "uv",
+          "evidence": [
+            {
+              "path": "uv.lock",
+              "line_start": 1,
+              "line_end": 1
+            },
+            {
+              "path": "Dockerfile",
+              "line_start": 10,
+              "line_end": 11
+            }
+          ]
+        },
+        {
+          "value": "pip",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 19,
+              "line_end": 22
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "uv.lock",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 10,
+          "line_end": 11
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 19,
+          "line_end": 22
+        }
+      ],
+      "reason": "conflicting_evidence"
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 19,
+          "line_end": 22
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 43,
+          "line_end": 43
+        }
+      ],
+      "reason": null
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "dynamic_or_multi_step"
+    }
+  },
+  "measurements": {
+    "elapsed_ms": 22290,
+    "cpu_ms": 269,
+    "max_memory_mb": 90.9,
+    "modules": [
+      {
+        "module": "llm",
+        "calls": 5,
+        "elapsed_ms": 22173.8,
+        "cpu_ms": 153.6
+      },
+      {
+        "module": "analyze_stack",
+        "calls": 1,
+        "elapsed_ms": 8.9,
+        "cpu_ms": 8.9
+      },
+      {
+        "module": "analyze_entry_port",
+        "calls": 1,
+        "elapsed_ms": 0.3,
+        "cpu_ms": 0.3
+      },
+      {
+        "module": "analyze_env_db",
+        "calls": 1,
+        "elapsed_ms": 12.1,
+        "cpu_ms": 12.1
+      },
+      {
+        "module": "analyze_build_run",
+        "calls": 1,
+        "elapsed_ms": 1.4,
+        "cpu_ms": 1.4
+      },
+      {
+        "module": "list_files",
+        "calls": 1,
+        "elapsed_ms": 2.4,
+        "cpu_ms": 2.4
+      },
+      {
+        "module": "read_file",
+        "calls": 9,
+        "elapsed_ms": 14.3,
+        "cpu_ms": 14.3
+      },
+      {
+        "module": "search_files",
+        "calls": 5,
+        "elapsed_ms": 67.8,
+        "cpu_ms": 67.8
+      }
+    ],
+    "github_api_calls": 0
+  },
+  "usage": {
+    "calls": 5,
+    "input_tokens": 36719,
+    "output_tokens": 4274,
+    "cost_usd": 0.006726875,
+    "unmeasured_calls": 0,
+    "tool_calls": 15,
+    "tool_calls_rejected": 0
+  },
+  "llm_calls": [
+    {
+      "call_id": "d16c2f67eb7f48fdb8070590d1806bef",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:50:24.992389+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "efb2456df0e3335ffcda6069b786161e384ff85cda070a17a00aec76360f3474",
+      "usage": {
+        "prompt_tokens": 2900,
+        "completion_tokens": 87,
+        "total_tokens": 2987,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 2897
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 764
+    },
+    {
+      "call_id": "77676908abdf485a974e6e26967ce1fe",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:50:26.330695+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "d6da53e10a572044dabd2343c2eaef58155d0e26cc6d2221cfdbb562d258e9e9",
+      "usage": {
+        "prompt_tokens": 3934,
+        "completion_tokens": 167,
+        "total_tokens": 4101,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 3931
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 63
+        }
+      },
+      "elapsed_ms": 1278
+    },
+    {
+      "call_id": "d4d3c8179f2e425f8b55a8b9d3fe0e20",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:50:28.681907+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "1c2c858b4679b0c69775cecc2c10f933b18b5e5c9d00b3ef69bc87c8060c2e2c",
+      "usage": {
+        "prompt_tokens": 6301,
+        "completion_tokens": 377,
+        "total_tokens": 6678,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 2367,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 2367
+          },
+          "cached_tokens": 3931
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 222
+        }
+      },
+      "elapsed_ms": 2310
+    },
+    {
+      "call_id": "351854b870c341bf89716cf2bab32e1f",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:50:35.534883+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "1662378cc54d98caab0ad8c74b06ec7bb7b6980ea31ac3d31e132a1cd24fcb11",
+      "usage": {
+        "prompt_tokens": 10968,
+        "completion_tokens": 1316,
+        "total_tokens": 12284,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 4667,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 4667
+          },
+          "cached_tokens": 6298
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 1164
+        }
+      },
+      "elapsed_ms": 6810
+    },
+    {
+      "call_id": "d2d38014809f4ac3ab498c4202ae65b3",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:50:46.474888+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "507aff423e87a70c16bacd7e3d813c4bace751914b1405934777c0edffa96d66",
+      "usage": {
+        "prompt_tokens": 12616,
+        "completion_tokens": 2327,
+        "total_tokens": 14943,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 1648,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 1648
+          },
+          "cached_tokens": 10965
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 1552
+        }
+      },
+      "elapsed_ms": 10834
+    }
+  ]
+}

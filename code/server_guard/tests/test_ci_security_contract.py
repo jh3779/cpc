@@ -47,3 +47,9 @@ def test_shared_script_and_rename_paths_cannot_drop_a_suite():
     scope = runpy.run_path(str(SCRIPTS / "ci_scope.py"))["scopes"]
     assert scope([b"code/a.py", b"frontend/a.ts"]) == (True, True)
     assert scope([b"scripts/check_sdk_results.py"]) == (True, True)
+
+
+def test_a_change_only_in_deploy_files_runs_the_code_tests():
+    scope = runpy.run_path(str(SCRIPTS / "ci_scope.py"))["scopes"]
+    assert scope([b"deploy/oci/install.sh"]) == (True, False)
+    assert scope([b"docs/deploy/a.md"]) == (False, False)
