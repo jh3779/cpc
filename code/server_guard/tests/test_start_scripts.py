@@ -114,12 +114,16 @@ def test_a_word_that_only_looks_like_env_is_not_a_reader():
 
 @pytest.mark.parametrize(("text", "runs"), [
     ('set -e\nexec "$@"', True), ("exec $@", True), ('A=1 exec "${@}"', True),
-    ('if a; then exec gosu app "$0" "$@"; fi\nexec "$@"', True), ('if a; then exit 1; fi\nexec "$@"', True), ('exec >log 2>&1\nexec 3>&1\nexec "$@"', True),
+    *((f'if a; then exec {again} "$@"; fi\nexec "$@"', True) for again in ('gosu app "$0"', 'su-exec app', '"$0"', 'bash -e "$0"', 'tini --', 'gosu app "$BASH_SOURCE"', "/sbin/tini -g -- gosu app")),
+    *((f'{aside}\nexec "$@"', True) for aside in ("(exec printf x)", "x=$(exec date)", "x=`exec date`", "(shift; echo)", "exec printf x | cat", "exec sleep 9 &")),       # 따로 도는 셸만 바뀐다
+    ('if a; then exit 1; fi\nexec "$@"', True), ('exec >log 2>&1\nexec 3>&1\nexec "$@"', True),
     ('f() { shift; }\nf 1\nexec "$@"', True),                                 # 함수 안의 `shift`는 함수의 인자만 옮긴다
     ("printf '%s\\n' \"$@\"", False), ('# exec "$@"', False), ("echo 'exec \"$@\"'", False), ("cat <<'E'\nexec \"$@\"\nE", False),
     ('exec gosu app "$@"', False), ("exec '$@'", False),
     ('if a; then exec "$@"; fi', False), ('[ a ] && exec "$@"', False), ('f() { exec "$@"; }', False),       # 늘 실행하는지 알 수 없다
     ('if [ "$1" = /run.sh ]; then exec printf x; fi\nexec "$@"', False), ('[ a ] && exec node x.js\nexec "$@"', False),         # 다른 명령으로 바뀔 수 있다
+    *((f'if a; then exec {other} "$@"; fi\nexec "$@"', False) for other in ("printf '%s'", "python manage.py", "gosu app printf", 'printf "$0"', "bash -c 'echo x'")),       # 넘기기만 한다
+    ('(exec printf x)\nif a; then exec node x.js; fi\nexec "$@"', False),
     ('case $1 in a) exec node x.js;; esac\nexec "$@"', False), ('f() { exec node x.js; }\n[ a ] && f\nexec "$@"', False),
     ('set -- node "$@"\nexec "$@"', False), ('shift\nexec "$@"', False), ('[ a ] && set -- node "$@"\nexec "$@"', False),       # 첫 인자가 바뀐다
 ])
@@ -178,9 +182,11 @@ def test_a_program_without_a_path_is_looked_up_in_path(tmp_path, lines, expected
     assert [path for path, _ in _scripts(root)] == [expected]
 
 
-def test_a_name_in_two_path_folders_is_not_settled_by_an_unknown_path(tmp_path):
+@pytest.mark.parametrize("lines", ['ENTRYPOINT ["start.sh"]', 'ENV PATH=$PATH:/app\nENTRYPOINT ["start.sh"]', 'ARG PATH=/app\nENTRYPOINT ["start.sh"]',
+                                   'CMD ["sh", "-c", "start.sh"]', 'CMD start.sh'])
+def test_a_name_two_copied_files_share_is_not_settled_by_an_unknown_path(tmp_path, lines):
     """기본 이미지의 PATH에 `/app`이 먼저 있을 수도 있다."""
-    root = _project(tmp_path, {"Dockerfile": 'FROM a\nWORKDIR /app\nCOPY app.sh /app/start.sh\nCOPY bin.sh /usr/local/bin/start.sh\nENV PATH=$PATH:/app\nENTRYPOINT ["start.sh"]\n',
+    root = _project(tmp_path, {"Dockerfile": f"FROM a\nWORKDIR /app\nCOPY app.sh /app/start.sh\nCOPY bin.sh /usr/local/bin/start.sh\n{lines}\n",
                                "app.sh": "echo $APP_SETTING\n", "bin.sh": "echo $BIN_SETTING\n"})
     found = find_start_scripts(root, lambda path: path.read_text(encoding="utf-8"))
     assert [(script.path.name, script.runs) for script in found] == [("bin.sh", False), ("app.sh", False)]
@@ -189,7 +195,11 @@ def test_a_name_in_two_path_folders_is_not_settled_by_an_unknown_path(tmp_path):
 
 @pytest.mark.parametrize(("copies", "scripts"), [
     ("COPY docker/start.sh /usr/local/bin/", ["docker/start.sh"]),
-    ("COPY . /app\nCOPY docker/start.sh /usr/local/bin/", ["docker/start.sh"]),              # `/app`은 `PATH`의 폴더가 아니다
+    ("COPY docker /app\nCOPY docker/start.sh /usr/local/bin/", ["docker/start.sh"]),
+    ("COPY web /app\nCOPY docker/start.sh /usr/local/bin/", ["docker/start.sh", "web/start.sh"]),        # 기본 이미지의 `PATH`가 `/app`을 먼저 찾을 수도 있다
+    ("COPY web /app\nCOPY docker /app\nCOPY docker/start.sh /usr/local/bin/", ["docker/start.sh"]),        # `/app`에도 같은 파일이 남았다
+    ("COPY . /app\nCOPY docker/start.sh /usr/local/bin/", ["docker/start.sh"]),              # 한계: 하위 폴더의 파일은 찾지 않는다
+    ("COPY web /app\nCOPY docker/start.sh /usr/local/bin/\nENV PATH=/usr/local/bin:/app", ["docker/start.sh"]),        # 순서를 안다
     ("COPY docker/start.sh /usr/bin/\nCOPY docker/start.sh /usr/local/bin/", ["docker/start.sh"]),       # 같은 파일을 두 자리에 넣었다
     ("COPY docker/*.sh web/*.sh /usr/local/bin/", ["web/start.sh"]),                        # 같은 자리에 넣으면 뒤의 것만 남는다
     ("COPY docker/start.sh /usr/local/bin/\nCOPY web/start.sh /usr/local/bin/", ["web/start.sh"]),
@@ -199,12 +209,6 @@ def test_a_name_in_two_path_folders_is_not_settled_by_an_unknown_path(tmp_path):
 def test_a_name_is_settled_when_one_file_is_left_in_the_path_folders(tmp_path, copies, scripts):
     root = _project(tmp_path, {"Dockerfile": f'FROM a\n{copies}\nENTRYPOINT ["start.sh"]\n', "docker/start.sh": "", "web/start.sh": ""})
     assert _runs(root) == [(script, len(scripts) == 1) for script in scripts]
-
-
-@pytest.mark.parametrize("lines", ['ARG PATH=/app\nENTRYPOINT ["start.sh"]', 'CMD ["sh", "-c", "start.sh"]', 'CMD start.sh'])
-def test_a_file_outside_the_path_folders_does_not_unsettle_a_name(tmp_path, lines):
-    root = _project(tmp_path, {"Dockerfile": f"FROM a\nWORKDIR /app\nCOPY app.sh /app/start.sh\nCOPY bin.sh /usr/local/bin/start.sh\n{lines}\n", "app.sh": "", "bin.sh": ""})
-    assert _runs(root) == [("bin.sh", True)]
 
 
 def test_finding_a_name_does_not_walk_the_copied_folders(tmp_path, monkeypatch):
