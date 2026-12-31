@@ -181,7 +181,7 @@ class GuardedRequests:
 
         try:
             limit = self.policy[group]                              # None: 한도 없이 세션 확인만 하는 묶음
-            session = None if group in ("login", "callback") else self.resolve(scope)
+            session = None if group in ("login", "callback") else await asyncio.to_thread(self.resolve, scope)    # DB를 기다리는 동안 다른 요청을 막지 않는다
             if session is None and group not in ("login", "callback"):
                 raise PermissionError()
             subject = "" if session is None else str(session[0])    # 한 회원이 다른 회원의 한도를 다 쓰지 못한다
@@ -194,7 +194,7 @@ class GuardedRequests:
                             raise PermissionError()
                         self.guard.require_current(member, epoch, issued_at=issued, rotate_after=self.rotate_after)
 
-                    check()
+                    await asyncio.to_thread(check)
                     scope = dict(scope, **{"cpc.require_current": check})
                 await self.app(scope, receive, collect)
                 if not complete:
@@ -204,7 +204,7 @@ class GuardedRequests:
                     await deliver()
                 else:
                     with self.guard.publication(member):
-                        check()
+                        await asyncio.to_thread(check)
                         await deliver()
                 return
         except Exception as exc:

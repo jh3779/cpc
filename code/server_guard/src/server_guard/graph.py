@@ -187,6 +187,10 @@ def _prepare_backup_node(rt: GuardRuntime, state: GState) -> dict[str, Any]:
         pl.audit.append("held", resource_id=it.resource_id, code="collection_failed")
         cur["result"], cur["route"] = asdict(pl._rec(it, "HELD", "collection_failed")), "record"
         return {"cur": cur, "agent": dehydrate(pl)}
+    if unready is not None:                                                                     # 준비가 끝나지 않았다 — 옛 백업의 검사 결과로 판정하지 않는다(Pipeline과 같은 처리)
+        pl.audit.append("held", resource_id=it.resource_id, code=unready)
+        cur["result"], cur["route"] = asdict(pl._rec(it, "HELD", unready)), "record"
+        return {"cur": cur, "agent": dehydrate(pl)}
     failed = [v for v in pl._volumes_of(it.resource_id, it.kind)
               if (st := pl.verifier.status(v)) and st.check and st.check.status == "FAILED"]
     if failed:
@@ -198,7 +202,7 @@ def _prepare_backup_node(rt: GuardRuntime, state: GState) -> dict[str, Any]:
     elif (pending := pl._restore_unreadable(it)):                                                # 상한 도달 같은 성공도 실패도 아닌 결과 — 게이트가 보류할 것이 확실하면 묻지 않는다(Pipeline과 같은 처리)
         pl.audit.append("held", resource_id=it.resource_id, code="restore_pending", details={"volumes": pending})
         cur["result"], cur["route"] = asdict(pl._rec(it, "HELD", "restore_pending")), "record"
-    elif (unready := unready or pl._delete_hold(it)) is not None:                        # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
+    elif (unready := pl._delete_hold(it) or pl._lock_backups(it)) is not None:                        # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
         pl.audit.append("held", resource_id=it.resource_id, code=unready)
         cur["result"], cur["route"] = asdict(pl._rec(it, "HELD", unready)), "record"
     else:

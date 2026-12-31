@@ -84,3 +84,21 @@ def _databases(*names):
 def test_database_values_are_read_from_candidates(got, outcome, counts):
     result = score_field("db_candidates", _databases("postgresql", "redis"), _databases(*got))
     assert (result["outcome"], (result["tp"], result["fp"], result["fn"])) == (outcome, counts)
+
+
+@pytest.mark.parametrize("answer, got", [("yarn run build", "yarn build"), ("yarn build", "yarn run build"), ("yarn run build", " yarn build ")])
+def test_yarn_build_with_and_without_run_is_the_same_answer(answer, got):
+    assert score_field("build_command", CONF(answer), CONF(got))["outcome"] == "correct"
+    options = lambda value: field("candidate", candidates=[{"value": value}, {"value": "npm run build"}])  # noqa: E731
+    assert score_field("build_command", options(answer), options(got))["outcome"] == "correct_abstain"
+
+
+@pytest.mark.parametrize("name, answer, got", [
+    ("build_command", "yarn run build", "yarn build:prod"),        # 다른 스크립트
+    ("build_command", "yarn run build", "yarn run build --watch"),
+    ("build_command", "yarn run build", "npm run build"),
+    ("build_command", "npm run build", "npm build"),               # npm은 `run`을 생략할 수 없다
+    ("entry", "yarn run build", "yarn build"),                     # 빌드 명령에만 적용한다
+])
+def test_other_commands_and_fields_still_need_the_same_text(name, answer, got):
+    assert score_field(name, CONF(answer), CONF(got))["outcome"] == "wrong_confirmed"

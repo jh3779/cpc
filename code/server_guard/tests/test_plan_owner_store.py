@@ -301,7 +301,9 @@ def test_an_empty_first_move_can_be_turned_off_and_on(tmp_path, capsys):
     with pytest.raises(wa.AuthConfigError, match="1개"):
         _auth(tmp_path, shared)
     capsys.readouterr()
-    assert main([*web, "--add-plans"], env) == 0 and '"added_plans": 1' in capsys.readouterr().out
+    assert main([*web, "--add-plans"], env) == 0
+    out = capsys.readouterr().out
+    assert '"added_plans": 1' in out and '"sessions_cleared": true' in out
     assert _auth(tmp_path, shared).owns(wa.User(ALICE, "alice"), "p1")
     with pytest.raises(SystemExit):
         main([*web, "--add-plans", "--org", "x"], env)

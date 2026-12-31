@@ -33,7 +33,7 @@ A2 = Requester("acct-A2", "team-1")      # A와 같은 팀의 다른 계정
 def world(tags=None):
     w = World()
     vid = w.fake.add_volume(tags=tags or {"env": "test"}, age=timedelta(days=12), data_manifest=build_manifest(ENTRIES))
-    w.fake.seed_snapshot(vid, age=timedelta(hours=1), corrupted=False, tags={})
+    w.fake.lock_snapshot(w.fake.seed_snapshot(vid, age=timedelta(hours=1), corrupted=False, tags={}), 14)
     w.verifier.request(vid)
     w.clock.advance(timedelta(minutes=21))
     return w, vid

@@ -163,7 +163,7 @@ def organizations(tmp_path):
     operator(tmp_path, "server_guard.org_access", "init")
     for org, account, member in ((ORG, "111122223333", ALICE), (OTHER, "444455556666", BOB)):
         operator(tmp_path, "server_guard.org_access", "connect", "--org", org, "--account", account, "--tag-prefix", "cpc-",
-                 "--template", "org-setup-v05", "--region", "ap-northeast-2")
+                 "--template", "org-setup-v07", "--region", "ap-northeast-2")
         operator(tmp_path, "server_guard.org_access", "add-member", "--org", org, "--member", str(member))
     operator(tmp_path, "server_guard.org_access", "add-plan", "--org", ORG, "--plan", "plan-a")
     return tmp_path

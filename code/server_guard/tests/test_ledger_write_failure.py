@@ -39,7 +39,7 @@ from ledger_harness import CHANGES, LedgerDown, Run, Trace, Traced, attempt, is_
 def test_the_change_list_is_every_state_changing_cloud_method():
     """새 변경 메서드가 생기면 이 목록부터 늘린다 — 목록 밖의 메서드는 아래 시험이 세지 않는다."""
     reads = {"list_inventory", "get", "lookup_events", "list_snapshots", "restore_check_status", "list_db_snapshots",
-             "db_restore_check_status", "oldest_log_event"}
+             "db_restore_check_status", "oldest_log_event", "snapshot_lock"}
     assert set(CHANGES) | reads == set(METHODS) and not set(CHANGES) & reads
 
 
@@ -193,7 +193,7 @@ SCENARIOS = [pipeline_cleanup, pipeline_restart, pipeline_retention, provision, 
 # 변경 메서드 가운데 제품 실행 경로가 부르지 않는 것 — 감싸기(`wrappers.py`)·실제 어댑터(`boto3_*.py`)만 넘겨 부르고,
 # RDS 백업은 게이트가 상태만 읽는다(`DbBackupVerifier.request`를 부르는 곳이 없다).
 NO_PRODUCT_CALLER = frozenset({"set_tag", "create_db_snapshot", "start_db_restore_check"})
-_PASS_THROUGH = re.compile(r"^(wrappers|backup|boto3_\w+)\.py$")
+_PASS_THROUGH = re.compile(r"^(wrappers|backup|backup_lock|boto3_\w+)\.py$")
 
 
 def test_the_scenarios_call_every_change_method_that_a_product_path_calls():
@@ -256,10 +256,10 @@ def test_a_ledger_write_that_fails_once_never_lets_a_later_retry_skip_a_pre_reco
 
 def test_backup_pre_records_use_the_same_codes_on_the_pipeline_and_web_paths():
     """백업 호출 전 기록의 코드가 두 경로에서 같다 — 원장을 읽는 복구·화면이 한 이름으로 찾는다."""
-    from server_guard.executor import BACKUP_RESTORE_CHECK_CODE, BACKUP_SNAPSHOT_CODE
+    from server_guard.executor import BACKUP_LOCK_CODE, BACKUP_RESTORE_CHECK_CODE, BACKUP_SNAPSHOT_CODE
 
     def intent_codes(run: Run) -> set[str]:
         return {row[3]["code"] for row in run.trace.rows if row[0] == "rec" and row[1] == "intent" and row[3]["code"].startswith("backup_")}
-    want = {BACKUP_SNAPSHOT_CODE, BACKUP_RESTORE_CHECK_CODE}
+    want = {BACKUP_SNAPSHOT_CODE, BACKUP_RESTORE_CHECK_CODE, BACKUP_LOCK_CODE}
     assert intent_codes(pipeline_cleanup(None)) == want
     assert intent_codes(web_cleanup(None)) == want

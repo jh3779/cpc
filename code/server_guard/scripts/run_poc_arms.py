@@ -2,14 +2,17 @@
 
 code/server_guard 안에서 실행한다. 있는 결과는 덮어쓰지 않고, 하나라도 이미 있으면 아무 사례도 돌리지 않는다.
 0안(호출 없음):  python scripts/run_poc_arms.py arm0 --out <폴더> [--plain] [--cases 01 02 …]
-1안(실제 LLM):   python scripts/run_poc_arms.py arm1 --out <폴더> --model <모델> --max-calls <승인받은 수> --audit-log <파일> [--cases …]
+1안(실제 LLM):   python scripts/run_poc_arms.py arm1 --out <폴더> --model <모델> --max-calls <승인받은 수> --audit-log <파일>
+                 --case-max-calls <수> --case-max-tokens <수> --case-max-cost <USD> --price-in <USD> --price-out <USD> [--cases …]
 
 - 사례는 디스크의 폴더가 아니라 **지금 체크아웃한 커밋**에서 꺼내 쓴다. 커밋하지 않은 파일은 읽지도 보내지도 않는다.
 - 결과의 `commit`은 그 커밋이다. 코드나 사례에 커밋하지 않은 변경이 있으면 돌리지 않는다.
-- 0안은 ① `analyze_stack`과 ④ `detect_build`를 연결한다. `--plain`이면 연결하지 않는다(실행기의 기본값).
+- 0안은 ① `analyze_stack`, ③ `analyze_env_db`, ④ `detect_build`를 연결한다. ②와 시작 명령은 실행기에 들어 있다. `--plain`이면 연결하지 않는다(실행기의 기본값).
 - 1안은 같은 실행에서 모든 사례의 0안을 먼저 돌려 저장하고, 그 결과에서 시작한다. 예전 0안 결과를 받지 않으므로 규칙이나 사례가
   다른 결과와 섞이지 않고, 결과를 저장할 수 없는 폴더라면 첫 요청 전에 멈춘다.
 - 1안은 작업별 상한을 승인받은 뒤에만 돌린다(D-032). 상한은 감사 파일에 적힌 요청 수로 세므로, 다시 돌릴 때도 같은 파일을 쓴다.
+- 1안은 사례마다 새 예산(`poc_budget.Budget`)으로 돌린다. 상한과 가격(토큰 100만 개당)은 기본값이 없다. 상한에 닿은 사례는 그 이유를 적고
+  다음 사례로 간다. 토큰·비용은 응답을 받은 뒤에 세므로 요청 하나가 상한을 넘을 수 있고, 여러 사례의 합계는 막지 않는다.
 - 1안은 이 저장소의 합성 사례만 보낸다. 다른 폴더를 받는 인자는 없다.
 - 사례마다 새 프로세스로 돌린다(최대 메모리가 프로세스의 최고값이라서). 호출 상한이나 감사 기록 문제로 멈춘 사례가 나오면 다음 사례로 가지 않는다.
 """
@@ -19,6 +22,7 @@ import argparse
 import fcntl
 import io
 import json
+import math
 import multiprocessing
 import os
 import subprocess
@@ -31,7 +35,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from server_guard.build_rules import detect_build  # noqa: E402
-from server_guard.llm_arm import Chat, is_audit_file, load_key  # noqa: E402
+from server_guard.db_env import analyze_env_db  # noqa: E402
+from server_guard.llm_arm import is_audit_file, load_key  # noqa: E402
+from server_guard.llm_responses import ResponsesChat  # noqa: E402
+from server_guard.poc_budget import Budget  # noqa: E402
 from server_guard.poc_collect import NOT_COMPARED  # noqa: E402
 from server_guard.poc_runner import run_arm0, run_arm1, write_record  # noqa: E402
 from server_guard.stack import analyze_stack  # noqa: E402
@@ -77,10 +84,11 @@ def _cases(root: Path, wanted: list[str] | None) -> list[str]:
 
 def run_case(args: argparse.Namespace, arm: int, root: Path, case: str, commit: str) -> None:
     if arm == 0:
-        tools = {} if args.plain else {"build": detect_build, "inspect_stack": analyze_stack}
+        tools = {} if args.plain else {"build": detect_build, "inspect_env": analyze_env_db, "inspect_stack": analyze_stack}
         record = run_arm0(root / case, case_id=case, commit=commit, **tools)
     else:
-        chat = Chat(load_key(), args.model, args.max_calls, args.audit_log, max_output_tokens=args.max_output_tokens)
+        budget = Budget(args.case_max_calls, args.case_max_tokens, args.case_max_cost, args.price_in, args.price_out)
+        chat = ResponsesChat(load_key(), args.model, args.max_calls, args.audit_log, budget=budget, max_output_tokens=args.max_output_tokens)
         record = run_arm1(_read(args, 0, case), root / case, chat, synthetic_case=True)
     write_record(args.out, record)
 
@@ -113,6 +121,13 @@ def _positive(text: str) -> int:
     return value
 
 
+def _amount(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value) or value <= 0:                            # 가격이 0이면 비용 상한에 닿지 않는다
+        raise argparse.ArgumentTypeError("0보다 큰 수여야 한다")
+    return value
+
+
 def _filled(text: str) -> str:
     if not text.strip():                                                  # 감사 파일이 비면 상한을 사례마다 0부터 센다
         raise argparse.ArgumentTypeError("비어 있으면 안 된다")
@@ -130,9 +145,26 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     once.set_defaults(plain=False)
     once.add_argument("--model", required=True, type=_filled)
     once.add_argument("--max-calls", required=True, type=_positive, help="승인받은 전체 요청 수(재시도 포함)")
+    once.add_argument("--case-max-calls", required=True, type=_positive, help="사례 하나의 요청 상한(재시도 포함)")
+    once.add_argument("--case-max-tokens", required=True, type=_positive, help="사례 하나의 입력+출력 토큰 상한")
+    once.add_argument("--case-max-cost", required=True, type=_amount, help="사례 하나의 비용 상한(USD)")
+    once.add_argument("--price-in", required=True, type=_amount, help="입력 토큰 100만 개의 가격(USD)")
+    once.add_argument("--price-out", required=True, type=_amount, help="출력 토큰 100만 개의 가격(USD)")
     once.add_argument("--max-output-tokens", type=_positive, default=4000)
     once.add_argument("--audit-log", required=True, type=_filled, help="요청을 세는 .jsonl 파일. 결과 폴더 밖에 두고, 다시 돌릴 때도 같은 파일을 쓴다")
     return parser.parse_args(argv)
+
+
+def _spent(record: dict) -> str:
+    """1안 한 사례가 쓴 양. 사용량을 받지 못한 요청이 있으면 토큰과 비용은 모른다."""
+    usage, stop = record["usage"], record["stop_reason"]
+    parts = [f"멈춘 이유 {stop}"] if stop else []
+    parts.append(f"호출 {'모름' if usage['calls'] is None else usage['calls']}")
+    if usage["cost_usd"] is not None:
+        parts += [f"토큰 {usage['input_tokens']}+{usage['output_tokens']}", f"비용 {usage['cost_usd']:.6f} USD"]
+    if usage["unmeasured_calls"]:
+        parts.append(f"사용량을 받지 못한 요청 {usage['unmeasured_calls']}건")
+    return "".join(f" · {part}" for part in parts)
 
 
 def _run_all(args: argparse.Namespace, root: Path, cases: list[str], commit: str) -> int:
@@ -147,7 +179,7 @@ def _run_all(args: argparse.Namespace, root: Path, cases: list[str], commit: str
                 return 1
             record = _read(args, arm, case)
             codes = [error["code"] for error in record["errors"]]
-            print(f"{case} {arm}안: {record['run_status']} {codes or ''}".rstrip())
+            print(f"{case} {arm}안: {record['run_status']} {codes or ''}".rstrip() + (_spent(record) if arm else ""))
             if set(codes) & set(NOT_COMPARED):
                 print("호출 상한이나 감사 기록 문제다. 누적 요청 수를 확인하기 전에는 이어서 돌리지 않는다", file=sys.stderr)
                 return 1

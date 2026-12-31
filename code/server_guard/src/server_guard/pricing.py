@@ -12,7 +12,7 @@ import csv
 import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -28,12 +28,13 @@ BOOT_DISK_GB = {"aws": 8, "gcp": 10}
 # GCP debian-12는 이미지 크기를 확인했다(디스크 종류 pd-standard는 확인 필요 — 단가 행이 미확인으로 따로 표시된다).
 # 여기 없는 리전의 서버 견적은 금액은 내되 완전하지 않다. 크기를 확인하면 여기에 더한다.
 BOOT_DISK_CHECKED = frozenset({("aws", "ap-southeast-2"), ("gcp", "asia-northeast3"), ("gcp", "australia-southeast1")})
+PRICED_DISK_TYPE = {"aws": "gp3", "gcp": "pd-standard"}      # 단가표의 「disk」는 이 종류의 단가다
 DEFAULT_INSTANCE_TYPE = {"aws": "t3.micro", "gcp": "e2-micro"}
 E2_SHAPES = {"e2-micro": (Decimal("0.25"), Decimal(1)), "e2-small": (Decimal("0.5"), Decimal(2))}   # (과금 vCPU, GiB)
 UNCHECKED = "확인 필요"               # 단가표에서 아직 확인하지 못한 값
 # 항목별로 계산식이 전제하는 단위. 여기 없는 클라우드·항목·단위는 단가표 오류다.
 UNITS = {
-    ("aws", "t3.micro"): "Hrs", ("aws", "disk"): "GB-Mo", ("aws", "public_ipv4"): "Hrs",
+    ("aws", "t3.micro"): "Hrs", ("aws", "disk"): "GB-Mo", ("aws", "snapshot"): "GB-Mo", ("aws", "public_ipv4"): "Hrs",
     ("gcp", "e2_vcpu"): "h", ("gcp", "e2_memory"): "GiBy.h", ("gcp", "disk"): "GiBy.mo", ("gcp", "public_ipv4"): "h",
 }
 NO_CHARGE_KINDS = frozenset({"security_group", "role", "instance_profile"})
@@ -225,10 +226,14 @@ def estimate_all(plans: Iterable[Iterable[ResourceSpec]], *, region: str, days: 
     return [estimate(specs, region=region, days=days, prices=prices) for specs in plans]
 
 
-def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: dict[tuple[str, str], Price] | None = None) -> Estimate:
-    """`days`일 동안 계속 켜 두었을 때의 예상 비용. `prices`를 주지 않으면 저장소의 단가표를 읽는다."""
+def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, within: timedelta | None = None,
+             prices: dict[tuple[str, str], Price] | None = None) -> Estimate:
+    """`days`일 동안 계속 켜 두었을 때의 예상 비용. `within`을 주면 그 안에 쓰는 것만 센다. `prices`를 주지 않으면 저장소의 단가표를 읽는다."""
     if type(days) is not int or days < 1:
         raise ValueError("days")
+    if within is not None and within <= timedelta(0):
+        raise ValueError("within")
+    seconds = days * 86400 if within is None else min(days * 86400, -(-within // timedelta(seconds=1)))      # 1초가 안 되는 끝자리는 올린다
     specs = list(specs)
     items: list[CostItem] = []
     uncosted: list[Uncosted] = []
@@ -244,7 +249,7 @@ def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: d
         except PriceTableError:
             return _unreadable(specs, region, days)
     cloud = next((p.cloud for p in prices.values() if p.region == region), None)
-    hours = Decimal(days * 24)
+    hours = Decimal(seconds) / 3600
 
     def price(item: str) -> Decimal | None:
         found = prices.get((region, item))
@@ -273,7 +278,7 @@ def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: d
         if hourly is None:
             uncosted.append(Uncosted("instance", "no_price"))
         else:
-            items.append(CostItem("instance", f"서버 {itype}", server_cost(hourly, days * 86400)))
+            items.append(CostItem("instance", f"서버 {itype}", server_cost(hourly, seconds)))
         if params.get("image_id"):                       # 운영자가 연 계획만 이미지를 고를 수 있다. 그 이미지의 기본 크기는 모른다
             uncosted.append(Uncosted("instance", "boot_disk_unknown"))
         else:

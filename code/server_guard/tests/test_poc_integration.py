@@ -13,13 +13,15 @@ from server_guard import llm_arm
 from server_guard.agent_run import run_agent
 from server_guard.poc_agent_tools import analysis_tools, file_tools
 from server_guard.poc_arm2 import ENV_DB_DUTY, STACK_DUTY, run_arm2
-from server_guard.poc_fields import FIELD_NAMES
+from server_guard.poc_arm3 import run_arm3
+from server_guard.poc_collect import collect
+from server_guard.poc_fields import FIELD_NAMES, evidence, field
 from server_guard.poc_role_prompts import ROLE_INSTRUCTIONS, compose_instructions
-from server_guard.poc_runner import run_arm0, run_arm1
+from server_guard.poc_runner import run_arm0, run_arm1, write_record
 from test_agent_loop import ask
 from test_agent_run import answer, codes, said
-from test_llm_budget import USAGE, _Resp, http_error, lines, server  # noqa: F401
-from test_llm_turn import reply
+from test_llm_budget import USAGE, http_error, lines, server  # noqa: F401
+from test_llm_responses import reply
 
 budget_module = pytest.importorskip("server_guard.poc_budget")
 detect_build = pytest.importorskip("server_guard.build_rules").detect_build
@@ -81,11 +83,166 @@ def test_every_arm_ends_with_the_rule_values_when_the_agent_adds_nothing(setup, 
 
         model, record, call_ids, audit_path = "m", [], [], None
 
-        def json_call(self, prompt):
+        def json_call(self, prompt, *, strict=False):
             return {"fields": {}}
     one = run_arm1(zero, CASES / case, Silent(), synthetic_case=True)
+    assert (one["run_status"], one["stop_reason"], one["errors"]) == ("success", None, zero["errors"])      # 호출이 실패해도 아래 비교는 통과한다
     assert {name: item for name, item in one["fields"].items() if item["status"] in SETTLED} == \
         {name: item for name, item in two["fields"].items() if item["status"] in SETTLED}
+
+
+@pytest.mark.parametrize("item, status, value, names", [
+    (None, "candidate", None, ["python", "rust"]),                                      # 도구가 낸 `go`는 어느 방식에도 남기지 않는다
+    (said("confirmed", "c++", [("requirements.txt", 1)]), "candidate", None, ["c++"]), (said("confirmed", "kotlin", [("requirements.txt", 1)]), "confirmed", "kotlin", []),
+    (said("confirmed", "go", [("requirements.txt", 1)]), "candidate", None, ["python", "rust"])])
+def test_every_arm_takes_the_same_languages(setup, tmp_path, item, status, value, names):
+    """도구가 섞인 언어를 후보로 낸 저장소를 0~3안의 실행기와 취합까지 보낸다."""
+    root = tmp_path / "case"
+    root.mkdir()
+    for name, text in {"requirements.txt": "fastapi==0.115.0\n", "main.py": "app = 1\n", "go.mod": "module a\n", "Cargo.toml": "[package]\n"}.items():
+        (root / name).write_text(text, encoding="utf-8")
+    given = {"language": item} if item else {}
+
+    class Model:
+        model, record, call_ids, audit_path = "m", [], [], None
+
+        def json_call(self, prompt, *, strict=False):
+            return {"fields": given}
+    zero = run_arm0(root, case_id="01", commit="c", **PARTS)
+    assert [option["value"] for option in analyze_stack(root)["fields"]["language"]["candidates"]] == ["go", "python", "rust"]
+    assert [option["value"] for option in zero["fields"]["language"]["candidates"]] == ["python", "rust"]
+    looked = ask(("analyze_stack", {}), ("read_file", {"path": "requirements.txt"}))
+    records = [run_arm1(zero, root, Model(), synthetic_case=True)]
+    setup.replies = [reply(looked), reply(answer(**given))]
+    records.append(run_arm2(root, case_id="01", commit="c", **setup.common, **PARTS))
+    setup.replies = [reply(looked), reply(answer(**given)), *[reply(answer())] * 3]
+    records.append(run_arm3(root, case_id="01", commit="c", **{**setup.common, "budget": new_budget()}, **PARTS))
+    for record in records:
+        got = record["fields"]["language"]
+        assert (record["run_status"], got["status"], got["value"], [option["value"] for option in got["candidates"]]) == ("success", status, value, names)
+        write_record(tmp_path / "out", record)
+    assert shown_languages(setup) == [zero["fields"]["language"]] * 2                   # 2안·3안의 모델도 `go`를 뺀 0안의 결과를 본다
+    (tmp_path / "answers").mkdir()
+    right = {"language": field("candidate", candidates=[{"value": "c++", "evidence": [evidence("requirements.txt", 1)]}])}
+    (tmp_path / "answers" / "01.json").write_text(json.dumps({"fields": right}), encoding="utf-8")
+    result = collect([tmp_path / "out"], tmp_path / "answers", cases=("01",))
+    want = "correct_abstain" if names == ["c++"] else "wrong_confirmed" if value else "missed"
+    assert not result["problems"] and [row["fields"]["language"]["outcome"] for row in result["rows"]] == [want] * 3
+
+
+def shown_languages(server):
+    """2안·3안의 모델이 `analyze_stack`에서 받은 언어 필드. 요청마다 앞 대화가 되풀이되므로 답 하나에 한 번만 센다."""
+    given = {item["call_id"] + sent["instructions"]: json.loads(item["output"])
+             for sent in server.sent for item in sent["input"] if item.get("type") == "function_call_output"}
+    return [response["fields"]["language"] for response in given.values() if "language" in response.get("fields", {})]
+
+
+def test_other_languages_are_dropped_when_the_model_fails(setup, tmp_path):
+    for name, text in {"requirements.txt": "fastapi==0.115.0\n", "go.mod": "module a\n"}.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    setup.replies = [reply(ask(("analyze_stack", {}))), http_error(400)]
+    got = run_arm2(tmp_path, case_id="01", commit="c", **setup.common, **PARTS)
+    assert got["run_status"] == "partial_failure" and [option["value"] for option in got["fields"]["language"]["candidates"]] == ["python"]
+
+
+def test_every_arm_confirms_kotlin_from_the_source_file(setup, tmp_path):
+    """언어를 알 수 있는 곳이 `.kt` 파일뿐인 저장소. 도구가 후보의 근거로 준 줄이면 1안도 확정할 수 있다."""
+    source = tmp_path / "src/main/kotlin/App.kt"
+    source.parent.mkdir(parents=True)
+    source.write_text("fun main() {}\n", encoding="utf-8")
+    (tmp_path / "build.gradle.kts").write_text('plugins { id("my.common") }\n', encoding="utf-8")
+    given = {"language": said("confirmed", "kotlin", [("src/main/kotlin/App.kt", 1)])}
+
+    class Model:
+        model, record, call_ids, audit_path = "m", [], [], None
+
+        def json_call(self, prompt, *, strict=False):
+            return {"fields": given}
+    zero = run_arm0(tmp_path, case_id="01", commit="c", **PARTS)
+    records = [run_arm1(zero, tmp_path, Model(), synthetic_case=True)]
+    setup.replies = [reply(ask(("analyze_stack", {}))), reply(answer(**given))]
+    records.append(run_arm2(tmp_path, case_id="01", commit="c", **setup.common, **PARTS))
+    setup.replies = [reply(ask(("analyze_stack", {}))), reply(answer(**given)), *[reply(answer())] * 3]
+    records.append(run_arm3(tmp_path, case_id="01", commit="c", **{**setup.common, "budget": new_budget()}, **PARTS))
+    assert zero["fields"]["language"]["status"] == "candidate"
+    assert [(record["fields"]["language"]["status"], record["fields"]["language"]["value"]) for record in records] == [("confirmed", "kotlin")] * 3
+
+
+STORE = "import psycopg\nimport redis\npsycopg.connect(URL)\nredis.Redis(HOST)\n"
+UNNAMED = "from sqlalchemy import create_engine\nengine = create_engine(url)\n"
+
+
+@pytest.mark.parametrize("called", [True, False])
+@pytest.mark.parametrize("declared, text, given, status, names", [
+    (("psycopg", "redis"), STORE, {"postgres": 3, "redis": 4}, "confirmed", ["postgres", "redis"]),
+    (("psycopg", "redis"), STORE, {"postgres": 3, "redis": 2}, "candidate", ["postgres", "redis"]),     # 하나라도 불러오기 줄뿐이면 목록 전체가 후보다
+    (("psycopg", "redis"), STORE, {"postgres": 1}, "candidate", ["postgres", "redis"]),                 # 도구가 낸 후보를 잃지 않는다
+    (("psycopg", "redis"), STORE, {"postgres": 4}, "candidate", ["postgres", "redis"]),                 # 다른 DB의 연결
+    (("psycopg", "sqlalchemy"), UNNAMED, {"postgres": 2}, "confirmed", ["postgres"]),                   # 선언한 SQL DB가 하나뿐이다
+    (("psycopg", "pymysql", "sqlalchemy"), UNNAMED, {"postgres": 2}, "candidate", ["mysql", "postgres"]),
+])
+def test_every_arm_confirms_a_database_by_the_same_rule(setup, tmp_path, declared, text, given, status, names, called):
+    """확정에는 그 DB의 연결 코드가 든 줄이 있어야 한다. 도구를 부르지 않은 실행도 채운 도구 결과로 같게 본다.
+    연결 코드는 1안도 모델에 보내는 `main.py`에 둔다."""
+    root = tmp_path / "case"
+    root.mkdir()
+    (root / "requirements.txt").write_text("".join(f"{name}==1.0\n" for name in declared), encoding="utf-8")
+    (root / "main.py").write_text(text, encoding="utf-8")
+    item = said("confirmed", None, candidates=[{"value": name, "evidence": [evidence("main.py", line)]} for name, line in given.items()])
+
+    class Model:
+        model, record, call_ids, audit_path = "m", [], [], None
+
+        def json_call(self, prompt, *, strict=False):
+            return {"fields": {"db_candidates": item}}
+    zero = run_arm0(root, case_id="01", commit="c", **PARTS)
+    assert zero["fields"]["db_candidates"]["status"] == "candidate"
+    looked = reply(ask(*[("analyze_env_db", {})] * called, ("read_file", {"path": "main.py"})))
+    records = [run_arm1(zero, root, Model(), synthetic_case=True)]
+    setup.replies = [looked, reply(answer(db_candidates=item))]
+    records.append(run_arm2(root, case_id="01", commit="c", **setup.common, **PARTS))
+    setup.replies = [reply(answer()), reply(answer()), looked, reply(answer(db_candidates=item)), reply(answer())]
+    records.append(run_arm3(root, case_id="01", commit="c", **{**setup.common, "budget": new_budget()}, **PARTS))
+    for record in records:
+        got = record["fields"]["db_candidates"]
+        refused = [error.get("field") for error in record["errors"] if error["code"] == "llm_field_rejected"]
+        assert status == "confirmed" or got["evidence"][0]["path"] == "main.py"              # 모델의 답을 받아서 낮춘 것이다
+        assert (record["run_status"], got["status"], sorted(option["value"] for option in got["candidates"])) == ("success", status, names)
+        assert refused == ["db_candidates"] * (status == "candidate")
+        assert status == "confirmed" or got["reason"] == zero["fields"]["db_candidates"]["reason"]
+
+
+def test_a_config_file_that_cannot_be_parsed_does_not_stop_any_arm(setup, tmp_path):
+    """DB의 근거로 댄 INI를 해석하지 못해도 세 방식 모두 DB만 후보로 두고 다른 필드와 호출 기록을 남긴다. 1안은 규칙이 근거로 든 파일만 모델에 보낸다."""
+    root = tmp_path / "case"
+    root.mkdir()
+    (root / "requirements.txt").write_text("fastapi==1.0\n", encoding="utf-8")
+    (root / "Dockerfile").write_text("FROM python:3.12\nCOPY . .\nRUN pip install -r requirements.txt\n", encoding="utf-8")
+    (root / "settings.ini").write_text("[cache]\nurl = redis://cache:6379/0\n[other]\nflag\n    more\n", encoding="utf-8")
+    proof = [evidence("settings.ini", 2)]
+    options = [{"value": "redis", "evidence": proof}]
+    ruled = {"env_names": field("unknown", reason="no_signal"), "db_candidates": field("candidate", candidates=options, evidence=proof, reason="weak")}
+    parts = {**PARTS, "inspect_env": lambda _: {"fields": ruled, "errors": []}}
+    item = said("confirmed", None, [("settings.ini", 2)], options)
+
+    class Model:
+        model, record, call_ids, audit_path = "m", [], [], None
+
+        def json_call(self, prompt, *, strict=False):
+            assert "=== settings.ini ===" in prompt
+            return {"fields": {"db_candidates": item}}
+    zero = run_arm0(root, case_id="01", commit="c", **parts)
+    records = [run_arm1(zero, root, Model(), synthetic_case=True)]
+    looked = reply(ask(("analyze_env_db", {})))
+    setup.replies = [looked, reply(answer(db_candidates=item))]
+    records.append(run_arm2(root, case_id="01", commit="c", **setup.common, **parts))
+    setup.replies = [reply(answer()), reply(answer()), looked, reply(answer(db_candidates=item)), reply(answer())]
+    records.append(run_arm3(root, case_id="01", commit="c", **{**setup.common, "budget": new_budget()}, **parts))
+    for record in records:
+        assert (record["run_status"], record["fields"]["db_candidates"]) == ("success", ruled["db_candidates"])
+        assert [error.get("field") for error in record["errors"] if error["code"] == "llm_field_rejected"] == ["db_candidates"]
+        assert record["fields"]["build_tool"] == zero["fields"]["build_tool"] and zero["fields"]["build_tool"]["status"] == "confirmed"
+    assert [record["usage"]["calls"] for record in records[1:]] == [2, 5]
 
 
 # ---- 모의 응답(#517)과 실제 함수 ----
@@ -153,8 +310,7 @@ def test_roles_that_run_together_never_pass_the_case_budget(setup, monkeypatch, 
 
     def open_(req, timeout=0):
         count.append(1)
-        body = {"model": "m", "choices": [{"message": ask(("list_files", {}))}], "usage": USAGE}
-        return _Resp(json.dumps(body).encode())
+        return reply(ask(("list_files", {})))()
     monkeypatch.setattr(llm_arm, "_open", open_)
     budget = new_budget(calls=calls)
     with ThreadPoolExecutor(4) as pool:
@@ -176,10 +332,11 @@ def test_two_cases_share_the_approved_cap_but_not_the_budget(setup):
 
 # ---- 상태의 구분 ----
 def test_not_found_not_needed_and_failed_are_told_apart(setup):
-    setup.replies = [reply(ask(*ALL)), reply(answer(build_command=said("unknown"), version=said("unknown")))]
+    setup.replies = [reply(ask(*ALL)), reply(answer(build_command=said("unknown"), version=said("unknown"), db_candidates=said("unknown")))]
     done = run_arm2(CASES / "01", case_id="01", commit="c", **setup.common, **PARTS)
-    assert done["fields"]["build_command"]["status"] == "not_applicable" and done["fields"]["version"]["status"] == "unknown"
-    assert done["fields"]["version"]["reason"] != "agent_failed" and done["run_status"] == "success"
+    assert done["fields"]["build_command"]["status"] == "not_applicable" and done["fields"]["db_candidates"]["status"] == "unknown"
+    assert done["fields"]["version"]["status"] == "candidate" and done["fields"]["version"]["candidates"]      # 모델이 모른다고 해도 도구의 후보는 남는다
+    assert done["fields"]["db_candidates"]["reason"] != "agent_failed" and done["run_status"] == "success"
     setup.replies = [http_error(400)]
     failed = run_arm2(CASES / "01", case_id="01", commit="c", **setup.common, **PARTS)
     assert {item["reason"] for item in failed["fields"].values()} == {"agent_failed"} and failed["run_status"] == "failure"

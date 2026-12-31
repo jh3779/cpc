@@ -14,6 +14,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from .backup import BackupVerifier
+from .backup_lock import LOCK_DAYS
 from .audit import AuditLog, FileAuditLog
 from .clock import SimClock
 from .executor import DurableIntentLog, EvidenceNotVerified, IntentLog, execute_delete, resolve_unknown_dispatch, resume
@@ -77,8 +78,9 @@ def build(seed: int, n: int = 6):
         t = Target(iid, rnd.choices(BACKUPS, BACKUP_W)[0], in_scope, rnd.choices(DEFECTS, DEFECT_W)[0],
                    rnd.random() < 0.10, rnd.choices(FAULTS, FAULT_W)[0])
         if t.backup != "none":
-            fake.seed_snapshot(vid, age=timedelta(days=4) if t.backup == "stale" else timedelta(hours=1),
-                               corrupted=(t.backup == "corrupt"), tags=stop_proof_tags(fake.get(iid)))
+            sid = fake.seed_snapshot(vid, age=timedelta(days=4) if t.backup == "stale" else timedelta(hours=1),
+                                     corrupted=(t.backup == "corrupt"), tags=stop_proof_tags(fake.get(iid)))
+            fake.lock_snapshot(sid, LOCK_DAYS)   # 정리 흐름은 승인을 묻기 전에 백업을 잠근다(D-149 ①)
         if t.backup in ("ok", "corrupt", "stale"):
             verifier.request(vid)
         targets.append(t)
