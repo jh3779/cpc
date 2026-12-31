@@ -1,4 +1,5 @@
 """프로세스 단위 웹 요청 예산. 운영 값은 서버 구성에서만 받는다."""
+import asyncio
 from collections import deque
 from dataclasses import dataclass
 import math
@@ -62,7 +63,8 @@ class WebLimits:
         if not group:
             return await call_next(request)
         limit = self._policy[group]
-        key = (group, subject() if subject and group not in ("login", "callback") else "")   # 로그인 전 경로는 한 칸
+        # 로그인 전 경로는 한 칸. 세션을 DB에서 찾는 동안 다른 요청을 막지 않는다
+        key = (group, await asyncio.to_thread(subject) if subject and group not in ("login", "callback") else "")
         with self._lock:
             now = self._clock()
             recent = self._recent.setdefault(key, deque())

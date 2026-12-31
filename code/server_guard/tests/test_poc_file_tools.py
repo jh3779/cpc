@@ -225,6 +225,85 @@ MASKED = [
     ("a.java", 'env.getOrDefault("AUTH_TOKEN", "SOME_VALUE")', "SOME_VALUE", '"AUTH_TOKEN"'),
     ("a.py", 'set_password("HUNTER")', "HUNTER", "set_password"), ("Dockerfile", 'ENV AUTH_TOKEN "SOME_VALUE"', "SOME_VALUE", "AUTH_TOKEN"),
     ("Dockerfile", 'RUN tool --token "SOME_VALUE"', "SOME_VALUE", "--token"), ("a.json", '{"apiKey": "SOME_VALUE"}', "SOME_VALUE", "apiKey"),
+    ("a.yml", "SESSION_SIGNATURE=hunter2", "hunter2", "SESSION_SIGNATURE="), ("a.py", 'cookie = "hunter2"', "hunter2", "cookie"),
+    ("a.py", 'signingKey = "hunter2"', "hunter2", "signingKey"), ("a.sh", "export PGPASS=hunter2", "hunter2", "PGPASS="),
+    ("a.txt", "GIT=https://hunter2@example.test/x", "hunter2", "@example.test/x"),
+    # 값이 이름과 다른 줄에 있다. 이어진 부분만 가리고 뒤의 줄은 남긴다
+    ("a.yml", "api_tokens:\n- hunter2\n- more\nport: 80", "hunter2", "port: 80"), ("a.yml", "password: |  # multi\n  hunter2\nport: 80", "hunter2", "port: 80"),
+    ("a.yml", "password: # list\n- hunter2\nport: 80", "hunter2", "port: 80"), ("a.yml", "password: one\n  hunter2\nport: 80", "hunter2", "port: 80"),
+    ("a.yml", "- password: |\n    hunter2\n  port: 80", "hunter2", "port: 80"), ("a.json", '{\n  "credentials": {\n    "a": "hunter2"\n  },\n  "port": 80\n}', "hunter2", '"port": 80'),
+    ("a.toml", 'tokens = [\n  "hunter2",\n]\nport = 80', "hunter2", "port = 80"), ("a.toml", 'secret = """\nhunter2\n"""\nport = 80', "hunter2", "port = 80"),
+    ("a.yml", "- value: hunter2\n  name: DB_PASSWORD\n- value: 80\n  name: PORT", "hunter2", "value: 80"),
+    ("a.yml", "- name: DB_PASSWORD\n  description: db\n  value: hunter2\n- name: PORT\n  value: 80", "hunter2", "value: 80"),
+    ("a.yml", "name: DB_PASSWORD\nvalue: >-\n  hunter2\nport: 80", "hunter2", "port: 80"),
+    ("a.xml", "<a>\n<name>db.password</name>\n<description>db</description>\n<value>\nhunter2\n</value>\n</a>\n<port>80</port>", "hunter2", "<port>80</port>"),
+    ("a.xml", "<password>\n  hunter2\n</password>\n<port>80</port>", "hunter2", "<port>80</port>"),
+    ("a.xml", '<credentials>\n  <user name="hunter2">hunter2</user>\n</credentials>\n<port>80</port>', "hunter2", "<port>80</port>"),
+    ("Dockerfile", "RUN cat <<EOF > /etc/token\nhunter2\nEOF\nEXPOSE 80", "hunter2", "EXPOSE 80"), ("Dockerfile", "RUN tool --token \\\n  hunter2\nEXPOSE 80", "hunter2", "EXPOSE 80"),
+    ("a.py", 'API_KEY = (\n    "hunter2"\n)\nhost = "db"', "hunter2", 'host = "db"'), ("a.py", 'API_KEY = (\n    "SOME_VALUE"\n)\nhost = "db"', "SOME_VALUE", 'host = "db"'),
+    ("a.py", 'password = load(1,\n"hunter2")\nhost = "db"', "hunter2", 'host = "db"'), ("a.js", 'const token = // next line\n"hunter2";\nconst host = "db";', "hunter2", 'host = "db"'),
+    ("a.js", 'mail({\n  auth: {\n    user: "hunter2",\n  },\n  host: "db" });', "hunter2", 'host: "db"'),
+    ("a.py", 'SECRET = (\n  """\nhunter2\n"""\n)\nhost = "db"', "hunter2", 'host = "db"'),
+    # 이어진 명령에서는 옵션의 값 하나만 가린다
+    ("Dockerfile", "RUN tool --token \\\n  hunter2 \\\n  --port 8080", "hunter2", "--port 8080"), ("Dockerfile", 'RUN tool --token \\\n  "hunter2 more" --port 8080', "hunter2", "--port 8080"),
+    ("Dockerfile", "RUN tool --token \\\n  # note\n  hunter2 \\\n  --port 8080", "hunter2", "--port 8080"), ("Dockerfile", "RUN tool --token \\\nabc\\\nhunter2 \\\n  --port 8080", "hunter2", "--port 8080"),
+    ("Dockerfile", "RUN tool --token \\\n  one \\\n  --password \\\n  hunter2 \\\n  --port 8080", "hunter2", "--port 8080"),
+    ("Dockerfile", "RUN tool --token \\\n  one --password=hunter2 \\\n  --port 8080", "hunter2", "--port 8080"), ("Dockerfile", 'RUN tool --token \\\n  "abc \\\nhunter2" \\\n  --port 8080\nEXPOSE 80', "hunter2", "EXPOSE 80"),
+    ("Dockerfile", "RUN tool --token \\\n  one --password \\\n  hunter2 \\\n  --port 8080", "hunter2", "--port 8080"),
+    ("Dockerfile", "RUN tool --no-auth \\\n  --password \\\n  hunter2 \\\n  --port 8080", "hunter2", "--port 8080"),
+    ("a.toml", '["database.main"]\nname = "DB_PASSWORD"\nvalue = "hunter2"\n["server.port"]\nvalue = 8080', "hunter2", "value = 8080"),
+    ("a.toml", '["database,primary"]\nname = "DB_PASSWORD"\nvalue = "hunter2"\n[["server[port]"]]\nvalue = 8080', "hunter2", "value = 8080"),
+    # `=\\`나 `값\\` 다음 줄의 들여쓰지 않은 첫 글자는 앞의 값에 붙는다. 들여썼으면 다른 옵션이다
+    ("Dockerfile", "RUN tool --token=\\\n--hunter2 \\\n  --port 8080", "hunter2", "--port 8080"), ("Dockerfile", "RUN tool --token=\\\n\\\n--hunter2 --port 8080", "hunter2", "--port 8080"),
+    ("Dockerfile", "RUN tool --token \\\n  abc\\\n--hunter2 \\\n  --port 8080", "hunter2", "--port 8080"),
+    # DB 주소라도 계정이 들어 있으면 가린다. 주소가 아닌 값도 그대로 가린다
+    ("a.js", 'const url = remote ? tokenizedUrl :\n  "postgres://app:hunter2@db/app";', "hunter2", "@db/app"), ("a.js", 'const url = { tokenizedUrl:\n  "hunter2", port: 80 };', "hunter2", "port: 80"),
+    ("a.py", 'DB_AUTH = "postgres:hunter2"\nport = 80', "hunter2", "port = 80"), ("a.py", 'DB_PASSWORD = "redis:hunter2"\nport = 80', "hunter2", "port = 80"),
+    ("a.js", 'const token = remote ? remoteToken : "hunter2";\nconst port = 80;', "hunter2", "port = 80"), ("a.js", 'const token = "mysql://db/app?password=hunter2";\nconst port = 80;', "hunter2", "port = 80"),
+    # 비밀값의 자리에 넣은 것은 DB 주소 모양이어도 가린다. 접속 옵션은 비밀값만 가린다
+    ('a.js', 'const c = {\n  password: "sqlite:///hunter2",\n  port: 80 };', 'hunter2', 'port: 80'),
+    ('a.js', 'const c = {\n  password:\n    "sqlite:///hunter2",\n  port: 80 };', 'hunter2', 'port: 80'),
+    ('a.js', 'const password = remote ?\n  tokenizedUrl :\n  "sqlite:///hunter2";\nconst port = 80;', 'hunter2', 'port = 80'),
+    ('a.js', 'config["password"] = "sqlite:///hunter2";\nconst port = 80;', 'hunter2', 'port = 80'),
+    ('a.py', 'url = os.getenv("DB_PASSWORD", "sqlite:///hunter2")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'user.set_password("sqlite:///hunter2")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'connect(host, password="sqlite:///hunter2", port=80)', 'hunter2', 'port=80'),
+    ('a.yml', 'password: "sqlite:///hunter2"\nport: 80', 'hunter2', 'port: 80'),
+    ('Dockerfile', 'ENV DB_PASSWORD "sqlite:///hunter2"\nEXPOSE 80', 'hunter2', 'EXPOSE 80'),
+    ('a.js', 'const url = remote ? tokenizedUrl :\n  "mysql://db/app?ssl=true&password=hunter2";', 'hunter2', 'mysql://db/app?ssl=true&password=<redacted>'),
+    # `default`는 그것을 품은 호출이나 객체의 이름을 본다. 함수가 돌려준 값도 비밀번호의 자리면 가린다
+    ('a.py', 'url = os.getenv("DB_PASSWORD", default="sqlite:///hunter2?mode=ro")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'url = os.getenv(default="sqlite:///hunter2?mode=ro", key="DB_PASSWORD")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'password: str = Field(min=1, default="sqlite:///hunter2?mode=ro")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'parser.add_argument("--password", default="sqlite:///hunter2?mode=ro")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.js', 'const c = { password: { type: String, default: "sqlite:///hunter2?mode=ro" }, port: 80 };', 'hunter2', 'port: 80'),
+    ('a.py', 'password = quote("sqlite:///hunter2?mode=ro")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.js', 'const token = "mysql://db/app?hunter2";\nconst port = 80;', 'hunter2', 'port = 80'),
+    ('a.toml', '[database]\nname = "DB_PASSWORD"\nnote = """a \\""" b\n[ options ]\n"""\nvalue = "hunter2"\n[server]\nvalue = 8080', 'hunter2', 'value = 8080'),
+    # 조회가 찾는 이름의 기본값이다. 옵션 값 속의 `?` 뒤에 적은 비밀번호도 가린다
+    ('a.py', 'url = os.getenv("DB_PASSWORD") or "sqlite:///hunter2"\nport = 80', 'hunter2', 'port = 80'),
+    ('a.js', 'const url = process.env.DB_PASSWORD || "sqlite:///hunter2";\nconst port = 80;', 'hunter2', 'port = 80'),
+    ('a.py', 'url: str = Field(validation_alias=AliasChoices("DB_PASSWORD", "PW"), default="sqlite:///hunter2")\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'auth_engine = create_engine("mysql://db/app?a=b?password=x?hunter2&ssl=true")', 'hunter2', 'mysql://db/app?a=b?password=<redacted>&ssl=true'),
+    ('a.py', 'url = os.getenv(key="DB_PASSWORD") or "sqlite:///hunter2"\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'url = os.getenv("DB_PASSWORD", "") or "sqlite:///hunter2"\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'url = os.getenv("DB_PASSWORD", None) or "sqlite:///hunter2"\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'url = os.environ.get("DB_PASSWORD", "") or "sqlite:///hunter2"\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'url = os.getenv(DB_PASSWORD) or "sqlite:///hunter2"\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'url = (os.getenv("DB_PASSWORD")) or "sqlite:///hunter2"\nport = 80', 'hunter2', 'port = 80'),
+    ('a.py', 'url = os.getenv("DB_PASSWORD").strip() or "sqlite:///hunter2"\nport = 80', 'hunter2', 'port = 80'),
+    ('a.js', 'const url = process . env . DB_PASSWORD || "sqlite:///hunter2";\nconst port = 80;', 'hunter2', 'port = 80'),
+    # 여러 줄 문자열 속의 구역이나 항목 모양은 경계가 아니다
+    ('a.toml', '[database]\nname = "DB_PASSWORD"\nnote = """\n[ options ]\n"""\nvalue = "hunter2"\n[server]\nvalue = 8080', 'hunter2', 'value = 8080'),
+    ('a.toml', '[server]\nvalue = 8080\n[database]\nvalue = "hunter2"\nnote = \'\'\'\n[ options ]\n- x\n\'\'\'\nname = "DB_PASSWORD"', 'hunter2', 'value = 8080'),
+    ('a.yml', '- name: DB_PASSWORD\n  note: |\n    [ options ]\n    - x\n  value: hunter2\n- name: PORT\n  value: 8080', 'hunter2', 'value: 8080'),
+    ("a.yml", "credentials:\n  a: hunter2 --token \\\n    x\nport: 80", "hunter2", "port: 80"),
+    ("a.properties", "password=\\\n  one \\\n  hunter2\nport=80", "hunter2", "port=80"),
+    # 값이 이름보다 먼저 와도 같은 구역이면 가리고, 다른 구역의 값은 남긴다
+    ("a.toml", '[server.port]\nvalue = 8080\n\n[database]\nvalue = "hunter2"\nname = "DB_PASSWORD"', "hunter2", "value = 8080"),
+    ("a.ini", "[database]\nname = DB_PASSWORD\nvalue = hunter2\n[server]\nvalue = 8080", "hunter2", "value = 8080"),
+    ("a.py", 'cookie = (\n    "hunter2"\n)\nhost = "db"', "hunter2", 'host = "db"'), ("a.py", 'signature = (  # note\n\n    b"hunter2"\n    b"hunter2")\nhost = "db"', "hunter2", 'host = "db"'),
+    ("a.js", 'const cookie =\n  "hunter2";\nconst host = "db";', "hunter2", 'host = "db"'),
     ("a.txt", "a\n-----BEGIN " + "PRIVATE KEY-----\nhunter2\n-----END " + "PRIVATE KEY-----\nb", "hunter2", "b"),
 ]
 
@@ -283,6 +362,77 @@ def test_lines_without_a_value_are_left_alone(root, name, line):
     assert search_files(root, line, name)["data"]["matches"] == [{"path": name, "line": 1, "text": line}]
 
 
+def test_a_value_that_goes_on_is_masked_with_windows_line_ends():
+    masked = mask_values("RUN tool --token \\\r\nabc\\\r\nhunter2 \\\r\n  --port 8080\r\n", "Dockerfile")
+    assert masked == "RUN tool --token \\\r\n<redacted>\\\r\n<redacted> \\\r\n  --port 8080\r\n"
+
+
+@pytest.mark.parametrize("name, text", [
+    ("package.json", '{\n  "dependencies": {\n    "passport": "^0.7.0",\n    "express-session": "^1.18.0",\n    "pg": "^8.0.0"\n  }\n}'),
+    ("a.properties", "spring.session.store-type=redis\nserver.port=80"), ("a.yml", "spring:\n  session:\n    store-type: redis\nserver:\n  port: 80"),
+    ("a.py", 'def authenticate(user):\n    engine = create_engine("sqlite:///app.db")\n    return engine\nport = 80'),
+    ("a.py", 'if token:\n    engine = create_engine("sqlite:///app.db")'), ("a.py", 'session = sessionmaker(\n    bind=create_engine("sqlite:///app.db"))'),
+    ("a.js", 'const authenticate = async (req, res) => {\n  const client = connect("redis");\n};'), ("a.py", 'SECRET_KEYS = [\n    "A_TOKEN",\n    "B_TOKEN"\n]'),
+    ("a.py", 'API_KEY = (\n    os.getenv("API_KEY")\n)'), ("a.yml", "- name: PORT\n  value: 80\n- name: HOST\n  value: db"),
+    ("Dockerfile", "RUN login $API_TOKEN \\\n  && serve --port 80"), ("Dockerfile", 'RUN tool --token \\\n  "$API_TOKEN" \\\n  --port 8080'),
+    ("a.toml", '[server.port]\nvalue = 8080\n\n[database]\nname = "DB_PASSWORD"'), ("a.ini", "[server]\nvalue = 8080\n[database] ; main\nname = DB_PASSWORD"),
+    ("a.toml", '[server.port]\nvalue = 8080\n["database.main"]\nname = "DB_PASSWORD"'), ("a.toml", '["database.main"]\nname = "DB_PASSWORD"\n[["server.port"]]\nvalue = 8080'),
+    ("a.toml", '[server.port]\nvalue = 8080\n["database,primary"]\nname = "DB_PASSWORD"'), ("a.toml", "[server.port]\nvalue = 8080\n[ 'database[main]' . \"a\\\"b\" ] # main\nname = \"DB_PASSWORD\""),
+    ("a.toml", '["database,primary"]\nname = "DB_PASSWORD"\n[["server[port]"]]\nvalue = 8080'),
+    ("a.js", 'const url = useRemote ? tokenizedUrl :\n  "sqlite:///app.db";'), ("a.js", 'const url = useRemote ? tokenizedUrl : "sqlite:///app.db";'), ("a.js", 'const url = useRemote ?\n  tokenizedUrl :\n  "sqlite:///app.db";'),
+    ("a.js", 'const url = useRemote ?\n  remoteSession :\n  "sqlite:///app.db";'), ("a.js", 'const url = useRemote\n  ? remoteSession\n  : "postgres://db/app";'), ("A.java", 'String url = remote ? tokenUrl :\n    "jdbc:mysql://db:3306/app";'),
+    ("Dockerfile", "RUN tool --token=\\\n  --port 8080"),
+    # 비밀값의 자리가 아닌 DB 주소는 비밀 이름 옆에서도, 접속 옵션이 있어도 남는다
+    ('a.js', 'const url = useRemote ? tokenizedUrl :\n  "postgresql://db/app?sslmode=require";'),
+    ('a.js', 'const url = useRemote ?\n  remoteSession :\n  "postgresql://db/app?sslmode=require&connect_timeout=3";'),
+    ('a.js', 'const url = a ? token1 : b ? token2 : "mysql://db/app?ssl=true";'),
+    ('a.js', 'const c = {password, url: remote ? tokenizedUrl : "sqlite:///a.db"};'),
+    ('a.py', 'auth_engine = create_engine("postgresql://db/app?sslmode=require")'),
+    ('a.py', 'AUTH_DATABASE_URL = os.getenv("AUTH_DATABASE_URL", "postgresql://db/app?sslmode=require")'),
+    ('a.toml', 'name = "DB_PASSWORD"\nnote = """\n[ options ]\n"""\n[server]\nvalue = 8080'),
+    # 앞 문장의 비밀 이름은 다음 문장과 상관없다. 주석이나 한 줄 문자열 속의 따옴표는 여러 줄 문자열을 열지 않는다
+    ('a.js', 'function open() {\n  const password = process.env.DB_PASSWORD\n  return useRemote ? tokenizedUrl :\n    "sqlite:///app.db?mode=ro"\n}'),
+    ('a.js', 'const password = read()\nconnect(useRemote ? tokenizedUrl : "sqlite:///app.db?mode=ro")'),
+    ('a.py', 'password = read()\nauth_engine = create_engine(\n    "sqlite:///app.db?mode=ro")'),
+    ('a.py', 'url = os.getenv("AUTH_DATABASE_URL", default="sqlite:///app.db?mode=ro")'),
+    ('a.toml', '[database]\nname = "DB_PASSWORD" # """\n[server] # """\nvalue = 8080'),
+    ('a.toml', '[database]\nname = "DB_PASSWORD"\nnote = \'a """ b\'\n[server]\nvalue = 8080 # """'),
+    # 안쪽 호출이나 뒤의 다른 호출이 읽는 이름은 이 주소와 상관없다. TOML에서는 주석을 값에 붙여 써도 된다
+    ('a.py', 'engine = create_engine(remote_url(os.getenv("DB_PASSWORD")) or "sqlite:///app.db")'),
+    ('a.py', 'engine = create_engine(\n    remote_url(os.getenv("DB_PASSWORD"))\n    or "sqlite:///app.db")'),
+    ('a.js', 'connect(remoteUrl(process.env.DB_PASSWORD) || "sqlite:///app.db");'),
+    ('a.py', 'auth = create_engine("sqlite:///app.db"), read(key="AUTH_TOKEN")'),
+    ('a.py', 'AUTH_DATABASE_URL = (\n    # url = os.getenv("DB_PASSWORD") or\n    "sqlite:///app.db")'),
+    ('a.js', 'const authUrl = pick(\n  // process.env.DB_PASSWORD ||\n  "sqlite:///app.db");'),
+    ('a.py', 'engine = create_engine(os.getenv("AUTH_DATABASE_URL", remote(os.getenv("DB_PASSWORD"))) or "sqlite:///app.db")'),
+    ('a.py', 'url = os.getenv("DATABASE_URL" if os.getenv("DB_PASSWORD") else "LOCAL_DATABASE_URL", "sqlite:///app.db")'),
+    ('a.py', 'url = os.getenv("DATABASE_URL" if os.getenv("DB_PASSWORD") else "LOCAL_DATABASE_URL") or "sqlite:///app.db"'),
+    ('a.py', 'url = os.getenv("DATABASE_URL" if os.getenv("DB_PASSWORD") else "LOCAL_DATABASE_URL").strip() or "sqlite:///app.db"'),
+    ('a.toml', '[database]\nname = "DB_PASSWORD"\nretry = 3# """\n[server]\nvalue = 8080 # """'),
+    ('a.py', 'AUTH_DATABASE_URL = os.getenv("AUTH_DATABASE_URL", "postgresql://db/app?application_name=report?stage&sslmode=require")'),
+    ("a.js", 'const url = useRemote ? remoteSession :\n  "sqlite:///app.db";'), ("a.js", 'const url = useRemote ? remoteSession : (\n  "sqlite:///app.db");'),
+    ("Dockerfile", "RUN tool --no-auth \\\n  --port 8080 \\\n  --host db"),
+    ("a.toml", '[[env]]\nname = "DB_PASSWORD"\n[[env]]\nvalue = 8080'), ("a.py", 'session = (\n    sessionmaker(bind=create_engine("sqlite:///app.db"))\n)'), ("a.yml", "- key: app\n  operator: In"), ("a.xml", "<name>port</name>\n<value>80</value>")])
+def test_nothing_is_lost_around_a_word_that_only_looks_secret(name, text):
+    """가리기가 넓어져 2안·3안이 보던 포트와 DB의 근거가 사라지면 안 된다."""
+    assert mask_values(text, name) == text
+
+
+@pytest.mark.parametrize("key", ["keywords", "KEYWORDS", "Keywords", "keyboard"])
+def test_a_list_whose_name_only_starts_with_key_is_kept(key):
+    """`package.json`의 `keywords`는 비밀이 아니고, DB나 프레임워크의 이름이 들어 있다."""
+    for name, text in (("a.yml", f"{key}:\n  - mongodb\n  - express\n"), ("package.json", f'{{\n  "{key}": [\n    "mongodb",\n    "express"\n  ]\n}}\n')):
+        assert mask_values(text, name) == text
+
+
+@pytest.mark.parametrize("key", ["key", "keys", "api_keys", "apiKeys", "STRIPE_KEYS", "api_key_prod", "signing_key_v2", "stripe_key_live", "api_key_list",
+                                 "access_key_ids", "stripe_key_list", "jwt_key_v2", "stripeKeyList", "stripeKeyLive", "STRIPE_KEY_LIST", "apikeylist"])
+def test_a_list_whose_name_has_the_word_key_is_masked(key):
+    for name, text in (("a.yml", f"{key}:\n  - hunter2\nport: 80\n"), ("a.json", f'{{\n  "{key}": [\n    "hunter2"\n  ],\n  "port": 80\n}}\n')):
+        masked = mask_values(text, name)
+        assert "hunter2" not in masked and key in masked and "80" in masked and masked.count("\n") == text.count("\n")
+
+
 @pytest.mark.parametrize("name, line", [("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").split(",")[0]) in os.environ'),
                                         ("a.py", 'ok = os.getenv("TOKEN_NAME", "AUTH_TOKEN").rsplit(",", 1)[-1] in os.environ'),
                                         ("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").rpartition(",")[2]) in os.environ'),
@@ -320,6 +470,13 @@ def test_very_long_line_is_masked_quickly(unit: str) -> None:
     shown = mask_values(f"{line}\nPORT=3000", "a.yml")
     assert time.perf_counter() - started < 1
     assert shown == "<redacted>\nPORT=3000"
+
+
+def test_a_database_address_with_broken_options_is_checked_quickly():
+    line = 'token = "mysql://db/app' + "?a=b" * 200 + ' "'
+    start = time.perf_counter()
+    assert "mysql" not in mask_values(line, "a.py")
+    assert time.perf_counter() - start < 1
 
 
 @pytest.mark.parametrize("unit", ["token.", "token-", "token_", 'token"a"', "--token ", '"A_B" token='])

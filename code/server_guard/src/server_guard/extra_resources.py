@@ -173,8 +173,8 @@ class ExtraResourceProposer:
     @staticmethod
     def _cleanup_item(cloud: Any, e: ExtraResource, d: Decision) -> Item:
         ev = e.evidence + (("confirmed_by", d.confirmed_by),)
-        if e.kind in ("function", "db_snapshot"):                                   # 삭제 게이트가 아직 다루지 않는다(kind_not_supported) — 확인해도 사람에게 묻는다(종류별 사유 코드)
-            return Item(e.resource_id, e.kind, "ask_owner", "none", EXTRA_FUNCTION_MANUAL if e.kind == "function" else EXTRA_DB_SNAPSHOT_MANUAL, ev)
+        if e.kind in _MANUAL_REASONS:                                   # 삭제 게이트가 아직 다루지 않는다(kind_not_supported) — 확인해도 사람에게 묻는다(종류별 사유 코드)
+            return Item(e.resource_id, e.kind, "ask_owner", "none", _MANUAL_REASONS[e.kind], ev)
         if e.kind == "instance":                                                    # 서버는 멈춰 있을 때만 삭제 후보. 실행 중이면 자동으로 멈추지 않고 묻는다(멈춤 요청의 무응답 처리는 소유자가 정하지 않았다)
             try:
                 state = cloud.get(e.resource_id).state
@@ -190,11 +190,13 @@ class ExtraResourceProposer:
 # ── 웹 연결(#330)이 쓰는 이름. 위쪽 줄 번호를 문서가 인용하므로 파일 끝에 둔다 ──
 EXTRA_FUNCTION_MANUAL = "extra_function_manual"
 EXTRA_DB_SNAPSHOT_MANUAL = "extra_db_snapshot_manual"
+EXTRA_SNAPSHOT_MANUAL = "extra_snapshot_manual"
+_MANUAL_REASONS = {"function": EXTRA_FUNCTION_MANUAL, "snapshot": EXTRA_SNAPSHOT_MANUAL, "db_snapshot": EXTRA_DB_SNAPSHOT_MANUAL}
 EXTRA_SERVER_UNSETTLED = "extra_server_state_unsettled"
 # 화면·API가 쓰는 상태 이름(기능명세서 3·4절). 종류 전체를 읽지 못한 항목(`EXTRA_KIND_UNREADABLE`)은 자원 행이 아니라 `unreadableKinds`로 따로 나간다.
 STATUS_BY_REASON = {EXTRA_UNCONFIRMED: "unconfirmed", EXTRA_CHANGED: "changed", EXTRA_KEPT: "kept", EXTRA_CONFIRMED: "confirmed",
                     EXTRA_SERVER_RUNNING: "server_running", EXTRA_SERVER_UNSETTLED: "server_unsettled", EXTRA_FUNCTION_MANUAL: "manual",
-                    EXTRA_DB_SNAPSHOT_MANUAL: "manual", EXTRA_UNREADABLE: "unreadable"}
+                    EXTRA_SNAPSHOT_MANUAL: "manual", EXTRA_DB_SNAPSHOT_MANUAL: "manual", EXTRA_UNREADABLE: "unreadable"}
 BLOCKING_REASONS = frozenset({EXTRA_UNCONFIRMED, EXTRA_CHANGED, EXTRA_UNREADABLE, EXTRA_KIND_UNREADABLE})    # 소유자가 풀기 전에는 백업을 만들지 않는 사유
 
 

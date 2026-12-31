@@ -1,0 +1,22 @@
+종류: 실제
+보내는 방법: responses
+코드 커밋: fd61870c9b168a5a3f4c4e08de187e1c34022de2
+정답 커밋: S=6ea1d88db4fdcbd5aaccc01f78ac326ea6fb1660 R=22fe9e645263202f0530e1c487685fe6d3ab5b93 T=54a4803889744ea408ed479f9675fb5192931635
+모델: gpt-6-luna
+추론 단계: medium
+회차: 2/3
+전체 비용 상한: 5.0달러(회차를 모두 합침)
+요청 수·토큰·파일 도구 한도: 없음
+가격(100만 토큰당 달러): 입력 0.125, 출력 0.5
+요청마다 출력 토큰 상한: 8000
+응답 대기 시간: 300초
+S01: MarketSquare/robotframework-webservice @ 13e51bf0a343d44afcc85e82b89619e95f3fab12, 서비스 폴더 .
+S02: f3rb123/beetle @ 1b0f7ae54f1ecfddfff1ff96ffc187461f23879a, 서비스 폴더 backend
+S03: blueswen/fastapi-observability @ 2764dba3e8b9f2ad692eb5377db988414201940d, 서비스 폴더 fastapi_app
+R01: lvthillo/python-flask-docker @ e328c6e4426686c8ea8a9d92b3fb9bee490bac55, 서비스 폴더 .
+R02: testdrivenio/django-on-docker @ 26be9cd5f891734425e4fe754d6340b92180b471, 서비스 폴더 app
+R03: rafsaf/minimal-fastapi-postgres-template @ 261109fb4e0b1cb0473d6487818d41b10acb3627, 서비스 폴더 .
+T07: JoshuaC215/agent-service-toolkit @ 67431d3191005d06d4eaf2d3be1e352739f76f95, 서비스 폴더 .
+T14: Louis3797/express-ts-auth-service @ fc6722badf8b43c02adba9de7e11bb342c09a6f1, 서비스 폴더 .
+T16: CircleCI-Public/circleci-demo-java-spring @ 6072533ffe13c1808c8447e1b097bd86e5085a41, 서비스 폴더 .
+S02 사본: backend/tests 폴더를 뺌. 네 방식 모두 같은 사본을 씀
