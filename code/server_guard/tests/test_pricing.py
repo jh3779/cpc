@@ -1,7 +1,7 @@
 """예상 비용 계산. 기대값은 구현과 따로 단가표에서 손으로 계산해 둔 값이다."""
 
 import csv
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -236,3 +236,13 @@ def test_an_instance_without_a_type_uses_the_default_type(region, label):
 def test_days_must_be_a_positive_integer(days):
     with pytest.raises(ValueError):
         estimate([], region=SEOUL_AWS, days=days)
+
+
+@pytest.mark.parametrize("within,seconds", [(timedelta(hours=1), 3600), (timedelta(seconds=90, microseconds=1), 91), (timedelta(days=9), 86400), (None, 86400)])
+def test_only_the_time_that_is_left_is_counted(within, seconds):
+    specs = [server("t3.micro", public_ip=True)]
+    day = estimate(specs, region=SYDNEY_AWS, days=1)
+    part = estimate(specs, region=SYDNEY_AWS, days=1, within=within)
+    assert round(part.subtotal, 12) == round(day.subtotal * seconds / 86400, 12)
+    with pytest.raises(ValueError):
+        estimate(specs, region=SYDNEY_AWS, days=1, within=timedelta(0))

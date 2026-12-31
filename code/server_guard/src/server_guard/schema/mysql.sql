@@ -557,6 +557,7 @@ CREATE TABLE ops_watches (
   latest_sha VARCHAR(191),
   latest_result MEDIUMTEXT,
   revision BIGINT NOT NULL,
+  CONSTRAINT uq_ops_watches_plan_id UNIQUE (plan_id),
   CONSTRAINT fk_ops_watches_plan_id FOREIGN KEY (plan_id) REFERENCES plan_owners (plan_id),
   CONSTRAINT ck_ops_watches_state CHECK (state IN ('active', 'unreachable', 'closed')),
   CONSTRAINT ck_ops_watches_public CHECK (is_public IN (0, 1))

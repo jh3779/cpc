@@ -432,6 +432,92 @@ def test_tab_indented_terminator_closes_a_dash_heredoc(tmp_path):
     assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
 
 
+@pytest.mark.parametrize("line", [
+    'RUN ["echo", "<<EOF"]', 'RUN ["echo", "<<-EOF"]', 'RUN echo "<<EOF"', "RUN echo 'a <<EOF b'", "RUN echo $((1 <<EOF))",
+    "RUN cat <<<EOF", "RUN echo a # <<EOF", 'COPY ["a<<EOF", "/x"]',
+])
+def test_a_heredoc_mark_that_is_never_closed_does_not_hide_the_next_command(tmp_path, line):
+    text = f'FROM node:20\n{line}\nCMD ["node", "server.js"]\n'
+    field = _field(_repo(tmp_path, Dockerfile=text))
+    assert field["value"]["argv"] == ["node", "server.js"] and field["evidence"][0]["line_start"] == 3
+
+
+# 아래 두 목록은 BuildKit의 `parser_heredoc_test.go`에 있는 모양을 포함한다
+@pytest.mark.parametrize("line, end", [
+    ("RUN cat <<BUILD-SCRIPT", "BUILD-SCRIPT"), ("RUN cat <<'BUILD-SCRIPT'", "BUILD-SCRIPT"), ('RUN cat <<-"a.b c"', "\ta.b c"), ("RUN cat <<\\EOF", "EOF"),
+    ("RUN 3<<EOF", "EOF"), ("RUN <<끝", "끝"), ("RUN <<EOF;", "EOF;"), ("RUN <<eo'f'", "eof"), ("RUN <<eo\\'f", "eo'f"), ("RUN <<'e'o\\'f", "eo'f"),
+    ("RUN <<'one two'", "one two"), ("RUN <<E\\\\\\", "E\\"), ("RUN <<$EOF", "$EOF"), ("COPY <<file.txt /dest", "file.txt"),
+    ("RUN --mount=type=cache,target=/foo <<MOUNT", "MOUNT"), ("ONBUILD RUN <<EOF", "EOF"), ("COPY <<A <<B /dest", "A\nCMD x\nB"),
+])
+def test_a_heredoc_name_is_the_whole_word(tmp_path, line, end):
+    text = f'FROM node:20\nCMD ["node", "server.js"]\n{line}\nCMD ["node", "fake.js"]\n{end}\n'
+    assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
+
+
+@pytest.mark.parametrize("line", [
+    'RUN ["echo", "<<EOF"]', 'RUN echo "<<EOF"', "RUN echo '<<EOF'", 'RUN echo "a \\" <<EOF"', "RUN cat <<<EOF", "COPY input<<EOF /tmp/input",
+    "ADD a<<EOF b<<EOF /tmp/", 'COPY --chown=1 ["a", "<<EOF"]', "LABEL a=1 <<EOF", "RUN cat <<- EOF", "RUN cat <<''",
+])
+def test_a_mark_that_is_only_text_is_not_closed_by_a_later_line(tmp_path, line):
+    """뒤의 진짜 heredoc 본문에 같은 이름의 줄이 있어도 그 사이의 시작 명령을 지나치지 않는다."""
+    text = f'FROM node:20\n{line}\nCMD ["node", "server.js"]\nCOPY <<DATA /tmp/payload\nEOF\nDATA\n'
+    assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
+
+
+@pytest.mark.parametrize("line, end", [
+    ("RUN <<  EOF  > foo", "EOF"), ("COPY in<< <<EOF /tmp/", "EOF"), ("COPY << <<EOF /tmp/", "EOF"), ("COPY <<A in<< <<EOF /tmp/", "A\nCMD x\nEOF"),
+])
+def test_a_command_that_docker_versions_read_differently_is_not_settled(tmp_path, line, end):
+    """`<<` 뒤의 공백을 낱말에 잇는지는 BuildKit 버전마다 다르다. 그래서 달라지는 시작 명령은 고르지 않는다."""
+    field = _field(_repo(tmp_path, Dockerfile=f'FROM node:20\nCMD ["node", "server.js"]\n{line}\nCMD ["node", "fake.js"]\n{end}\n'))
+    assert (field["status"], field["reason"]) == ("unknown", "dynamic_or_multi_step") and field["evidence"][0]["line_start"] == 2
+
+
+@pytest.mark.parametrize("start, line", [("ENTRYPOINT node server.js", 2), ('CMD ["node", "server.js"]', 2)])
+def test_the_same_command_in_both_readings_is_kept(tmp_path, start, line):
+    """본문에서 달라지는 것이 실행할 명령을 바꾸지 않으면 그대로 확정한다. 셸 형식 ENTRYPOINT는 CMD를 쓰지 않는다."""
+    body = 'CMD ["node", "worker.js"]' if start.startswith("ENTRYPOINT") else 'CMD ["node", "server.js"]'
+    field = _field(_repo(tmp_path, Dockerfile=f"FROM node:20\n{start}\nCOPY in<< <<EOF /tmp/\n{body}\nEOF\n"))
+    assert field["value"]["argv"] == ["node", "server.js"] and field["evidence"][0]["line_start"] == line
+
+
+def test_every_line_that_makes_up_the_command_is_kept_as_evidence(tmp_path):
+    """명령은 같아도 어느 줄의 CMD인지는 읽는 규칙마다 다르다. 파일 이름이 적힌 줄이 근거에서 빠지면 안 된다."""
+    text = 'FROM node:20\nENTRYPOINT ["node"]\nCMD ["server.js"]\nCOPY in<< <<EOF /tmp/\nCMD ["server.js"]\nEOF\n'
+    field = _field(_repo(tmp_path, Dockerfile=text))
+    assert field["value"]["argv"] == ["node", "server.js"] and [e["line_start"] for e in field["evidence"]] == [2, 3, 5]
+
+
+def test_a_heredoc_with_a_spaced_name_before_the_command_changes_nothing(tmp_path):
+    text = 'FROM node:20\nRUN <<  EOF\nCMD ["node", "fake.js"]\nEOF\nCMD ["node", "server.js"]\n'
+    assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
+
+
+def test_a_literal_mark_before_a_real_heredoc_keeps_both_apart(tmp_path):
+    text = 'FROM node:20\nRUN ["echo", "<<A"]\nRUN cat <<B\nCMD ["node", "fake.js"]\nB\nCMD ["node", "server.js"]\n'
+    assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
+
+
+@pytest.mark.parametrize("head, joined", [
+    ("# escape=`\n", False), ("#  Escape = ` \n", False), ("# syntax=docker/dockerfile:1\n# escape=`\n", False), ("\ufeff# escape=`\n", False),
+    ("", True), ("# escape=\\\n", True), ("# note\n# escape=`\n", True), ("# note=1\n# escape=`\n", True), ("\n# escape=`\n", True), ("FROM a\n# escape=`\n", True),
+])
+def test_the_escape_directive_chooses_what_joins_lines(tmp_path, head, joined):
+    """지시문은 파일 맨 앞에서만 듣는다. 백틱으로 정하면 줄 끝의 `\\`는 글자라 다음 줄이 따로 읽힌다."""
+    field = _field(_repo(tmp_path, Dockerfile=head + 'FROM node:20\nCMD ["node", "server.js"]\nRUN true # \\\n\nCMD ["node", "next.js"]\n'))
+    assert field["value"]["argv"] == ["node", "server.js" if joined else "next.js"]
+
+
+def test_a_backtick_joins_lines_when_the_file_says_so(tmp_path):
+    text = '# escape=`\nFROM node:20\nCMD ["node", `\n  "server.js"]\n'
+    assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
+
+
+def test_a_doubled_escape_does_not_join_lines(tmp_path):
+    text = 'FROM node:20\nCMD ["node", "server.js"]\nRUN echo a\\\\\nCMD ["node", "next.js"]\n'
+    assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "next.js"]
+
+
 # ---- 셸 명령은 「대입 → exec(선택) → 프로그램」 순서만 받는다 ----
 @pytest.mark.parametrize("command", [
     "exec MODE=x node server.js", "MODE=x exec Y=1 node server.js", "exec exec node server.js", "MODE=x exec",

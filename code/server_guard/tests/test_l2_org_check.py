@@ -34,7 +34,7 @@ def _config(**over) -> dict:
                 read_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-read",
                 delete_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-delete",
                 tag_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-tag",
-                template_version="org-setup-v05", broker_principal_arn=BROKER, issued_owner_ids=[])
+                template_version="org-setup-v07", broker_principal_arn=BROKER, issued_owner_ids=[])
     data.update(over)
     return data
 
@@ -225,6 +225,39 @@ def test_an_unreadable_broker_identity_stops_the_check(tmp_path, sessions):
     assert "브로커 신원을 확인하지 못했다" in lines and not any(secret in lines for secret in SECRETS)
 
 
+MFA_REFUSED = "MultiFactorAuthentication failed with invalid MFA one time pass code. "
+NOT_AUTHORIZED = f"User: arn:aws:iam::{BROKER_ACCT}:user/tester is not authorized to perform: sts:AssumeRole on resource: {BROKER}"
+CALLER_NOT_ALLOWED = f"{NOT_AUTHORIZED} because no identity-based policy allows the sts:AssumeRole action"
+
+
+@pytest.mark.parametrize("code, message, operation, shown, hidden", [
+    ("AccessDenied", MFA_REFUSED, "AssumeRole", "MFA", "신뢰 정책"),
+    ("AccessDenied", NOT_AUTHORIZED, "AssumeRole", "신뢰 정책", "MFA 코드"),
+    ("AccessDenied", f"모르는 문구 {BROKER_ACCT}", "AssumeRole", "AccessDenied", "MFA"),
+    ("AccessDenied", NOT_AUTHORIZED, "GetCallerIdentity", "AccessDenied", "신뢰 정책"),
+    ("ExpiredToken", MFA_REFUSED, "AssumeRole", "ExpiredToken", "MFA"),
+    ("AccessDenied", None, "AssumeRole", "AccessDenied", "MFA"),
+])
+def test_a_refused_broker_role_says_which_side_to_look_at(tmp_path, code, message, operation, shown, hidden):
+    """프로파일이 브로커 역할을 맡다 거부되면 MFA 문제와 권한 문제를 나눠 알린다. AWS 문구는 계정 번호가 들어 있어 그대로 싣지 않는다."""
+    refused = Sessions(error=ClientError({"Error": {"Code": code, "Message": message}}, operation))
+    exit_code, lines, _, checker = _run(tmp_path, sessions=refused)
+    text = lines + _reports(tmp_path)[0].read_text(encoding="utf-8")
+    assert exit_code == 2 and checker.calls == []
+    assert code in text and shown in text and hidden not in text
+    assert not any(secret in text for secret in (*SECRETS, BROKER_ACCT, "arn:aws", "tester"))
+
+
+@pytest.mark.parametrize("message", [NOT_AUTHORIZED, CALLER_NOT_ALLOWED])
+def test_a_permission_refusal_names_both_the_caller_policy_and_the_role_trust(tmp_path, message):
+    """같은 거부 문구가 호출자 정책 때문에도, 역할 신뢰 정책 때문에도 나온다 — 한쪽만 안내하지 않는다."""
+    refused = Sessions(error=ClientError({"Error": {"Code": "AccessDenied", "Message": message}}, "AssumeRole"))
+    _, lines, *_ = _run(tmp_path, sessions=refused)
+    text = lines + _reports(tmp_path)[0].read_text(encoding="utf-8")
+    assert "sts:AssumeRole을 허용하는지" in text and "신뢰 정책" in text
+    assert not any(secret in text for secret in (*SECRETS, BROKER_ACCT, "arn:aws", "tester"))
+
+
 def test_the_check_gets_the_recorded_values(tmp_path):
     code, _, sessions, checker = _run(tmp_path, data=_config(issued_owner_ids=["owner_1234567"]))
     account, kwargs = checker.calls[0]
@@ -396,7 +429,7 @@ def test_a_wrong_owner_id_is_refused_before_aws(tmp_path, owner, dry_run):
 
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_an_unreadable_template_is_refused_before_aws(tmp_path, monkeypatch, dry_run):
-    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v05", tmp_path / "missing-template.json")
+    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v07", tmp_path / "missing-template.json")
     sessions = Sessions()
     with pytest.raises(OrgAwsError):
         _run(tmp_path, sessions=sessions, dry_run=dry_run)

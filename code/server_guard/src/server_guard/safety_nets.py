@@ -80,14 +80,11 @@ def recycle_bin_coverage(cloud: Any, volumes: list[Volume]) -> tuple[str, int]:
     return "covered", min(days, default=0)
 
 
-def recycle_bin_hold(cloud: Any, volumes: list[Volume], *, keep_days: int = 1) -> str | None:
-    """보류 이유 코드(없으면 None): `recycle_bin_not_covering`(규칙이 없거나 이 볼륨을 보관하지 않는다) · `recycle_bin_unknown`(규칙을 읽지 못했거나 범위를 확정하지 못했다) ·
-    `recycle_bin_too_short`(보관이 `keep_days`일보다 짧다 — 삭제 뒤 확인(`delete_watch.py`)을 쓰는 실행은 그 `KEEP_DAYS`를 준다)."""
+def recycle_bin_hold(cloud: Any, volumes: list[Volume]) -> str | None:
+    """보류 이유 코드(없으면 None): `recycle_bin_not_covering`(규칙이 없거나 이 볼륨을 보관하지 않는다) · `recycle_bin_unknown`(규칙을 읽지 못했거나 범위를 확정하지 못했다)."""
     if not volumes:
         return None
-    state, days = recycle_bin_coverage(cloud, volumes)
-    if state == "covered" and days < keep_days:
-        return "recycle_bin_too_short"
+    state, _ = recycle_bin_coverage(cloud, volumes)
     return {"covered": None, "not_covering": "recycle_bin_not_covering"}.get(state, "recycle_bin_unknown")
 
 

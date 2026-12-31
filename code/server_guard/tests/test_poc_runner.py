@@ -10,11 +10,13 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from server_guard import poc_runner
+from server_guard import poc_measure, poc_runner
 from server_guard.poc_fields import FIELD_NAMES, SKIPPED_DIRS, field
+from server_guard.stack import analyze_stack
 
 
 class FakeChat:
@@ -180,7 +182,7 @@ def test_masking_keeps_line_numbers_and_ordinary_lines(tmp_path):
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     chat = FakeChat()
     poc_runner.run_arm1(base, root, chat, synthetic_case=True)
-    assert "1: FROM python:3.12\n2: <redacted>\n3: EXPOSE 8000" in chat.prompts[0]
+    assert "1: FROM python:3.12\n2: ENV TOKEN=<redacted>\n3: EXPOSE 8000" in chat.prompts[0]
 
 
 def test_single_line_secrets_keep_the_rest_of_the_file(tmp_path):
@@ -189,7 +191,7 @@ def test_single_line_secrets_keep_the_rest_of_the_file(tmp_path):
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     chat = FakeChat()
     poc_runner.run_arm1(base, root, chat, synthetic_case=True)
-    assert '3: <redacted>\n4:     "express": "^5.0.0"' in chat.prompts[0]
+    assert '3:     "passport": "^0.7.0",\n4:     "express": "^5.0.0"' in chat.prompts[0]      # 버전은 비밀값이 아니다
 
 
 def test_arm1_refuses_a_case_not_declared_synthetic(tmp_path):
@@ -205,6 +207,13 @@ def test_arm1_refuses_a_case_not_declared_synthetic(tmp_path):
 
 
 # ---- 결과 형식 초안(#459)과 맞추기 ----
+def _connected(tmp_path: Path) -> Path:
+    """redis 연결이 main.py 1번 줄에 있는 사례. DB를 확정하려면 근거 줄에 연결 코드나 설정이 있어야 한다."""
+    root = _case(tmp_path)
+    (root / "main.py").write_text('CACHE = "redis://cache:6379"\n', encoding="utf-8")
+    return root
+
+
 def _reply(name: str, item: dict) -> dict:
     return {"fields": {name: {"evidence": [{"path": "requirements.txt", "line_start": 1, "line_end": 1}], **item}}}
 
@@ -226,7 +235,7 @@ def test_arm1_db_answers_go_into_candidates_with_evidence(tmp_path, item):
     root = _case(tmp_path)
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     got = poc_runner.run_arm1(base, root, FakeChat(_reply("db_candidates", item)), synthetic_case=True)["fields"]["db_candidates"]
-    assert (got["status"], got["value"]) == (item["status"], None)
+    assert (got["status"], got["value"]) == ("candidate", None)               # 의존성 선언 줄로는 확정하지 못한다
     assert [c["value"] for c in got["candidates"]] == ["postgresql", "redis"]
     assert all(c["evidence"] == got["evidence"] for c in got["candidates"])
 
@@ -740,7 +749,7 @@ def test_an_unreadable_answer_is_told_apart_from_an_unreadable_response(tmp_path
     assert [(c["status"], c["billed"]) for c in record["llm_calls"]] == [("error", billed)]
 
 
-_CALL_KEYS = ["call_id", "role", "status", "billed", "ts", "model_requested", "model_actual", "prompt_sha256", "usage"]
+_CALL_KEYS = ["call_id", "role", "status", "billed", "ts", "model_requested", "model_actual", "prompt_sha256", "usage", "elapsed_ms"]
 
 
 def test_each_request_is_one_entry_with_only_the_agreed_keys(tmp_path, monkeypatch):
@@ -749,6 +758,93 @@ def test_each_request_is_one_entry_with_only_the_agreed_keys(tmp_path, monkeypat
     assert [list(call) for call in record["llm_calls"]] == [_CALL_KEYS] * 2
     assert [call["call_id"] for call in record["llm_calls"]] == chat.call_ids
     assert [(call["status"], call["billed"]) for call in record["llm_calls"]] == [("error", None), ("ok", True)]
+
+
+def test_the_waiting_time_of_every_request_is_kept(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch, 429)
+    _, record = _arm1(tmp_path, chat)
+    assert [type(call["elapsed_ms"]) for call in record["llm_calls"]] == [int, int]      # 실패한 요청도 잰다
+
+
+def test_waiting_for_the_body_of_an_error_is_counted_too(tmp_path, monkeypatch):
+    from server_guard import llm_arm
+    chat, answer, clock = _real_chat(tmp_path, monkeypatch), llm_arm._open, [0.0]
+
+    class SlowBody(io.BytesIO):
+        def read(self, *size):
+            clock[0] += 2
+            return super().read(*size)
+
+    def busy_once(request, timeout):
+        monkeypatch.setattr(llm_arm, "_open", answer)
+        clock[0] += 0.125
+        raise llm_arm.urllib.error.HTTPError("u", 429, "busy", None, SlowBody(b"busy"))
+    monkeypatch.setattr(llm_arm, "_open", busy_once)
+    monkeypatch.setattr(llm_arm.time, "perf_counter", lambda: clock[0])
+    _, record = _arm1(tmp_path, chat)
+    assert [(call["status"], call["elapsed_ms"]) for call in record["llm_calls"]] == [("error", 2125), ("ok", 0)]
+
+
+def test_the_waiting_time_is_kept_when_there_is_no_audit_file(tmp_path, monkeypatch):
+    monkeypatch.delenv("SG_LLM_AUDIT_LOG", raising=False)
+    chat = _real_chat(tmp_path, monkeypatch)
+    chat.audit_path = chat.max_calls = None
+    _, record = _arm1(tmp_path, chat)
+    assert [type(call["elapsed_ms"]) for call in record["llm_calls"]] == [int]
+
+
+@pytest.mark.parametrize("parts, added", [({}, []), ({"build": lambda root: {"fields": {}}}, ["analyze_build_run"]),
+                                          ({"inspect_env": lambda root: 1 / 0}, ["analyze_env_db"])])
+def test_arm0_and_arm1_say_where_the_time_went(tmp_path, parts, added):
+    """연결하지 않은 분석은 돌지 않아 적지 않는다. 연결한 분석은 실패해도 적는다."""
+    zero, one = _arm1(tmp_path, FakeChat({"fields": {}}), **parts)
+    names = ["analyze_start_command", "analyze_entry_port", "analyze_stack", *added]
+    assert [row["module"] for row in zero["measurements"]["modules"]] == names
+    assert [(row["module"], row["calls"]) for row in one["measurements"]["modules"]] == [(name, 1) for name in [*names, "llm"]]
+    assert one["measurements"]["modules"][:-1] == zero["measurements"]["modules"]
+
+
+@pytest.mark.parametrize("nothing_to_send, total, modules", [(False, 1111, [("llm", 1000.0)]), (True, 1, [])])
+def test_the_total_time_of_arm1_covers_everything_around_the_model_call(tmp_path, monkeypatch, nothing_to_send, total, modules):
+    """2안·3안의 전체 시간과 같은 범위다: 파일 고르기, 프롬프트 만들기, 모델 호출, 답 검사. 보낼 파일이 없어 묻지 않아도 쓴 시간은 적는다."""
+    clock, chat = [0.0], FakeChat({"fields": {}})
+
+    def slow(fn, seconds):
+        def run(*args, **kwargs):
+            clock[0] += seconds
+            return fn(*args, **kwargs)
+        return run
+    monkeypatch.setattr(poc_measure, "time", SimpleNamespace(perf_counter=lambda: clock[0], process_time=lambda: 0.0))
+    monkeypatch.setattr(poc_runner, "_select", slow((lambda *_: {}) if nothing_to_send else poc_runner._select, 0.001))
+    monkeypatch.setattr(poc_runner, "_prompt", slow(poc_runner._prompt, 0.01))
+    monkeypatch.setattr(poc_runner, "_shown_lines", slow(poc_runner._shown_lines, 0.1))
+    monkeypatch.setattr(chat, "json_call", slow(chat.json_call, 1.0))
+    zero, one = _arm1(tmp_path, chat)
+    assert (zero["measurements"]["elapsed_ms"], one["measurements"]["elapsed_ms"]) == (0, total)
+    assert [(row["module"], row["elapsed_ms"]) for row in one["measurements"]["modules"][len(zero["measurements"]["modules"]):]] == modules
+
+
+@pytest.mark.parametrize("rules, asking, peak", [(128.0, 64.0, 128.0), (64.0, 128.0, 128.0), (128.0, None, 128.0), (None, 64.0, 64.0), (None, None, None)])
+@pytest.mark.parametrize("nothing_to_send", [False, True])
+def test_the_peak_memory_of_arm1_is_the_larger_of_its_two_steps(tmp_path, monkeypatch, nothing_to_send, rules, asking, peak):
+    """0안의 규칙 분석과 1안의 나머지는 다른 프로세스에서 돈다. 모델에 묻지 않아도 규칙 분석이 쓴 메모리를 잃지 않는다."""
+    root = _case(tmp_path)
+    zero = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    zero["measurements"]["max_memory_mb"] = rules
+    measure = poc_runner.measure
+    monkeypatch.setattr(poc_runner, "measure", lambda *args: (lambda got, spent: (got, {**spent, "max_memory_mb": asking}))(*measure(*args)))
+    if nothing_to_send:
+        monkeypatch.setattr(poc_runner, "_select", lambda *_: {})
+    one = poc_runner.run_arm1(zero, root, FakeChat({"fields": {}}), synthetic_case=True)
+    assert (one["measurements"]["max_memory_mb"], zero["measurements"]["max_memory_mb"]) == (peak, rules)
+
+
+def test_arm1_accepts_an_older_record_without_module_times(tmp_path):
+    root = _case(tmp_path)
+    zero = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    del zero["measurements"]["modules"]
+    one = poc_runner.run_arm1(zero, root, FakeChat({"fields": {}}), synthetic_case=True)
+    assert [row["module"] for row in one["measurements"]["modules"]] == ["llm"]
 
 
 def test_a_request_the_server_refused_is_counted_but_not_billed(tmp_path, monkeypatch):
@@ -913,6 +1009,7 @@ def test_a_usage_that_is_not_an_object_is_unmeasured(tmp_path, monkeypatch):
 
 # ---- 1안이 받는 값 ----
 _PROOF = [{"path": "requirements.txt", "line_start": 1, "line_end": 1}]
+_CONNECTION = [{"path": "main.py", "line_start": 1, "line_end": 1}]                            # `_connected`의 redis 연결
 
 
 @pytest.mark.parametrize("name", [name for name in FIELD_NAMES if name not in ("is_server", "language", "framework")])
@@ -1009,7 +1106,7 @@ def test_a_path_already_in_the_rule_candidates_is_kept(tmp_path, item):
     base["fields"]["db_candidates"] = field("candidate", candidates=[{"value": "/data/app.db", "evidence": []}], reason="x")
     record = poc_runner.run_arm1(base, root, FakeChat(_reply("db_candidates", item)), synthetic_case=True)
     assert [c["value"] for c in record["fields"]["db_candidates"]["candidates"]] == ["/data/app.db"]
-    assert record["fields"]["db_candidates"]["reason"] == "llm"
+    assert record["fields"]["db_candidates"]["reason"] == ("x" if item["status"] == "confirmed" else "llm")     # 확정은 후보로 내려간다
 
 
 def test_a_start_command_candidate_of_the_tool_keeps_its_home_path(tmp_path):
@@ -1027,7 +1124,7 @@ _BAD_PROOF = [{"path": "requirements.txt", "line_start": 1, "line_end": 99}, {"p
 
 @pytest.mark.parametrize("name,item", [
     ("version", {"status": "confirmed", "value": "3.12"}), ("env_names", {"status": "confirmed", "value": ["PORT"]}),
-    ("db_candidates", {"status": "confirmed", "value": ["redis"]}), ("entry", {"status": "candidate", "candidates": [{"value": "main:app"}]}),
+    ("db_candidates", {"status": "candidate", "candidates": [{"value": "redis"}]}), ("entry", {"status": "candidate", "candidates": [{"value": "main:app"}]}),
     ("build_command", {"status": "not_applicable"}),
 ])
 def test_only_the_wrong_evidence_is_dropped(tmp_path, name, item):
@@ -1056,16 +1153,17 @@ def test_only_the_wrong_candidates_are_dropped(tmp_path, name, candidates, kept)
 
 
 def test_a_confirmed_db_list_loses_only_the_wrong_names(tmp_path):
-    _, record = _arm1(tmp_path, FakeChat(_reply("db_candidates", {"status": "confirmed", "value": ["redis", "/var/lib/app.db", 5]})))
+    answer = {"status": "confirmed", "value": ["redis", "/var/lib/app.db", 5], "evidence": _CONNECTION}
+    _, record = _arm1(tmp_path, FakeChat(_reply("db_candidates", answer)), _connected(tmp_path))
     assert (record["fields"]["db_candidates"]["status"], _values(record, "db_candidates")) == ("confirmed", ["redis"])
 
 
 def test_a_confirmed_db_answer_may_list_candidates_like_the_other_arms(tmp_path):
     """2안·3안의 지시문은 확정한 DB도 `candidates`에 담게 한다. 1안도 그 모양으로 묻고, `value` 목록도 받는다."""
-    options = [{"value": "redis", "evidence": _PROOF}, {"value": "mysql", "evidence": _BAD_PROOF}]
+    options = [{"value": "redis", "evidence": _CONNECTION}, {"value": "mysql", "evidence": _BAD_PROOF}]
     chat = FakeChat({"fields": {"db_candidates": {"status": "confirmed", "value": None, "candidates": options}}})
-    _, record = _arm1(tmp_path, chat)
-    assert record["fields"]["db_candidates"] == field("confirmed", candidates=[{"value": "redis", "evidence": _PROOF}], evidence=_PROOF, reason="llm")
+    _, record = _arm1(tmp_path, chat, _connected(tmp_path))
+    assert record["fields"]["db_candidates"] == field("confirmed", candidates=[{"value": "redis", "evidence": _CONNECTION}], evidence=_CONNECTION, reason="llm")
     assert "db_candidates는 confirmed여도 value를 비우고 candidates에 하나씩" in chat.prompts[0]
     chat.reply["fields"]["db_candidates"]["value"] = ["postgres"]             # 둘 다 있으면 근거를 따로 적을 수 있는 `candidates`를 쓴다
     record = poc_runner.run_arm1(poc_runner.run_arm0(tmp_path / "case", case_id="01", commit="0000000"), tmp_path / "case", chat, synthetic_case=True)
@@ -1115,6 +1213,12 @@ def test_a_new_value_may_not_name_the_case_folder(tmp_path, link):
     ("case $M in\n a) x;;\ndev){case}/boot.sh;; esac", False), ("case $M i\\\nn a) x;; dev){case}/boot.sh;; esac", False), ("ca\\\nse $M in dev){case}/boot.sh;; esac", False),
     ("case\t$M\tin\tdev){case}/boot.sh;;esac", False), ("node $(dirname x){case}/boot.js", False), ("-C$(root){case}", True), ("$(-a){case}/boot.js", True),
     ("$((1)){case}/boot.js", True), ("$(case $M in dev){case}/boot.sh;; esac)", False),
+    ("file://localhost{case}/boot.js", False), ("--import=FILE://LocalHost{case}/boot.mjs", False), ("file://localhost{case}", False),
+    ("file://localhost{case}-old/boot.js", True), ("file://localhost/srv{case}/boot.js", True), ("file://files{case}/boot.js", False), ("http://localhost{case}/boot.js", True),
+    ("file://local%68ost{case}/boot.mjs", False), ("--import=file://%6cocalhost{case}/boot.mjs", False), ("file://local%68ost{case}-old/boot.mjs", True),
+    ("file://{above}/%63ase/boot.js", False), ("file://{above}/x/%2e%2e/case/boot.js", False), ("file:{above}/%63ase", False),
+    ("file://{above}/%63ase-old/boot.js", True), ("file://{case}%2Dold/boot.js", True), ("file://{case}%20old/boot.js", True),
+    ("{above}/%63ase/boot.js", True), ("https://local%68ost{case}/boot.js", True), ("file://${{HOST}}{case}/boot.js", True),
     ("cd {case} && node boot.js", False), ("cd '{case}'; node boot.js", False), ("node {case}/*.js", False), ("ls {case}*", False),
 ])
 def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, argument, taken):
@@ -1124,6 +1228,110 @@ def test_only_the_case_folder_itself_and_what_is_in_it_are_refused(tmp_path, arg
     reply = _reply("start_command", {"status": "candidate", "candidates": [option]})
     record = poc_runner.run_arm1(poc_runner.run_arm0(root, case_id="01", commit="0000000"), root, FakeChat(reply), synthetic_case=True)
     assert (option["argv"] in _values(record, "start_command")) is taken
+
+
+@pytest.mark.parametrize("folder, argument, found", [
+    ("/tmp/my case", "--import=file:///tmp/my%20case/boot.mjs", True), ("/tmp/my case", "file:///tmp/my%20case-old/boot.mjs", False),
+    ("/tmp/my case", "node '/tmp/my case/boot.js'", True), ("/tmp/사례", "file:///tmp/%EC%82%AC%eb%a1%80/boot.mjs", True),
+    ("/tmp/a%41", "file:///tmp/a%2541/boot.mjs", True), ("/tmp/a%41", "file:///tmp/a%41/boot.mjs", False),
+    ("/tmp/my case", "/tmp/my%20case/boot.mjs", False), ("/tmp/my case", "--dir=/tmp/my%20case", False),      # 일반 경로의 `%20`은 다른 폴더 이름이다
+    ("/tmp/my case", "file:///tmp/my case/boot.mjs", True), ("/tmp/my case", "file:///tmp/x/../my%20case/boot.mjs", True),
+    ("/tmp/a%20b", "/tmp/a%20b/boot.mjs", True), ("/tmp/a%20b", "file:///tmp/a%2520b/boot.mjs", True), ("/tmp/a%20b", "file:///tmp/a%20b/boot.mjs", False),      # 주소의 `a%20b`는 `a b` 폴더다
+    ("/tmp/a%20b", "PATH=file:/tmp/a%20b:/usr/bin node boot.mjs", True), ("/tmp/a%41", "PATH=file:/tmp/a%41:/usr/bin node boot.mjs", True),      # 목록에서는 `file`도 폴더 이름이다
+    ("/tmp/a%20b", "NODE_PATH=\"/x y:file:/tmp/a%20b\" node boot.mjs", True), ("/tmp/a%20b", "PATH=\"$PATH\":file:/tmp/a%20b node boot.mjs", True),
+    ("/tmp/a%20b", "PATH=/bin node --import=file:///tmp/a%20b/boot.mjs", False), ("/tmp/a%20b", "PATH=/bin node --import=file:///tmp/a%2520b/boot.mjs", True),
+    ("/tmp/my case", "PATH=/bin node --import=file:///tmp/my%20case/boot.mjs", True), ("/tmp/my case", "PATH=file:/tmp/my%20case:/bin node boot.mjs", True),
+    ("/tmp/a%20b", "PATH=/usr/bin:\"file:/tmp/a%20b\" node boot.mjs", True), ("/tmp/a%20b", "PATH=/usr/bin:'file:/tmp/a%20b' node boot.mjs", True),      # 값의 일부만 감싸도 셸에서는 한 값이다
+    ("/tmp/a%20b", "sh -c 'PATH=/bin:\"file:/tmp/a%20b\" node boot.mjs'", True), ("/tmp/a%20b", "sh -c \"PATH=/bin:'file:/tmp/a%20b' node boot.mjs\"", True),
+    ("/tmp/a%20b", "env 'PATH=/bin:file:/tmp/a%20b' node boot.mjs", True), ("/tmp/a%20b", "env 'PATH=/bin:'\"file:/tmp/a%20b\" node boot.mjs", True),
+    ("/tmp/a%20b", "PATH=$(echo /bin):file:/tmp/a%20b node boot.mjs", True), ("/tmp/my case", "PATH=/bin:\"file:/tmp/my%20case\" node boot.mjs", True),
+    ("/tmp/a%20b", "env 'PATH=/bin' node '--import=file:///tmp/a%20b/boot.mjs'", False), ("/tmp/a%20b", "PATH=\"/bin\" node \"--import=file:///tmp/a%20b/boot.mjs\"", False),
+    ("/tmp/my case", "env 'PATH=/bin' node '--import=file:///tmp/my%20case/boot.mjs'", True), ("/tmp/my case", "PATH=\"/bin\" node \"--import=file:///tmp/my%20case/boot.mjs\"", True),
+    ("/tmp/poc-case", "PATH=$(node --import=file://localhost/tmp/poc-case/setup.mjs -p process.env.PATH) node boot.mjs", True),      # 목록 안의 명령은 따로 실행된다
+    ("/tmp/poc-case", "PATH=\"$(node -p 'f()' --import=file://localhost/tmp/poc-case/setup.mjs):/bin\" node boot.mjs", True),
+    ("/tmp/poc-case", "PATH=`node --import=file://localhost/tmp/poc-case/setup.mjs` node boot.mjs", True),
+    ("/tmp/my case", "PATH=$(node --import=file:///tmp/my%20case/setup.mjs):/bin node boot.mjs", True),
+    ("/tmp/poc-case", "PATH=$(node --import=file://localhost/tmp/poc-case-old/setup.mjs) node boot.mjs", False),
+    ("/tmp/a%20b", "PATH=$(node --import=file:///srv/setup.mjs):\"file:/tmp/a%20b\" node boot.mjs", True),                       # 명령 밖의 `file:`은 그대로 목록이다
+    ("/tmp/my case", "PATH=$(node --import=file:///srv/setup.mjs):\"file:/tmp/my%20case\" node boot.mjs", True),
+    ("/tmp/a%20b", "PATH=`node -p 1`:file:/tmp/a%20b node boot.mjs", True), ("/tmp/my case", "PATH=`node -p 1`:file:/tmp/my%20case node boot.mjs", True),
+    ("/tmp/poc-case", "PATH=\"$(node -p 'process.env.PATH.replace(/[)]/g, String())' --import=file://localhost/tmp/poc-case/setup.mjs)\" node boot.mjs", True),      # 따옴표나 `\` 뒤의 괄호는 명령의 끝이 아니다
+    ("/tmp/poc-case", "PATH=$(node -p \")\" --import=file://localhost/tmp/poc-case/setup.mjs) node boot.mjs", True),
+    ("/tmp/poc-case", "PATH=$(echo \\) --import=file://localhost/tmp/poc-case/setup.mjs) node boot.mjs", True),
+    ("/tmp/my case", "PATH=$(node -p '(' ):\"file:/tmp/my%20case\" node boot.mjs", True),
+    ("/tmp/poc-case", "PATH=\"$(node -p \"$(echo \")\")\" --import=file://localhost/tmp/poc-case/s.mjs)\" node b", True),      # 셸 문법을 해석하지 않아도 찾는다
+    ("/tmp/poc-case", "PATH=\"$(case x in x) node --import=file://localhost/tmp/poc-case/s.mjs;; esac)\" node b", True),
+    ("/tmp/poc-case", "PATH=\"$(node -p 1 # :)\n node --import=file://localhost/tmp/poc-case/s.mjs)\" node b", True),
+    ("/tmp/my case", "CONFIG_PATH=file:///tmp/my%20case/config.json", True),                 # 이름이 비슷해도 목록이 아닌 변수는 주소로 읽는다
+])
+def test_a_case_folder_with_letters_a_file_url_must_escape_is_found(folder, argument, found):
+    assert poc_runner.names_case_folder({"argv": ["node", argument], "condition": "docker"}, {folder}) is found
+
+
+@pytest.mark.parametrize("value, status", [("typescript", "confirmed"), ("kotlin", "confirmed"), ("go", "unknown"), ("Python", "unknown"),
+                                           ("Kotlin", "unknown"), ("C++", "unknown"), ("Rust", "unknown"), ("cpp", "unknown")])
+def test_only_a_supported_language_is_taken_from_the_model(tmp_path, value, status):
+    """지시문에 적은 언어만 받는다. 후보도 거기에 든 것만 남긴다."""
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000", inspect_stack=_stack(language=field("unknown", reason="no_signal")))
+    record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", {"status": "confirmed", "value": value, "evidence": _PROOF})), synthetic_case=True)
+    assert record["fields"]["language"]["status"] == status and any(e["code"] == "llm_field_rejected" for e in record["errors"]) is (status == "unknown")
+    options = [{"value": name, "evidence": _PROOF} for name in ("java", value)]
+    record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", {"status": "candidate", "candidates": options})), synthetic_case=True)
+    assert _values(record, "language") == ["java", value][:1 if status == "unknown" else 2]
+
+
+@pytest.mark.parametrize("value", ["c++", "rust"])
+def test_a_candidate_only_language_is_never_confirmed(tmp_path, value):
+    """확정으로 답해도 버리지 않고 후보로 낮춘다."""
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000", inspect_stack=_stack(language=field("unknown", reason="no_signal")))
+    for item in ({"status": "confirmed", "value": value, "evidence": _PROOF}, {"status": "candidate", "candidates": [{"value": value, "evidence": _PROOF}]}):
+        record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", item)), synthetic_case=True)
+        assert record["fields"]["language"]["status"] == "candidate" and _values(record, "language") == [value]
+        assert "llm_field_rejected" not in [error["code"] for error in record["errors"]]
+
+
+@pytest.mark.parametrize("value, manifest, text", [("rust", "Cargo.toml", "[package]\nname = 'a'\n"), ("c++", "CMakeLists.txt", "project(a CXX)\n")])
+def test_the_model_can_prove_a_candidate_only_language(tmp_path, value, manifest, text):
+    """0안이 근거를 내지 못하는 저장소에서도 그 언어의 설정 파일을 보내, 모델이 근거 줄을 댈 수 있게 한다."""
+    (tmp_path / manifest).write_text(text, encoding="utf-8")
+    base = poc_runner.run_arm0(tmp_path, case_id="01", commit="0000000", inspect_stack=analyze_stack)
+    assert base["fields"]["language"]["status"] == "unknown"
+    chat = FakeChat(_reply("language", {"status": "candidate", "candidates": [{"value": value}],
+                                        "evidence": [{"path": manifest, "line_start": 1, "line_end": 1}]}))
+    record = poc_runner.run_arm1(base, tmp_path, chat, synthetic_case=True)
+    assert f"=== {manifest} ===" in chat.prompts[0] and _values(record, "language") == [value]
+
+
+def test_other_languages_the_tool_offered_are_dropped(tmp_path):
+    """도구가 `go`를 후보로 내도 0안과 1안의 결과에는 남기지 않는다. 모델이 답하지 않거나 호출이 실패해도 같다."""
+    root = _case(tmp_path)
+    options = [{"value": name, "evidence": _PROOF} for name in ("go", "python", "rust")]
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000",
+                               inspect_stack=_stack(language=field("candidate", candidates=options, reason="mixed_runtimes")))
+    assert base["fields"]["language"] == field("candidate", candidates=options[1:], reason="mixed_runtimes")
+    chats = [FakeChat(), FakeChat(_reply("language", {"status": "unknown"})), FakeChat(_reply("language", {"status": "candidate", "candidates": options})),
+             FakeChat(error=SystemExit("x"))]
+    for chat in chats:
+        record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+        assert record["fields"]["language"]["status"] == "candidate" and _values(record, "language") == ["python", "rust"]
+    alone = poc_runner.without_other_languages("language", field("candidate", candidates=options[:1], reason="mixed_runtimes"))
+    assert alone == field("unknown", reason="mixed_runtimes")
+
+
+def test_kotlin_the_tool_only_offered_can_be_confirmed(tmp_path):
+    """도구는 `java`와 `kotlin`을 후보로만 낸다. 모델은 근거를 들어 그중 하나로 확정할 수 있다."""
+    root = _case(tmp_path)
+    options = [{"value": name, "evidence": _PROOF} for name in ("java", "kotlin")]
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000",
+                               inspect_stack=_stack(language=field("candidate", candidates=options, evidence=_PROOF, reason="kotlin_present")))
+    given = options + [{"value": name, "evidence": _PROOF} for name in ("go", "c++")]
+    record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", {"status": "candidate", "candidates": given})), synthetic_case=True)
+    assert _values(record, "language") == ["java", "kotlin", "c++"] and "llm_field_rejected" not in [error["code"] for error in record["errors"]]
+    record = poc_runner.run_arm1(base, root, FakeChat(_reply("language", {"status": "confirmed", "value": "kotlin", "evidence": _PROOF})), synthetic_case=True)
+    assert (record["fields"]["language"]["status"], record["fields"]["language"]["value"]) == ("confirmed", "kotlin")
+    assert "llm_field_rejected" not in [error["code"] for error in record["errors"]]
 
 
 # ---- 보낸 요청의 감사 기록이 사라졌을 때 ----

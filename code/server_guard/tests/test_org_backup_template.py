@@ -8,12 +8,17 @@ import importlib.util
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from moto import mock_aws
 from test_org_deploy_role import OWNER, PLAN, REGION, SESSION, _tagged, allowed
 from test_restore_port_aws import World as CheckWorld
 from test_source_compare_aws import World as CompareWorld
+
+from server_guard.backup_lock import LOCK_DAYS
+from server_guard.boto3_cloud import Boto3Cloud
+from server_guard.executor import ensure_snapshot
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "build_cfn_backup_template.py"
 PARAMS = {"TagPrefix": "cpc-", "ExternalId": "EXAMPLE-EXTERNAL-ID-0001", "BrokerPrincipalArn": "arn:aws:iam::BROKER-ACCOUNT:role/broker",
@@ -127,12 +132,18 @@ def sent(tmp_path_factory):
                    ("ec2:RestoreVolumeFromRecycleBin", VOLUME, own), ("ec2:ListVolumesInRecycleBin", "*", dict(SESSION)), ("cloudtrail:LookupEvents", "*", dict(SESSION))]
 
 
-def _backup_requests():
-    tags = {**PLANNED, "cleanup-request-id": "r1"}
+def _backup_requests(extra_tags=PLANNED):
+    """실제 백업 코드가 만든 요청으로 판정한다."""
+    sent = {}
+    ec2 = SimpleNamespace(create_snapshot=lambda **kw: sent.update(create=kw) or {"SnapshotId": "snap-1"}, lock_snapshot=lambda **kw: sent.update(lock=kw))
+    cloud = SimpleNamespace(ec2=ec2, list_snapshots=lambda volume_id: [])
+    cloud.create_snapshot = lambda volume_id, tags: Boto3Cloud.create_snapshot(cloud, volume_id, tags)
+    Boto3Cloud.lock_snapshot(cloud, ensure_snapshot(cloud, "vol-1", "r1", extra_tags=extra_tags), LOCK_DAYS)
+    tags = {t["Key"]: t["Value"] for t in sent["create"]["TagSpecifications"][0]["Tags"]}
     asked = {**SESSION, **_tagged("RequestTag", tags), "aws:TagKeys": list(tags)}
     own = {**SESSION, **_tagged("ResourceTag", PLANNED)}
     return [("ec2:CreateSnapshot", VOLUME, own), ("ec2:CreateSnapshot", f"{REGION}::snapshot/*", asked),
-            ("ec2:CreateTags", f"{REGION}::snapshot/*", {**asked, "ec2:CreateAction": "CreateSnapshot"}), ("ec2:LockSnapshot", SNAPSHOT, {**own, "ec2:SnapshotLockDuration": 14}),
+            ("ec2:CreateTags", f"{REGION}::snapshot/*", {**asked, "ec2:CreateAction": "CreateSnapshot"}), ("ec2:LockSnapshot", SNAPSHOT, {**own, "ec2:SnapshotLockDuration": sent["lock"]["LockDuration"]}),
             ("ec2:DescribeLockedSnapshots", "*", dict(SESSION))]
 
 
@@ -177,6 +188,13 @@ def test_the_check_role_refuses_each_call_with_one_value_changed(check, sent):
 def test_the_backup_role_creates_and_locks_only_this_plans_backups(backup):
     assert [r[0] for r in _backup_requests() if not allowed(backup, *r)] == []
     assert [r for r in _backup_wrong() if allowed(backup, *r)] == []
+
+
+@pytest.mark.parametrize("extra_tags", [None, {"provision-id": PLAN}, {"cpc-owner": OWNER}])
+def test_a_backup_without_the_plan_and_owner_tags_is_refused(backup, extra_tags):
+    """지금 정리 흐름은 이 태그들을 붙이지 않는다. C4에서 `extra_tags`로 넘기기 전에는 이 역할로 백업할 수 없다 ⬜."""
+    refused = {(a, w) for a, w, c in _backup_requests(extra_tags) if not allowed(backup, a, w, c)}
+    assert refused == {("ec2:CreateSnapshot", f"{REGION}::snapshot/*"), ("ec2:CreateTags", f"{REGION}::snapshot/*")}
 
 
 @pytest.mark.parametrize("extra", [("ec2:InstanceProfile", "arn:aws:iam::ACCOUNT:instance-profile/x")])

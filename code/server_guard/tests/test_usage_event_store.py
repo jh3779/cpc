@@ -4,13 +4,14 @@ import random
 import threading
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 
 import pytest
 
 from server_guard import usage_cost as uc
 from server_guard.usage_cost import Resource, ResourceKey, usage_cost
 from server_guard.usage_event_store import (AccountNotConnected, AttachedVolume, Record, UnreadableRecord, UsageEventStore, changed,
-                                            created_server, created_storage)
+                                            created_server, created_snapshot, created_volume, deleted_storage)
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 
 ACCT, REGION = "acc", "ap-southeast-2"
@@ -20,6 +21,7 @@ SNAP = ResourceKey(ACCT, REGION, uc.SNAPSHOT, "snap-1")
 AUDIT, READ, CPC = uc.CLOUD_AUDIT, uc.RESOURCE_READ, uc.CPC_RECORD
 BOOT = (AttachedVolume("vol-1", True),)
 NOW = datetime(2026, 12, 27, 15, tzinfo=timezone.utc)
+gp3 = partial(created_volume, volume_type="gp3")
 
 
 def at(hour, minute=0):
@@ -51,11 +53,11 @@ def rows(db):  # noqa: F811
 
 def total(store, now=NOW):
     events = store.load(ACCT)
-    return usage_cost(events, {e.key: Resource(REGION) for e in events}, as_of=now, collected_until={(ACCT, REGION): now})
+    return usage_cost(events, {e.key: Resource(REGION) for e in events}, as_of=now, collected_from={(ACCT, REGION): now}, collected_until={(ACCT, REGION): now})
 
 
 RUN = [server(), changed(SERVER, uc.STARTED, at(9), AUDIT), changed(SERVER, uc.STOPPED, at(10), AUDIT),
-       changed(SERVER, uc.STARTED, at(11), AUDIT), created_storage(DISK, at(9), AUDIT, size_gb=8),
+       changed(SERVER, uc.STARTED, at(11), AUDIT), gp3(DISK, at(9), AUDIT, size_gb=8),
        changed(SERVER, uc.DELETED, at(12), AUDIT)]
 
 
@@ -70,22 +72,22 @@ def test_a_stored_life_costs_what_it_should_after_reading_it_back(store):
 def test_a_disk_made_again_right_after_its_server_was_deleted_keeps_its_cost(store):
     """리뷰에서 찾은 경우(#580). 두 출처가 09:00과 09:02로 적은 디스크가 09:03에 서버와 함께 지워지고 09:04에 다시 생겼다."""
     other = replace(SERVER, resource_id="i-2")
-    store.save([server(at(8)), created_storage(DISK, at(8), AUDIT, size_gb=8), changed(DISK, uc.DELETED, at(8, 50), AUDIT),
+    store.save([server(at(8)), gp3(DISK, at(8), AUDIT, size_gb=8), changed(DISK, uc.DELETED, at(8, 50), AUDIT),
                 changed(SERVER, uc.DELETED, at(9, 1), AUDIT), server(at(9), key=other), changed(other, uc.DELETED, at(9, 3), AUDIT),
-                *(created_storage(DISK, at(9, m), s, size_gb=8) for m, s in ((0, READ), (2, AUDIT), (4, CPC)))], collected_at=NOW)
+                *(gp3(DISK, at(9, m), s, size_gb=8) for m, s in ((0, READ), (2, AUDIT), (4, CPC)))], collected_at=NOW)
     disk = next(r for r in total(store, at(10)).resources if r.key == DISK)
-    assert [i.seconds(at(10)) // 60 for i in disk.intervals] == [50, 1, 56]
+    assert [i.seconds(at(10)) // 60 for i in disk.intervals] == [50, 1, 1, 56]      # 09:04는 CPC가 다시 본 때라 그 사이 1분도 있었다
 
 
 def test_a_disk_keeps_its_cost_when_the_disk_before_it_is_hard_to_judge(store):
     """리뷰에서 찾은 경우(#580). 09:20에 지워진 디스크의 판단이 뒤집혀도, 09:31과 09:34로 적힌 새 디스크는 하나이고 크기도 안다."""
     other = replace(SERVER, resource_id="i-2")
-    store.save([server(at(9)), created_storage(DISK, at(9), AUDIT, size_gb=8), created_storage(DISK, at(9, 6), CPC, size_gb=None),
-                changed(SERVER, uc.DELETED, at(9, 8), AUDIT), created_storage(DISK, at(9, 11), READ, size_gb=8),
+    store.save([server(at(9)), gp3(DISK, at(9), AUDIT, size_gb=8), gp3(DISK, at(9, 6), CPC, size_gb=None),
+                changed(SERVER, uc.DELETED, at(9, 8), AUDIT), gp3(DISK, at(9, 11), READ, size_gb=8),
                 changed(DISK, uc.DELETED, at(9, 20), AUDIT),
                 server(at(9, 31), key=other), server(at(9, 31), READ, other, volumes=(AttachedVolume("vol-1", False),)),
                 changed(other, uc.DELETED, at(9, 32), AUDIT),       # 두 출처가 달라 함께 지워졌는지 모른다
-                created_storage(DISK, at(9, 31), READ, size_gb=8), created_storage(DISK, at(9, 34), AUDIT, size_gb=None),
+                gp3(DISK, at(9, 31), READ, size_gb=8), gp3(DISK, at(9, 34), AUDIT, size_gb=None),
                 changed(DISK, uc.DELETED, at(9, 55), AUDIT)], collected_at=NOW)
     disk = next(r for r in total(store, at(10)).resources if r.key == DISK)
     assert [(i.start, i.end, i.size_gb) for i in disk.intervals if i.start >= at(9, 30)] == [(at(9, 34), at(9, 55), 8)]
@@ -159,13 +161,13 @@ def test_a_disk_the_records_disagree_on_is_not_confirmed(store, second):
 def test_reusing_a_disk_name_does_not_change_the_past(store):
     """리뷰에서 찾은 경우(#580): 서버 B가 같은 이름의 디스크를 만들자 10:30 기준의 앞 디스크가 1시간에서 1시간 30분이 됐다."""
     other = replace(SERVER, resource_id="i-2")
-    store.save([server(), created_storage(DISK, at(9), AUDIT, size_gb=8), changed(SERVER, uc.DELETED, at(10), AUDIT)], collected_at=NOW)
+    store.save([server(), gp3(DISK, at(9), AUDIT, size_gb=8), changed(SERVER, uc.DELETED, at(10), AUDIT)], collected_at=NOW)
 
     def disk(now):
         return next(r for r in total(store, now).resources if r.key == DISK)
     before = disk(at(10, 30))
     assert [i.seconds(at(10, 30)) for i in before.intervals] == [3600]
-    store.save([server(at(11), key=other), created_storage(DISK, at(11), AUDIT, size_gb=8)], collected_at=NOW)
+    store.save([server(at(11), key=other), gp3(DISK, at(11), AUDIT, size_gb=8)], collected_at=NOW)
     assert disk(at(10, 30)) == before
     assert [i.seconds(at(12)) for i in disk(at(12)).intervals] == [3600, 3600] and not disk(at(12)).reasons
 
@@ -177,8 +179,8 @@ def test_a_disk_that_outlives_its_server_keeps_costing(store):
 
 
 def test_a_resized_disk_is_not_costed_at_its_old_size(store):
-    store.save([created_storage(DISK, at(9), READ, size_gb=8)], collected_at=at(10))
-    store.save([created_storage(DISK, at(9), READ, size_gb=20)], collected_at=at(11))
+    store.save([gp3(DISK, at(9), READ, size_gb=8)], collected_at=at(10))
+    store.save([gp3(DISK, at(9), READ, size_gb=20)], collected_at=at(11))
     (disk,) = total(store).resources
     assert (disk.storage, disk.uncosted) == (0, ("bad_size",))
 
@@ -197,7 +199,7 @@ def test_storing_never_changes_what_the_calculator_says(store, db):  # noqa: F81
     rnd = random.Random(20261227)
     for n in range(120):
         key, disk = replace(SERVER, resource_id=f"i-{n}"), replace(DISK, resource_id=f"vol-{n}")
-        records = [created_storage(disk, at(9, m), AUDIT, size_gb=8) for m in rnd.sample(range(60), rnd.randint(0, 3))]
+        records = [gp3(disk, at(9, m), AUDIT, size_gb=8) for m in rnd.sample(range(60), rnd.randint(0, 3))]
         listed = [None, (), *([AttachedVolume(disk.resource_id, together)] for together in (True, True, False))]
         for minute in rnd.sample(range(0, 60, 2), rnd.randint(1, 7)):
             kind = rnd.choice([uc.CREATED, uc.STARTED, uc.STOPPED, uc.DELETED])
@@ -212,7 +214,7 @@ def test_storing_never_changes_what_the_calculator_says(store, db):  # noqa: F81
 
         def cost(events):
             facts = {key: Resource(REGION, instance_type="t3.micro", public_ip=False), disk: Resource(REGION)}
-            return usage_cost(events, facts, as_of=NOW, collected_until={(ACCT, REGION): NOW})
+            return usage_cost(events, facts, as_of=NOW, collected_from={(ACCT, REGION): NOW}, collected_until={(ACCT, REGION): NOW})
         assert cost(loaded) == cost([r.event for r in records]), records
 
 
@@ -245,6 +247,22 @@ def test_only_the_asked_account_is_read(store, db):  # noqa: F811
 GOOD = {"v": 1, "instance_type": "t3.micro", "public_ip": None, "volumes": None}
 
 
+def test_a_disk_row_carries_its_type_and_a_snapshot_row_does_not(store, db):  # noqa: F811
+    store.save([gp3(DISK, at(9), AUDIT, size_gb=8), created_snapshot(SNAP, at(10), AUDIT, size_gb=8)], collected_at=NOW)
+    assert [json.loads(r["details"]) for r in rows(db)] == [{"v": 1, "size_gb": 8, "volume_type": "gp3"}, {"v": 1, "size_gb": 8}]
+    assert [(e.size_gb, e.volume_type) for e in store.load(ACCT)] == [(8, "gp3"), (8, None)]
+
+
+@pytest.mark.parametrize("key,details", [(DISK, {"v": 1, "size_gb": 8}), (DISK, {"v": 1, "size_gb": 8, "volume_type": ""}),
+                                         (SNAP, {"v": 1, "size_gb": 8, "volume_type": "gp3"})])
+def test_a_storage_row_without_its_promised_names_is_not_read(store, db, key, details):  # noqa: F811
+    store.save([gp3(key, at(9), AUDIT, size_gb=8) if key == DISK else created_snapshot(key, at(9), AUDIT, size_gb=8)], collected_at=NOW)
+    with db.transaction() as tx:
+        tx.execute("UPDATE usage_events SET details = ?", (json.dumps(details),))
+    with pytest.raises(UnreadableRecord):
+        store.load(ACCT)
+
+
 @pytest.mark.parametrize("details", [
     None, "", "[]", "{", {**GOOD, "v": 2}, {k: v for k, v in GOOD.items() if k != "v"},
     *({k: v for k, v in GOOD.items() if k != name} for name in ("instance_type", "public_ip", "volumes")),
@@ -265,15 +283,20 @@ def test_leaving_out_a_specification_is_refused():
     with pytest.raises(TypeError):
         created_server(SERVER, at(9), AUDIT, instance_type="t3.micro", public_ip=True)
     with pytest.raises(TypeError):
-        created_storage(DISK, at(9), AUDIT)
+        gp3(DISK, at(9), AUDIT)
+    with pytest.raises(TypeError):
+        created_volume(DISK, at(9), AUDIT, size_gb=8)
 
 
 @pytest.mark.parametrize("make", [
     lambda: server(public_ip=1), lambda: server(instance_type=""), lambda: server(instance_type=3), lambda: server(key=DISK),
     lambda: server(volumes=(*BOOT, AttachedVolume("vol-1", False))), lambda: server(volumes=[AttachedVolume("vol-1", None)]),
     lambda: server(volumes=[AttachedVolume("", True)]), lambda: server(when=datetime(2026, 12, 27, 9)),
-    lambda: created_storage(DISK, at(9), AUDIT, size_gb=0), lambda: created_storage(DISK, at(9), AUDIT, size_gb=True),
-    lambda: created_storage(DISK, at(9), AUDIT, size_gb=8.0), lambda: created_storage(SERVER, at(9), AUDIT, size_gb=8),
+    lambda: gp3(DISK, at(9), AUDIT, size_gb=0), lambda: gp3(DISK, at(9), AUDIT, size_gb=True),
+    lambda: gp3(DISK, at(9), AUDIT, size_gb=8.0), lambda: gp3(SERVER, at(9), AUDIT, size_gb=8),
+    lambda: created_volume(SNAP, at(9), AUDIT, size_gb=8, volume_type=None),
+    lambda: gp3(SNAP, at(9), AUDIT, size_gb=8), lambda: created_snapshot(DISK, at(9), AUDIT, size_gb=8),
+    lambda: created_volume(DISK, at(9), AUDIT, size_gb=8, volume_type=" gp3"), lambda: created_volume(DISK, at(9), AUDIT, size_gb=8, volume_type=3),
     lambda: changed(SERVER, uc.CREATED, at(9), AUDIT), lambda: changed(SNAP, uc.STOPPED, at(9), AUDIT),
     lambda: changed(SERVER, uc.STARTED, at(9), "guess"), lambda: changed(replace(SERVER, resource_id=" i-1"), uc.STARTED, at(9), AUDIT),
     lambda: changed(replace(SERVER, location=""), uc.STARTED, at(9), AUDIT)])
@@ -283,7 +306,7 @@ def test_a_record_that_makes_no_sense_is_refused(make):
 
 
 def test_a_hand_made_record_is_checked_too(store, db):  # noqa: F811
-    for spec in ({"instance_type": "t3.micro"}, {"volumes": ()}):
+    for spec in ({"instance_type": "t3.micro"}, {"volume_type": "gp3"}, {"volumes": ()}):
         with pytest.raises(ValueError):
             store.save([RUN[0], Record(replace(RUN[1].event, **spec))], collected_at=NOW)
     with pytest.raises(ValueError):
@@ -308,3 +331,21 @@ def test_two_collectors_at_once_leave_one_row_with_both_halves(store, db):  # no
     assert errors == []
     assert {k: v for k, v in json.loads(row["details"]).items() if k != "volumes"} == {
         "v": 1, "instance_type": "t3.micro", "public_ip": True, "other_sources": [READ]}
+
+
+def test_the_time_a_deleted_disk_leaves_the_bin_is_kept(store, db):  # noqa: F811
+    store.save([gp3(DISK, at(9), READ, size_gb=8), changed(DISK, uc.DELETED, at(10), AUDIT)], collected_at=NOW)
+    assert total(store).resources[0].bin_unknown and rows(db)[1]["details"] is None
+    store.save([deleted_storage(DISK, at(10), READ, kept_until=at(14))], collected_at=NOW)
+    assert json.loads(rows(db)[1]["details"]) == {"v": 1, "kept_until": "2026-12-27T14:00:00.000000Z", "other_sources": [READ]}
+    (disk,) = total(store).resources
+    assert not disk.bin_unknown and [(i.seconds(NOW), i.in_bin) for i in disk.intervals] == [(3600, False), (4 * 3600, True)]
+    assert disk.recycle_bin * 5 == disk.storage * 4
+
+
+@pytest.mark.parametrize("make", [
+    lambda: deleted_storage(DISK, at(10), READ, kept_until=at(9)), lambda: deleted_storage(SERVER, at(10), READ, kept_until=at(11)),
+    lambda: deleted_storage(DISK, at(10), READ, kept_until=datetime(2026, 12, 28))])
+def test_a_bin_time_that_makes_no_sense_is_refused(make):
+    with pytest.raises(ValueError):
+        make()

@@ -24,7 +24,7 @@ CORE = {"permit", "model", "port", "clock", "audit", "backup", "gate", "tag_dige
         "fake_cloud", "wrappers", "pipeline", "interpreters", "manifest", "provider_profile",
         "provision", "provision_recognition", "provision_plan", "provision_intent", "provision_audit_gap", "provision_expiry"}          # 생성 게이트도 안전 핵심(코드 협업 가이드)
 # 바깥: 측정 하네스·실험(LLM 구성·A2A·MCP·LangGraph·조건 비교)·UI·Discord·실제 AWS 스크립트
-OUTSIDE_PREFIXES = ("a2a_", "webapp", "boto3_", "l2_", "llm_arm", "gcp_", "ncp_")
+OUTSIDE_PREFIXES = ("a2a_", "webapp", "boto3_", "l2_", "llm_arm", "llm_responses", "gcp_", "ncp_")
 OUTSIDE = {"llm_arm", "llm_arm2", "runner", "separation", "mcp_server", "graph", "discord_channel", "dashboard",
            "webapp", "cleanup_demo", "ops_status", "demo", "l2_demo", "l2_run_all", "l2_idle", "l2_leftovers",
            "l2_policy_check", "l2_survey", "l2_start_check", "l2_start_policy_check", "start_policy_cases",
@@ -53,7 +53,7 @@ ALLOWED_PRIVATE_IMPORTS = {
 # 한 모듈을 **크기 때문에 나눈** 형제 모듈은 서로의 비공개 이름을 공유해도 된다(같은 모듈의 부분이다). 가족 밖으로 새는 것만 막는다.
 SPLIT_FAMILIES = (
     {"provision", "provision_recognition", "provision_plan", "provision_intent", "provision_audit_gap", "provision_expiry"},
-    {"boto3_cloud", "boto3_common", "boto3_compute", "boto3_logs", "boto3_access", "boto3_db", "boto3_block_check"},
+    {"boto3_cloud", "boto3_common", "boto3_compute", "boto3_logs", "boto3_access", "boto3_db", "boto3_block_check", "boto3_usage"},
     {"webapp", "webapp_flow", "webapp_render"},
     {"stack", "stack_base", "stack_fields", "stack_runtime", "stack_python", "stack_node", "stack_java", "stack_js", "stack_js_web"},
 )

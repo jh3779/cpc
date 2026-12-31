@@ -3,22 +3,82 @@
 SQL은 `?` 자리표시자로 쓰고 값은 반드시 인자로 넘긴다(문장 안에 `?`·`%` 글자를 넣지 않는다).
 기능별 읽기·쓰기 코드는 이 위에 따로 둔다. 시각은 UTC ISO 8601 글자, 금액은 `Decimal`로 다룬다.
 """
+import functools
+import os
 import re
 import sqlite3
 from contextlib import closing, contextmanager
+from datetime import timezone
 from decimal import Decimal
 from pathlib import Path
-
-from .shared_claims import connector
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 ENV_DB = "SERVER_GUARD_DB"
 _SCHEMA = Path(__file__).with_name("schema")
-_MYSQL_DUPLICATE = 1062
+_MYSQL_DUPLICATE, _MYSQL_DEADLOCK = 1062, 1213
 _SQLITE_DUPLICATE = ("SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONSTRAINT_PRIMARYKEY")
+_ATTEMPTS = 5
+LOOPBACK = ("127.0.0.1", "::1", "localhost")
 
 
 class Duplicate(Exception):
     """기본 키·고유 제약과 겹쳤다(누가 먼저 잡았다). 다른 제약 위반은 드라이버 예외 그대로 올라온다."""
+
+
+class DatabaseConfigError(Exception):
+    """DB 주소가 올바르지 않거나 드라이버가 없다. 문구에 주소를 싣지 않는다."""
+
+
+def connector(url, timeout):
+    """`mysql://사용자:암호@호스트:포트/DB?ssl_ca=/경로 (같은 컴퓨터의 DB만 ?ssl=disabled)` 또는 `sqlite:////절대/경로`. 오류 문구에 주소를 싣지 않는다."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:                                              # 파이썬의 오류 문구에는 암호가 든 주소가 들어갈 수 있다
+        raise DatabaseConfigError("DB 주소의 호스트나 포트를 읽을 수 없다") from None
+    if parts.scheme == "sqlite" and parts.path.startswith("/") and not parts.netloc:
+        path = unquote(parts.path[1:]) if parts.path.startswith("//") else unquote(parts.path)
+        return (lambda: sqlite3.connect(path, timeout=timeout, isolation_level=None)), "sqlite"
+    if parts.scheme == "mysql" and parts.hostname and parts.username and len(parts.path) > 1:
+        try:
+            import pymysql
+        except ImportError:
+            raise DatabaseConfigError("MySQL에는 PyMySQL이 필요하다") from None
+        options = dict(host=parts.hostname, port=port or 3306, user=unquote(parts.username),
+                       password=unquote(parts.password or ""), database=parts.path[1:], autocommit=False,
+                       connect_timeout=timeout, read_timeout=timeout, write_timeout=timeout)
+        query = parse_qsl(parts.query, keep_blank_values=True)
+        if query == [("ssl", "disabled")] and parts.hostname in LOOPBACK:
+            options["ssl_disabled"] = True
+        elif len(query) == 1 and query[0][0] == "ssl_ca" and os.path.isfile(query[0][1]):
+            options.update(ssl_ca=query[0][1], ssl_verify_cert=True, ssl_verify_identity=True)
+        else:                                                       # 지정하지 않으면 거부 — 평문으로 조용히 붙지 않는다
+            raise DatabaseConfigError("DB 주소에는 ssl_ca=<파일>을 붙인다(ssl=disabled는 같은 컴퓨터의 DB에만)")
+        return (lambda: pymysql.connect(**options)), "mysql"
+    raise DatabaseConfigError("DB 주소는 mysql:// 또는 sqlite:/// 주소여야 한다")
+
+
+def timestamp(value):
+    """저장하는 시각 글자(UTC ISO 8601)."""
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def is_deadlock(error):
+    """MySQL이 교착한 한쪽을 골라 전부 되돌렸다. 저장된 것이 없어 다시 해도 된다."""
+    return error.args[:1] == (_MYSQL_DEADLOCK,)
+
+
+def retried(method):
+    """겹치거나 교착해 저장된 것이 없으면 새 트랜잭션에서 다시 한다. 트랜잭션 하나로 끝나는 함수에만 붙인다."""
+    @functools.wraps(method)
+    def again(*args, **kwargs):
+        for attempt in range(_ATTEMPTS):
+            try:
+                return method(*args, **kwargs)
+            except Exception as error:
+                if attempt == _ATTEMPTS - 1 or not (isinstance(error, Duplicate) or is_deadlock(error)):
+                    raise
+    return again
 
 
 def money(value):

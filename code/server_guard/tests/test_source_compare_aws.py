@@ -14,6 +14,7 @@ from server_guard.aws_temps import SETTLED_AFTER, creation_note
 from server_guard.executor import DurableIntentLog
 from server_guard.port import CloudError, CloudUnavailable
 from server_guard.restore_journal import CreationJournal
+from server_guard.audit import AuditLog
 from server_guard.source_compare import InMemoryCompareLedger, compared_source, recover_comparisons
 from server_guard.source_compare_aws import FENCE_TAG, AwsSourceCompare
 
@@ -69,7 +70,7 @@ class World:
         return DurableIntentLog(self.path / "i.json")
 
     def compared(self):
-        return compared_source(self.port(), InMemoryCompareLedger(), self.intents(), volume_id=self.volume, backup_id=self.backup,
+        return compared_source(self.port(), InMemoryCompareLedger(), self.intents(), AuditLog(lambda: datetime.now(timezone.utc)), volume_id=self.volume, backup_id=self.backup,
                                account="acct", region="ap-northeast-2", now=lambda: self.now, sleep=lambda s: None)
 
     def hold(self):
