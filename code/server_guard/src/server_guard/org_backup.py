@@ -16,8 +16,8 @@ from typing import Any
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .aws_session import SESSION_TAG_KEY, AwsSession
-from .org_aws import (_BROKER_ARN, _OPAQUE_ID, MAX_SESSION_SECONDS, MIN_SESSION_SECONDS, PLAN_ID_PATTERN, REPO_ROOT, CheckFinding, OrgAwsError, OrgCloudAccount,
-                      ServiceIdentityError, _cfn_resolve, _iam_call_finding, _load_template, _policy_findings, _trust_document, assume_named_role)
+from .org_aws import (BROKER_ARN, OPAQUE_ID, MAX_SESSION_SECONDS, MIN_SESSION_SECONDS, PLAN_ID_PATTERN, REPO_ROOT, CheckFinding, OrgAwsError, OrgCloudAccount,
+                      ServiceIdentityError, cfn_resolve, iam_call_finding, load_template, role_policy_findings, trust_document, assume_named_role)
 
 TEMPLATES = {"org-backup-v01": REPO_ROOT / "docs/02_technical-design/policies/CFN템플릿-기관백업-v01.json"}
 _ROLE_RESOURCES = {"backup": "BackupRole", "check": "CheckRole"}
@@ -54,7 +54,7 @@ def assume_backup_role(stack: OrgBackupStack, purpose: str, *, plan_id: str, own
         raise OrgAwsError("역할 목적은 backup·check 중 하나다")
     if not isinstance(plan_id, str) or not PLAN_ID_PATTERN.fullmatch(plan_id):
         raise OrgAwsError("계획 ID 모양이 아니다")
-    if not isinstance(owner_ref, str) or not _OPAQUE_ID.fullmatch(owner_ref):
+    if not isinstance(owner_ref, str) or not OPAQUE_ID.fullmatch(owner_ref):
         raise OrgAwsError("owner 값이 서비스 발급 ID 모양이 아니다")
     tags = {SESSION_TAG_KEY: plan_id, stack.account.owner_tag_key: owner_ref}
     if run_id is not None:
@@ -80,7 +80,7 @@ def check_backup_stack(stack: OrgBackupStack, *, sts: Any, broker_principal_arn:
                        client: Callable[[AwsSession, str], Any] | None = None) -> BackupStackCheck:
     """두 역할(버전 태그·신뢰 정책·권한 정책)과 검사용 네트워크가 템플릿 그대로인지 본다. 하나라도 어긋나거나 끝까지 읽지 못하면 `ok`가 거짓이다.
     기관 탓이 아닌 실패(서비스 자격·네트워크)는 `ServiceIdentityError`다. 권한 경계와 계정 밖 정책은 보지 않는다."""
-    if not isinstance(broker_principal_arn, str) or not _BROKER_ARN.fullmatch(broker_principal_arn):
+    if not isinstance(broker_principal_arn, str) or not BROKER_ARN.fullmatch(broker_principal_arn):
         raise OrgAwsError("브로커 신원은 IAM 역할·사용자 ARN이어야 한다(계정 루트·와일드카드 불가)")
     expected = _expected(stack, broker_principal_arn)
     try:
@@ -109,10 +109,10 @@ def _expected(stack: OrgBackupStack, broker: str) -> dict[str, dict[str, Any]]:
               "CheckerSubnet": stack.subnet_id, "CheckerSecurityGroup": stack.security_group_id}
 
     def document(node: Any) -> dict[str, Any]:
-        doc = _cfn_resolve(node, params)
+        doc = cfn_resolve(node, params)
         return json.loads(doc) if isinstance(doc, str) else doc
     try:
-        resources = _load_template(TEMPLATES[stack.template_version])["Resources"]
+        resources = load_template(TEMPLATES[stack.template_version])["Resources"]
         out = {}
         for purpose, rid in _ROLE_RESOURCES.items():
             props = resources[rid]["Properties"]
@@ -128,12 +128,12 @@ def _role(iam: Any, stack: OrgBackupStack, purpose: str, expected: dict[str, Any
     name = f"{account.tag_prefix}{purpose}"
     try:
         role = iam.get_role(RoleName=name)["Role"]
-        arn, trust = role["Arn"], _trust_document(role["AssumeRolePolicyDocument"])
+        arn, trust = role["Arn"], trust_document(role["AssumeRolePolicyDocument"])
         versions = [t["Value"] for t in role.get("Tags") or [] if t["Key"] == f"{account.tag_prefix}template-version"]
     except (ClientError, BotoCoreError) as exc:
         if isinstance(exc, ClientError) and exc.response.get("Error", {}).get("Code") == "NoSuchEntity":
             return [CheckFinding("role_missing", purpose, "이 역할이 계정에 없다 — 백업 스택을 확인한다")], False
-        return [_iam_call_finding(exc, purpose, "역할을 조회")], False
+        return [iam_call_finding(exc, purpose, "역할을 조회")], False
     except (KeyError, TypeError, AttributeError):
         return [CheckFinding("role_shape_unexpected", purpose, "역할 조회 응답이 알던 모양이 아니다")], False
     findings = []
@@ -143,7 +143,7 @@ def _role(iam: Any, stack: OrgBackupStack, purpose: str, expected: dict[str, Any
         findings.append(CheckFinding("version_mismatch" if versions else "version_tag_missing", purpose, "백업 템플릿 버전 태그가 연결 기록과 다르다"))
     if trust != expected["trust"]["Statement"]:
         findings.append(CheckFinding("trust_mismatch", purpose, "신뢰 정책이 템플릿과 다르다 — 스택을 템플릿 그대로 다시 만든다"))
-    found, examined = _policy_findings(iam, name, purpose, expected["policy"])
+    found, examined = role_policy_findings(iam, name, purpose, expected["policy"])
     return findings + found, examined
 
 

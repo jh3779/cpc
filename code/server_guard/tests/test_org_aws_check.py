@@ -596,14 +596,14 @@ def test_denied_policy_read_means_that_role_is_not_checked(op):
 
 def test_missing_template_reference_stops_before_any_call(monkeypatch, tmp_path):
     monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v07", tmp_path / "없음.json")
-    org_aws._load_template.cache_clear()
+    org_aws.load_template.cache_clear()
     sts, iam = FakeSts(), FakeIam(_template_roles())
     try:
         with pytest.raises(OrgAwsError):
             check_connection(_account(), sts=sts, broker_principal_arn=BROKER, session_name="cpc-connect-check",
                              region="ap-northeast-2", iam_factory=lambda s: iam, issued_owner_ids=ISSUED)
     finally:
-        org_aws._load_template.cache_clear()
+        org_aws.load_template.cache_clear()
     assert sts.calls == [] and iam.calls == []
 
 
