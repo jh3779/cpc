@@ -113,6 +113,7 @@ _REGEX = r"(?:\A|(?<=[=(,:\[!&|?{;\n])|(?<==>)|(?<=\breturn)|(?<=\btypeof)|(?<=\
 # `if (a) /`/.test(b)`와 `} /`/.test(b)`. 나눗셈도 이 자리에 오므로 `_read`가 사이의 글을 한 번 더 본다
 _REGEX += r"|(?:(?<=[)}])|(?<=\belse))[ \t]*/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n]){0,200}\]|[^/\\\[\n]){1,200}/(?=[a-z]{0,8}\.(?:test|exec)\()"
 _QUOTED = re.compile(r"""(["'`])(?:(?!\1).)*\1""")
+_CLASS, _ESCAPED, _LONE = re.compile(r"\\.|\[(?:\\.|[^\]\\])*\]"), re.compile(r"\\."), re.compile("[\"'`]")
 # 백틱 문자열. `${…}` 안에 또 적은 백틱 문자열은 바깥 것의 일부다. 괄호가 더 깊으면 다음 백틱까지로 본다
 _PLAIN_TEMPLATE = r"`(?:\\[\s\S]|[^`\\])*`"
 _FILLED = rf"\$\{{(?:[^{{}}`]|{_PLAIN_TEMPLATE}|\{{(?:[^{{}}`]|{_PLAIN_TEMPLATE}|\{{[^{{}}`]*\}})*\}})*\}}"
@@ -396,11 +397,9 @@ def _masked_code(lines: list[str], bare: bool, tight: bool, style: str) -> list[
             until = opened[2] if opened else None
             out.append(REDACTED)
             short, plain = _shortened(line, blank[begins[number]:begins[number] + len(line)])
-            walked = None if stack is None else _walk(plain, stack)
-            if walked is not None:
-                stack = walked
-            elif len(short) <= _MAX_LINE:                        # 값이 다음 줄로 이어지거나, 앞의 값이 끝나고 새 값이 시작할 수 있다
-                stack, start = _opened(short, plain, bare, _following(lines, blank, begins, number), ""), _outset(line, plain)
+            stack = None if stack is None else _walk(plain, stack)
+            if stack is None:                                    # 값이 다음 줄로 이어지거나, 앞의 값이 끝나고 새 값이 시작할 수 있다. 줄여도 길면 끝부분만 본다
+                stack, start = _opened(short[-_MAX_LINE:], plain[-_MAX_LINE:], bare, _following(lines, blank, begins, number), ""), _outset(line, plain)
             continue
         at = 0 if until is None else until - begins[number]      # 앞줄에서 이어진 문자열이 이 줄에서 닫힌 자리
         head, joined = REDACTED + _mark(line[:at]) if at else "", at
@@ -915,7 +914,7 @@ def _read(text: str, style: str) -> tuple[list[re.Match[str]], str]:
             out.append(found)
             continue
         if found.lstrip(" \t")[0] == "/" and match.group(1) is None and text[max(0, match.start() - 1):match.start()] in (")", "}", "e") \
-                and (_QUOTED.search(found) or found.count("(") != found.count(")")):      # 나눗셈 두 번. 온전한 문자열이나 짝이 맞지 않는 괄호를 품는다
+                and _divided(found):
             out.append(found[:found.index("/") + 1].replace("/", "x"))
             at = match.start() + found.index("/") + 1
             continue
@@ -932,6 +931,14 @@ def _read(text: str, style: str) -> tuple[list[re.Match[str]], str]:
         if missed == _MISSES:
             pattern = _FLAT[style]
     return pieces, "".join(out) + text[at:]
+
+
+def _divided(text: str) -> bool:
+    """`/…/`이 정규식이 아니라 나눗셈 두 번인지. 온전한 문자열만 품었거나 괄호의 짝이 맞지 않으면 나눗셈이다.
+
+    정규식의 `\\(`와 `[(`]`는 찾는 글자라 괄호와 따옴표로 세지 않는다. 온전한 문자열을 품은 대괄호는 목록이다."""
+    rest = _CLASS.sub(lambda match: match.group() if _QUOTED.search(match.group()) else "", text)
+    return rest.count("(") != rest.count(")") or _QUOTED.search(rest) is not None and _LONE.search(_QUOTED.sub("", _ESCAPED.sub("", text))) is None
 
 
 def _cut_short(text: str) -> bool:

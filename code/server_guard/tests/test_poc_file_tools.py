@@ -558,11 +558,14 @@ def test_a_value_over_several_lines_ends_where_it_ends(name, text, end):
     ("a.js", 'const r = (a) / [%s = ["hunter22abc", "hunter22abc"]][0] / o.test("x");'), ("a.jsx", '<p>Use the ` key</p>\nconst %s = `hunter22abc`;'),
     ("a.jsx", "<p>Use the ` key</p>\n" + "const u = `a`;\n" * 40 + 'const %s = [\n  `hunter22abc`,\n  "hunter22abc"\n];'), ("a.js", "if (a) f();\n/`/.exec(b) + /`/.source;\n" + "f(`a`, `b`);\n" * 40 + "const %s = `hunter22abc`;"),
     ("a.js", '/`/.exec(b);\nconst h = `Bearer ${process.env.API_TOKEN}`;\nconst %s = ["hunter22abc"];'),
+    ("a.js", 'if (a) /[(`]/.test(b);\nconst %s = [`!hunter22abc`, `!hunter22abc`];'), ("a.js", "if (a) f(); else /'[^']*'|`/.exec(b);\nconst %s = [`!hunter22abc`, `!hunter22abc`];"),
+    ("a.js", 'const r = (a) / f("(", [%s = [`!hunter22abc`, "hunter22abc"]]) / o.test("x");'),
+    ("a.js", 'const %s = [\n  "hunter22abc",\n  ' + "1234, " * 200 + "1];"), ("a.js", 'const password = [\n  "a",\n  ' + "1234, " * 200 + '1]; const %s = [\n  "hunter22abc"\n];'),
     ("a.js", 'const o = { a: on ? 1 : 2,\n  %s: `\nhunter22abc\n` };'), ("a.js", 'let a = on ? 1 : 2;\nconst o = {\n  %s:\n    "hunter22abc" };'),
 ])
 def test_what_surrounds_a_list_does_not_show_it(name, text, key):
     """예전 이름과 새 이름 모두, 목록 앞뒤와 안쪽의 주석·함수·정규식 때문에 값이 보이거나 뒤의 설정이 사라지지 않는다."""
-    text, rest = text.replace("%s", key), '\nconst port = 8080;\nconst url = "postgres://db/app";\n' if name != "a.py" else '\nport = 8080\nurl = "postgres://db/app"\n'
+    text, rest = text.replace("%s", key), '\nconst port = "8080";\nconst url = "postgres://db/app";\n' if name != "a.py" else '\nport = "8080"\nurl = "postgres://db/app"\n'
     masked = mask_values(text + rest, name)
     assert "hunter22abc" not in masked and masked.endswith(rest) and masked.count("\n") == (text + rest).count("\n")
 
