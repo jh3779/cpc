@@ -11,7 +11,7 @@ from functools import partial
 from typing import Any, Protocol
 
 from .audit import AuditLog
-from .backup import BackupVerifier
+from .backup import BackupVerifier, backups_of
 from .backup_lock import LOCK_DAYS, cannot_be_extended, ensure_locked
 from .clock import SimClock
 from .detectors import Finding, check_evidence, find_idle_instances, find_leftovers, find_orphan_snapshots
@@ -506,7 +506,7 @@ class Pipeline:
     def _snapshot_in_progress(self, vid: str, server: Instance | None) -> str | None:
         """앞 실행이 만들기 시작해 아직 끝나지 않은 스냅샷 ID. 요청 ID는 실행마다 달라질 수 있어 볼륨으로 찾는다 — 다시 돌릴 때마다 스냅샷이 늘지 않게.
         완료되면 검증기가 고를 **가장 새** 스냅샷만 본다. 한도를 넘겼거나, 서버인데 지금 멈춘 뒤의 백업이라는 증명(D-099 ④)이 없으면 쓰지 않는다."""
-        newest = max((s for s in self.cloud.list_snapshots(vid) if s.state != "error"), key=lambda s: s.created_at, default=None)
+        newest = max((s for s in backups_of(self.cloud, vid) if s.state != "error"), key=lambda s: s.created_at, default=None)
         if newest is None or newest.state != "pending" or self.clock.now() - newest.created_at > self.max_backup_age:
             return None
         return newest.id if server is None or has_stop_tags(newest, server) else None

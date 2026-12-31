@@ -20,7 +20,7 @@ from string import hexdigits
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from .backup import BackupStatus, BackupVerifier
+from .backup import BackupStatus, BackupVerifier, backups_of
 from .content_check import IsolatedRestorePort, check_content
 from .model import RestoreCheck
 from .port import CloudUnavailable
@@ -83,7 +83,7 @@ class ContentBackupVerifier(BackupVerifier):
 
     def _newest_completed(self, volume_id):
         """시각을 모르는 완료본이 하나라도 있으면 다른 스냅샷을 최신으로 간주하지 않는다."""
-        completed = [s for s in self.cloud.list_snapshots(volume_id) if s.state == "completed"]
+        completed = [s for s in backups_of(self.cloud, volume_id) if s.state == "completed"]
         invalid = [s for s in completed if not _aware(s.created_at)]
         if invalid:
             for snap in invalid:

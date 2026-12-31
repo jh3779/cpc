@@ -340,7 +340,7 @@ def test_every_write_of_the_port_other_than_delete_is_refused():
                       "restore_check_status", "db_restore_check_status"}   # 끝난 복원 검사의 임시 자원을 지우는 조회다
     for name in sorted(writes):
         with pytest.raises(NotPermitted):
-            getattr(o.cloud, name)("x")
+            getattr(o.cloud, name)("x", 14)
     with pytest.raises(AttributeError):
         o.cloud.ec2                                               # 안쪽 클라이언트를 꺼내 우회할 수 없다
     assert o.sts.calls == [] and o.calls == []

@@ -125,6 +125,15 @@ def test_an_unreadable_intent_log_creates_nothing_and_holds_the_delete():
     assert port.calls == []
 
 
+def test_a_newer_temporary_comparison_snapshot_does_not_replace_the_checked_backup():
+    w, vid, _ = build()
+    checked = w.verifier.status(vid).snapshot_id
+    w.fake.create_snapshot(vid, {"env": "test", "purpose": "restore-check"})
+    w.clock.advance(w.fake.snapshot_delay)
+    assert w.verifier.status(vid).snapshot_id == checked
+    assert judge(w, vid).verdict is Verdict.ALLOW
+
+
 def test_the_same_snapshot_is_checked_once_however_often_it_is_read():
     w, vid, port = build()
     for _ in range(3):

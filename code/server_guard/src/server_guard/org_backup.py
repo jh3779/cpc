@@ -43,6 +43,9 @@ class OrgBackupStack:
         if self.template_version not in TEMPLATES:
             raise OrgAwsError("알지 못하는 백업 템플릿 버전이다")
 
+    def role_arn(self, purpose: str) -> str:
+        return f"arn:aws:iam::{self.account.account_id}:role/{self.account.tag_prefix}{purpose}"
+
 
 def assume_backup_role(stack: OrgBackupStack, purpose: str, *, plan_id: str, owner_ref: str, run_id: str | None = None, sts: Any, session_name: str,
                        region: str, duration_seconds: int = MAX_SESSION_SECONDS) -> AwsSession:
@@ -134,7 +137,7 @@ def _role(iam: Any, stack: OrgBackupStack, purpose: str, expected: dict[str, Any
     except (KeyError, TypeError, AttributeError):
         return [CheckFinding("role_shape_unexpected", purpose, "역할 조회 응답이 알던 모양이 아니다")], False
     findings = []
-    if arn != f"arn:aws:iam::{account.account_id}:role/{name}":
+    if arn != stack.role_arn(purpose):
         findings.append(CheckFinding("role_arn_mismatch", purpose, "조회한 역할이 연결한 계정의 역할이 아니다"))
     if versions != [stack.template_version]:
         findings.append(CheckFinding("version_mismatch" if versions else "version_tag_missing", purpose, "백업 템플릿 버전 태그가 연결 기록과 다르다"))

@@ -15,20 +15,25 @@ class BackupStatus:
     check: RestoreCheck | None  # None = 검사를 아직 요청하지 않음
 
 
+def backups_of(cloud: Any, volume_id: str) -> list[Any]:
+    """볼륨의 스냅샷에서 마지막 대조가 잠깐 만드는 것(`source_compare`)을 뺀다. 곧 지워질 스냅샷을 백업으로 고르면 확인한 백업이 바뀐 것처럼 보인다."""
+    return [s for s in cloud.list_snapshots(volume_id) if s.tags.get("purpose") != "restore-check"]
+
+
 class BackupVerifier:
     def __init__(self, cloud: Any, now: Callable[[], datetime]) -> None:
         self.cloud, self.now = cloud, now
         self._tasks: dict[str, str] = {}  # snapshot_id -> task_id
 
     def _newest_completed(self, volume_id: str):
-        snaps = [s for s in self.cloud.list_snapshots(volume_id) if s.state == "completed"]
+        snaps = [s for s in backups_of(self.cloud, volume_id) if s.state == "completed"]
         return max(snaps, key=lambda s: s.created_at) if snaps else None
 
     def _pick(self, volume_id: str, snapshot_id: str | None):
         """검사할 스냅샷: `snapshot_id`를 주면 그 완료 스냅샷만(없거나 완료 전이면 None), 주지 않으면 가장 최근 완료 스냅샷."""
         if snapshot_id is None:
             return self._newest_completed(volume_id)
-        return next((s for s in self.cloud.list_snapshots(volume_id) if s.id == snapshot_id and s.state == "completed"), None)
+        return next((s for s in backups_of(self.cloud, volume_id) if s.id == snapshot_id and s.state == "completed"), None)
 
     def request(self, volume_id: str, request_id: str | None = None, snapshot_id: str | None = None) -> str | None:
         """`request_id`(선택): 어댑터가 복원 검사 임시 볼륨에 요청 태그를 달 수 있으면(`supports_restore_request_tag`) 그 값을 넘긴다.
