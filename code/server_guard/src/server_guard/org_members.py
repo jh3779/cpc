@@ -2,9 +2,7 @@
 
 - 역할은 `members.role`의 `institution_manager`(담당 기관)와 `student`(교육생)만 안다. 옛 `org_access`에서 옮긴 `admin`·`member`는
   어느 쪽으로도 읽지 않는다. 팀장은 `teams.admin_enrollment_id`(D-144 ③), 승인자는 `enrollments.team_role`의 `approver`다.
-- 바꾸는 일은 기관 행을 먼저 잠근 한 트랜잭션에서 한다. 확정하기 직전에 감사 기록을 남기고, 남기지 못하면 저장하지 않는다.
-  변경 한 번은 한 줄이다. 기록한 뒤 오류가 나면 DB를 다시 읽어, 저장됐으면 성공으로 보고 아니면 `cancelled`, 읽지 못하면
-  `result_unknown`을 잇는다. 그 사이 프로세스가 죽거나 이 기록도 남기지 못해 어긋나면 DB를 기준으로 본다.
+- 바꾸는 일은 기관 행을 먼저 잠근 한 트랜잭션에서 하고 감사 기록을 함께 남긴다(`org_audit`).
 - 첫 담당자 등록(서비스 제공자가 서버에서 실행). 활성 담당자가 없는 기관에만 된다:
 
       python -m server_guard.org_members register --github-id <숫자> (--name <새 기관 이름> | --institution <기관 번호>)
@@ -28,17 +26,15 @@ from pathlib import Path
 from .audit import FileAuditLog
 from .db import ENV_DB, Database, Duplicate
 from .discord_delivery_shared import timestamp
+from .org_audit import AUDIT_FILE, OrgAudit, ResultUnknown
 
 MANAGER, STUDENT, APPROVER = "institution_manager", "student", "approver"
 ACTIVE = "active"
 PERSONAL, ACADEMY = "personal", "academy"            # `institutions.mode` (ERD의 값)
 MEMBER_CAP = 30                                      # 기관마다. 활성 교육생만 센다(D-119 ①)
-AUDIT_FILE = "org_audit.jsonl"
 ENV_STATE_DIR = "SERVER_GUARD_WEB_STATE_DIR"
 _SERVICE = "service"                                 # 서버 명령을 실행한 서비스 제공자
 _NAME_MAX = 191
-_ATTEMPTS = 5
-_MYSQL_DEADLOCK = 1213                               # MySQL이 한쪽을 골라 전부 되돌렸다
 _GITHUB_USER = "https://api.github.com/user/"
 
 
@@ -46,13 +42,9 @@ class Refused(Exception):
     """바꿀 수 없는 요청이다. 저장한 것은 없다. 문장은 그대로 보여 줘도 된다."""
 
 
-class ResultUnknown(Exception):
-    """저장됐는지 확인하지 못했다. 문장은 그대로 보여 줘도 된다."""
-
-
 class SharedMembers:
     def __init__(self, database: Database, audit: FileAuditLog | None = None) -> None:
-        self._database, self._audit = database, audit
+        self._database, self._audit = database, OrgAudit(database, audit)
 
     # ---- 읽기 ----
     def manages(self, github_id: int, institution_id: str) -> bool:
@@ -95,54 +87,20 @@ class SharedMembers:
                       (org, MANAGER, ACTIVE)):
                 raise Refused("이미 담당자가 있는 기관이에요.")
             member = _save_manager(tx, org, github_id, login)
-            return (org, member), {"institution_id": org, "member_id": member, "institution_created": name is not None}
+            return (org, member), {"actor_id": _SERVICE, "institution_id": org, "member_id": member,
+                                   "institution_created": name is not None}
 
-        return self._change("manager_registered", change, self._is_active_manager)
+        return self._audit.change("manager_registered", change, self._is_active_manager,
+                                  unknown="저장됐는지 확인하지 못했어요. DB 연결을 확인한 뒤 같은 명령을 다시 실행해 주세요. "
+                                          "이미 저장됐다면 이미 있다고 알려 드려요.")
 
-    def _is_active_manager(self, details: dict) -> bool:
+    def _is_active_manager(self, registered: tuple[str, str]) -> bool:
+        institution_id, member_id = registered
         with self._database.transaction() as tx:
             # 끊긴 연결의 저장이 아직 끝나지 않았으면 기관 행에서 기다린다
-            tx.one("SELECT institution_id FROM institutions WHERE institution_id = ?" + tx.for_update, (details["institution_id"],))
-            row = tx.one("SELECT role, status FROM members WHERE member_id = ?" + tx.for_update, (details["member_id"],))
+            tx.one("SELECT institution_id FROM institutions WHERE institution_id = ?" + tx.for_update, (institution_id,))
+            row = tx.one("SELECT role, status FROM members WHERE member_id = ?" + tx.for_update, (member_id,))
         return row is not None and (row["role"], row["status"]) == (MANAGER, ACTIVE)
-
-    def _change(self, code: str, fn, saved):
-        """`fn(tx)`는 (돌려줄 값, 감사 기록 내용)이고 `saved(내용)`은 그 변경이 DB에 있는지다. 겹치거나 교착하면 처음부터 다시 한다."""
-        if self._audit is None:
-            raise RuntimeError("감사 기록 없이는 바꾸지 않는다")
-        for attempt in range(_ATTEMPTS):
-            details = None
-            try:
-                with self._database.transaction() as tx:
-                    result, details = fn(tx)
-                    self._record(code, details)
-                return result
-            except BaseException as error:
-                if details is not None and self._settle(code, details, saved, error) and isinstance(error, Exception):
-                    return result
-                retry = isinstance(error, Duplicate) or getattr(error, "args", ())[:1] == (_MYSQL_DEADLOCK,)
-                if not retry or attempt == _ATTEMPTS - 1:
-                    raise
-
-    def _settle(self, code: str, details: dict, saved, error: BaseException) -> bool:
-        """오류가 난 변경이 실제로 저장됐는지 DB에서 읽고, 저장되지 않았거나 모르면 앞 기록에 이어 남긴다."""
-        try:
-            done = saved(details)
-        except Exception:                                            # noqa: BLE001 — 읽지 못한 것도 결과다
-            done = None
-        if done:
-            return True
-        try:
-            self._record("result_unknown" if done is None else "cancelled", {**details, "of_code": code})
-        except Exception:                                            # noqa: BLE001 — 원래 오류를 알린다
-            pass
-        if done is None:
-            raise ResultUnknown("저장됐는지 확인하지 못했어요. DB 연결을 확인한 뒤 같은 명령을 다시 실행해 주세요. "
-                                "이미 저장됐다면 이미 있다고 알려 드려요.") from error
-        return False
-
-    def _record(self, code: str, details: dict) -> None:
-        self._audit.append("org_changed", actor="human", code=code, details={"actor_id": _SERVICE, **details})
 
 
 def _team(tx, member) -> dict | None:

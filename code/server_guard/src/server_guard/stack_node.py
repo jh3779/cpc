@@ -11,7 +11,7 @@ from .poc_fields import evidence
 from .stack_base import Found, Proof, _Files, _Language, _Way, _add, _json_line, _pinned, _table
 from .stack_js import _JS_NAME, _js_chain, _js_code, _js_imports, _js_in_template, _js_pairs, _js_reached
 from .stack_js_web import _NODE_FRAMEWORKS, _js_fake, _js_is_web, _js_maybe_web, _js_read, _js_rewired, _js_web
-from .start_command import dockerfile_instructions, program_argv
+from .start_command import dockerfile_readings, program_argv
 
 _OUT_DIR = re.compile(r'^(?:(?!//|/\*).)*?"outDir"\s*:\s*"(?:\./)?([A-Za-z0-9_.-]+)/?"', re.M)
 _PRELOAD = re.compile(r"(?:^|[\s\"'=])(?:-r|--require|--import|--loader|--experimental-loader|--env-file|--env-file-if-exists)(?=$|[\s=])")
@@ -51,11 +51,11 @@ def _node_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
     return unsure, False
 
 
-def _node_options(files: _Files) -> str:
+def _node_options(instructions: list[tuple[str, str, int, int]]) -> str:
     """Dockerfile 마지막 단계에 적용되는 `NODE_OPTIONS`. `FROM <앞 단계>`면 그 값을 물려받고, 다시 적으면 나중 것이다."""
     stages: dict[str, str] = {}
     name, value = "", ""
-    for instruction, args, _, _ in dockerfile_instructions(files.text("Dockerfile") or ""):
+    for instruction, args, _, _ in instructions:
         if instruction == "FROM":
             tokens = [token.lower() for token in args.split() if not token.startswith("--")]
             value = stages.get(tokens[0], "") if tokens else ""
@@ -73,8 +73,9 @@ def _preloads(files: _Files, way: _Way) -> bool:
     words = program_argv(way.argv)[1:]
     script = next((n for n, word in enumerate(words) if not word.startswith("-") and (n == 0 or not words[n - 1].startswith("-") or "=" in words[n - 1])),
                   len(words))
-    docker = _node_options(files) if any(item["path"] == "Dockerfile" for item in way.proof) else ""
-    return "$" in docker or any(_PRELOAD.search(item) for item in [*words[:script], docker])
+    from_docker = any(item["path"] == "Dockerfile" for item in way.proof)
+    docker = [_node_options(instructions) for instructions in dockerfile_readings(files.text("Dockerfile") or "")] if from_docker else []
+    return any("$" in value for value in docker) or any(_PRELOAD.search(item) for item in [*words[:script], *docker])
 
 
 def _compiled_source(files: _Files, argv: list[str]) -> Proof:
