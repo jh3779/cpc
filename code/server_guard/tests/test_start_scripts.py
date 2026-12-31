@@ -1,6 +1,8 @@
 """시작 스크립트의 환경변수(`start_scripts`)가 지켜야 할 약속. 예시 파일은 모두 가짜다."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from server_guard.db_env import analyze_env_db
@@ -18,6 +20,10 @@ def _project(tmp_path, files: dict[str, str]):
 def _scripts(root, dockerfile="Dockerfile"):
     found = find_start_scripts(root, lambda path: path.read_text(encoding="utf-8"), dockerfile)
     return [(script.path and script.path.relative_to(root).as_posix(), script.pointed_by) for script in found]
+
+
+def _runs(root):
+    return [(script.path.relative_to(root).as_posix(), script.runs) for script in find_start_scripts(root, lambda path: path.read_text(encoding="utf-8"))]
 
 
 def _env(root):
@@ -108,11 +114,13 @@ def test_a_word_that_only_looks_like_env_is_not_a_reader():
 
 @pytest.mark.parametrize(("text", "runs"), [
     ('set -e\nexec "$@"', True), ("exec $@", True), ('A=1 exec "${@}"', True),
-    ('if a; then exec node x.js; fi\nexec "$@"', True),
+    ('if a; then exec gosu app "$0" "$@"; fi\nexec "$@"', True), ('if a; then exit 1; fi\nexec "$@"', True), ('exec >log 2>&1\nexec 3>&1\nexec "$@"', True),
     ('f() { shift; }\nf 1\nexec "$@"', True),                                 # 함수 안의 `shift`는 함수의 인자만 옮긴다
     ("printf '%s\\n' \"$@\"", False), ('# exec "$@"', False), ("echo 'exec \"$@\"'", False), ("cat <<'E'\nexec \"$@\"\nE", False),
     ('exec gosu app "$@"', False), ("exec '$@'", False),
     ('if a; then exec "$@"; fi', False), ('[ a ] && exec "$@"', False), ('f() { exec "$@"; }', False),       # 늘 실행하는지 알 수 없다
+    ('if [ "$1" = /run.sh ]; then exec printf x; fi\nexec "$@"', False), ('[ a ] && exec node x.js\nexec "$@"', False),         # 다른 명령으로 바뀔 수 있다
+    ('case $1 in a) exec node x.js;; esac\nexec "$@"', False), ('f() { exec node x.js; }\n[ a ] && f\nexec "$@"', False),
     ('set -- node "$@"\nexec "$@"', False), ('shift\nexec "$@"', False), ('[ a ] && set -- node "$@"\nexec "$@"', False),       # 첫 인자가 바뀐다
 ])
 def test_whether_the_script_always_runs_what_it_was_given(text, runs):
@@ -170,27 +178,44 @@ def test_a_program_without_a_path_is_looked_up_in_path(tmp_path, lines, expected
     assert [path for path, _ in _scripts(root)] == [expected]
 
 
-@pytest.mark.parametrize("lines", ['ENV PATH=$PATH:/app\nENTRYPOINT ["start.sh"]', 'ARG PATH=/app\nENTRYPOINT ["start.sh"]',
-                                   'CMD ["sh", "-c", "start.sh"]', 'CMD start.sh'])
-def test_a_name_two_files_share_is_not_settled_by_an_unknown_path(tmp_path, lines):
-    """기본 이미지의 PATH에 작업 폴더가 먼저 있을 수도 있다."""
-    root = _project(tmp_path, {"Dockerfile": f"FROM a\nWORKDIR /app\nCOPY app.sh /app/start.sh\nCOPY bin.sh /usr/local/bin/start.sh\n{lines}\n",
+def test_a_name_in_two_path_folders_is_not_settled_by_an_unknown_path(tmp_path):
+    """기본 이미지의 PATH에 `/app`이 먼저 있을 수도 있다."""
+    root = _project(tmp_path, {"Dockerfile": 'FROM a\nWORKDIR /app\nCOPY app.sh /app/start.sh\nCOPY bin.sh /usr/local/bin/start.sh\nENV PATH=$PATH:/app\nENTRYPOINT ["start.sh"]\n',
                                "app.sh": "echo $APP_SETTING\n", "bin.sh": "echo $BIN_SETTING\n"})
     found = find_start_scripts(root, lambda path: path.read_text(encoding="utf-8"))
     assert [(script.path.name, script.runs) for script in found] == [("bin.sh", False), ("app.sh", False)]
     assert (_env(root)["status"], [c["value"] for c in _env(root)["candidates"]]) == ("candidate", ["APP_SETTING", "BIN_SETTING"])
 
 
-@pytest.mark.parametrize(("copies", "certain"), [
-    ("COPY docker/start.sh /usr/local/bin/", True),
-    ("COPY . /app\nCOPY docker/start.sh /usr/local/bin/", False),               # 다른 폴더에도 같은 이름이 있다
-    ("COPY docker /app\nCOPY docker/start.sh /usr/local/bin/", True),           # 같은 파일을 두 자리에 넣었다
-    ("COPY docker/*.sh web/*.sh /usr/local/bin/", False),
+@pytest.mark.parametrize(("copies", "scripts"), [
+    ("COPY docker/start.sh /usr/local/bin/", ["docker/start.sh"]),
+    ("COPY . /app\nCOPY docker/start.sh /usr/local/bin/", ["docker/start.sh"]),              # `/app`은 `PATH`의 폴더가 아니다
+    ("COPY docker/start.sh /usr/bin/\nCOPY docker/start.sh /usr/local/bin/", ["docker/start.sh"]),       # 같은 파일을 두 자리에 넣었다
+    ("COPY docker/*.sh web/*.sh /usr/local/bin/", ["web/start.sh"]),                        # 같은 자리에 넣으면 뒤의 것만 남는다
+    ("COPY docker/start.sh /usr/local/bin/\nCOPY web/start.sh /usr/local/bin/", ["web/start.sh"]),
+    ("COPY docker/start.sh /usr/bin/\nCOPY web/start.sh /usr/local/bin/", ["web/start.sh", "docker/start.sh"]),
+    ("COPY docker/start.sh /usr/local/bin/\nCOPY --from=b /x /usr/sbin/\nCOPY web/start.sh /usr/bin/", ["docker/start.sh", "web/start.sh"]),
 ])
-def test_a_name_only_one_file_has_is_settled_by_the_usual_path(tmp_path, copies, certain):
+def test_a_name_is_settled_when_one_file_is_left_in_the_path_folders(tmp_path, copies, scripts):
     root = _project(tmp_path, {"Dockerfile": f'FROM a\n{copies}\nENTRYPOINT ["start.sh"]\n', "docker/start.sh": "", "web/start.sh": ""})
-    found = find_start_scripts(root, lambda path: path.read_text(encoding="utf-8"))
-    assert [script.runs for script in found] == ([True] if certain else [False, False])
+    assert _runs(root) == [(script, len(scripts) == 1) for script in scripts]
+
+
+@pytest.mark.parametrize("lines", ['ARG PATH=/app\nENTRYPOINT ["start.sh"]', 'CMD ["sh", "-c", "start.sh"]', 'CMD start.sh'])
+def test_a_file_outside_the_path_folders_does_not_unsettle_a_name(tmp_path, lines):
+    root = _project(tmp_path, {"Dockerfile": f"FROM a\nWORKDIR /app\nCOPY app.sh /app/start.sh\nCOPY bin.sh /usr/local/bin/start.sh\n{lines}\n", "app.sh": "", "bin.sh": ""})
+    assert _runs(root) == [("bin.sh", True)]
+
+
+def test_finding_a_name_does_not_walk_the_copied_folders(tmp_path, monkeypatch):
+    """`COPY .` 아래의 `node_modules`까지 뒤지면 폴더 수의 상한이 소용없다."""
+    root = _project(tmp_path, {"Dockerfile": 'FROM a\nCOPY . /app\nCOPY start.sh /usr/local/bin/\nENTRYPOINT ["start.sh"]\n', "start.sh": "", "node_modules/x/start.sh": ""})
+
+    def walked(*_args, **_kwargs):
+        raise AssertionError("폴더를 뒤졌다")
+    for name in ("rglob", "glob", "iterdir"):
+        monkeypatch.setattr(Path, name, walked)
+    assert _runs(root) == [("start.sh", True)]
 
 
 def test_the_docker_rules_we_borrow_still_hold(tmp_path):

@@ -8,13 +8,15 @@ shell_env(text) -> ShellEnv                          스크립트가 밖에서 �
 - 컨테이너 경로는 마지막 단계(와 그 단계가 이어받은 단계)의 `WORKDIR`·`COPY`·`ADD`로 저장소의 파일에 잇는다. 잇지 못하면 `path`가 None이다.
   다른 단계에서 가져온 파일(`--from`)과 `RUN`이 만들거나 옮긴 파일은 잇지 않는다. `--from`이 앞에서 넣은 파일을 덮어썼을 수 있으면 앞의 파일로 잇지 않는다. 빌드 폴더는 `Dockerfile`이 있는 폴더라고 본다.
 - 실행하는 것이 분명한 스크립트만 `runs`다: 프로그램 자리에 적은 것과, 받은 인자를 `exec "$@"`로 늘 실행하는 시작 스크립트의 첫 인자다.
+  그 앞에 받은 인자를 쓰지 않는 다른 명령을 `exec`하는 길이 있으면(`if …; then exec node x.js; fi`) 늘 실행하는 것이 아니다.
   `cat info.sh`나 `gosu app start.sh`처럼 다른 명령의 인자로만 나온 것은 실행되는지 알 수 없다. Docker 버전에 따라 다르게 읽히는 `Dockerfile`에서 한쪽에만 나온 것도 같다.
 - 스크립트 안에서 만든 변수는 뺀다. 값을 주기 전에 읽은 이름(`PORT=${PORT:-8000}`)은 밖에서 받는 것이다.
 - 어느 길로 가도 값을 준 이름만 스크립트 안의 변수로 본다(`if`와 `else` 양쪽). 한쪽에서만 값을 준 이름을 뒤에서 읽으면 밖에서 받는지 알 수 없다(`unnamed`).
 - 파이프로 이은 명령(`… | read X`, `… | while read X`)이 준 값은 뒤에 남는지 셸마다 달라, 뒤에서 읽으면 알 수 없다(`unnamed`). `&`로 따로 돌린 명령도 같다.
 - 함수 안에서만 읽는데 함수 밖이나 다른 함수가 값을 주는 이름도, 부르는 순서에 달려 있어 알 수 없다(`unnamed`).
 - 경로 없이 적은 프로그램은 `PATH`의 폴더 순서로 찾고, `sh start.sh`처럼 셸이 여는 파일은 작업 폴더부터 찾는다. `PATH`는 `ENV`의 값만 쓴다. `ARG`가 섞이면 모르는 것이다.
-  기본 이미지의 `PATH`는 보통의 폴더들로 보되, 이미지에 이름이 같은 파일이 둘 이상이면 어느 것인지 알 수 없어 모두 `runs`가 아니다.
+  기본 이미지의 `PATH`는 보통의 폴더들로 보되 순서는 모르는 것으로 두어, 그 폴더들에 이름이 같은 파일이 둘 이상 남으면 모두 `runs`가 아니다.
+- 한계: 기본 이미지 안의 파일은 저장소에 없어 알 수 없다. 기본 이미지에 이름이 같은 파일이 있고 그 폴더를 먼저 찾으면, 실행되지 않는 저장소의 파일이 `runs`가 된다.
 - `eval`·`${!이름}`·`envsubst`와, 새 셸에 넘기는 명령(`sh -c '…$X…'`, `sh -c 'printenv X'`, `sh -c "$X"`, `su … -c`, `trap`)은 이름을 읽을 수 없고(`unnamed`), 다른 스크립트를 부르면 다 보지 못한 것이다(`calls_script`).
 - 셸이나 컨테이너가 스스로 주는 이름(`PWD`·`HOME`·`PATH`·`HOSTNAME` 등)은 뺀다.
 - 글자 모양으로 읽는 어림이다. `(( ))` 안에 `$` 없이 쓴 이름과, 같은 명령에만 준 값(`A=1 cmd $A`)의 바깥 이름, `[[ -v 이름 ]]`과
@@ -23,7 +25,6 @@ shell_env(text) -> ShellEnv                          스크립트가 밖에서 �
 from __future__ import annotations
 
 import fnmatch
-import glob
 import json
 import posixpath
 import re
@@ -231,30 +232,28 @@ class _ImageFiles:
         named_only = "/" not in word
         folders = [] if named_only and by_path else [(".", True)]
         folders += self.path if named_only else []
-        for place, sure in ((posixpath.normpath(posixpath.join(self.workdir, folder, word)), sure) for folder, sure in folders):
-            for sources, target, folder in reversed(self.copies):         # 같은 자리에 두 번 넣으면 뒤의 것이 남는다
-                if sources is None:
-                    if not posixpath.relpath(place, target).startswith(".."):     # 앞에서 넣은 파일을 덮어썼을 수 있다
-                        return []
-                    continue
-                for source in reversed(sources):
-                    if (found := self._match(place, source, target, folder)) is not None:
-                        return [found] if sure else list(dict.fromkeys([found, *self._named(word)]))
-        return []
+        found: list[Path] = []
+        for folder, sure in folders:
+            path, replaced = self._last_at(posixpath.normpath(posixpath.join(self.workdir, folder, word)))
+            if replaced and not found:
+                return []
+            if path is not None and path not in found:
+                found.append(path)
+            if path is not None and sure:                                # 앞에 모르는 폴더가 없으면 이 파일이 실행된다. 있으면 뒤의 폴더도 본다
+                break
+        return found
 
-    def _named(self, word: str) -> Iterator[Path]:
-        """이미지에 `word`라는 이름으로 들어간 저장소의 파일 모두."""
-        for sources, target, folder in self.copies:
-            for source in sources or ():
-                source = posixpath.normpath(source.lstrip("/") or ".")
-                if source.startswith(".."):
-                    continue
-                if (self.root / source).is_dir():
-                    yield from (path for path in sorted((self.root / source).rglob(glob.escape(word))) if path.is_file())
-                    continue
-                for place in (target, posixpath.join(target, word)):
-                    if posixpath.basename(place) == word and (found := self._match(place, source, target, folder)) is not None:
-                        yield found
+    def _last_at(self, place: str) -> tuple[Path | None, bool]:
+        """컨테이너의 `place`에 마지막으로 남은 저장소의 파일과, 다른 단계에서 가져온 파일이 그 자리를 덮었을 수 있는지."""
+        for sources, target, folder in reversed(self.copies):             # 같은 자리에 두 번 넣으면 뒤의 것이 남는다
+            if sources is None:
+                if not posixpath.relpath(place, target).startswith(".."):
+                    return None, True
+                continue
+            for source in reversed(sources):
+                if (path := self._match(place, source, target, folder)) is not None:
+                    return path, False
+        return None, False
 
     def _match(self, place: str, source: str, target: str, folder: bool) -> Path | None:
         source = posixpath.normpath(source.lstrip("/") or ".")
@@ -350,7 +349,7 @@ class _Shell:
         self.pending: list[str] = []                     # 지금 명령 앞에 적은 대입
         self.blocks: list[_Branches] = []
         self.outer = 0                                   # 지금 셸 밖에서 시작한 묶음의 수. `$( )` 안의 `exit`는 그 묶음을 끝내지 않는다
-        self.moved = False                               # `set --`나 `shift`로 받은 인자를 바꾼다
+        self.moved = False                               # `set --`나 `shift`로 받은 인자를 바꾸거나, 다른 명령을 `exec`하는 길이 있다
         self.functions = 0
         self.defining = False                            # `이름()` 뒤라서 다음 `{`가 함수의 몸이다
         self.given_in: dict[str, set[int]] = {}          # 이름마다 값을 준 함수(함수 밖이면 0)
@@ -404,6 +403,8 @@ class _Shell:
                 words, chained = [], False
             elif char in "<>":
                 self._redirect()
+                if words[:1] == ["exec"] and all(map(str.isdigit, words[1:])):      # `exec 2>&1`은 다른 명령으로 바뀌지 않는다
+                    words = [":"]
             else:
                 word = self._word()
                 if word == "{" and words[:1] == ["function"]:
@@ -491,6 +492,8 @@ class _Shell:
             words, raw = words[1:], raw[1:]
             if _ARGUMENTS.fullmatch(raw[0]) and sure and not self.blocks and not self.moved:
                 self.out.runs_arguments = True
+            elif not any(map(_ARGUMENTS.fullmatch, raw)):
+                self.moved = True
         program, args = words[0].rsplit("/", 1)[-1], words[1:]
         if (program == "shift" or program == "set" and "--" in args) and not self._function():
             self.moved = True
