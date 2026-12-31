@@ -46,8 +46,8 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
 
 문제가 난 판이 잠깐이라도 열리면 안 되면 **먼저 보안 목록(또는 NSG)에서 80·443을 막는다**. `install.sh`는 끊긴 설치를 이어 하거나 설치에 실패하면 바꾸기 전 판을 다시 켜는데, 그 판이 문제가 난 판일 수 있다. `cpc-web`이나 Caddy를 멈춰 두어도 다시 켜진다. 이때 순서는 다음과 같다.
 
-1. 80·443을 막고, 서버에서 `curl -I --resolve '<도메인>:443:127.0.0.1' 'https://<도메인>/'`로 인증서를 본다. `install.sh`와 `check.sh`는 서버 안에서 443을 확인하므로 인증서가 유효하면 막은 채로 돌릴 수 있다.
-2. 인증서 오류가 나면(만료됐거나 없음) 막은 채로는 설치가 끝나지 않는다. `sudo systemctl stop cpc-web`으로 API를 멈추고 80·443을 연 뒤 `sudo systemctl restart caddy`로 인증서를 받는다. 1번 명령이 인증서 오류 없이 응답하면 다시 막는다.
+1. 80·443을 막는다. `sudo systemctl start caddy`로 Caddy를 켜 두고 `curl -I --resolve '<도메인>:443:127.0.0.1' 'https://<도메인>/'`로 인증서를 본다. `install.sh`와 `check.sh`는 서버 안에서 443을 확인하므로, 인증서가 유효하면 막은 채로 3번으로 간다. 연결되지 않으면 `journalctl -u caddy -n 50`으로 이유를 보고 Caddy부터 띄운다.
+2. 인증서 오류가 나면(만료됐거나 없음) **443은 막아 둔 채 80만 열고** `sudo systemctl restart caddy`를 실행한다. [Caddy는 80만으로도 인증서를 받는다](https://caddyserver.com/docs/automatic-https#acme-challenges). 80으로 온 다른 요청은 https로 넘기기만 하므로 화면과 API는 열리지 않는다. 1번의 `curl`에서 인증서 오류가 사라지면 80도 다시 막는다.
 3. `install.sh`를 실행하고, `current`가 되돌리려던 커밋인지와 `check.sh`가 모두 합격하는지 본다.
 4. 80·443을 열고 브라우저에서 로그인까지 되는지 본다(점검표 A-4).
 
