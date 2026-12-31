@@ -592,6 +592,12 @@ def _listed(names: str, renamed: str) -> Iterator[Binding]:
             yield local or original, original
 
 
+def without_comments(place: str, text: str) -> str:
+    """주석을 지운 글. 줄 수는 그대로다. 파일의 종류를 모르면 그대로 돌려준다."""
+    suffix = PurePosixPath(place).suffix.lower()
+    return _uncommented(_PY_COMMENT if suffix == ".py" else _SOURCE.get(suffix) or _CONFIG.get(suffix), text)
+
+
 def _uncommented(token: re.Pattern[str] | None, text: str) -> str:
     """주석을 지운다. 줄 수는 그대로다. `token`은 주석(`drop`)과, 그 안의 주석 기호를 주석으로 보지 않을 문자열을 함께 찾는다."""
     if token is None:

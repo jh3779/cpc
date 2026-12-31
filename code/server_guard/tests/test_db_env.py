@@ -208,6 +208,15 @@ SPRING = "src/main/resources/application"
     ({f"{SPRING}.yml": "spring:\n  datasource:\n    url: jdbc:h2:mem:app\n---\nspring:\n  profiles: test\n  h2:\n    console:\n      enabled: true\n"},
      {"h2": [(f"{SPRING}.yml", 3)]}),
     ({"cache.py": 'import os\nREDIS_URL = os.getenv("REDIS_URL", "redis://localhost")\n'}, {"redis": [("cache.py", 2)]}),
+    # 인자만 환경변수에 따라 달라지면 연결은 늘 한다
+    ({"db.py": 'import os, sqlite3\nconn = sqlite3.connect(os.getenv("DB_FILE") or find_file())  # 한글\n'}, {"sqlite": [("db.py", 2)]}),
+    ({"db.py": 'import os, sqlite3\nconn = sqlite3.connect(find_file() if os.getenv("LOCAL") else "app.db")\n'}, {"sqlite": [("db.py", 2)]}),
+    # 주석에 남은 주소는 세지 않는다
+    ({"db.js": "const Database = require('better-sqlite3');\n/* process.env.DB_URL || 'mysql://old/app'\n*/\nconst db = new Database('app.db');\n// const url = process.env.DB_URL || 'mysql://old/app';\n"},
+     {"sqlite": [("db.js", 4)]}),
+    ({f"{SPRING}.properties": "# spring.datasource.url=${DB_URL:jdbc:mysql://old/app}\nspring.datasource.url=jdbc:h2:mem:app\n"}, {"h2": [(f"{SPRING}.properties", 2)]}),
+    ({f"{SPRING}.yml": "spring:\n  datasource:\n    # url: ${DB_URL:jdbc:mysql://old/app}\n    url: jdbc:h2:mem:app\n"}, {"h2": [(f"{SPRING}.yml", 4)]}),
+    ({"db.py": 'import os, sqlite3\nDB_URL = os.getenv("DB_URL")  # "mysql://old/app"\nconn = sqlite3.connect("app.db")\n'}, {"sqlite": [("db.py", 3)]}),
 ])
 def test_a_single_connected_database_is_confirmed(tmp_path, files, expected):
     response = analyze_env_db(_project(tmp_path, files))
@@ -238,6 +247,10 @@ def test_redis_beside_one_database_does_not_stop_the_confirmation(tmp_path):
     ({"db.py": 'import os\nurl = os.getenv("DATABASE_URL") or f"mysql://{os.getenv(\'U\')}@{h}/app"  # 기본\n'}, "env_default", ["mysql"]),
     ({"db.py": 'import os, redis\nurl = os.getenv("DATABASE_URL", "sqlite:///./app.db")\ncache = redis.Redis(host="cache")\n'}, "env_default", ["redis", "sqlite"]),
     ({"db.py": 'import os, sqlite3\nif os.getenv("LOCAL"):\n    conn = sqlite3.connect("app.db")\n'}, "env_default", ["sqlite"]),
+    ({"db.py": 'import os, sqlite3\nconn = sqlite3.connect(path) if os.getenv("LOCAL") else None\n'}, "env_default", ["sqlite"]),
+    ({"db.py": 'import os, sqlite3\nconn = None if os.getenv("PROD") else (\n    sqlite3.connect(path))\n'}, "env_default", ["sqlite"]),
+    ({"db.py": 'import os, sqlite3\nconn = os.getenv("LOCAL") and sqlite3.connect(path)\n'}, "env_default", ["sqlite"]),
+    ({"db.py": 'import os, sqlite3\nconn = ready and os.getenv("LOCAL") and sqlite3.connect(path)\n'}, "env_default", ["sqlite"]),
     ({"config.py": 'class Settings(BaseSettings):\n    DATABASE_URL: str = "sqlite:///./app.db"\n'}, "env_default", ["sqlite"]),
     ({"settings.py": 'import os\nDATABASES = {"default": {"ENGINE": os.environ.get("SQL_ENGINE", "django.db.backends.sqlite3")}}\n'}, "env_default", ["sqlite"]),
     ({"db.py": 'from settings import get_env\nURL = get_env("DATABASE_URL", "sqlite:///./app.db")\n'}, "env_default", ["sqlite"]),

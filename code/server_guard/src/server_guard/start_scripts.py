@@ -6,11 +6,15 @@ shell_env(text) -> ShellEnv                          스크립트가 밖에서 �
 약속
 - **가리키는 근거가 있는 스크립트만 본다.** 저장소에 있을 뿐인 `.sh`는 시험·배포용일 수 있어 읽지 않는다. 어느 파일 몇째 줄이 가리켰는지를 함께 남긴다.
 - 컨테이너 경로는 마지막 단계(와 그 단계가 이어받은 단계)의 `WORKDIR`·`COPY`·`ADD`로 저장소의 파일에 잇는다. 잇지 못하면 `path`가 None이다.
-  다른 단계에서 가져온 파일(`--from`)과 `RUN`이 만들거나 옮긴 파일은 잇지 않는다. 빌드 폴더는 `Dockerfile`이 있는 폴더라고 본다.
+  다른 단계에서 가져온 파일(`--from`)과 `RUN`이 만들거나 옮긴 파일은 잇지 않는다. `--from`이 앞에서 넣은 파일을 덮어썼을 수 있으면 앞의 파일로 잇지 않는다. 빌드 폴더는 `Dockerfile`이 있는 폴더라고 본다.
+- 실행하는 것이 분명한 스크립트만 `runs`다: 프로그램 자리에 적은 것과, `"$@"`로 인자를 받는 시작 스크립트의 인자다. `cat info.sh`나 `gosu app start.sh`처럼
+  다른 명령의 인자로만 나온 것은 실행되는지 알 수 없다.
 - 스크립트 안에서 만든 변수는 뺀다. 값을 주기 전에 읽은 이름(`PORT=${PORT:-8000}`)은 밖에서 받는 것이다.
 - 어느 길로 가도 값을 준 이름만 스크립트 안의 변수로 본다(`if`와 `else` 양쪽). 한쪽에서만 값을 준 이름을 뒤에서 읽으면 밖에서 받는지 알 수 없다(`unnamed`).
+- 파이프로 이은 명령(`… | read X`, `… | while read X`)이 준 값은 뒤에 남는지 셸마다 달라, 뒤에서 읽으면 알 수 없다(`unnamed`). `&`로 따로 돌린 명령도 같다.
 - 함수 안에서만 읽는데 함수 밖이나 다른 함수가 값을 주는 이름도, 부르는 순서에 달려 있어 알 수 없다(`unnamed`).
-- `eval`·`${!이름}`·`envsubst`·`sh -c '…$…'`는 이름을 읽을 수 없고(`unnamed`), 다른 스크립트를 부르면 다 보지 못한 것이다(`calls_script`).
+- 경로 없이 적은 프로그램은 `PATH`의 폴더 순서로 찾고, `sh start.sh`처럼 셸이 여는 파일은 작업 폴더부터 찾는다. 기본 이미지가 바꾼 `PATH`는 모른다.
+- `eval`·`${!이름}`·`envsubst`와, 새 셸에 넘기는 명령(`sh -c '…$X…'`, `sh -c "$X"`, `su … -c`, `trap`)은 이름을 읽을 수 없고(`unnamed`), 다른 스크립트를 부르면 다 보지 못한 것이다(`calls_script`).
 - 셸이나 컨테이너가 스스로 주는 이름(`PWD`·`HOME`·`PATH`·`HOSTNAME` 등)은 뺀다.
 - 글자 모양으로 읽는 어림이다. `(( ))` 안에 `$` 없이 쓴 이름과, 같은 명령에만 준 값(`A=1 cmd $A`)의 바깥 이름은 놓친다.
 """
@@ -36,6 +40,9 @@ _DOCKER_VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 
 _NAME = re.compile(r"[A-Za-z_]\w*")
 _ASSIGN = re.compile(r"([A-Za-z_]\w*)(?:\[[^\]\n]*\])?\+?=")
+_RUNS_ARGUMENTS = re.compile(r"\$(?:[@*]|\{[@*]\})")              # `exec "$@"`
+_TAKES_CODE = re.compile(r"-\w*c")                                 # `sh -c`·`bash -lc`
+_UNREAD_CODE = re.compile(r"\$[A-Za-z_{]|`|(?:^|[;&|(\n])[ \t]*(?:exec[ \t]+)?\0")     # 새 셸이 읽을 이름이나, 변수에서 온 명령
 _EMPTY_PARENS = re.compile(r"\([ \t]*\)")
 _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|(\\?)([\w.-]+))")
 _CLOSES = frozenset({"fi", "done", "esac", "}"})
@@ -51,6 +58,7 @@ _GIVEN = frozenset({"PWD", "OLDPWD", "IFS", "RANDOM", "SECONDS", "LINENO", "PPID
 class StartScript:
     path: Path | None                                    # 저장소에서 찾지 못했으면 None
     pointed_by: tuple[str, int, int]                     # (파일, 시작 줄, 끝 줄)
+    runs: bool                                           # 실행하는 것이 분명한가. 다른 명령의 인자로만 나왔으면 거짓이다
 
 
 @dataclass
@@ -82,6 +90,8 @@ class _Branches:
     stopped: bool = False                                # 지금 갈래가 `exit`로 끝났다
     in_pattern: bool = True                              # `case`에서 갈래의 이름표를 기다린다
     number: int = 0                                      # 함수의 번호. 함수가 아니면 0
+    chained: bool = False                                # `&&`·`||`·`|` 뒤에서 시작했다. 준 값이 뒤에 남는지 알 수 없다
+    start: frozenset[str] = frozenset()                  # 묶음이 시작할 때 값을 준 이름
 
 
 # ---- `start_command`에서 빌려 쓰는 부분. 그 파일의 함수가 바뀌면 이 함수와 import만 고친다 ----
@@ -102,34 +112,41 @@ def find_start_scripts(root: Path, read: Callable[[Path], str], dockerfile: str 
     instructions, entrypoint, command = _read_dockerfile(text)
     files = _ImageFiles(root, instructions)
     out: list[StartScript] = []
-    for args, start, end, program in _start_words(entrypoint, command):
+    passes = False                                                       # 지금 명령의 프로그램이 받은 인자를 실행하는 스크립트인가
+    for args, start, end, program, in_path in _start_words(entrypoint, command):
         named = args.endswith(_SCRIPT_SUFFIXES)
+        passes = passes and not program
         if not named and not program:
             continue
-        path = files.find(args)
+        path = files.find(args, by_path=in_path or passes)
         if not named and (path is None or not _SHELL_SHEBANG.match(read(path))):      # 확장자가 없는 프로그램은 첫 줄로 가린다
             continue
-        script = StartScript(path, (dockerfile, start, end))
+        if program:
+            passes = path is not None and _RUNS_ARGUMENTS.search(read(path)) is not None
+        script = StartScript(path, (dockerfile, start, end), program or passes)
         if script not in out:
             out.append(script)
     return out
 
 
-def _start_words(entrypoint: _Start | None, command: _Start | None) -> Iterator[tuple[str, int, int, bool]]:
-    """(낱말, 시작 줄, 끝 줄, 프로그램 자리인지). 셸 형식 ENTRYPOINT는 CMD를 무시한다."""
+def _start_words(entrypoint: _Start | None, command: _Start | None) -> Iterator[tuple[str, int, int, bool, bool]]:
+    """(낱말, 시작 줄, 끝 줄, 프로그램 자리인지, 그 프로그램을 `PATH`에서 찾는지). 셸 형식 ENTRYPOINT는 CMD를 무시한다."""
     used = [item for item in (entrypoint, command) if item is not None]
     if entrypoint is not None and entrypoint.args and entrypoint.items is None:
         used = [entrypoint]
-    program_seen = False
+    program_seen = opens_file = False                                    # `opens_file`: `sh start.sh`처럼 셸이 파일을 연다. `PATH`보다 작업 폴더가 먼저다
     for one in used:
+        own_command = not program_seen                                    # 앞의 ENTRYPOINT가 프로그램을 정했으면 CMD는 모두 그 인자다
         for item in [one.args] if one.items is None else one.items:
-            for word in re.split(r"[\s;&|()\"']+", item):                          # `sh -c "./a.sh && ./b.sh"`도 낱말로 나눈다
-                if not word:
-                    continue
-                base = word.rsplit("/", 1)[-1]
-                wraps = word.startswith("-") or base in _SHELLS or base in _INIT_WRAPPERS or base == "exec"
-                yield word, one.start, one.end, not wraps and not program_seen
-                program_seen = program_seen or not wraps
+            for number, part in enumerate(re.split(r"[;&|()\n]+", item)):    # `sh -c "./a.sh && ./b.sh"`는 명령 둘이다
+                program_seen = program_seen and not (number and own_command)
+                for word in filter(None, re.split(r"[\s\"']+", part)):
+                    base, after_shell = word.rsplit("/", 1)[-1], opens_file
+                    wraps = word.startswith("-") or base in _SHELLS or base in _INIT_WRAPPERS or base == "exec" or word in _LEADS or _ASSIGN.match(word) is not None
+                    opens_file = base in _SHELLS or (opens_file and wraps and _TAKES_CODE.fullmatch(word) is None)
+                    program = not wraps and not program_seen
+                    yield word, one.start, one.end, program, program and not after_shell
+                    program_seen = program_seen or not wraps
 
 
 class _ImageFiles:
@@ -138,7 +155,7 @@ class _ImageFiles:
     def __init__(self, root: Path, instructions: list[_Instruction]) -> None:
         self.root = root
         self.workdir = "/"
-        self.copies: list[tuple[list[str], str, bool]] = []              # (저장소 경로들, 컨테이너 경로, 폴더로 적었는지)
+        self.copies: list[tuple[list[str] | None, str, bool]] = []       # (저장소 경로들, 컨테이너 경로, 폴더로 적었는지). 다른 단계에서 가져왔으면 경로가 None이다
         values: dict[str, str] = {}
         for name, args, _, _ in _final_instructions(instructions):
             if name in ("ENV", "ARG"):
@@ -147,12 +164,14 @@ class _ImageFiles:
                 self.workdir = posixpath.normpath(posixpath.join(self.workdir, _filled(args, values)))
             elif name in ("COPY", "ADD"):
                 self._copy(_filled(args, values))
+        path = _DOCKER_VARIABLE.sub(lambda m: ":".join(_PROGRAM_DIRS) if "PATH" in m.groups() else m.group(0), values.get("PATH", "$PATH"))
+        self.path = None if "$" in path else path.split(":")             # 프로그램을 찾는 폴더들. 값을 모르는 변수가 있으면 None이다
 
     def _copy(self, args: str) -> None:
+        elsewhere = False
         while args.startswith("--"):
             flag, _, args = args.partition(" ")
-            if flag.startswith("--from"):
-                return
+            elsewhere = elsewhere or flag.startswith("--from")
             args = args.lstrip()
         try:
             words = json.loads(args) if args.startswith("[") else shlex.split(args)
@@ -162,16 +181,21 @@ class _ImageFiles:
             return
         *sources, target = words
         folder = target.endswith(("/", "/.")) or target in (".", "..") or len(sources) > 1
-        self.copies.append((sources, posixpath.normpath(posixpath.join(self.workdir, target)), folder))
+        self.copies.append((None if elsewhere else sources, posixpath.normpath(posixpath.join(self.workdir, target)), folder))
 
-    def find(self, word: str) -> Path | None:
-        if "$" in word:
+    def find(self, word: str, *, by_path: bool) -> Path | None:
+        """`word`가 가리키는 저장소의 파일. `by_path`면 경로 없이 적은 이름을 작업 폴더가 아니라 `PATH`의 폴더 순서로만 찾는다."""
+        named_only = "/" not in word
+        if "$" in word or (named_only and self.path is None):
             return None
-        places = [posixpath.join(self.workdir, word)]
-        if "/" not in word:                                              # 경로 없이 적은 프로그램은 PATH에서 찾는다
-            places += [f"{folder}/{word}" for folder in _PROGRAM_DIRS]
-        for place in map(posixpath.normpath, places):
+        folders = [] if named_only and by_path else ["."]
+        folders += self.path if named_only and self.path else []
+        for place in (posixpath.normpath(posixpath.join(self.workdir, folder, word)) for folder in folders):
             for sources, target, folder in reversed(self.copies):         # 같은 자리에 두 번 넣으면 뒤의 것이 남는다
+                if sources is None:
+                    if not posixpath.relpath(place, target).startswith(".."):     # 앞에서 넣은 파일을 덮어썼을 수 있다
+                        return None
+                    continue
                 for source in reversed(sources):
                     if (found := self._match(place, source, target, folder)) is not None:
                         return found
@@ -232,6 +256,32 @@ def shell_env(text: str) -> ShellEnv:
     return scanner.out
 
 
+def _code_for_a_shell(words: list[str], raw: list[str]) -> str | None:
+    """새 셸(`sh -c`·`su -c`)이나 나중의 셸(`trap`)이 실행할 글. 지금 셸이 펼치는 `$`와 `` ` ``는 `\\0`으로 바꾼다. 그런 명령이 아니면 None."""
+    at = 1 if words[0] == "trap" else None
+    for number, word in enumerate(words):
+        base, option = word.rsplit("/", 1)[-1], number + 1
+        while at is None and option < len(words) and (base in _SHELLS and words[option][:1] in ("-", "+") or base in ("su", "runuser")):
+            if _TAKES_CODE.fullmatch(words[option]):
+                at = option + 1
+            option += 2 if re.fullmatch(r"[-+]\w*[oO]", words[option]) else 1          # `-o pipefail`
+    if at is None or at >= len(raw):
+        return None
+    out, quoted, place, code = "", False, 0, raw[at]
+    while place < len(code):
+        char = code[place]
+        if char == "'" and not quoted:
+            end = code.find("'", place + 1)
+            end = len(code) if end < 0 else end
+            out, place = out + code[place + 1:end], end + 1
+        elif char == "\\":
+            out, place = out + code[place + 1:place + 2], place + 2
+        else:
+            quoted = quoted != (char == '"')
+            out, place = out + ("" if char == '"' else "\0" if char in "$`" else char), place + 1
+    return out
+
+
 class _Shell:
     """셸 글을 앞에서부터 한 번 읽는다. 따옴표·주석·`$( )`·here-doc을 구분해, 셸이 펼치는 자리의 `$이름`만 본다."""
 
@@ -244,6 +294,7 @@ class _Shell:
         self.outside: set[str] = set()                   # 밖에서 받는 이름
         self.pending: list[str] = []                     # 지금 명령 앞에 적은 대입
         self.blocks: list[_Branches] = []
+        self.outer = 0                                   # 지금 셸 밖에서 시작한 묶음의 수. `$( )` 안의 `exit`는 그 묶음을 끝내지 않는다
         self.functions = 0
         self.defining = False                            # `이름()` 뒤라서 다음 `{`가 함수의 몸이다
         self.given_in: dict[str, set[int]] = {}          # 이름마다 값을 준 함수(함수 밖이면 0)
@@ -257,7 +308,8 @@ class _Shell:
         words: list[str] = []
         saved, self.pending = self.pending, []
         own, blocks, self.blocks = set(self.own), self.blocks, list(self.blocks)
-        chained = False                                  # `&&`·`||` 뒤의 명령인지
+        outer, self.outer = self.outer, len(blocks)
+        chained = False                                  # `&&`·`||`·`|` 뒤의 명령인지
         while self.at < len(self.text):
             char = self.text[self.at]
             if char == closer and not (char == ")" and self._before_pattern(words, len(blocks))):
@@ -272,7 +324,7 @@ class _Shell:
             elif char == "\n":
                 self.at += 1
                 self._finish(words, chained)
-                words, chained = [], False
+                words, chained = [], chained and not words   # `&&` 바로 뒤의 줄바꿈은 명령을 끝내지 않는다
                 self._skip_heredocs()
             elif char == ")":
                 self.at += 1
@@ -280,19 +332,20 @@ class _Shell:
                 words, chained = [], False
             elif char in ";&|":
                 pair = self.text[self.at:self.at + 2]
-                self._finish(words, chained)
+                piped = char == "|" and pair != "||"
+                self._finish(words, chained, aside=piped or (char == "&" and pair not in ("&&", "&>")))
                 if pair in (";;", ";&"):
                     self._next_branch(pattern=True)
-                words, chained = [], pair in ("&&", "||") or (chained and char == "|")
-                self.at += 2 if pair in ("&&", "||", ";;", ";&") else 1
+                words, chained = [], piped or pair in ("&&", "||")
+                self.at += 2 if pair in ("&&", "||", ";;", ";&", "|&") else 1
             elif char == "(" and words and (empty := _EMPTY_PARENS.match(self.text, self.at)):
                 self.at = empty.end()
                 words, self.defining = [], True
             elif char == "(":
                 self.at += 1
                 self._finish(words, chained)
-                words = []
                 self.commands(")")
+                words, chained = [], False
             elif char in "<>":
                 self._redirect()
             else:
@@ -308,7 +361,7 @@ class _Shell:
                 if assigned and all(map(_ASSIGN.match, words)):
                     self.pending.append(assigned.group(1))
         self._finish(words, chained)
-        self.pending = saved
+        self.pending, self.outer = saved, outer
         if closer:                                       # `( )`와 `$( )` 안에서 준 값은 밖에 남지 않는다
             self.own, self.blocks = own, blocks
         else:
@@ -349,24 +402,24 @@ class _Shell:
         else:
             self.at += 1
 
-    def _finish(self, words: list[str], chained: bool) -> None:
-        """명령 하나가 끝났다. 값을 준 이름과 다른 스크립트를 부르는지를 적는다."""
+    def _finish(self, words: list[str], chained: bool, aside: bool = False) -> None:
+        """명령 하나가 끝났다. 값을 준 이름과 다른 스크립트를 부르는지를 적는다. `aside`는 뒤가 `|`나 `&`라 다른 셸에서 도는지다."""
         self.pending = []
         if not words:
             return
         first = words[0]
         if first in _CLOSES:
-            self._close()
+            self._close(aside)
             return
         if first == "function":                           # 몸이 다음 줄에서 시작한다
             self.defining = True
             return
         if first in ("for", "select", "case"):
-            self.blocks.append(_Branches(first, set(self.own)))
+            self.blocks.append(self._block(first, chained))
             if first != "case" and len(words) > 1:
                 self._give(words[1], sure=True)
             return
-        sure = not chained
+        sure = not chained and not aside
         given = []
         while words and (assigned := _ASSIGN.match(words[0])):
             given.append(assigned.group(1))
@@ -378,9 +431,11 @@ class _Shell:
         self._command([word.strip("\"'") for word in words], words, sure)
 
     def _command(self, words: list[str], raw: list[str], sure: bool) -> None:
+        if words[0] == "exec" and len(words) > 1:
+            words, raw = words[1:], raw[1:]
         program, args = words[0].rsplit("/", 1)[-1], words[1:]
         plain = [arg for arg in args if not arg.startswith("-")]
-        if program == "exit" and sure and self.blocks:
+        if program == "exit" and sure and len(self.blocks) > self.outer:
             self.blocks[-1].stopped = True
         elif program in _DECLARES:
             for arg in raw[1:]:
@@ -398,9 +453,9 @@ class _Shell:
                 self._read(name, self.at - 1)
         elif program in (".", "source"):                  # 가상환경을 켜는 `activate`는 앱의 설정을 읽지 않는다
             self.out.calls_script = self.out.calls_script or not plain or plain[0].rsplit("/", 1)[-1] != "activate"
-        elif program in _SHELLS and any(re.fullmatch(r"-\w*c", arg) for arg in args):
-            self.out.unnamed = self.out.unnamed or any("$" in arg for arg in raw if arg.startswith("'"))
-            self.out.calls_script = self.out.calls_script or any(".sh" in arg for arg in args)
+        elif program not in _ONLY_NAMES_A_FILE and (code := _code_for_a_shell(words, raw)) is not None:
+            self.out.unnamed = self.out.unnamed or _UNREAD_CODE.search(code) is not None
+            self.out.calls_script = self.out.calls_script or ".sh" in code
         elif program not in _ONLY_NAMES_A_FILE and ((program in _SHELLS and plain) or any(word.endswith(_SCRIPT_SUFFIXES) for word in words)):
             self.out.calls_script = True
 
@@ -411,14 +466,17 @@ class _Shell:
 
     # -- 갈라지는 묶음
 
+    def _block(self, kind: str, chained: bool, number: int = 0) -> _Branches:
+        return _Branches(kind, set(self.own), number=number, chained=chained, start=frozenset(self.own))
+
     def _lead(self, word: str, chained: bool) -> None:
         block = self.blocks[-1] if self.blocks else None
         if word in ("if", "while", "until"):
-            self.blocks.append(_Branches(word, set(self.own)))
+            self.blocks.append(self._block(word, chained))
         elif word == "{":
             kind = "function" if self.defining else "chained" if chained else "group"
             self.functions += self.defining
-            self.blocks.append(_Branches(kind, set(self.own), number=self.functions if self.defining else 0))
+            self.blocks.append(self._block(kind, chained, number=self.functions if self.defining else 0))
             self.defining = False
         elif block is None:
             return
@@ -451,10 +509,17 @@ class _Shell:
             self.blocks[-1].in_pattern = False
             self.blocks[-1].covers_all = self.blocks[-1].covers_all or words[-1:] == ["*"]
 
-    def _close(self) -> None:
+    def _close(self, aside: bool) -> None:
         if not self.blocks:
             return
         block = self.blocks.pop()
+        self._join(block)
+        if aside or block.chained:
+            self.perhaps |= self.own - block.start
+            self.own &= block.start
+
+    def _join(self, block: _Branches) -> None:
+        """묶음이 끝났다. 어느 갈래로 와도 값을 준 이름만 남긴다."""
         if block.kind == "group":
             return
         if not block.stopped and not (block.kind == "case" and block.in_pattern):

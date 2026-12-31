@@ -12,7 +12,7 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
 - DB는 후보와 근거를 모두 남긴다. 아래 네 가지를 모두 만족할 때만 `db_candidates`를 확정한다. 확정이어도 이름은 `candidates`에 담고 `value`는 비운다.
   - 찾은 DB마다 실제로 연결하는 코드나 설정이 있다(`poc_db_evidence.connects`). 드라이버 선언만 있으면 후보다(`declared_dependency_only`).
   - redis를 뺀 DB가 하나 이하다. 둘 이상이면 후보다(`multiple_datastores`). redis는 다른 DB 옆에 캐시로 함께 쓰는 일이 많아 세지 않는다.
-  - DB 종류가 환경변수의 기본값으로만 적힌 것이 아니다(`env_default`). Python에서 환경변수로 갈라지는 `if` 안에서만 연결해도 같다.
+  - DB 종류가 환경변수의 기본값으로만 적힌 것이 아니다(`env_default`). Python에서 환경변수로 갈라지는 `if`나 조건식(`… if … else …`, `and`, `or`) 안에서만 연결해도 같다.
     `DATABASE_URL`처럼 종류를 알 수 없는 주소를 환경변수로 읽는 파일에서는, 글자로 적은 접속 주소를 모두 바뀔 수 있는 값으로 본다. `application-local.yml`이나 `on-profile`처럼 환경을 골라야 쓰는 설정에만 있어도 후보다(`execution_condition_not_selected`).
   - 봐야 할 파일을 모두 읽었다(`incomplete_scan`).
 - 탐색이 잘렸거나 환경변수를 볼 폴더·파일을 읽지 못했으면 `env_names`를 확정하지 않는다. 찾은 이름이 있으면 `candidate`, 없으면 `unknown`이고 이유는 `incomplete_scan`이다.
@@ -21,6 +21,7 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
 - YAML 설정에 여러 줄 글(`|`·`>`)이나 한 줄에서 짝이 맞지 않는 따옴표가 있으면 `#` 뒤가 글인지 주석인지 가리지 않는다. `#` 뒤에만 나오는 `${이름}`이 있으면 `env_names`를 확정하지 않는다. 이유는 `dynamic_name`이다. 설정 파일이 값을 주는 이름인지도 `#` 뒤까지 보고 정한다.
 - 시작 명령이 가리키는 셸 스크립트가 읽는 환경변수도 넣는다(`start_scripts`). 가리키는 근거가 없는 `.sh`는 읽지 않는다.
   스크립트를 저장소에서 찾지 못했거나 그 스크립트가 다른 스크립트를 부르면 `env_names`를 확정하지 않는다. 이유는 `incomplete_scan`이다.
+- 다른 명령의 인자로만 나온 스크립트(`cat info.sh`, `gosu app start.sh`)는 실행되는지 알 수 없다. 거기에만 있는 이름이 있으면 `env_names`를 확정하지 않는다. 이유는 `execution_condition_not_selected`다.
 - `Dockerfile.prod`처럼 옆에 있는 `Dockerfile.*`의 시작 스크립트도 본다. 어느 파일로 띄우는지 알 수 없어, 거기에만 있는 이름이 있으면 `env_names`를 확정하지 않는다. 이유는 `execution_condition_not_selected`다.
 - 신호가 없으면 `unknown`이다. 못 찾은 것이지 없다고 확인한 것이 아니다.
 - 응답 모양은 `build_run_mock`(④)과 같고, 결과 기록 형식(docs/02_technical-design/PoC-결과기록-형식-20261224.md)을 따른다.
@@ -54,7 +55,7 @@ from .analyzer_rules import (
     MAVEN_NON_PROJECT_BLOCKS, MAX_DIRS, NODE_ONLY_DB_MARKERS, XML_COMMENT, blank_matches,
     is_secret_file, java_runtime_dependencies, mask_js_noncode, package_name, pep621_dependencies, rel,
 )
-from .poc_db_evidence import connects
+from .poc_db_evidence import connects, without_comments
 from .start_scripts import find_start_scripts, shell_env
 
 MAX_READ_FILES = 2000                                                    # 읽을 파일 수 상한. ②의 `MAX_SOURCE_FILES`에 맞췄다
@@ -261,14 +262,14 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
 
 
 def _script_env(root: Path, errors: list[dict[str, Any]]) -> tuple[list[tuple[str, str, int]], list[tuple[str, str, int]], bool, bool]:
-    """시작 스크립트가 읽는 이름: (`Dockerfile`의 것, `Dockerfile.*`의 것, 보지 못한 스크립트가 있는지, 이름을 읽지 못한 접근이 있는지)."""
+    """시작 스크립트가 읽는 이름: (확실히 실행하는 것, `Dockerfile.*`의 것이나 실행되는지 알 수 없는 것, 보지 못한 스크립트가 있는지, 이름을 읽지 못한 접근이 있는지)."""
     started: list[tuple[str, str, int]] = []
     variants: list[tuple[str, str, int]] = []
     unread = unnamed = False
     seen: set[Path] = set()
     others = sorted(path.name for path in root.glob("Dockerfile.*") if path.is_file() and not is_secret_file(path.name.lower()))
     for dockerfile in ("Dockerfile", *others):
-        for script in find_start_scripts(root, lambda path: _read(path, root, errors), dockerfile):
+        for script in sorted(find_start_scripts(root, lambda path: _read(path, root, errors), dockerfile), key=lambda script: not script.runs):
             if script.path is None:
                 unread = True
                 continue
@@ -281,7 +282,7 @@ def _script_env(root: Path, errors: list[dict[str, Any]]) -> tuple[list[tuple[st
                 errors.append({"code": "parse_error", "path": rel(root, script.path)})
                 continue
             unread, unnamed = unread or shell.calls_script, unnamed or shell.unnamed
-            (started if dockerfile == "Dockerfile" else variants).extend((env, rel(root, script.path), line) for env, line in shell.hits)
+            (started if dockerfile == "Dockerfile" and script.runs else variants).extend((env, rel(root, script.path), line) for env, line in shell.hits)
     return started, variants, unread, unnamed
 
 
@@ -492,28 +493,44 @@ def _declared_db(text: str, name: str) -> list[tuple[str, int | None]]:
 def _connections(place: str, text: str) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
     """(연결하는 줄, 환경변수가 없을 때만 쓰는 기본값의 줄). 기본값을 비운 글에서도 연결로 보이는 줄만 앞의 것이다.
 
-    `os.getenv("REDIS_URL", "redis://…")`는 이름이 DB를 정하므로 앞의 것, `os.getenv("DB_URL", "mysql://…")`는 뒤의 것이다.
+    주석은 먼저 지운다. `os.getenv("REDIS_URL", "redis://…")`는 이름이 DB를 정하므로 앞의 것, `os.getenv("DB_URL", "mysql://…")`는 뒤의 것이다.
     """
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = without_comments(place, text.replace("\r\n", "\n").replace("\r", "\n"))
     written = text.split("\n")
     sure: list[tuple[str, int]] = []
     by_env: set[int] = set()
+    parts: list[ast.expr] = []
     if place.endswith(".py"):
-        text, defaults, sure, by_env = _python_defaults(text)
+        text, defaults, sure, by_env, parts = _python_defaults(text)
     else:
         text, defaults = _text_defaults(text)
+    settled = _without(text, parts)                                       # 조건식 안의 호출을 비운 글. 여기서도 연결하면 늘 연결하는 것이다
     if _ENV_READ.search(text) and _ANY_DB_ADDRESS.search(text):
         text, addresses = _text_defaults(text, (_ADDRESS_TEXT,))
+        settled = _text_defaults(settled, (_ADDRESS_TEXT,))[0]
         defaults += addresses
     weakly = [(engine, line) for value, line in defaults if (engine := _db_of(value))
               and (":" in value or "." in value or not _OTHER_SETTING.search(written[line - 1]))]
     lowered = text.lower()
     always = [line for line in range(1, len(written) + 1) if line not in by_env]
+    by_env = by_env.union(line for part in parts for line in range(part.lineno, (part.end_lineno or part.lineno) + 1))
     for engine, words in _DB_WORDS.items():
         if any(word in lowered for word in words):
-            sure += _connecting_line(engine, place, text, always)
+            sure += _connecting_line(engine, place, settled, always)
             weakly += _connecting_line(engine, place, text, sorted(by_env))
     return sure, weakly
+
+
+def _without(text: str, parts: list[ast.expr]) -> str:
+    """`parts`의 자리를 빈칸으로 바꾼 글. 줄 수는 그대로다. 구문 트리의 자리는 UTF-8 바이트로 센다."""
+    lines = [line.encode() for line in text.split("\n")] if parts else []
+    for part in parts:
+        for number in range(part.lineno, (part.end_lineno or part.lineno) + 1):
+            line = lines[number - 1]
+            start = part.col_offset if number == part.lineno else 0
+            end = part.end_col_offset or len(line) if number == part.end_lineno else len(line)
+            lines[number - 1] = line[:start] + b" " * (end - start) + line[end:]
+    return b"\n".join(lines).decode() if parts else text
 
 
 def _connecting_line(engine: str, place: str, text: str, lines: list[int]) -> list[tuple[str, int]]:
@@ -546,8 +563,8 @@ def _text_defaults(text: str, patterns: Iterable[re.Pattern[str]] = _TEXT_DEFAUL
     return text, defaults
 
 
-def _python_defaults(text: str) -> tuple[str, list[tuple[str, int]], list[tuple[str, int]], set[int]]:
-    """(기본값을 비운 글, 기본값과 줄, `URL.create("postgresql", …)`로 종류를 정한 줄, 환경변수로 갈라지는 `if` 안의 줄).
+def _python_defaults(text: str) -> tuple[str, list[tuple[str, int]], list[tuple[str, int]], set[int], list[ast.expr]]:
+    """(기본값을 비운 글, 기본값과 줄, `URL.create("postgresql", …)`로 종류를 정한 줄, 환경변수로 갈라지는 `if` 안의 줄, 환경변수로 갈라지는 조건식 안의 호출).
 
     기본값으로 보는 것: 환경변수를 읽는 호출의 나머지 인수, `os.getenv(…) or "…"`, 환경변수로 갈라지는 `if` 안의 글,
     환경변수를 담는 이름에 넣는 글, `BaseSettings` 클래스의 필드 값.
@@ -560,8 +577,9 @@ def _python_defaults(text: str) -> tuple[str, list[tuple[str, int]], list[tuple[
         return _reads_env(node) or any(isinstance(part, ast.Name) and part.id in from_env for part in ast.walk(node))
 
     optional: list[ast.AST] = []
-    chosen: list[tuple[str, int]] = []
+    chosen: list[tuple[str, ast.Constant]] = []
     branches: set[int] = set()
+    parts: list[ast.expr] = []
     names: set[tuple[int, int]] = set()                                  # 환경변수의 이름을 적은 자리. 기본값이 아니다
     for node in ast.walk(tree):
         if isinstance(node, ast.Subscript) and _reads_env(node.value):
@@ -573,10 +591,13 @@ def _python_defaults(text: str) -> tuple[str, list[tuple[str, int]], list[tuple[
             elif _dotted(node.func).split(".")[-2:] in (["URL", "create"], ["URL"]):
                 driver = node.args[0] if node.args else next((word.value for word in node.keywords if word.arg == "drivername"), None)
                 if isinstance(driver, ast.Constant) and isinstance(driver.value, str) and (engine := _db_of(driver.value)):
-                    chosen.append((engine, driver.lineno))
-        elif isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or) and by_env(node.values[0]):
-            optional += node.values[1:]
+                    chosen.append((engine, driver))
+        elif isinstance(node, ast.BoolOp):
+            asked = next((number for number, value in enumerate(node.values, 1) if by_env(value)), len(node.values))
+            parts += node.values[asked:]                                  # 환경변수를 본 뒤의 것은 그 값에 따라 실행된다
+            optional += node.values[1:] if isinstance(node.op, ast.Or) and asked == 1 else []
         elif isinstance(node, ast.IfExp) and by_env(node.test):
+            parts += [node.body, node.orelse]
             optional += [node.body, node.orelse]
         elif isinstance(node, ast.If) and by_env(node.test):
             optional += [*node.body, *node.orelse]
@@ -598,7 +619,9 @@ def _python_defaults(text: str) -> tuple[str, list[tuple[str, int]], list[tuple[
             defaults.append((head.value, line))
         lines[line - 1] = lines[line - 1][:start] + b'""' + b" " * (part.end_col_offset - start - 2) + lines[line - 1][part.end_col_offset:]
     unset = branches.union(line for _, line in defaults)
-    return b"\n".join(lines).decode(), defaults, [(engine, line) for engine, line in chosen if line not in unset], branches
+    parts = [part for part in parts if any(isinstance(inner, ast.Call) and not _is_env_call(inner) for inner in ast.walk(part))]
+    within = {id(inner) for part in parts for inner in ast.walk(part)}
+    return b"\n".join(lines).decode(), defaults, [(engine, at.lineno) for engine, at in chosen if at.lineno not in unset and id(at) not in within], branches, parts
 
 
 def _dotted(node: ast.AST) -> str:
