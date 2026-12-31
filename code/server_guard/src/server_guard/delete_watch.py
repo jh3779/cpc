@@ -3,7 +3,7 @@
 붙임 기록은 늦게 보인다. 마지막 대조와 삭제 사이에 누가 볼륨을 붙여 고쳤어도 지울 때는 모를 수 있어서, 지운 뒤에 다시 읽는다.
 되살리기는 아무것도 지우지 않으므로 사람의 답을 기다리지 않는다.
 
-`DeleteWatchLog.reserve`를 삭제 **전에** 부르고, `review_deletions`를 삭제 직후 한 번, 그 뒤 1시간마다 부른다. 상태는 모두 파일에 있어 재시작해도 이어진다."""
+`DeleteWatchLog.reserve`를 삭제 **전에**, `deleted`를 삭제 요청이 받아들여진 직후에 부른다. `review_deletions`는 그 뒤 한 번, 이어서 1시간마다 부른다. 상태는 모두 파일에 있어 재시작해도 이어진다."""
 from __future__ import annotations
 
 import uuid
@@ -39,7 +39,8 @@ class DeleteWatchPort(Protocol):
 
 
 class DeleteWatchLog(DurableRecords):
-    REQUIRED_KEYS = frozenset({"id", "volume_id", "since", "at", "approver", "other_admin", "read_at", "restore_reason", "alerts", "closed"})
+    REQUIRED_KEYS = frozenset({"id", "volume_id", "since", "at", "approver", "other_admin", "delete_request_id", "read_at", "restore_reason",
+                               "restore_requested_at", "alerts", "closed"})
 
     def reserve(self, volume_id: str, *, compared_at: datetime, now: datetime, approver: str, admins: set[str]) -> str:
         """삭제 전에 부른다. 저장하지 못하거나, 알릴 다른 관리자가 없거나, 같은 볼륨을 되살리는 중이면 예외가 나가고, 그러면 지우지 않는다."""
@@ -50,28 +51,48 @@ class DeleteWatchLog(DurableRecords):
         with self._rows() as rows:
             for row in rows:
                 if row["volume_id"] == volume_id and row["closed"] is None:
-                    if row["restore_reason"]:
+                    if row["restore_reason"] or row["delete_request_id"]:        # 지웠던 볼륨이 돌아온 것을 아직 확인하지 않았다
                         raise NotPermitted("restore_pending")
                     row["closed"] = "not_deleted"            # 같은 볼륨을 다시 지우려 한다 = 앞의 삭제는 일어나지 않았다
             rows.append({"id": watch_id, "volume_id": volume_id, "since": compared_at.isoformat(), "at": now.isoformat(), "approver": approver,
-                         "other_admin": others[0], "read_at": None, "restore_reason": None, "alerts": {}, "closed": None})
+                         "other_admin": others[0], "delete_request_id": None, "read_at": None, "restore_reason": None, "restore_requested_at": None,
+                         "alerts": {}, "closed": None})
         return watch_id
 
-    def update(self, watch_id: str, **changes: Any) -> None:
+    def update(self, watch_id: str, **changes: Any) -> bool:
+        """열린 기록만 바꾼다. 확인하는 사이에 닫혔으면 그대로 두고 False."""
         with self._rows() as rows:
-            next(r for r in rows if r["id"] == watch_id).update(changes)
+            row = next(r for r in rows if r["id"] == watch_id)
+            if row["closed"] is None:
+                row.update(changes)
+                return True
+        return False
+
+    def deleted(self, watch_id: str, request_id: str) -> None:
+        """삭제 응답의 AWS 요청 ID를 남긴다. 6일째에 이 ID의 기록이 보여야 우리 삭제로 인정하므로, 남기지 못하면 그때 되살아난다."""
+        self.update(watch_id, delete_request_id=request_id)
+
+    def begin_restore(self, watch_id: str, reason: str, now: datetime) -> bool:
+        """되살리기를 부르기 직전에 남긴다. 관리자가 먼저 그만두기로 했으면 False이고, 그러면 부르지 않는다."""
+        with self._rows() as rows:
+            row = next(r for r in rows if r["id"] == watch_id)
+            if row["closed"] is None:
+                row.update(restore_reason=row["restore_reason"] or reason, restore_requested_at=now.isoformat())
+                return True
+        return False
 
     def not_deleted(self, watch_id: str) -> None:
         """삭제 요청이 확실히 거절됐을 때만 부른다. 결과를 모르면 부르지 않는다."""
         self.update(watch_id, closed="not_deleted")
 
-    def give_up(self, watch_id: str, *, admin: str, reason: str) -> None:
-        """관리자가 되살리지 않기로 했다. 이유를 남겨야 닫힌다."""
+    def give_up(self, watch_id: str, *, admin: str, reason: str) -> bool:
+        """관리자가 되살리지 않기로 했다. 이유를 남겨야 닫힌다. True면 이미 보낸 되살리기 요청이 있어 볼륨이 돌아올 수 있으니, 관리자에게 그렇게 알린다."""
         with self._rows() as rows:
             row = next(r for r in rows if r["id"] == watch_id)
-            if admin not in (row["approver"], row["other_admin"]) or not reason.strip():
+            if row["closed"] is not None or admin not in (row["approver"], row["other_admin"]) or not reason.strip():
                 raise NotPermitted("give_up")
             row.update(closed="given_up", closed_by=admin, closed_reason=reason.strip())
+            return row["restore_requested_at"] is not None
 
     def open(self) -> list[dict[str, Any]]:
         with self._rows() as rows:
@@ -113,13 +134,23 @@ class _Review:
         if place is not None and place.where == "live":
             self._still_here()
             return
-        reason = self._row["restore_reason"] or self._reason_to_restore()
+        reason, finished = self._row["restore_reason"], False
+        if not reason:
+            reason, finished = self._read_history()
         if reason:
             self._restore(reason, place)
-        elif self._row["closed"] is None and place is None:
+        elif self._row["closed"] is None:
+            self._report_place(place, finished)
+
+    def _report_place(self, place: Place | None, finished: bool) -> None:
+        """휴지통에 없거나 모르면 알린다. 마지막 확인은 휴지통에 있을 때, 또는 없다는 것을 알린 뒤에만 닫는다."""
+        if place is not None and place.where == "gone":
+            if self._alert("not_in_recycle_bin", None, self._row["approver"]) and finished:
+                self._save(closed="not_in_recycle_bin")
+        elif place is None or (finished and place.where == "moving"):
             self._alert("recycle_bin_unknown", None, self._row["approver"])
-        elif self._row["closed"] is None and place.where == "gone":
-            self._alert("not_in_recycle_bin", None, self._row["approver"])
+        elif finished:
+            self._save(closed="unchanged")
 
     def _place(self) -> Place | None:
         try:
@@ -128,39 +159,54 @@ class _Review:
             return None
 
     def _still_here(self) -> None:
-        if self._row["restore_reason"]:
-            if self._alert("restored", None, self._row["approver"]):
-                self._save(closed="restored")
-        elif self._age >= _LAST:
+        """볼륨이 있다. 지운 적이 있으면 돌아온 것이고, 없으면 6일째에 닫는다. 되살린 이유를 저장하지 못했을 수 있어 이유만 보고 정하지 않는다."""
+        back = bool(self._row["restore_reason"] or (self._row["delete_request_id"] and self._age >= _CHECKS[0]))   # 요청 직후에는 아직 보일 수 있다
+        if not back:
+            if self._age < _LAST:
+                return
+            try:
+                back = any(e.error_code is None for e in self._delete_calls())
+            except Exception:                             # noqa: BLE001
+                self._alert("delete_result_unknown", None, self._row["approver"])
+                return
+        if not back:
             self._save(closed="not_deleted")
+        elif self._alert("restored", None, self._row["approver"]):
+            self._save(closed="restored")
 
-    def _reason_to_restore(self) -> str | None:
-        """지금까지의 확인 시각 가운데 아직 읽지 않은 것이 있으면 읽는다. 되살릴 이유가 있으면 그 코드."""
+    def _delete_calls(self) -> list[Any]:
+        return self._port.delete_calls(self._volume, "volume", _whole_second(self._row["at"]))
+
+    def _read_history(self) -> tuple[str | None, bool]:
+        """지금까지의 확인 시각 가운데 아직 읽지 않은 것이 있으면 읽는다. (되살릴 이유의 코드, 마지막 확인까지 문제없이 읽었는가)."""
         due = max((c for c in _CHECKS if c <= self._age), default=None)
         read = self._row["read_at"] and datetime.fromisoformat(self._row["read_at"]) - datetime.fromisoformat(self._row["at"])
         if due is None or (read and read >= due):
-            return None
+            return None, False
+        own = self._row["delete_request_id"]
         try:
             attached = self._port.attach_events(self._volume, _whole_second(self._row["since"]))
-            deleted = due < _LAST or any(e.error_code is None for e in self._port.delete_calls(self._volume, "volume", _whole_second(self._row["at"])))
+            deleted = due < _LAST or any(own and e.request_id == own and e.error_code is None for e in self._delete_calls())
         except Exception:                                 # noqa: BLE001 — 읽지 못한 모든 이유가 같은 뜻이다
             late = due in (_DAY, _LAST) or (due > _DAY and (not read or read < due - _DAY))
-            return NO_HISTORY if late else None
+            return (NO_HISTORY if late else None), False
         if attached:
-            return ATTACHED
+            return ATTACHED, False
         if not deleted:
-            return NO_DELETE_RECORD
-        self._save(read_at=self._now.isoformat(), closed="unchanged" if due == _LAST else None)
-        return None
+            return NO_DELETE_RECORD, False
+        if due == _LAST:
+            return None, True                             # 읽었다고 남기지 않는다. 닫지 못하면 다음에 다시 읽는다
+        self._save(read_at=self._now.isoformat())
+        return None, False
 
     def _restore(self, reason: str, place: Place | None) -> None:
         """기록을 저장하지 못해도 되살리기와 두 관리자의 알림까지 마친 뒤에 예외를 낸다."""
         unsaved: CloudUnavailable | None = None
-        if not self._row["restore_reason"]:
-            try:
-                self._save(restore_reason=reason)
-            except CloudUnavailable as exc:
-                unsaved = exc
+        try:
+            if not self._log.begin_restore(self._row["id"], reason, self._now):
+                return
+        except CloudUnavailable as exc:
+            unsaved = exc
         try:
             self._port.restore(self._volume)
         except Exception:                                 # noqa: BLE001 — 어떤 실패든 알리고 다음에 다시 부른다
@@ -186,8 +232,7 @@ class _Review:
         return True
 
     def _save(self, **changes: Any) -> None:
-        self._row.update(changes)
-        self._log.update(self._row["id"], **changes)
+        self._row.update(changes if self._log.update(self._row["id"], **changes) else {"closed": "elsewhere"})
 
 
 def _whole_second(at: str) -> datetime:

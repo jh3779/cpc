@@ -40,7 +40,7 @@ class World:
 
     def delete_calls(self, resource_id, kind, since):
         assert kind == "volume"
-        own = Event(DELETED.replace(microsecond=0), "DeleteVolume", VOL, "cpc")
+        own = Event(DELETED.replace(microsecond=0), "DeleteVolume", VOL, "cpc", None, "req-1")
         return [e for e in ([own] if self.recorded is True else self.recorded or []) if e.time >= since]
 
     def restore(self, volume_id):
@@ -53,8 +53,11 @@ class World:
     def log(self):
         return DeleteWatchLog(self.path)
 
-    def reserve(self, **kw):
-        return self.log().reserve(VOL, **{"compared_at": COMPARED, "now": DELETED, "approver": "kim", "admins": {"kim", "lee"}} | kw)
+    def reserve(self, *, request_id="req-1", **kw):
+        watch_id = self.log().reserve(VOL, **{"compared_at": COMPARED, "now": DELETED, "approver": "kim", "admins": {"kim", "lee"}} | kw)
+        if request_id:
+            self.log().deleted(watch_id, request_id)
+        return watch_id
 
     def notify(self, admin, code, volume_id, leaves):
         if self.deaf:
@@ -125,10 +128,19 @@ def test_the_sixth_day_does_not_wait(world):
     assert world.restored_at == [6 * DAY]
 
 
-@pytest.mark.parametrize("recorded", [None, [Event(DELETED, "DeleteVolume", VOL, "x", "UnauthorizedOperation")]], ids=["none", "failed-call"])
+@pytest.mark.parametrize("recorded", [None, [Event(DELETED, "DeleteVolume", VOL, "cpc", "UnauthorizedOperation", "req-1")],
+                                      [Event(DELETED, "DeleteVolume", VOL, "admin", None, "req-9")], [Event(DELETED, "DeleteVolume", VOL, "admin")]],
+                         ids=["none", "failed-call", "someone-else", "no-id"])
 def test_no_successful_delete_record_by_day_six_means_the_history_is_not_complete(world, recorded):
     world.recorded = recorded
     world.reserve()
+    world.run(6 * DAY)
+    assert world.restored_at == [6 * DAY]
+
+
+def test_a_deletion_whose_request_id_was_not_kept_is_undone_on_day_six(world):
+    world.reserve(request_id=None)
+    world.recorded = [Event(DELETED, "DeleteVolume", VOL, "admin")]                # 양쪽 모두 ID가 없다고 같은 호출이 되지 않는다
     world.run(6 * DAY)
     assert world.restored_at == [6 * DAY]
 
@@ -150,6 +162,18 @@ def test_a_failed_restore_is_retried_hourly_and_told_to_both_admins_daily(world)
     assert world.mail == [("kim", "restore_failed", leaves), ("lee", "restore_failed", leaves)] * 3
     world.down = world.restore_fails = False                                       # 기록이 다시 읽혀도 되살리기로 한 것은 끝까지 한다
     assert world.run(3 * DAY + 3 * HOUR) == [] and world.closed() == ["restored"]
+
+
+@pytest.mark.parametrize("age, where", [(6 * DAY, "bin"), (HOUR, "gone")], ids=["closing", "alerting"])
+def test_a_check_already_under_way_does_not_undo_the_admins_decision(world, monkeypatch, age, where):
+    wid, real = world.reserve(), world.attach_events
+    def give_up_first(*args):
+        world.log().give_up(wid, admin="lee", reason="필요 없음")
+        return real(*args)
+    monkeypatch.setattr(world, "attach_events", give_up_first)
+    world.now, world.where = DELETED + age, where
+    review_deletions(world, world.log(), world.notify, world.now)
+    assert world.closed() == ["given_up"] and not world.mail
 
 
 def test_undelivered_alerts_are_sent_again_and_keep_the_record_open(world):
@@ -176,9 +200,23 @@ def test_a_volume_still_being_deleted_is_not_reported(world):
     assert not world.mail
 
 
-def test_a_volume_that_was_never_deleted_is_only_closed_at_the_end(world):
+@pytest.mark.parametrize("where, code, closed", [("gone", "not_in_recycle_bin", "not_in_recycle_bin"), ("moving", "recycle_bin_unknown", None), (None, "recycle_bin_unknown", None)])
+def test_the_last_check_reports_a_volume_that_is_not_in_the_bin(world, where, code, closed):
     world.reserve()
-    world.where = "live"
+    world.run(6 * DAY - HOUR)
+    world.where, world.place_fails, world.deaf = where, where is None, True
+    assert world.run(6 * DAY) == [VOL]                                             # 알리지 못했으면 닫지 않는다
+    world.deaf = False
+    world.run(6 * DAY + HOUR)
+    assert world.mail == [("kim", code, None)] and world.closed() == [closed] and not world.restored_at
+    if closed is None:
+        world.where, world.place_fails = "bin", False
+        assert world.run(6 * DAY + 2 * HOUR) == [] and world.closed() == ["unchanged"]
+
+
+def test_a_volume_that_was_never_deleted_is_only_closed_at_the_end(world):
+    world.reserve(request_id=None)
+    world.where, world.recorded = "live", None
     assert world.run(6 * DAY - HOUR) == [VOL]
     assert world.run(6 * DAY) == [] and world.closed() == ["not_deleted"] and not world.restored_at
 
@@ -188,16 +226,41 @@ def test_a_lost_reason_does_not_stop_the_restore(world, monkeypatch):
     world.attached = [Event(DELETED, "AttachVolume", VOL, "a")]
     world.now += HOUR
     monkeypatch.setattr(DeleteWatchLog, "update", lambda *a, **k: (_ for _ in ()).throw(CloudUnavailable("disk")))
+    monkeypatch.setattr(DeleteWatchLog, "begin_restore", lambda *a, **k: (_ for _ in ()).throw(CloudUnavailable("disk")))
     with pytest.raises(CloudUnavailable):                                          # 되살렸어도 기록하지 못했다는 것은 부른 쪽이 안다
         review_deletions(world, world.log(), world.notify, world.now)
     assert world.where == "live"
+    monkeypatch.undo()                                                             # 다시 시작하면 저장된 내용만 남는다
+    world.now += HOUR
+    assert world.run(3 * HOUR) == [] and world.closed() == ["restored"] and world.mail == [("kim", "restored", None)]
+
+
+def test_a_volume_seen_right_after_the_request_is_not_yet_back(world):
+    world.reserve()
+    world.where = "live"
+    assert world.run(HOUR / 2) == [VOL] and not world.mail
+
+
+def test_a_live_volume_with_a_lost_request_id_is_closed_by_the_records(world):
+    world.reserve(request_id=None)
+    world.where = "live"
+    world.recorded = [Event(DELETED, "DeleteVolume", VOL, "cpc", None, "req-1")]
+    assert world.run(6 * DAY) == [] and world.closed() == ["restored"] and world.mail == [("kim", "restored", None)]
+
+
+def test_a_live_volume_stays_open_while_the_records_cannot_be_read(world, monkeypatch):
+    world.reserve(request_id=None)
+    world.where = "live"
+    monkeypatch.setattr(world, "delete_calls", lambda *a: (_ for _ in ()).throw(CloudUnavailable("x")))
+    assert world.run(6 * DAY) == [VOL] and world.mail == [("kim", "delete_result_unknown", None)]
 
 
 def test_both_admins_are_told_even_if_the_first_alert_cannot_be_recorded(world, monkeypatch):
     world.reserve()
     world.attached, world.restore_fails = [Event(DELETED, "AttachVolume", VOL, "a")], True
     world.now += HOUR
-    monkeypatch.setattr(DeleteWatchLog, "update", lambda *a, **k: (_ for _ in ()).throw(CloudUnavailable("disk")))
+    for name in ("update", "begin_restore"):
+        monkeypatch.setattr(DeleteWatchLog, name, lambda *a, **k: (_ for _ in ()).throw(CloudUnavailable("disk")))
     with pytest.raises(CloudUnavailable):
         review_deletions(world, world.log(), world.notify, world.now)
     assert [admin for admin, code, _ in world.mail if code == "restore_failed"] == ["kim", "lee"]
@@ -216,9 +279,10 @@ def test_a_record_with_damaged_values_does_not_stop_the_others(world, damage):
     assert "vol-2" in seen and world.closed() == [None, None]
 
 
-def test_a_volume_waiting_to_be_restored_cannot_be_reserved_again(world):
-    wid = world.reserve()
-    world.log().update(wid, restore_reason="attached_before_delete")
+@pytest.mark.parametrize("field", ["restore_reason", "delete_request_id"])
+def test_a_deleted_volume_not_yet_confirmed_back_cannot_be_reserved_again(world, field):
+    wid = world.reserve(request_id=None)
+    world.log().update(wid, **{field: "x"})
     with pytest.raises(NotPermitted):
         world.reserve()
     assert world.closed() == [None]
@@ -263,7 +327,7 @@ def test_a_damaged_log_is_an_error_not_an_empty_list(world):
 
 
 def test_reserving_again_replaces_the_unused_reservation(world):
-    world.reserve()
+    world.reserve(request_id=None)
     world.reserve()
     assert world.closed() == ["not_deleted", None]
 
@@ -273,8 +337,32 @@ def test_giving_up_needs_a_named_admin_and_a_reason(world):
     for admin, reason in (("park", "x"), ("lee", " ")):
         with pytest.raises(NotPermitted):
             world.log().give_up(wid, admin=admin, reason=reason)
-    world.log().give_up(wid, admin="lee", reason="필요 없음")
+    assert world.log().give_up(wid, admin="lee", reason="필요 없음") is False
     assert world.closed() == ["given_up"]
+    with pytest.raises(NotPermitted):                                              # 닫힌 기록의 이유를 덮어쓰지 않는다
+        world.log().give_up(wid, admin="kim", reason="다른 이유")
+
+
+def test_giving_up_after_a_restore_request_says_the_volume_may_still_come_back(world):
+    wid = world.reserve()
+    world.attached, world.restore_fails = [Event(DELETED, "AttachVolume", VOL, "a")], True
+    world.run(HOUR)
+    assert world.log().give_up(wid, admin="lee", reason="필요 없음") is True
+
+
+@pytest.mark.parametrize("attached", [True, False])
+@pytest.mark.parametrize("during", ["place", "attach_events"])
+def test_giving_up_during_a_check_is_final(world, monkeypatch, during, attached):
+    wid, real = world.reserve(), getattr(world, during)
+    world.attached = [Event(DELETED, "AttachVolume", VOL, "a")] if attached else []
+    def give_up_first(*args):
+        monkeypatch.setattr(world, during, real)
+        world.log().give_up(wid, admin="lee", reason="필요 없음")
+        return real(*args)
+    world.now += HOUR
+    monkeypatch.setattr(world, during, give_up_first)
+    review_deletions(world, world.log(), world.notify, world.now)
+    assert not world.restored_at and not world.mail and world.closed() == ["given_up"]
 
 
 @pytest.mark.parametrize("days, code", [(KEEP_DAYS, None), (KEEP_DAYS - 1, "recycle_bin_too_short")])
