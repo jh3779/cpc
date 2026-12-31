@@ -20,6 +20,8 @@ __all__ = ["mask_values"]
 
 _MAX_LINE = 1000                                                 # 이보다 긴 줄은 정규식이 느려진다
 _MISSES = 5                                                      # 백틱의 짝을 이만큼 못 찾으면 백틱 안의 백틱은 보지 않는다
+_CHECKS = 10                                                     # 잘못 읽은 백틱인지 살피는 횟수와, 그때 보는 글자 수
+_INSIDE_LENGTH = 5000
 _NEAR = 500                                                      # 여러 줄로 적은 조건식의 `?`를 찾는 거리
 _BARE_LIST = (".py", ".rb")                                  # 괄호 없이 `"A", "B"`로 목록을 만들고 `#`로 주석을 다는 언어. 자바스크립트의 쉼표 뒤는 별도의 식이다
 _XML = (".xml", ".config", ".csproj", ".props", ".html", ".htm")
@@ -106,9 +108,11 @@ _ADDRESS_TEXT = re.compile(r"://[^\s\"'`<>]*")
 # 왼쪽부터 읽으며 만나는 문자열과 주석(`_read`). 묶음에 걸리면 주석이다. 여러 줄 문자열은 한 덩어리다.
 # 문자열 밖의 `\"`는 여는 따옴표가 아니다. 중간에 잘린 긴 JSON에서 하나마다 줄 끝까지 다시 읽으면 느려진다
 _PIECE = r"\\.|\"{3}(?:\\[\s\S]|[^\\])*?\"{3}|'{3}(?:\\[\s\S]|[^\\])*?'{3}|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'"
-# 자바스크립트의 정규식(`/[/*]/`). 값이 올 자리의 `/`와, 어디에 있든 `.test(`·`.exec(`가 붙은 것이다. 앞의 빈칸까지 함께 읽는다
-_BODY = r"(?:\\.|\[(?:\\.|[^\]\\\n]){0,200}\]|[^/\\\[\n]){1,200}/"
-_REGEX = r"(?:(?<=[=(,:\[!&|?{;\n])|(?<==>)|(?<=\breturn)|(?<=\btypeof)|(?<=\bcase))[ \t]*/(?![*/])" + _BODY + r"|(?<![<\w])/(?![*/])" + _BODY + r"(?=[a-z]{0,8}\.(?:test|exec)\()"
+# 자바스크립트의 정규식(`/[/*]/`). 값이 올 자리의 `/`만이다. 앞의 빈칸까지 함께 읽는다
+_REGEX = r"(?:(?<=[=(,:\[!&|?{;\n])|(?<==>)|(?<=\breturn)|(?<=\btypeof)|(?<=\bcase))[ \t]*/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n]){0,200}\]|[^/\\\[\n]){1,200}/"
+# `if (a) /`/.test(b)`와 `} /`/.test(b)`. 나눗셈도 이 자리에 오므로 `_read`가 사이의 글을 한 번 더 본다
+_REGEX += r"|(?:(?<=[)}])|(?<=\belse))[ \t]*/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n]){0,200}\]|[^/\\\[\n]){1,200}/(?=[a-z]{0,8}\.(?:test|exec)\()"
+_QUOTED = re.compile(r"""(["'`])(?:(?!\1).)*\1""")
 # 백틱 문자열. `${…}` 안에 또 적은 백틱 문자열은 바깥 것의 일부다. 괄호가 더 깊으면 다음 백틱까지로 본다
 _PLAIN_TEMPLATE = r"`(?:\\[\s\S]|[^`\\])*`"
 _FILLED = rf"\$\{{(?:[^{{}}`]|{_PLAIN_TEMPLATE}|\{{(?:[^{{}}`]|{_PLAIN_TEMPLATE}|\{{[^{{}}`]*\}})*\}})*\}}"
@@ -118,7 +122,9 @@ _PIECES = {"#": re.compile(_PIECE + r"|`(?:\\.|[^`\\\n])*`|(#.*)"),             
            "//": re.compile(_PIECE + _SCRIPT + r"|(/\*(?!(?<=\w/\*)\s*</)[\s\S]*?\*/|/\*.*?\*/|" + _REMARK + f"|({_PLAIN_TEMPLATE})"),       # 화면 글의 `image/*</p>`는 주석의 시작이 아니다
            "/": re.compile(_PIECE + _SCRIPT + "|(" + _REMARK + f"|({_PLAIN_TEMPLATE})"),      # 닫힌 블록 주석이 없는 글. `/*`마다 끝까지 찾으면 느려진다
            "": re.compile(_PIECE + r"|`(?:\\.|[^`\\\n])*`|((?<![^\s,;()\[\]{}\"'])(?:#|//).*|/\*.*?\*/)")}      # 설정 파일. `a#b`와 `http://`는 주석이 아니다
-_PIECES["-"] = re.compile(_PIECE.replace(r"[\s\S]", ".").replace(r"[^\\])*?", r"[^\\\n])*?") + r"|`(?:\\.|[^`\\\n])*`|" + _REGEX + r"|(/\*.*?\*/|" + _REMARK)      # 문자열과 주석이 모두 한 줄에서 끝난다고 보는 것
+# 잘못 읽었을지 모르는 백틱 문자열의 안쪽을 볼 때. 문자열과 주석이 모두 한 줄에서 끝난다
+_INSIDE = re.compile(_PIECE.replace(r"[\s\S]", ".").replace(r"[^\\])*?", r"[^\\\n])*?") + r"|/\*[^*\n]*\*/|//.*")
+_AFTER = re.compile(r"\s*(?:[;,.)\]}+?:&|=<>!]|$)")              # 문자열이 끝난 뒤에 올 수 있는 글자
 # 백틱 안의 백틱을 보지 않고 읽는 것. 닫히지 않은 백틱이 있는 글에서 백틱마다 끝까지 다시 찾으면 느려진다
 _FLAT = {style: re.compile(_PIECES[style].pattern.replace(_SCRIPT, f"|{_PLAIN_TEMPLATE}|" + _REGEX)) for style in ("//", "/")}
 _OUTER = re.compile(_DIRECT.pattern.replace(r"\s*", r"[ \t]*"))  # 파일 전체에서 볼 때는 다음 줄까지 넘어가지 않는다
@@ -180,10 +186,9 @@ def _masked_whole(text: str, bare: bool, tight: bool, style: str, depth: int = 0
     """코드 전체. 여러 줄 문자열과 주석의 안쪽을 따로 한 번 가린 뒤 바깥을 가린다.
 
     화면 글의 `image/*`나 처음 보는 문법 때문에 코드를 문자열이나 주석으로 잘못 읽어도, 그 안의 목록은 가려진다."""
-    pieces = _read(text, style)[0]
     if depth < 2:
         out, at = [], 0
-        for piece in pieces:
+        for piece in _read(text, style)[0]:
             if "\n" in piece.group():
                 edge = 2 if piece.group(1) else len(_mark(piece.group()))
                 begin, end = piece.start() + edge, piece.end() - edge
@@ -191,12 +196,6 @@ def _masked_whole(text: str, bare: bool, tight: bool, style: str, depth: int = 0
                 out += [text[at:first], "\n", _masked_whole(text[begin:end], bare, tight, style, depth + 1).split("\n", 1)[1]]
                 at = end
         text = "".join(out) + text[at:]
-    text = _masked_once(text, bare, tight, style)
-    # 백틱 하나를 잘못 읽으면 그 뒤의 문자열이 모두 뒤집힌다. 문자열이 모두 한 줄에서 끝난다고 보고 한 번 더 가린다
-    return _masked_once(text, bare, tight, "-") if style == "//" and any("\n" in piece.group() and piece.group()[0] == "`" for piece in pieces) else text
-
-
-def _masked_once(text: str, bare: bool, tight: bool, style: str) -> str:
     lines = _wide(text, True, style).split("\n")                 # 긴 줄도 목록을 가리면 짧아진다. 토큰은 그 뒤에 찾는다
     return "\n".join(_masked_code([line if _too_long(line) else redact_secrets(line)[0] for line in lines], bare, tight, style))
 
@@ -386,6 +385,7 @@ def _masked_code(lines: list[str], bare: bool, tight: bool, style: str) -> list[
     out: list[str] = []
     valued = _valued(lines, tight)
     blank, begins, opens = _spread(lines, style)
+    closes = {bisect_right(begins, end - 1) - 1: end for _, _, end in opens.values() if end <= len(blank)}
     until, stack, start = None, None, 0                          # 값인 여러 줄 문자열이 닫히는 자리, 값을 감싼 괄호들(None이면 값의 안쪽이 아니다), 값이 시작한 줄의 들여쓰기
     for number, line in enumerate(lines):
         if until is not None and begins[number] + len(line) < until:         # 여러 줄 문자열의 안쪽
@@ -396,17 +396,21 @@ def _masked_code(lines: list[str], bare: bool, tight: bool, style: str) -> list[
             until = opened[2] if opened else None
             out.append(REDACTED)
             short, plain = _shortened(line, blank[begins[number]:begins[number] + len(line)])
-            if stack is not None:
-                stack = _walk(plain, stack)
-            elif len(short) <= _MAX_LINE:                        # 값이 다음 줄로 이어질 수 있다
-                stack, start = _opened(short, plain, bare, _following(lines, blank, begins, number), ""), len(line) - len(line.lstrip())
+            walked = None if stack is None else _walk(plain, stack)
+            if walked is not None:
+                stack = walked
+            elif len(short) <= _MAX_LINE:                        # 값이 다음 줄로 이어지거나, 앞의 값이 끝나고 새 값이 시작할 수 있다
+                stack, start = _opened(short, plain, bare, _following(lines, blank, begins, number), ""), _outset(line, plain)
             continue
         at = 0 if until is None else until - begins[number]      # 앞줄에서 이어진 문자열이 이 줄에서 닫힌 자리
-        head = REDACTED + _mark(line[:at]) if at else ""
+        head, joined = REDACTED + _mark(line[:at]) if at else "", at
+        if until is None and number in closes:                   # 값이 아닌 여러 줄 문자열. 닫힌 뒤를 따로 봐야 따옴표의 짝이 맞는다
+            at = closes[number] - begins[number]
+            head = _line(line[:at], True, bare, "", lines[max(0, number - 5):number], "")
         until, line, here = None, line[at:], begins[number] + at
         plain, near = blank[here:here + len(line)], blank[max(0, here - _NEAR):here]
         indent = len(line) - len(line.lstrip())
-        if at and stack is None and plain.lstrip().startswith("+"):
+        if joined and stack is None and plain.lstrip().startswith("+"):
             stack = []
         if not at and stack and plain.strip() and indent < start:      # 괄호를 잘못 셌어도 바깥 코드까지 가리지 않는다
             stack = None
@@ -420,10 +424,10 @@ def _masked_code(lines: list[str], bare: bool, tight: bool, style: str) -> list[
             masked = _line(source[:cut] + mark * 2, True, bare, kind, above, near)[:-len(mark)] + REDACTED if line == source else line
         else:
             masked = _line(line, True, bare, kind, above, near)
-        if inside is None:
-            stack, start = _opened(source, plain, bare, _following(lines, blank, begins, number), near), indent
-        elif plain.strip():                                      # 빈 줄과 주석은 지나간다
+        if inside is not None and plain.strip():                 # 빈 줄과 주석은 지나간다
             stack = _walk(plain, inside)
+        if stack is None:                                        # 앞의 값이 끝난 줄에서 새 값이 시작할 수 있다
+            stack, start = _opened(source, plain, bare, _following(lines, blank, begins, number), near), _outset(line, plain)
         out.append(head + masked)
     return out
 
@@ -431,6 +435,16 @@ def _masked_code(lines: list[str], bare: bool, tight: bool, style: str) -> list[
 def _following(lines: list[str], blank: str, begins: list[int], number: int) -> str:
     """`number`번째 줄의 다음 줄. 빈 줄과 주석은 지나간다."""
     return next((lines[after] for after in range(number + 1, min(number + 4, len(lines))) if blank[begins[after]:begins[after] + len(lines[after])].strip()), "")
+
+
+def _outset(line: str, plain: str) -> int:
+    """이 줄에서 시작한 값의 바깥 들여쓰기. 앞줄에서 연 괄호가 닫히는 줄이면 그 줄의 들여쓰기는 앞의 값의 것이라 0으로 본다."""
+    depth = 0
+    for char in _BRACKET.findall(plain):
+        depth += 1 if char in "([{" else -1
+        if depth < 0:
+            return 0
+    return len(line) - len(line.lstrip())
 
 
 def _shortened(line: str, plain: str) -> tuple[str, str]:
@@ -452,7 +466,7 @@ def _spread(lines: list[str], style: str) -> tuple[str, list[int], dict[int, tup
         if "\n" in piece.group() and not piece.group(1):
             number = bisect_right(begins, piece.start()) - 1
             opens[number] = (piece.start() - begins[number], _mark(piece.group()), piece.end())
-    for mark in ('"""', "'''", "`") if style != "-" else ():       # 닫히지 않은 것은 끝까지다
+    for mark in ('"""', "'''", "`"):                              # 닫히지 않은 것은 끝까지다
         if (at := blank.find(mark)) >= 0:
             number = bisect_right(begins, at) - 1
             opens.setdefault(number, (at - begins[number], mark, len(text) + 1))
@@ -892,7 +906,7 @@ def _read(text: str, style: str) -> tuple[list[re.Match[str]], str]:
     if style == "//" and text.rfind("*/") < text.find("/*") + 2:
         style = "/"
     pieces: list[re.Match[str]] = []
-    out, at, missed, pattern = [], 0, 0, _PIECES[style]
+    out, at, missed, checked, pattern = [], 0, 0, 0, _PIECES[style]
     while match := pattern.search(text, at):
         found = match.group()
         out.append(text[at:match.start()])
@@ -900,6 +914,17 @@ def _read(text: str, style: str) -> tuple[list[re.Match[str]], str]:
         if found[0] == "\\":
             out.append(found)
             continue
+        if found.lstrip(" \t")[0] == "/" and match.group(1) is None and text[max(0, match.start() - 1):match.start()] in (")", "}", "e") \
+                and (_QUOTED.search(found) or found.count("(") != found.count(")")):      # 나눗셈 두 번. 온전한 문자열이나 짝이 맞지 않는 괄호를 품는다
+            out.append(found[:found.index("/") + 1].replace("/", "x"))
+            at = match.start() + found.index("/") + 1
+            continue
+        if found[0] == "`" and style in ("//", "/") and checked < _CHECKS and not _AFTER.match(text, at):
+            checked += 1
+            if _cut_short(found[1:-1]):                          # 닫는 것으로 본 백틱이 값을 여는 백틱이다. 여는 것으로 본 백틱은 문자열이 아니다
+                out.append("x")
+                at = match.start() + 1
+                continue
         out.append((" " if match.group(1) else "x") * len(found))
         if match.group(1) or found.lstrip(" \t")[0] != "/":       # 정규식은 값이 아니다
             pieces.append(match)
@@ -907,6 +932,16 @@ def _read(text: str, style: str) -> tuple[list[re.Match[str]], str]:
         if missed == _MISSES:
             pattern = _FLAT[style]
     return pieces, "".join(out) + text[at:]
+
+
+def _cut_short(text: str) -> bool:
+    """백틱 사이의 글이, 비밀 이름에 넣는 값이 시작되고 끝나지 않은 코드인지. 정규식이나 화면 글의 백틱을 문자열의 시작으로 읽으면 그렇게 된다."""
+    text = text[-_INSIDE_LENGTH:]
+    if not _HINT.search(text) and not _LOOSE_WORD.search(text):
+        return False
+    blank = _INSIDE.sub(lambda match: ("x" if match.group()[0] != "/" else " ") * len(match.group()), text)
+    return any((_SECRET.search(found.group(1)) or _loose(found.group(1))) and blank[found.end(1):found.end()].rstrip()[-1:] in ("=", ":")
+               and _walk(blank[found.end():], [], True) is not None for found in _DIRECT.finditer(text))
 
 
 def _brackets(blank: str) -> dict[int, int]:
