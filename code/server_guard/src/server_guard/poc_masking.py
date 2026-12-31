@@ -129,6 +129,12 @@ _INSIDE = re.compile(_PIECE.replace(r"[\s\S]", ".").replace(r"[^\\])*?", r"[^\\\
 _AFTER = re.compile(r"\s*(?:[;,.)\]}+?:&|=<>!]|$)")              # 문자열이 끝난 뒤에 올 수 있는 글자
 # 여러 줄을 품은 백틱 문자열은 더 좁게 본다. `!값`과 `+값`처럼 기호에 글자가 붙어 있으면 값의 첫 글자일 수 있다
 _AFTER_LINES = re.compile(r"\s*(?:[;,.)\]}+?:&|=<>](?!\w)|\.\w+\(|!(?=[=.;,)\]])|$)|\s+[;,.)\]}+?:&|=<>!]")
+# 백틱 문자열이 진짜인지. 줄 끝에 `;`을 쓰지 않는 코드에서는 다음 줄이 새 문장이거나, 앞이 대입·반환이고 뒤에서 줄이 바뀌거나 속성을 읽으면 진짜다
+_STATEMENT = re.compile(r"\s*\n\s*(?:export|import|const|let|var|(?:async[ \t]+)?function|class)[ \t]")
+_ENDED = re.compile(r"\.[a-zA-Z]|[ \t]*\n|[ \t]+(?:as|satisfies)[ \t]")
+_ASSIGNED = re.compile(r"(?:^|\n)[ \t]*(?:export[ \t]+default|(?:case\b[^`\n]*:[ \t]*)?return|"
+                       r"(?:(?:export[ \t]+)?(?:const|let|var)[ \t]+[\w$]+(?:[ \t]*:[^=\n`]*)?|[\w$.]+)\s*=(?!=)"
+                       r"(?:(?:[^`;<\n]|\n(?=[ \t]*[+?:])|(?<=[+?:])\n)*(?:[+?:]|=>))?)\s*[\w$.]*$")
 # 백틱 안의 백틱을 보지 않고 읽는 것. 닫히지 않은 백틱이 있는 글에서 백틱마다 끝까지 다시 찾으면 느려진다
 _FLAT = {style: re.compile(_PIECES[style].pattern.replace(_SCRIPT, f"|{_PLAIN_TEMPLATE}|" + _REGEX)) for style in ("//", "/")}
 _OUTER = re.compile(_DIRECT.pattern.replace(r"\s*", r"[ \t]*"))  # 파일 전체에서 볼 때는 다음 줄까지 넘어가지 않는다
@@ -939,7 +945,7 @@ def _read(text: str, style: str) -> tuple[list[re.Match[str]], str]:
             continue
         if found[0] == "`" and style in ("//", "/") and checked < _LOOKED and not (_AFTER_LINES if "\n" in found else _AFTER).match(text, at):
             checked += min(len(found), _INSIDE_LENGTH)
-            if _cut_short(found[1:-1]):                          # 닫는 것으로 본 백틱이 값을 여는 백틱이다. 여는 것으로 본 백틱은 문자열이 아니다
+            if _cut_short(found[1:-1]) and not _is_text(text, match.start(), at):      # 닫는 것으로 본 백틱이 값을 여는 백틱이다. 여는 것으로 본 백틱은 문자열이 아니다
                 out.append("x")
                 at = match.start() + 1
                 continue
@@ -968,6 +974,13 @@ def _cut_short(text: str) -> bool:
     blank = _INSIDE.sub(lambda match: ("x" if match.group()[0] != "/" else " ") * len(match.group()), text)
     return any((_SECRET.search(found.group(1)) or _loose(found.group(1))) and blank[found.end(1):found.end()].rstrip()[-1:] in ("=", ":")
                and _walk(blank[found.end():], [], True) is not None for found in _DIRECT.finditer(text))
+
+
+def _is_text(text: str, begin: int, end: int) -> bool:
+    """`text[begin:end]`의 백틱 문자열이 앞뒤의 코드로 보아 진짜인지. 뒤의 글자만으로는 모를 때 본다.
+
+    닫는 태그를 품었으면 화면 글의 백틱을 잘못 읽은 것일 수 있어, 값이 보이지 않도록 앞의 모양은 믿지 않는다."""
+    return bool(_STATEMENT.match(text, end) or _ENDED.match(text, end) and "</" not in text[begin:end] and _ASSIGNED.search(text[max(0, begin - 200):begin]))
 
 
 def _brackets(blank: str) -> dict[int, int]:

@@ -601,6 +601,24 @@ def test_a_condition_or_a_text_over_several_lines_is_kept(name, text):
     assert mask_values(text, name) == text
 
 
+@pytest.mark.parametrize("begin", ["const n = ", "export const n = ", "let n: string = ", "module.exports = ", "const n =\n  ", "const f = async (a, b) => ", "const n = sql", "export default ",
+                                   "const n = 'a' + ", "const n = 'a' +\n  ", "const n = on ? 'a' : ", "function f() {\n  return "])
+@pytest.mark.parametrize("last", ["token = [", "API_KEYS = [", "password: {"])
+@pytest.mark.parametrize("after", ["const s = `a`", "app.use(`a`)", "s = `a`", "// 설명", "if (on) f(`a`)", "await f(`a`)", ""])
+def test_what_follows_a_text_is_kept_without_semicolons(begin, last, after):
+    """줄 끝에 `;`을 쓰지 않는 코드에서도, 비밀 이름의 예시로 끝난 백틱 문자열 뒤의 설정이 남는다."""
+    rest = "\n" + after + "\nconst conf = { port: '3000', host: 'db.local' }\n"
+    assert mask_values(begin + "`예시\n" + last + "`" + rest, "a.js").endswith(rest)
+
+
+@pytest.mark.parametrize("stray", ["<p>Use the ` key</p>", "<p>\n  x = ` key\n</p>", "<b>\n  return ` key\n</b>", "<p>\n  const x = ` key\n</p>", "if (a) /[(`]/.test(b)"])
+@pytest.mark.parametrize("text", ["%s = `.hunter22abc`", "const %s = `\nhunter22abc\n`", "const %s = [`!hunter22abc`, `hunter22abc`]", "const %s = [`\nhunter22abc\n`]"])
+@pytest.mark.parametrize("key", ["API_KEYS", "stripeKeys"])
+def test_a_stray_backtick_does_not_show_a_value_without_semicolons(stray, text, key):
+    """짝 없는 백틱 앞이 대입처럼 보여도, 그 백틱부터 값의 앞까지를 문자열로 믿어 값을 보이지 않는다."""
+    assert "hunter22abc" not in mask_values(stray + "\n" + text.replace("%s", key) + "\nconst port = 8080\n", "a.jsx")
+
+
 @pytest.mark.parametrize("name, text", [("a.py", 'url = "%s"'), ("a.js", "const url = `%s`;"), ("a.yml", "url: %s"), ("a.yml", 'url: "%s"'), (".env.example", "URL=%s")])
 @pytest.mark.parametrize("mark", ["&", ";"])
 @pytest.mark.parametrize("first", ["hunter22abc", "hunter22abc" * 50])
