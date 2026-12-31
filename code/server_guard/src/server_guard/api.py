@@ -43,7 +43,7 @@ from .natural_language import Choice, Hint, Interpretation
 from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
 from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
 from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
-from . import cost_compare, course_budget_api, design_compare, ops_watch_api, plan_cost_api
+from . import cost_compare, course_budget_api, course_settings_api, design_compare, ops_watch_api, plan_cost_api
 from .ops_connect import OpsConnect
 from .ops_watch import OpsWatchStore
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
@@ -89,9 +89,9 @@ def _disabled_natural_language_service() -> NaturalLanguageService:
 
 @asynccontextmanager
 async def _lifespan(application: FastAPI):
-    service = _natural_language_service_from_env() if os.environ.get(
-        "SERVER_GUARD_NATURAL_LANGUAGE_ENABLED"
-    ) == "1" else _disabled_natural_language_service()
+    _close_lost_watches()
+    service = (_natural_language_service_from_env() if os.environ.get("SERVER_GUARD_NATURAL_LANGUAGE_ENABLED") == "1"
+               else _disabled_natural_language_service())
     application.state.natural_language_service = service
     try:
         yield
@@ -1763,7 +1763,7 @@ def _close_lost_watches() -> None:
         OPS_WATCH.close_backend("engine")
 
 
-_close_lost_watches()
+# 위 함수는 서버가 뜰 때 부른다(`_lifespan`). 여기서 부르면 설치 전에 불러와 보기만 해도, 같은 DB를 쓰는 떠 있는 서버의 감시가 멈춘다.
 if BACKEND.deploy is not None:
     BACKEND.deploy.follow_removals(_close_watch)                           # 배포를 되돌리면 그 저장소를 더 확인하지 않는다
 
@@ -1862,6 +1862,11 @@ def _course_budget(request: Request) -> Any:
     if source is None or uid is None:
         return None
     return lambda specs, region, days: source.request_line(uid, specs, region=region, days=days)
+
+
+# ---- 담당 기관이 교육 과정의 기간·예산을 정하는 경로(`course_settings_api`). 공용 DB를 아직 연결하지 않아 409로 답한다 ----
+COURSE_SETTINGS: course_settings_api.CourseSettings | None = None
+app.include_router(course_settings_api.router(lambda: COURSE_SETTINGS, lambda: MANAGES_ORG, _uid, _require_current))
 
 
 # ---- 기관 회원(3.1·3.3, 이슈 #603). 다른 문서가 이 파일의 줄 번호를 인용하므로 끝에 둔다 ----
