@@ -60,7 +60,7 @@ def test_a_rollback_never_writes_the_env_file():
     writes = [line for line in script.splitlines() if re.search(r"\b(cp|mv|install|tee|sed -i)\b.*env_file|> *\"?\$env_file", line)]
     assert writes == []
     assert f"db={_env()['SERVER_GUARD_WEB_DB']} " in script
-    assert script.index("reset-failed cpc-web", script.index("rollback() {")) < script.index("systemctl start cpc-web || true")
+    assert script.index("reset-failed cpc-web", script.index("restore() {")) < script.index("systemctl start cpc-web")
 
 
 def _preflight(tmp_path, **changes) -> subprocess.CompletedProcess[str]:
