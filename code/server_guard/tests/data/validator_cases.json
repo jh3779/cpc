@@ -1,5 +1,5 @@
 {
-  "version": "0.2",
+  "version": "0.3",
   "cases": [
     {
       "id": "T01",
@@ -8,9 +8,7 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
         "answers": {},
         "run_status": "success"
@@ -22,12 +20,10 @@
             "issue_type": "missing",
             "required": true,
             "requires_confirmation": true,
-            "options": [
-              "subfolder",
-              "elsewhere",
-              "none",
-              "unknown"
-            ]
+            "options": ["subfolder", "elsewhere", "none", "unknown"],
+            "target_id": "svc-01",
+            "reason": "server_answer_missing",
+            "evidence_refs": []
           }
         ],
         "action": "ask",
@@ -41,15 +37,11 @@
       "title": "사용자가 앱 선택",
       "input": {
         "mode": "design",
-        "role": "unknown",
+        "role": null,
         "role_status": "unknown",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
-        "answers": {
-          "kind": "app"
-        },
+        "answers": {"kind": "app"},
         "run_status": "success"
       },
       "expected": {
@@ -59,12 +51,10 @@
             "issue_type": "missing",
             "required": true,
             "requires_confirmation": true,
-            "options": [
-              "subfolder",
-              "elsewhere",
-              "none",
-              "unknown"
-            ]
+            "options": ["subfolder", "elsewhere", "none", "unknown"],
+            "target_id": "svc-01",
+            "reason": "server_answer_missing",
+            "evidence_refs": []
           }
         ],
         "action": "ask",
@@ -80,18 +70,28 @@
         "mode": "design",
         "role": "unknown",
         "role_status": "unknown",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
         "answers": {},
-        "run_status": "failure"
+        "run_status": "failure",
+        "errors": [
+          {
+            "code": "technology_failed",
+            "target_id": "svc-01",
+            "target_type": "service",
+            "module": "technology",
+            "path": null,
+            "retryable": true
+          }
+        ]
       },
       "expected": {
         "issues": [],
         "action": "retry",
         "role": "unknown",
-        "db_engine": null
+        "db_engine": null,
+        "retryable": true,
+        "preserve_errors": true
       }
     },
     {
@@ -101,28 +101,14 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
-        "answers": {
-          "app_server": "subfolder"
-        },
+        "answers": {"app_server": "subfolder"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
-      "expected": {
-        "issues": [],
-        "action": "reanalyze",
-        "role": "app",
-        "db_engine": null,
-        "app_server": "subfolder"
-      }
+      "expected": {"issues": [], "action": "reanalyze", "role": "app", "db_engine": null, "app_server": "subfolder"}
     },
     {
       "id": "T05",
@@ -131,28 +117,14 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
-        "answers": {
-          "app_server": "none"
-        },
+        "answers": {"app_server": "none"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
-      "expected": {
-        "issues": [],
-        "action": "exclude",
-        "role": "app",
-        "db_engine": null,
-        "app_server": "none"
-      }
+      "expected": {"issues": [], "action": "exclude", "role": "app", "db_engine": null, "app_server": "none"}
     },
     {
       "id": "T06",
@@ -161,13 +133,9 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
-        "answers": {
-          "app_server": "unknown"
-        },
+        "answers": {"app_server": "unknown"},
         "run_status": "success"
       },
       "expected": {
@@ -177,7 +145,10 @@
             "issue_type": "missing",
             "required": true,
             "requires_confirmation": false,
-            "options": []
+            "options": [],
+            "target_id": "svc-01",
+            "reason": "answered_unknown",
+            "evidence_refs": []
           }
         ],
         "action": "hold",
@@ -193,20 +164,12 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
-        "answers": {
-          "app_server": "elsewhere"
-        },
+        "answers": {"app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [
@@ -215,24 +178,19 @@
             "issue_type": "missing",
             "required": true,
             "requires_confirmation": true,
-            "options": [
-              "none",
-              "postgres",
-              "mysql",
-              "unknown"
-            ]
+            "options": ["none", "postgres", "mysql", "unknown"],
+            "target_id": "svc-01",
+            "reason": "no_db_evidence",
+            "evidence_refs": []
           }
         ],
         "action": "ask",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
-        "app_server": "elsewhere"
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "eligible_ids": [],
+        "notices": []
       }
     },
     {
@@ -242,27 +200,12 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "sql"
-        },
-        "datastores": [
-          {
-            "id": "s",
-            "engine": "sqlite",
-            "status": "confirmed",
-            "scope": "runtime"
-          }
-        ],
-        "answers": {
-          "app_server": "elsewhere"
-        },
+        "needs": {"db": "sql"},
+        "datastores": [{"id": "s", "engine": "sqlite", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-s"]}],
+        "answers": {"app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [
@@ -271,24 +214,19 @@
             "issue_type": "missing",
             "required": true,
             "requires_confirmation": true,
-            "options": [
-              "none",
-              "postgres",
-              "mysql",
-              "unknown"
-            ]
+            "options": ["none", "postgres", "mysql", "unknown"],
+            "target_id": "svc-01",
+            "reason": "no_db_evidence",
+            "evidence_refs": []
           }
         ],
         "action": "ask",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
-        "app_server": "elsewhere"
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "eligible_ids": [],
+        "notices": []
       }
     },
     {
@@ -298,41 +236,25 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
-        "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "confirmed",
-            "scope": "runtime"
-          }
-        ],
-        "answers": {
-          "app_server": "elsewhere"
-        },
+        "needs": {"db": "unknown"},
+        "datastores": [{"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]}],
+        "answers": {"app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [],
         "action": "design",
         "role": "app",
         "db_engine": "postgres",
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
-        "design_kind": "web_app"
+        "design_kind": "web_app",
+        "selected_id": "p",
+        "eligible_ids": ["p"],
+        "design_datastore": {"status": "confirmed", "value": "p"},
+        "notices": []
       }
     },
     {
@@ -342,41 +264,25 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
-        "datastores": [
-          {
-            "id": "p",
-            "engine": "mysql",
-            "status": "confirmed",
-            "scope": "runtime"
-          }
-        ],
-        "answers": {
-          "app_server": "elsewhere"
-        },
+        "needs": {"db": "unknown"},
+        "datastores": [{"id": "p", "engine": "mysql", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]}],
+        "answers": {"app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [],
         "action": "design",
         "role": "app",
         "db_engine": "mysql",
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
-        "design_kind": "web_app"
+        "design_kind": "web_app",
+        "selected_id": "p",
+        "eligible_ids": ["p"],
+        "design_datastore": {"status": "confirmed", "value": "p"},
+        "notices": []
       }
     },
     {
@@ -386,53 +292,34 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
-        "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "candidate",
-            "scope": "runtime"
-          }
-        ],
-        "answers": {
-          "app_server": "elsewhere"
-        },
+        "needs": {"db": "unknown"},
+        "datastores": [{"id": "p", "engine": "postgres", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-p"]}],
+        "answers": {"app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "evidence": [{"evidence_id": "ev-p", "type": "dependency", "key": "postgres-driver"}],
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [
           {
             "field": "needs.db",
-            "issue_type": "missing",
+            "issue_type": "weak_evidence",
             "required": true,
             "requires_confirmation": true,
-            "options": [
-              "none",
-              "postgres",
-              "mysql",
-              "unknown"
-            ]
+            "options": ["none", "postgres", "mysql", "unknown"],
+            "target_id": "svc-01",
+            "reason": "declared_dependency_only",
+            "evidence_refs": ["ev-p"]
           }
         ],
         "action": "ask",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
-        "app_server": "elsewhere"
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "eligible_ids": ["p"],
+        "notices": []
       }
     },
     {
@@ -442,9 +329,7 @@
         "mode": "design",
         "role": "web_app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
         "answers": {},
         "run_status": "success"
@@ -456,17 +341,17 @@
             "issue_type": "missing",
             "required": true,
             "requires_confirmation": true,
-            "options": [
-              "none",
-              "postgres",
-              "mysql",
-              "unknown"
-            ]
+            "options": ["none", "postgres", "mysql", "unknown"],
+            "target_id": "svc-01",
+            "reason": "no_db_evidence",
+            "evidence_refs": []
           }
         ],
         "action": "ask",
         "role": "web_app",
-        "db_engine": null
+        "db_engine": null,
+        "eligible_ids": [],
+        "notices": []
       }
     },
     {
@@ -476,9 +361,7 @@
         "mode": "design",
         "role": "web_app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "none"
-        },
+        "needs": {"db": "none"},
         "datastores": [],
         "answers": {},
         "run_status": "success"
@@ -488,7 +371,9 @@
         "action": "design",
         "role": "web_app",
         "db_engine": null,
-        "design_kind": "web_app"
+        "design_kind": "web_app",
+        "eligible_ids": [],
+        "notices": []
       }
     },
     {
@@ -498,32 +383,19 @@
         "mode": "aws-start",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
-        "answers": {
-          "app_server": "elsewhere"
-        },
+        "answers": {"app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [],
         "action": "design",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
         "design_kind": "web_app"
       }
@@ -535,9 +407,7 @@
         "mode": "aws-start",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
         "answers": {},
         "run_status": "success"
@@ -549,12 +419,10 @@
             "issue_type": "missing",
             "required": true,
             "requires_confirmation": true,
-            "options": [
-              "subfolder",
-              "elsewhere",
-              "none",
-              "unknown"
-            ]
+            "options": ["subfolder", "elsewhere", "none", "unknown"],
+            "target_id": "svc-01",
+            "reason": "server_answer_missing",
+            "evidence_refs": []
           }
         ],
         "action": "ask",
@@ -570,58 +438,37 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "confirmed",
-            "scope": "runtime"
-          },
-          {
-            "id": "m",
-            "engine": "mysql",
-            "status": "candidate",
-            "scope": "runtime"
-          }
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-m"]}
         ],
-        "answers": {
-          "app_server": "elsewhere"
-        },
+        "answers": {"app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [
           {
             "field": "design_datastore",
-            "issue_type": "missing",
+            "issue_type": "multiple",
             "required": true,
             "requires_confirmation": true,
-            "options": [
-              "p",
-              "m",
-              "unknown"
-            ]
+            "options": ["p", "m", "unknown"],
+            "target_id": "svc-01",
+            "reason": "multiple_datastores",
+            "evidence_refs": ["ev-p", "ev-m"]
           }
         ],
         "action": "ask",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
-        "app_server": "elsewhere"
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "eligible_ids": ["p", "m"],
+        "design_datastore": {"status": "unknown", "reason": "multiple_datastores"},
+        "notices": []
       }
     },
     {
@@ -631,59 +478,37 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "candidate",
-            "scope": "runtime"
-          },
-          {
-            "id": "m",
-            "engine": "mysql",
-            "status": "conflict",
-            "scope": "runtime"
-          }
+          {"id": "p", "engine": "postgres", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "conflict", "scope": "runtime", "evidence_refs": ["ev-m"]}
         ],
-        "answers": {
-          "app_server": "elsewhere"
-        },
+        "answers": {"app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [
           {
             "field": "design_datastore",
-            "issue_type": "missing",
+            "issue_type": "multiple",
             "required": true,
             "requires_confirmation": true,
-            "options": [
-              "p",
-              "m",
-              "none",
-              "unknown"
-            ]
+            "options": ["p", "m", "none", "unknown"],
+            "target_id": "svc-01",
+            "reason": "multiple_datastores",
+            "evidence_refs": ["ev-p", "ev-m"]
           }
         ],
         "action": "ask",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
-        "app_server": "elsewhere"
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "eligible_ids": ["p", "m"],
+        "design_datastore": {"status": "unknown", "reason": "multiple_datastores"},
+        "notices": []
       }
     },
     {
@@ -693,45 +518,22 @@
         "mode": "aws-start",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "confirmed",
-            "scope": "runtime"
-          },
-          {
-            "id": "m",
-            "engine": "mysql",
-            "status": "confirmed",
-            "scope": "runtime"
-          }
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-m"]}
         ],
-        "answers": {
-          "app_server": "elsewhere"
-        },
+        "answers": {"app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [],
         "action": "design",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
         "design_kind": "web_app"
       }
@@ -743,65 +545,35 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "confirmed",
-            "scope": "runtime"
-          },
-          {
-            "id": "s",
-            "engine": "sqlite",
-            "status": "confirmed",
-            "scope": "runtime"
-          },
-          {
-            "id": "h",
-            "engine": "h2",
-            "status": "confirmed",
-            "scope": "runtime"
-          },
-          {
-            "id": "r",
-            "engine": "redis",
-            "status": "confirmed",
-            "scope": "runtime"
-          },
-          {
-            "id": "t",
-            "engine": "mysql",
-            "status": "confirmed",
-            "scope": "test"
-          }
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "s", "engine": "sqlite", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-s"]},
+          {"id": "h", "engine": "h2", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-h"]},
+          {"id": "r", "engine": "redis", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-r"]},
+          {"id": "t", "engine": "mysql", "status": "confirmed", "scope": "test", "evidence_refs": ["ev-t"]},
+          {"id": "dev", "engine": "mysql", "status": "confirmed", "scope": "development", "evidence_refs": ["ev-dev"]}
         ],
-        "answers": {
-          "app_server": "elsewhere"
-        },
+        "answers": {"app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [],
         "action": "design",
         "role": "app",
         "db_engine": "postgres",
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
-        "design_kind": "web_app"
+        "design_kind": "web_app",
+        "selected_id": "p",
+        "eligible_ids": ["p"],
+        "design_datastore": {"status": "confirmed", "value": "p"},
+        "notices": [
+          {"code": "embedded_database_also_used", "target_id": "s", "evidence_refs": ["ev-s"]},
+          {"code": "embedded_database_also_used", "target_id": "h", "evidence_refs": ["ev-h"]}
+        ]
       }
     },
     {
@@ -811,35 +583,25 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
-        "answers": {
-          "db": "postgres",
-          "app_server": "elsewhere"
-        },
+        "answers": {"db": "postgres", "app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [],
         "action": "design",
         "role": "app",
         "db_engine": "postgres",
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
-        "design_kind": "web_app"
+        "design_kind": "web_app",
+        "selected_id": "new-01",
+        "eligible_ids": ["new-01"],
+        "design_datastore": {"status": "confirmed", "value": "new-01"},
+        "notices": []
       }
     },
     {
@@ -849,35 +611,25 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
-        "answers": {
-          "db": "mysql",
-          "app_server": "elsewhere"
-        },
+        "answers": {"db": "mysql", "app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [],
         "action": "design",
         "role": "app",
         "db_engine": "mysql",
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
-        "design_kind": "web_app"
+        "design_kind": "web_app",
+        "selected_id": "new-01",
+        "eligible_ids": ["new-01"],
+        "design_datastore": {"status": "confirmed", "value": "new-01"},
+        "notices": []
       }
     },
     {
@@ -887,35 +639,24 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
-        "answers": {
-          "db": "none",
-          "app_server": "elsewhere"
-        },
+        "answers": {"db": "none", "app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [],
         "action": "design",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
-        "design_kind": "web_app"
+        "design_kind": "web_app",
+        "eligible_ids": [],
+        "design_datastore": {"status": "not_applicable"},
+        "notices": []
       }
     },
     {
@@ -925,35 +666,35 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
-        "answers": {
-          "db": "unknown",
-          "app_server": "elsewhere"
-        },
+        "answers": {"db": "unknown", "app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
-        "issues": [],
+        "issues": [
+          {
+            "field": "needs.db",
+            "issue_type": "missing",
+            "reason": "no_db_evidence",
+            "evidence_refs": [],
+            "required": false,
+            "requires_confirmation": false,
+            "options": [],
+            "target_id": "svc-01"
+          }
+        ],
         "action": "design",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
-        "design_kind": "web_app"
+        "design_kind": "web_app",
+        "eligible_ids": [],
+        "design_datastore": {"status": "unknown", "reason": "no_db_evidence"},
+        "notices": []
       }
     },
     {
@@ -963,49 +704,28 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "confirmed",
-            "scope": "runtime"
-          },
-          {
-            "id": "m",
-            "engine": "mysql",
-            "status": "confirmed",
-            "scope": "runtime"
-          }
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-m"]}
         ],
-        "answers": {
-          "design_datastore": "m",
-          "app_server": "elsewhere"
-        },
+        "answers": {"design_datastore": "m", "app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [],
         "action": "design",
         "role": "app",
         "db_engine": "mysql",
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
         "design_kind": "web_app",
-        "selected_id": "m"
+        "selected_id": "m",
+        "eligible_ids": ["p", "m"],
+        "design_datastore": {"status": "confirmed", "value": "m"},
+        "notices": [{"code": "datastore_not_selected", "target_id": "p", "evidence_refs": ["ev-p"]}]
       }
     },
     {
@@ -1015,25 +735,15 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
-        "answers": {
-          "db": "mysql",
-          "app_server": "none"
-        },
+        "answers": {"db": "mysql", "app_server": "none"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
-      "expected": {
-        "error": "unknown_question"
-      }
+      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "scope": "answer"
     },
     {
       "id": "T26",
@@ -1042,25 +752,15 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
-        "answers": {
-          "db": "mysql",
-          "app_server": "subfolder"
-        },
+        "answers": {"db": "mysql", "app_server": "subfolder"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
-      "expected": {
-        "error": "unknown_question"
-      }
+      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "scope": "answer"
     },
     {
       "id": "T27",
@@ -1069,61 +769,33 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "confirmed",
-            "scope": "runtime"
-          },
-          {
-            "id": "m",
-            "engine": "mysql",
-            "status": "confirmed",
-            "scope": "runtime"
-          }
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-m"]}
         ],
-        "answers": {
-          "design_datastore": "m",
-          "app_server": "none"
-        },
+        "answers": {"design_datastore": "m", "app_server": "none"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
-      "expected": {
-        "error": "unknown_question"
-      }
+      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "scope": "answer"
     },
     {
       "id": "T28",
       "title": "사용자가 앱 선택 후 별도 서버 선택",
       "input": {
         "mode": "design",
-        "role": "unknown",
+        "role": null,
         "role_status": "candidate",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
-        "answers": {
-          "kind": "app",
-          "app_server": "elsewhere"
-        },
+        "answers": {"kind": "app", "app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"],
+        "candidates": [{"value": "app", "evidence_refs": ["ev-app"]}]
       },
       "expected": {
         "issues": [
@@ -1132,24 +804,19 @@
             "issue_type": "missing",
             "required": true,
             "requires_confirmation": true,
-            "options": [
-              "none",
-              "postgres",
-              "mysql",
-              "unknown"
-            ]
+            "options": ["none", "postgres", "mysql", "unknown"],
+            "target_id": "svc-01",
+            "reason": "no_db_evidence",
+            "evidence_refs": []
           }
         ],
         "action": "ask",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
-        "app_server": "elsewhere"
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "eligible_ids": [],
+        "notices": []
       }
     },
     {
@@ -1159,58 +826,49 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [
           {
             "id": "primary",
             "engine": "postgres",
             "status": "confirmed",
-            "scope": "runtime"
+            "scope": "runtime",
+            "evidence_refs": ["ev-primary"]
           },
           {
             "id": "archive",
             "engine": "postgres",
             "status": "confirmed",
-            "scope": "runtime"
+            "scope": "runtime",
+            "evidence_refs": ["ev-archive"]
           }
         ],
-        "answers": {
-          "app_server": "elsewhere"
-        },
+        "answers": {"app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [
           {
             "field": "design_datastore",
-            "issue_type": "missing",
+            "issue_type": "multiple",
             "required": true,
             "requires_confirmation": true,
-            "options": [
-              "primary",
-              "archive",
-              "unknown"
-            ]
+            "options": ["primary", "archive", "unknown"],
+            "target_id": "svc-01",
+            "reason": "multiple_datastores",
+            "evidence_refs": ["ev-primary", "ev-archive"]
           }
         ],
         "action": "ask",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
-        "app_server": "elsewhere"
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "eligible_ids": ["primary", "archive"],
+        "design_datastore": {"status": "unknown", "reason": "multiple_datastores"},
+        "notices": []
       }
     },
     {
@@ -1220,22 +878,10 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "confirmed",
-            "scope": "runtime"
-          },
-          {
-            "id": "m",
-            "engine": "mysql",
-            "status": "confirmed",
-            "scope": "runtime"
-          }
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-m"]}
         ],
         "answers": {},
         "run_status": "success"
@@ -1247,12 +893,10 @@
             "issue_type": "missing",
             "required": true,
             "requires_confirmation": true,
-            "options": [
-              "subfolder",
-              "elsewhere",
-              "none",
-              "unknown"
-            ]
+            "options": ["subfolder", "elsewhere", "none", "unknown"],
+            "target_id": "svc-01",
+            "reason": "server_answer_missing",
+            "evidence_refs": []
           }
         ],
         "action": "ask",
@@ -1268,48 +912,41 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "confirmed",
-            "scope": "runtime"
-          },
-          {
-            "id": "m",
-            "engine": "mysql",
-            "status": "confirmed",
-            "scope": "runtime"
-          }
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-m"]}
         ],
-        "answers": {
-          "design_datastore": "unknown",
-          "app_server": "elsewhere"
-        },
+        "answers": {"design_datastore": "unknown", "app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
-        "issues": [],
+        "issues": [
+          {
+            "field": "design_datastore",
+            "issue_type": "multiple",
+            "reason": "multiple_datastores",
+            "evidence_refs": ["ev-p", "ev-m"],
+            "required": false,
+            "requires_confirmation": false,
+            "options": [],
+            "target_id": "svc-01"
+          }
+        ],
         "action": "design",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
-        "design_kind": "web_app"
+        "design_kind": "web_app",
+        "eligible_ids": ["p", "m"],
+        "design_datastore": {"status": "unknown", "reason": "multiple_datastores"},
+        "notices": [
+          {"code": "datastore_not_selected", "target_id": "p", "evidence_refs": ["ev-p"]},
+          {"code": "datastore_not_selected", "target_id": "m", "evidence_refs": ["ev-m"]}
+        ]
       }
     },
     {
@@ -1319,13 +956,9 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
-        "answers": {
-          "app_server": null
-        },
+        "answers": {"app_server": null},
         "run_status": "success"
       },
       "expected": {
@@ -1335,12 +968,10 @@
             "issue_type": "missing",
             "required": true,
             "requires_confirmation": true,
-            "options": [
-              "subfolder",
-              "elsewhere",
-              "none",
-              "unknown"
-            ]
+            "options": ["subfolder", "elsewhere", "none", "unknown"],
+            "target_id": "svc-01",
+            "reason": "server_answer_missing",
+            "evidence_refs": []
           }
         ],
         "action": "ask",
@@ -1356,38 +987,18 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "confirmed",
-            "scope": "runtime"
-          },
-          {
-            "id": "m",
-            "engine": "mysql",
-            "status": "confirmed",
-            "scope": "runtime"
-          }
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-m"]}
         ],
-        "answers": {
-          "app_server": "subfolder",
-          "design_datastore": "m"
-        },
+        "answers": {"app_server": "subfolder", "design_datastore": "m"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
-      "expected": {
-        "error": "unknown_question"
-      }
+      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "scope": "answer"
     },
     {
       "id": "T34",
@@ -1396,41 +1007,17 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "confirmed",
-            "scope": "runtime"
-          },
-          {
-            "id": "m",
-            "engine": "mysql",
-            "status": "confirmed",
-            "scope": "runtime"
-          }
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-m"]}
         ],
-        "answers": {
-          "app_server": "none"
-        },
+        "answers": {"app_server": "none"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
-      "expected": {
-        "issues": [],
-        "action": "exclude",
-        "role": "app",
-        "db_engine": null,
-        "app_server": "none"
-      }
+      "expected": {"issues": [], "action": "exclude", "role": "app", "db_engine": null, "app_server": "none"}
     },
     {
       "id": "T35",
@@ -1439,41 +1026,17 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "confirmed",
-            "scope": "runtime"
-          },
-          {
-            "id": "m",
-            "engine": "mysql",
-            "status": "confirmed",
-            "scope": "runtime"
-          }
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-m"]}
         ],
-        "answers": {
-          "app_server": "subfolder"
-        },
+        "answers": {"app_server": "subfolder"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
-      "expected": {
-        "issues": [],
-        "action": "reanalyze",
-        "role": "app",
-        "db_engine": null,
-        "app_server": "subfolder"
-      }
+      "expected": {"issues": [], "action": "reanalyze", "role": "app", "db_engine": null, "app_server": "subfolder"}
     },
     {
       "id": "T36",
@@ -1482,39 +1045,19 @@
         "mode": "aws-start",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
-        "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "confirmed",
-            "scope": "runtime"
-          }
-        ],
-        "answers": {
-          "app_server": "elsewhere"
-        },
+        "needs": {"db": "unknown"},
+        "datastores": [{"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]}],
+        "answers": {"app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [],
         "action": "design",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
         "design_kind": "web_app"
       }
@@ -1526,18 +1069,8 @@
         "mode": "design",
         "role": "web_app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "sql",
-          "db_engine": "mysql"
-        },
-        "datastores": [
-          {
-            "id": "p",
-            "engine": "mysql",
-            "status": "confirmed",
-            "scope": "runtime"
-          }
-        ],
+        "needs": {"db": "sql", "db_engine": "mysql"},
+        "datastores": [{"id": "p", "engine": "mysql", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]}],
         "answers": {},
         "run_status": "success"
       },
@@ -1546,7 +1079,11 @@
         "action": "design",
         "role": "web_app",
         "db_engine": "mysql",
-        "design_kind": "web_app"
+        "design_kind": "web_app",
+        "selected_id": "p",
+        "eligible_ids": ["p"],
+        "design_datastore": {"status": "confirmed", "value": "p"},
+        "notices": []
       }
     },
     {
@@ -1556,20 +1093,12 @@
         "mode": "design",
         "role": "static_site",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [],
         "answers": {},
         "run_status": "success"
       },
-      "expected": {
-        "issues": [],
-        "action": "design",
-        "role": "static_site",
-        "db_engine": null,
-        "design_kind": "static_site"
-      }
+      "expected": {"issues": [], "action": "design", "role": "static_site", "db_engine": null, "design_kind": "static_site"}
     },
     {
       "id": "T39",
@@ -1578,35 +1107,14 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
-        "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "confirmed",
-            "scope": "runtime"
-          }
-        ],
-        "answers": {
-          "app_server": "none"
-        },
+        "needs": {"db": "unknown"},
+        "datastores": [{"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]}],
+        "answers": {"app_server": "none"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
-      "expected": {
-        "issues": [],
-        "action": "exclude",
-        "role": "app",
-        "db_engine": null,
-        "app_server": "none"
-      }
+      "expected": {"issues": [], "action": "exclude", "role": "app", "db_engine": null, "app_server": "none"}
     },
     {
       "id": "T40",
@@ -1615,42 +1123,26 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
-        "datastores": [
-          {
-            "id": "mongo",
-            "engine": "mongodb",
-            "scope": "runtime",
-            "status": "confirmed"
-          }
-        ],
-        "answers": {
-          "app_server": "elsewhere"
-        },
+        "needs": {"db": "unknown"},
+        "datastores": [{"id": "mongo", "engine": "mongodb", "scope": "runtime", "status": "confirmed", "evidence_refs": ["ev-mongo"]}],
+        "answers": {"app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [],
         "action": "design",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
-        "notice": "external_required",
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
-        "design_kind": "web_app"
+        "design_kind": "web_app",
+        "selected_id": "mongo",
+        "eligible_ids": ["mongo"],
+        "design_datastore": {"status": "confirmed", "value": "mongo"},
+        "notices": [{"code": "datastore_provisioning_unsupported", "target_id": "mongo", "evidence_refs": ["ev-mongo"]}],
+        "approval_message": "required"
       }
     },
     {
@@ -1660,42 +1152,25 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
-        "datastores": [
-          {
-            "id": "mongo",
-            "engine": "mongodb",
-            "scope": "runtime",
-            "status": "candidate"
-          }
-        ],
-        "answers": {
-          "app_server": "elsewhere"
-        },
+        "needs": {"db": "unknown"},
+        "datastores": [{"id": "mongo", "engine": "mongodb", "scope": "runtime", "status": "candidate", "evidence_refs": ["ev-mongo"]}],
+        "answers": {"app_server": "elsewhere"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [],
         "action": "design",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
-        "notice": "external_if_used",
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
-        "design_kind": "web_app"
+        "design_kind": "web_app",
+        "eligible_ids": ["mongo"],
+        "design_datastore": {"status": "unknown", "reason": "declared_dependency_only"},
+        "notices": [{"code": "datastore_provisioning_unsupported", "target_id": "mongo", "evidence_refs": ["ev-mongo"]}],
+        "approval_message": "if_used"
       }
     },
     {
@@ -1705,49 +1180,28 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "confirmed",
-            "scope": "runtime"
-          },
-          {
-            "id": "m",
-            "engine": "mysql",
-            "status": "candidate",
-            "scope": "runtime"
-          }
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-m"]}
         ],
-        "answers": {
-          "app_server": "elsewhere",
-          "design_datastore": "m"
-        },
+        "answers": {"app_server": "elsewhere", "design_datastore": "m"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [],
         "action": "design",
         "role": "app",
         "db_engine": "mysql",
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
         "design_kind": "web_app",
-        "selected_id": "m"
+        "selected_id": "m",
+        "eligible_ids": ["p", "m"],
+        "design_datastore": {"status": "confirmed", "value": "m"},
+        "notices": [{"code": "datastore_not_selected", "target_id": "p", "evidence_refs": ["ev-p"]}]
       }
     },
     {
@@ -1757,49 +1211,726 @@
         "mode": "design",
         "role": "app",
         "role_status": "confirmed",
-        "needs": {
-          "db": "unknown"
-        },
+        "needs": {"db": "unknown"},
         "datastores": [
-          {
-            "id": "p",
-            "engine": "postgres",
-            "status": "candidate",
-            "scope": "runtime"
-          },
-          {
-            "id": "m",
-            "engine": "mysql",
-            "status": "conflict",
-            "scope": "runtime"
-          }
+          {"id": "p", "engine": "postgres", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "conflict", "scope": "runtime", "evidence_refs": ["ev-m"]}
         ],
-        "answers": {
-          "app_server": "elsewhere",
-          "design_datastore": "none"
-        },
+        "answers": {"app_server": "elsewhere", "design_datastore": "none"},
         "run_status": "success",
-        "app_runtime": {
-          "port": 8080,
-          "runtime": "node",
-          "framework": "express",
-          "entry": "app.js"
-        }
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
       },
       "expected": {
         "issues": [],
         "action": "design",
         "role": "app",
         "db_engine": null,
-        "server_runtime": {
-          "port": "unknown",
-          "runtime": "unknown",
-          "framework": "unknown",
-          "entry": "unknown"
-        },
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
         "app_server": "elsewhere",
-        "design_kind": "web_app"
+        "design_kind": "web_app",
+        "eligible_ids": ["p", "m"],
+        "design_datastore": {"status": "not_applicable"},
+        "notices": [
+          {"code": "datastore_not_selected", "target_id": "p", "evidence_refs": ["ev-p"]},
+          {"code": "datastore_not_selected", "target_id": "m", "evidence_refs": ["ev-m"]}
+        ]
       }
+    },
+    {
+      "id": "T44",
+      "title": "Q2 잔존, 별도 서버에서 모르겠음으로 변경",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [],
+        "answers": {"db": "mysql", "app_server": "unknown"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "scope": "proposal"
+    },
+    {
+      "id": "T45",
+      "title": "Q2 제거 후 모르겠음 재요청",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [],
+        "answers": {"app_server": "unknown"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "app_server",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": false,
+            "options": [],
+            "target_id": "svc-01",
+            "reason": "answered_unknown",
+            "evidence_refs": []
+          }
+        ],
+        "action": "hold",
+        "role": "app",
+        "db_engine": null,
+        "app_server": "unknown",
+        "reuse_previous_db": false
+      },
+      "scope": "proposal"
+    },
+    {
+      "id": "T46",
+      "title": "Q3 잔존, 별도 서버에서 모르겠음으로 변경",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-m"]}
+        ],
+        "answers": {"design_datastore": "m", "app_server": "unknown"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "scope": "proposal"
+    },
+    {
+      "id": "T47",
+      "title": "Q3 제거 후 모르겠음 재요청",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-m"]}
+        ],
+        "answers": {"app_server": "unknown"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "app_server",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": false,
+            "options": [],
+            "target_id": "svc-01",
+            "reason": "answered_unknown",
+            "evidence_refs": []
+          }
+        ],
+        "action": "hold",
+        "role": "app",
+        "db_engine": null,
+        "app_server": "unknown",
+        "reuse_previous_db": false
+      },
+      "scope": "proposal"
+    },
+    {
+      "id": "T48",
+      "title": "웹 앱 확정, 프레임워크 분석만 실패",
+      "input": {
+        "mode": "design",
+        "role": "web_app",
+        "role_status": "confirmed",
+        "needs": {"db": "none"},
+        "datastores": [],
+        "answers": {},
+        "run_status": "partial_failure",
+        "errors": [
+          {
+            "code": "framework_failed",
+            "target_id": "svc-01",
+            "target_type": "service",
+            "module": "technology",
+            "path": null,
+            "retryable": false
+          }
+        ],
+        "role_refs": ["ev-web"],
+        "framework": {"status": "unknown", "value": null}
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "framework",
+            "issue_type": "missing",
+            "reason": "framework_failed",
+            "evidence_refs": [],
+            "required": false,
+            "requires_confirmation": false,
+            "options": [],
+            "target_id": "svc-01"
+          }
+        ],
+        "action": "design",
+        "role": "web_app",
+        "db_engine": null,
+        "design_kind": "web_app",
+        "retryable": false,
+        "preserve_errors": true,
+        "framework_status": "unknown",
+        "eligible_ids": [],
+        "notices": []
+      },
+      "scope": "proposal"
+    },
+    {
+      "id": "T49",
+      "title": "유형 분석 실패, 정적 사이트 후보와 빌드 근거 보존",
+      "input": {
+        "mode": "design",
+        "role": null,
+        "role_status": "candidate",
+        "needs": {"db": "unknown"},
+        "datastores": [],
+        "answers": {},
+        "run_status": "partial_failure",
+        "errors": [
+          {
+            "code": "role_failed",
+            "target_id": "svc-01",
+            "target_type": "service",
+            "module": "technology",
+            "path": null,
+            "retryable": true
+          }
+        ],
+        "candidates": [{"value": "static_site", "evidence_refs": ["ev-build"]}],
+        "build_command": "npm run build"
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "role",
+            "issue_type": "weak_evidence",
+            "reason": "needs_runtime_check",
+            "evidence_refs": ["ev-build"],
+            "required": true,
+            "requires_confirmation": false,
+            "options": [],
+            "target_id": "svc-01"
+          }
+        ],
+        "action": "retry",
+        "role": null,
+        "db_engine": null,
+        "retryable": true,
+        "preserve_errors": true,
+        "role_status": "candidate"
+      },
+      "scope": "proposal"
+    },
+    {
+      "id": "T50",
+      "title": "이전 앱 실행 요청이 남은 별도 서버 준비",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [{"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]}],
+        "answers": {"app_server": "elsewhere"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "app_source": {"present": true},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": "postgres",
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "design_kind": "web_app",
+        "prepare_success": true,
+        "app_run": false,
+        "eligible_ids": ["p"],
+        "notices": []
+      },
+      "scope": "integration"
+    },
+    {
+      "id": "T51",
+      "title": "두 DB 모두 후보",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [
+          {"id": "p", "engine": "postgres", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-m"]}
+        ],
+        "answers": {"app_server": "elsewhere"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "design_datastore",
+            "issue_type": "multiple",
+            "required": true,
+            "requires_confirmation": true,
+            "options": ["p", "m", "none", "unknown"],
+            "target_id": "svc-01",
+            "reason": "multiple_datastores",
+            "evidence_refs": ["ev-p", "ev-m"]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "eligible_ids": ["p", "m"],
+        "design_datastore": {"status": "unknown", "reason": "multiple_datastores"},
+        "notices": []
+      },
+      "scope": "service"
+    },
+    {
+      "id": "T52",
+      "title": "확정 DB와 충돌 DB",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "conflict", "scope": "runtime", "evidence_refs": ["ev-m"]}
+        ],
+        "answers": {"app_server": "elsewhere"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "design_datastore",
+            "issue_type": "multiple",
+            "required": true,
+            "requires_confirmation": true,
+            "options": ["p", "m", "unknown"],
+            "target_id": "svc-01",
+            "reason": "multiple_datastores",
+            "evidence_refs": ["ev-p", "ev-m"]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "eligible_ids": ["p", "m"],
+        "design_datastore": {"status": "unknown", "reason": "multiple_datastores"},
+        "notices": []
+      },
+      "scope": "service"
+    },
+    {
+      "id": "T53",
+      "title": "단독 MongoDB 충돌, 정책 확인 전 분기",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [{"id": "mongo", "engine": "mongodb", "scope": "runtime", "status": "conflict", "evidence_refs": ["ev-mongo"]}],
+        "answers": {"app_server": "elsewhere"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {"invariants": ["preserve_conflict", "no_automatic_provision"], "open_question": "ask_or_notice_only"},
+      "scope": "pending"
+    },
+    {
+      "id": "T54",
+      "title": "Q3 거절 · 다른 서비스",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-m"]}
+        ],
+        "answers": {"app_server": "elsewhere", "design_datastore": "svc-02/db-01"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "other_service_ids": ["svc-02/db-01"],
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {"error": "invalid_choice", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
+      "scope": "answer"
+    },
+    {
+      "id": "T55",
+      "title": "Q3 거절 · 제외된 SQLite",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-m"]},
+          {"id": "s", "engine": "sqlite", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-s"]}
+        ],
+        "answers": {"app_server": "elsewhere", "design_datastore": "s"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {"error": "invalid_choice", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
+      "scope": "answer"
+    },
+    {
+      "id": "T56",
+      "title": "Q3 거절 · 존재하지 않는 DB",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-m"]}
+        ],
+        "answers": {"app_server": "elsewhere", "design_datastore": "absent"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {"error": "invalid_choice", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
+      "scope": "answer"
+    },
+    {
+      "id": "T57",
+      "title": "Q3 거절 · 확정 DB가 있을 때 필요 없음",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "m", "engine": "mysql", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-m"]}
+        ],
+        "answers": {"app_server": "elsewhere", "design_datastore": "none"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {"error": "invalid_choice", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
+      "scope": "answer"
+    },
+    {
+      "id": "T58",
+      "title": "같은 엔진 중 archive 선택 후 설계 준비",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [
+          {
+            "id": "primary",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime",
+            "evidence_refs": ["ev-primary"]
+          },
+          {
+            "id": "archive",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime",
+            "evidence_refs": ["ev-archive"]
+          }
+        ],
+        "answers": {"app_server": "elsewhere", "design_datastore": "archive"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": "postgres",
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "design_kind": "web_app",
+        "selected_id": "archive",
+        "eligible_ids": ["primary", "archive"],
+        "design_datastore": {"status": "confirmed", "value": "archive"},
+        "notices": [{"code": "datastore_not_selected", "target_id": "primary", "evidence_refs": ["ev-primary"]}]
+      },
+      "scope": "integration"
+    },
+    {
+      "id": "T59",
+      "title": "PostgreSQL과 MongoDB · 답변 대기",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "mongo", "engine": "mongodb", "scope": "runtime", "status": "confirmed", "evidence_refs": ["ev-mongo"]}
+        ],
+        "answers": {"app_server": "elsewhere"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "design_datastore",
+            "issue_type": "multiple",
+            "required": true,
+            "requires_confirmation": true,
+            "options": ["p", "mongo", "unknown"],
+            "target_id": "svc-01",
+            "reason": "multiple_datastores",
+            "evidence_refs": ["ev-p", "ev-mongo"]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "eligible_ids": ["p", "mongo"],
+        "design_datastore": {"status": "unknown", "reason": "multiple_datastores"},
+        "notices": [{"code": "datastore_provisioning_unsupported", "target_id": "mongo", "evidence_refs": ["ev-mongo"]}],
+        "approval_message": "required"
+      },
+      "scope": "integration"
+    },
+    {
+      "id": "T60",
+      "title": "PostgreSQL과 MongoDB · MongoDB 선택",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "mongo", "engine": "mongodb", "scope": "runtime", "status": "confirmed", "evidence_refs": ["ev-mongo"]}
+        ],
+        "answers": {"app_server": "elsewhere", "design_datastore": "mongo"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "design_kind": "web_app",
+        "selected_id": "mongo",
+        "eligible_ids": ["p", "mongo"],
+        "design_datastore": {"status": "confirmed", "value": "mongo"},
+        "notices": [
+          {"code": "datastore_not_selected", "target_id": "p", "evidence_refs": ["ev-p"]},
+          {"code": "datastore_provisioning_unsupported", "target_id": "mongo", "evidence_refs": ["ev-mongo"]}
+        ],
+        "approval_message": "required"
+      },
+      "scope": "integration"
+    },
+    {
+      "id": "T61",
+      "title": "PostgreSQL과 MongoDB · PostgreSQL 선택",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [
+          {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
+          {"id": "mongo", "engine": "mongodb", "scope": "runtime", "status": "confirmed", "evidence_refs": ["ev-mongo"]}
+        ],
+        "answers": {"app_server": "elsewhere", "design_datastore": "p"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": "postgres",
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "design_kind": "web_app",
+        "selected_id": "p",
+        "eligible_ids": ["p", "mongo"],
+        "design_datastore": {"status": "confirmed", "value": "p"},
+        "notices": [{"code": "datastore_provisioning_unsupported", "target_id": "mongo", "evidence_refs": ["ev-mongo"]}],
+        "approval_message": "required"
+      },
+      "scope": "integration"
+    },
+    {
+      "id": "T62",
+      "title": "worker 분석 보존, 1차 설계 제외",
+      "input": {
+        "mode": "design",
+        "role": "worker",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [],
+        "answers": {},
+        "run_status": "success"
+      },
+      "expected": {"issues": [], "action": "exclude", "role": "worker", "db_engine": null},
+      "scope": "service"
+    },
+    {
+      "id": "T63",
+      "title": "정상 분석 후 유형 후보는 Q1 대상",
+      "input": {
+        "mode": "design",
+        "role": null,
+        "role_status": "candidate",
+        "needs": {"db": "unknown"},
+        "datastores": [],
+        "answers": {},
+        "run_status": "success",
+        "candidates": [{"value": "static_site", "evidence_refs": ["ev-build"]}]
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "role",
+            "issue_type": "weak_evidence",
+            "reason": "needs_runtime_check",
+            "evidence_refs": ["ev-build"],
+            "required": true,
+            "requires_confirmation": true,
+            "options": ["web_app", "function", "static_site", "app", "unknown"],
+            "target_id": "svc-01"
+          }
+        ],
+        "action": "ask",
+        "role": null,
+        "db_engine": null
+      },
+      "scope": "service"
+    },
+    {
+      "id": "T64",
+      "title": "Q1 모르겠음, 해당 서비스 보류",
+      "input": {
+        "mode": "design",
+        "role": null,
+        "role_status": "candidate",
+        "needs": {"db": "unknown"},
+        "datastores": [],
+        "answers": {"kind": "unknown"},
+        "run_status": "success",
+        "candidates": [{"value": "static_site", "evidence_refs": ["ev-build"]}]
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "role",
+            "issue_type": "weak_evidence",
+            "reason": "needs_runtime_check",
+            "evidence_refs": ["ev-build"],
+            "required": true,
+            "requires_confirmation": false,
+            "options": [],
+            "target_id": "svc-01"
+          }
+        ],
+        "action": "hold",
+        "role": "unknown",
+        "db_engine": null
+      },
+      "scope": "service"
+    },
+    {
+      "id": "T65",
+      "title": "정상 서비스와 유형 실패 서비스의 독립 진행",
+      "input": {
+        "run_status": "partial_failure",
+        "services": [{"target_id": "svc-01", "case": "T13"}, {"target_id": "svc-02", "case": "T49"}]
+      },
+      "expected": {
+        "run_status": "partial_failure",
+        "design_ids": ["svc-01"],
+        "deferred_ids": ["svc-02"],
+        "infer_missing_relation": false
+      },
+      "scope": "integration"
+    },
+    {
+      "id": "T66",
+      "title": "드라이버만 확인된 경우 Q2에서 후보 엔진 선택",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [{"id": "p", "engine": "postgres", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-p"]}],
+        "answers": {"app_server": "elsewhere", "db": "postgres"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "evidence": [{"evidence_id": "ev-p", "type": "dependency", "key": "postgres-driver"}],
+        "runtime_refs": ["ev-start"]
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": "postgres",
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "design_kind": "web_app",
+        "selected_id": "p",
+        "eligible_ids": ["p"],
+        "design_datastore": {"status": "confirmed", "value": "p"},
+        "notices": []
+      },
+      "scope": "service"
     }
   ]
 }
