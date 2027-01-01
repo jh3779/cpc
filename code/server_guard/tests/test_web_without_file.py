@@ -11,7 +11,8 @@ from fastapi import FastAPI  # noqa: E402
 import test_web_auth as file_tests  # noqa: E402
 from server_guard import api, db_migrate, org_access, web_auth as wa, web_backend as wb, web_history as wh  # noqa: E402
 from server_guard.db import Database  # noqa: E402
-from server_guard.db_migrate import add_plans, migrate, not_moved  # noqa: E402
+from server_guard import ops_watch as ow  # noqa: E402
+from server_guard.db_migrate import add_plans, add_records, migrate, not_moved  # noqa: E402
 from server_guard.login_store import SharedLogins  # noqa: E402
 from server_guard.ops_watch_api import store_from_env  # noqa: E402
 from server_guard.plan_owner_store import SharedPlanOwners  # noqa: E402
@@ -130,6 +131,38 @@ def test_the_check_counts_a_record_made_under_the_same_number(db, tmp_path):  # 
     with closing(sqlite3.connect(web)) as source, source:
         source.execute("UPDATE history SET project = 'other' WHERE id = 1")
     assert not_moved(db, web)["history"] == 1
+
+
+def test_the_check_counts_watches_whose_owner_is_only_in_the_shared_db(db, tmp_path):  # noqa: F811
+    """#633을 쓰던 서버: 계획의 주인은 공용 DB에, 감시 대상과 이력은 웹 DB에 남는다. 번호가 겹친 다른 이력도 센다."""
+    web = _web(tmp_path, [])
+    ow.OpsWatchStore(web)
+    SharedPlanOwners(db).set_owner("plan-1", ALICE, "alice", datetime(2027, 1, 8, tzinfo=timezone.utc))
+    with closing(sqlite3.connect(web)) as source, source:
+        columns = ["user_id", *db_migrate._COLUMNS["ops_watches"].split()]
+        values = dict(watch_id="w1", plan_id="plan-1", user_id=f"github:{ALICE}", repo="o/r", branch="main", state="active", is_public=1, last_seen_sha="a" * 40,
+                      deployed_sha="a" * 40, baseline_sha="a" * 40, baseline_result="{}", revision=0)
+        source.execute(f"INSERT INTO ops_watches ({', '.join(columns)}) VALUES ({','.join('?' * len(columns))})",
+                       [values.get(name) for name in columns])
+        source.execute("INSERT INTO ops_history VALUES (1, 'w1', ?, ?, '2027-01-08', '{}')", ("a" * 40, "b" * 40))
+    left = not_moved(db, web)
+    assert (left["ops_watches"], left["ops_history"]) == (1, 1)
+    add_records(db, web)
+    assert not any(not_moved(db, web).values())
+    with closing(sqlite3.connect(web)) as source, source:
+        source.execute("UPDATE ops_history SET sha = ?", ("c" * 40,))
+    assert not_moved(db, web)["ops_history"] == 1
+
+
+def test_the_check_does_not_create_or_lock_the_target(tmp_path, capsys):
+    web, target = _web(tmp_path, []), tmp_path / "cpc.db"
+    env, args = {"SERVER_GUARD_DB": f"sqlite:///{target}"}, ["--web", str(web), "--check"]
+    assert db_migrate.main(args, env) == 1 and not target.exists()               # 주소를 잘못 적어도 빈 파일이 생기지 않는다
+    Database(env["SERVER_GUARD_DB"]).initialize_schema()
+    with closing(sqlite3.connect(target, isolation_level=None)) as running:
+        running.execute("BEGIN IMMEDIATE")                                       # 서버가 쓰는 중이어도 기다리지 않고 읽는다
+        capsys.readouterr()
+        assert db_migrate.main(args, env) == 0
 
 
 def test_the_check_command_changes_nothing(tmp_path, capsys):

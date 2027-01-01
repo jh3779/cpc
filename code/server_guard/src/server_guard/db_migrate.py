@@ -353,12 +353,15 @@ _KEYS = {"users": "github_id", "oauth_states": "state_hash", "plan_owners": "pla
          "ops_watches": "watch_id", "ops_notices": "notice_id", "ops_history": "seq"}
 
 
-def compare(target, web_path):
+def compare(target, web_path, *, shared_owners=False):
     """웹 DB의 행이 공용 DB에 같은 값으로 있는지 표별로 센다. 값은 돌려주지 않는다. 서버를 켠 뒤에는 새 행이 생겨 다르게 나온다."""
     web, _ = _read(web_path, _WEB_COPIED)
-    expected = {**web, "history": _history(web), **_ops_values(web)[0]}
     report = {}
     with target.transaction() as tx:
+        owned = None
+        if shared_owners:    # 주인이 공용 DB에만 있는 계획의 감시 대상도 센다
+            owned = {row["plan_id"] for row in web["plan_owners"]} | {row["plan_id"] for row in tx.all("SELECT plan_id FROM plan_owners")}
+        expected = {**web, "history": _history(web), **_ops_values(web, owned)[0]}
         for table, key in _KEYS.items():
             saved = {row[key]: row for row in tx.all(f"SELECT * FROM {table}")}
             wanted = {row[key]: row for row in expected[table]}
@@ -375,9 +378,10 @@ def not_moved(target, web_path):
 
     공용 DB에만 있는 행과, 옮긴 뒤 서버가 고친 감시 대상·알림은 세지 않는다. 사용자와 로그인 시도는 다시 로그인하면 생긴다.
     """
-    report = compare(target, web_path)
+    report = compare(target, web_path, shared_owners=True)
     left = {table: report[table]["missing"] for table in ("plan_owners", "history", "ops_watches", "ops_notices", "ops_history")}
-    for table in ("plan_owners", "history"):    # 주인이 다르면 웹 DB의 주인은 열지 못한다. 작업 기록은 고치지 않으므로, 번호가 같고 내용이 다르면 따로 생긴 기록이다
+    # 주인이 다르면 웹 DB의 주인은 열지 못한다. 작업 기록과 변경 이력은 고치지 않으므로, 번호가 같고 내용이 다르면 따로 생긴 기록이다
+    for table in ("plan_owners", "history", "ops_history"):
         left[table] += report[table]["different"]
     return left
 
@@ -402,7 +406,7 @@ def main(argv=None, env=None):
     try:
         _read(args.web, _PLAN_COPIED if args.add_plans else _WEB_COPIED)    # 잘못 지정한 원본은 대상에 표를 만들기 전에 알린다
         _read(args.org, _ORG_COPIED)
-        target = Database(url)
+        target = Database(url, read_only=args.check)
         if args.add_plans:
             print(json.dumps({**add_plans(target, args.web), "sessions_cleared": True}, ensure_ascii=False, indent=2))
             return 0
