@@ -216,6 +216,16 @@ def test_an_unread_kind_is_told_to_the_team_channel_once_and_again_every_seven_d
     assert _unread(seeded) == [] and len(_watches(bot)) == 2
 
 
+def test_teams_sharing_a_team_channel_are_each_told(seeded):
+    _team_channels(seeded)
+    _set(seeded, "UPDATE teams SET team_channel_id = ? WHERE team_id = ?", TEAM_A, "team-conn-b")
+    _set(seeded, "UPDATE plan_owners SET cloud_account_id = ? WHERE team_id = ?", "conn-a", "team-conn-b")
+    bot, clouds = Bot(seeded), _clouds(a="2027-03-01", b="2027-03-01")
+    clouds.denied = {UNREAD}
+    bot.run(NOW, clouds)
+    assert len(_watches(bot)) == 2
+
+
 def test_kinds_that_failed_together_share_one_message(seeded):
     _team_channels(seeded)
     bot = Bot(seeded)

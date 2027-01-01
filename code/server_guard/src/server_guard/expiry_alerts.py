@@ -238,8 +238,8 @@ def due_watches(database: Database, connections: Collection[str], *, now: dateti
                         _log.warning("팀 채널이 없어 못 읽은 종류를 알리지 못한 팀이 있다")
                         continue
                     destination = Destination(team["team_channel_id"])
-                    # 같은 계정의 같은 때에 시작한 묶음을 7일 구간마다 한 번 알린다. 그사이 일부가 읽혀도 다시 알리지 않는다
-                    resource, kind, day = f"account:{connection}:{since}", f"unread_{days // 7}", expiry_day(first)
+                    # 같은 계정의 같은 때에 시작한 묶음을 팀마다 7일 구간에 한 번 알린다(팀 채널을 함께 써도 팀별로). 일부가 읽혀도 다시 알리지 않는다
+                    resource, kind, day = f"account:{connection}:{since}:{team['team_id']}", f"unread_{days // 7}", expiry_day(first)
                     key = alert_key(resource, kind, day.isoformat(), 0, destination.key)
                     text = _watch_text(team, names, "instance" in kinds, first, checked, days)
                     alerts.append(WatchAlert(
