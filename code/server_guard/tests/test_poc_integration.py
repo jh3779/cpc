@@ -172,6 +172,15 @@ STORE = "import psycopg\nimport redis\npsycopg.connect(URL)\nredis.Redis(HOST)\n
 UNNAMED = "from sqlalchemy import create_engine\nengine = create_engine(url)\n"
 
 
+def declared_only(project_root):
+    """의존성 선언만 보는 ③ 도구. 도구가 후보로 둔 DB를 모델이 확정할 때를 보려고 연결 코드의 근거를 뺀다."""
+    response = analyze_env_db(project_root)
+    options = [{**option, "evidence": [entry for entry in option["evidence"] if entry["path"] == "requirements.txt"]}
+               for option in response["fields"]["db_candidates"]["candidates"]]
+    response["fields"]["db_candidates"].update(status="candidate", candidates=options, reason="declared_dependency_only")
+    return response
+
+
 @pytest.mark.parametrize("called", [True, False])
 @pytest.mark.parametrize("declared, text, given, status, names", [
     (("psycopg", "redis"), STORE, {"postgres": 3, "redis": 4}, "confirmed", ["postgres", "redis"]),
@@ -195,14 +204,15 @@ def test_every_arm_confirms_a_database_by_the_same_rule(setup, tmp_path, declare
 
         def json_call(self, prompt, *, strict=False):
             return {"fields": {"db_candidates": item}}
-    zero = run_arm0(root, case_id="01", commit="c", **PARTS)
+    parts = {**PARTS, "inspect_env": declared_only}
+    zero = run_arm0(root, case_id="01", commit="c", **parts)
     assert zero["fields"]["db_candidates"]["status"] == "candidate"
     looked = reply(ask(*[("analyze_env_db", {})] * called, ("read_file", {"path": "main.py"})))
     records = [run_arm1(zero, root, Model(), synthetic_case=True)]
     setup.replies = [looked, reply(answer(db_candidates=item))]
-    records.append(run_arm2(root, case_id="01", commit="c", **setup.common, **PARTS))
+    records.append(run_arm2(root, case_id="01", commit="c", **setup.common, **parts))
     setup.replies = [reply(answer()), reply(answer()), looked, reply(answer(db_candidates=item)), reply(answer())]
-    records.append(run_arm3(root, case_id="01", commit="c", **{**setup.common, "budget": new_budget()}, **PARTS))
+    records.append(run_arm3(root, case_id="01", commit="c", **{**setup.common, "budget": new_budget()}, **parts))
     for record in records:
         got = record["fields"]["db_candidates"]
         refused = [error.get("field") for error in record["errors"] if error["code"] == "llm_field_rejected"]
@@ -210,6 +220,37 @@ def test_every_arm_confirms_a_database_by_the_same_rule(setup, tmp_path, declare
         assert (record["run_status"], got["status"], sorted(option["value"] for option in got["candidates"])) == ("success", status, names)
         assert refused == ["db_candidates"] * (status == "candidate")
         assert status == "confirmed" or got["reason"] == zero["fields"]["db_candidates"]["reason"]
+
+
+@pytest.mark.parametrize("given", [["postgres"], ["postgres", "h2"]])
+def test_no_arm_confirms_databases_that_differ_by_environment(setup, tmp_path, given):
+    """기본 설정은 postgres, `local` 설정은 h2다. 두 줄 모두 진짜 접속 설정이어도 어느 환경으로 띄우는지 몰라 후보로 둔다."""
+    root = tmp_path / "case"
+    config = root / "src" / "main" / "resources"
+    config.mkdir(parents=True)
+    (root / "build.gradle").write_text("dependencies {\n    runtimeOnly 'org.postgresql:postgresql'\n    runtimeOnly 'com.h2database:h2'\n}\n", encoding="utf-8")
+    (config / "application.properties").write_text("spring.datasource.url=jdbc:postgresql://db:5432/app\n", encoding="utf-8")
+    (config / "application-local.properties").write_text("spring.datasource.url=jdbc:h2:mem:testdb\n", encoding="utf-8")
+    lines = {"postgres": evidence("src/main/resources/application.properties", 1), "h2": evidence("src/main/resources/application-local.properties", 1)}
+    item = said("confirmed", None, candidates=[{"value": name, "evidence": [lines[name]]} for name in given])
+
+    class Model:
+        model, record, call_ids, audit_path = "m", [], [], None
+
+        def json_call(self, prompt, *, strict=False):
+            return {"fields": {"db_candidates": item}}
+    zero = run_arm0(root, case_id="01", commit="c", **PARTS)
+    assert (zero["fields"]["db_candidates"]["status"], zero["fields"]["db_candidates"]["reason"]) == ("candidate", "multiple_datastores")
+    looked = reply(ask(("analyze_env_db", {})))
+    records = [run_arm1(zero, root, Model(), synthetic_case=True)]
+    setup.replies = [looked, reply(answer(db_candidates=item))]
+    records.append(run_arm2(root, case_id="01", commit="c", **setup.common, **PARTS))
+    setup.replies = [reply(answer()), reply(answer()), looked, reply(answer(db_candidates=item)), reply(answer())]
+    records.append(run_arm3(root, case_id="01", commit="c", **{**setup.common, "budget": new_budget()}, **PARTS))
+    for record in records:
+        got = record["fields"]["db_candidates"]
+        assert (got["status"], got["reason"], sorted(option["value"] for option in got["candidates"])) == ("candidate", "multiple_datastores", ["h2", "postgres"])
+        assert [error.get("field") for error in record["errors"] if error["code"] == "llm_field_rejected"] == ["db_candidates"]
 
 
 def test_a_config_file_that_cannot_be_parsed_does_not_stop_any_arm(setup, tmp_path):

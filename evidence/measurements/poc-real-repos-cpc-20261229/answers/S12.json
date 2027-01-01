@@ -1,0 +1,381 @@
+{
+  "case_id": "S12",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 111,
+          "line_end": 111
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 78,
+          "line_end": 78
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 80,
+          "line_end": 80
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "3.9",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 28,
+              "line_end": 28
+            },
+            {
+              "path": "Dockerfile",
+              "line_start": 78,
+              "line_end": 78
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 28,
+          "line_end": 28
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 78,
+          "line_end": 78
+        }
+      ],
+      "reason": "docker_base_image"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "django",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "georiviere/wsgi.py",
+          "line_start": 12,
+          "line_end": 12
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 80,
+          "line_end": 80
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "georiviere.wsgi:application",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 111,
+          "line_end": 111
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 104,
+          "line_end": 104
+        },
+        {
+          "path": "georiviere/wsgi.py",
+          "line_start": 16,
+          "line_end": 16
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 8000,
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 95,
+              "line_end": 95
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 95,
+          "line_end": 95
+        }
+      ],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "API_REDOC",
+        "API_SCHEMA",
+        "API_SWAGGER",
+        "CAPTURE_HOST",
+        "CAPTURE_PORT",
+        "CONVERSION_HOST",
+        "CONVERSION_PORT",
+        "CUSTOM_SETTINGS_FILE",
+        "DEFAULT_STRUCTURE",
+        "EMAIL_HOST",
+        "EMAIL_HOST_PASSWORD",
+        "EMAIL_HOST_PORT",
+        "EMAIL_HOST_USER",
+        "EMAIL_USE_SSL",
+        "EMAIL_USE_TLS",
+        "LANGUAGES",
+        "LANGUAGE_CODE",
+        "MEMCACHED_URL",
+        "PGPORT",
+        "POSTGRES_DB",
+        "POSTGRES_HOST",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_USER",
+        "SECRET_KEY",
+        "SERVER_EMAIL",
+        "SERVER_NAME",
+        "SSL_ENABLED",
+        "TZ"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 472,
+          "line_end": 472
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 470,
+          "line_end": 470
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 471,
+          "line_end": 471
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 338,
+          "line_end": 338
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 339,
+          "line_end": 339
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 336,
+          "line_end": 336
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 337,
+          "line_end": 337
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 487,
+          "line_end": 487
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 424,
+          "line_end": 424
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 433,
+          "line_end": 433
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 435,
+          "line_end": 435
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 436,
+          "line_end": 436
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 434,
+          "line_end": 434
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 438,
+          "line_end": 438
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 437,
+          "line_end": 437
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 90,
+          "line_end": 90
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 303,
+          "line_end": 303
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 392,
+          "line_end": 392
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 257,
+          "line_end": 257
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 253,
+          "line_end": 253
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 256,
+          "line_end": 256
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 255,
+          "line_end": 255
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 254,
+          "line_end": 254
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 112,
+          "line_end": 112
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 429,
+          "line_end": 429
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 119,
+          "line_end": 119
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 474,
+          "line_end": 474
+        },
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 305,
+          "line_end": 305
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "georiviere/settings/__init__.py",
+              "line_start": 252,
+              "line_end": 257
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "georiviere/settings/__init__.py",
+          "line_start": 252,
+          "line_end": 257
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "pip",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 84,
+          "line_end": 84
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 109,
+          "line_end": 109
+        }
+      ],
+      "reason": "extra_build_step"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 52,
+          "line_end": 52
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 111,
+          "line_end": 111
+        }
+      ],
+      "reason": "shell_script"
+    }
+  }
+}

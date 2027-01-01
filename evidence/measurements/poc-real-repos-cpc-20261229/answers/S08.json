@@ -1,0 +1,289 @@
+{
+  "case_id": "S08",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "install/docker/ocean_web.Dockerfile",
+          "line_start": 25,
+          "line_end": 25
+        },
+        {
+          "path": "docker-compose.yml",
+          "line_start": 51,
+          "line_end": 60
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "install/docker/ocean_web.Dockerfile",
+          "line_start": 25,
+          "line_end": 25
+        },
+        {
+          "path": "requirements/base.txt",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "3.13",
+          "evidence": [
+            {
+              "path": "install/docker/ocean_web.Dockerfile",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "install/docker/ocean_web.Dockerfile",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": "docker_base_image"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "flask",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "app/__init__.py",
+          "line_start": 4,
+          "line_end": 4
+        },
+        {
+          "path": "app/__init__.py",
+          "line_start": 21,
+          "line_end": 21
+        },
+        {
+          "path": "requirements/base.txt",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "wsgi:app",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "install/docker/ocean_web.Dockerfile",
+          "line_start": 25,
+          "line_end": 25
+        },
+        {
+          "path": "docker-compose.yml",
+          "line_start": 60,
+          "line_end": 60
+        },
+        {
+          "path": "wsgi.py",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 5000,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "install/docker/ocean_web.Dockerfile",
+          "line_start": 25,
+          "line_end": 25
+        },
+        {
+          "path": "docker-compose.yml",
+          "line_start": 53,
+          "line_end": 53
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "CSRF_SESSION_KEY",
+        "DB_HOST",
+        "DB_PASSWORD",
+        "DB_PORT",
+        "DB_USER",
+        "REDIS_HOST",
+        "REDIS_PASSWORD"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "config/config.py",
+          "line_start": 26,
+          "line_end": 26
+        },
+        {
+          "path": "app/api/health.py",
+          "line_start": 36,
+          "line_end": 36
+        },
+        {
+          "path": "config/config.py",
+          "line_start": 14,
+          "line_end": 14
+        },
+        {
+          "path": "config/config.py",
+          "line_start": 15,
+          "line_end": 15
+        },
+        {
+          "path": "config/config.py",
+          "line_start": 13,
+          "line_end": 13
+        },
+        {
+          "path": "app/api/health.py",
+          "line_start": 52,
+          "line_end": 52
+        },
+        {
+          "path": "config/config.py",
+          "line_start": 21,
+          "line_end": 21
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "mysql",
+          "evidence": [
+            {
+              "path": "config/config.py",
+              "line_start": 32,
+              "line_end": 32
+            },
+            {
+              "path": "app/__init__.py",
+              "line_start": 38,
+              "line_end": 38
+            }
+          ]
+        },
+        {
+          "value": "redis",
+          "evidence": [
+            {
+              "path": "app/extensions.py",
+              "line_start": 9,
+              "line_end": 9
+            },
+            {
+              "path": "config/config.py",
+              "line_start": 81,
+              "line_end": 81
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "config/config.py",
+          "line_start": 32,
+          "line_end": 32
+        },
+        {
+          "path": "app/__init__.py",
+          "line_start": 38,
+          "line_end": 38
+        },
+        {
+          "path": "app/extensions.py",
+          "line_start": 9,
+          "line_end": 9
+        },
+        {
+          "path": "config/config.py",
+          "line_start": 81,
+          "line_end": 81
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "pip",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "install/docker/ocean_web.Dockerfile",
+          "line_start": 18,
+          "line_end": 18
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "install/docker/ocean_web.Dockerfile",
+          "line_start": 18,
+          "line_end": 18
+        }
+      ],
+      "reason": "install_only"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "gunicorn",
+          "--worker-class=eventlet",
+          "--workers=2",
+          "--bind=0.0.0.0:5000",
+          "--preload",
+          "wsgi:app"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "install/docker/ocean_web.Dockerfile",
+          "line_start": 25,
+          "line_end": 25
+        }
+      ],
+      "reason": null
+    }
+  }
+}
