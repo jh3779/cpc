@@ -1,6 +1,6 @@
 # OCI 서버에 CPC 웹 올리기
 
-브라우저 → Caddy(443) → `/`는 빌드한 화면, `/api/*`는 `127.0.0.1:8000`의 API(워커 1개) → SQLite `/var/lib/cpc/web.db`.
+브라우저 → Caddy(443) → `/`는 빌드한 화면, `/api/*`는 `127.0.0.1:8000`의 API(워커 1개) → SQLite `/var/lib/cpc/web.db`(공용 DB로 켜면 MySQL, 5절).
 무엇을 왜 확인하는지는 [배포·접속 확인 점검표](../../docs/05_execution/배포-접속-확인-점검표-20261219.md)에 있다. 도메인·주소·비밀값은 이 저장소에 적지 않는다.
 
 ## 1. 한 번만 하는 준비 (소유자)
@@ -64,4 +64,64 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
 
 - 실제 AWS 연결: 로그인을 켠 서버는 `mock`·`engine`으로만 뜬다. AWS 자격을 두지 않는다.
 - 웹 화면만으로 정리 승인: 서버가 403으로 거부한다(D-119 ④).
-- 워커 늘리기, 공용 DB(`SERVER_GUARD_DB`) 연결: 이 구성은 다루지 않는다.
+- 워커 늘리기: 이 구성은 다루지 않는다.
+
+## 5. 공용 DB(MySQL)로 바꾸기
+
+환경 파일에 `SERVER_GUARD_DB` 줄이 있을 때만 MySQL을 쓴다. 없으면 SQLite로 켜진다. 언제, 어떤 기준으로 바꾸는지는 [D-153](../../docs/01_canonical/결정-기록.md)에 있다. 실제 OCI의 MySQL에서는 아직 해 보지 않았다 ⬜.
+
+### 준비
+
+- **빈 DB와 전용 계정**: 그 DB 하나에만 권한이 있는 계정을 쓴다. 관리자 계정을 쓰지 않는다.
+- **인증서**: MySQL의 CA 인증서를 `/etc/cpc/mysql-ca.pem`에 소유자 root, 권한 0644로 둔다. 서버 이름까지 확인하므로, 주소의 `<호스트>`는 인증서에 적힌 이름이어야 한다. 맞지 않으면 접속을 거부하며, 이 확인은 끄지 않는다.
+- **판**: 바꿀 판을 먼저 **SQLite 설정 그대로** 설치하고 2절의 확인을 마친다. 이 기능이 들어가기 전의 판에는 MySQL 접속 패키지가 없다.
+- **확인에 쓸 기록**: 확인할 사람이 로그인해 작업 기록을 한 건 만들어 둔다.
+
+### 바꾸는 순서
+
+1번부터 6번이 끝날 때까지 다른 사람은 서버를 쓸 수 없다.
+
+1. 서비스를 멈추고 웹 DB의 사본을 남긴다.
+
+   ```bash
+   sudo systemctl stop cpc-web
+   sudo install -d -m 0700 /var/backups/cpc
+   sudo cp -p /var/lib/cpc/web.db "/var/backups/cpc/web-$(date -u +%Y%m%dT%H%M%SZ).db"
+   ```
+
+2. `sudoedit /etc/cpc/web.env`로 `SERVER_GUARD_DB` 줄을 채우고, 허용 목록(`SERVER_GUARD_ALLOWED_GITHUB_IDS`)에는 확인할 사람만 남긴다. 원래 목록은 따로 적어 둔다.
+3. 옮기고 비교한다. `compare`가 「다른 행 0개」로 끝나야 한다. `move`가 도중에 실패했거나 다시 하려면 DB를 비우고 처음부터 한다.
+
+   ```bash
+   sudo bash /opt/cpc/current/deploy/db.sh move
+   sudo bash /opt/cpc/current/deploy/db.sh compare
+   ```
+
+4. `sudo systemctl start cpc-web`으로 켜고 `check.sh`를 돌린다.
+5. 사람이 확인한다: 허용한 계정으로 로그인된다 · 바꾸기 전에 만든 작업 기록이 열린다 · 허용 밖 계정은 거부된다 · `sudo systemctl restart cpc-web` 뒤에도 로그인이 남는다 · 서버에서 MySQL로 가는 연결을 막으면 로그인이 거부되고, 다시 열면 된다.
+6. 모두 맞으면 허용 목록을 되돌리고 서비스를 다시 켠다.
+
+### SQLite로 되돌리기
+
+1. `sudo systemctl stop cpc-web`
+2. 환경 파일에서 `SERVER_GUARD_DB` 줄을 지우고 허용 목록을 되돌린다. 차단한 사람은 다시 넣지 않는다.
+3. `sudo systemctl start cpc-web` 뒤 `check.sh`를 돌리고 로그인해 본다.
+
+모두 다시 로그인해야 하고, MySQL에서 만든 계획과 작업 기록은 보이지 않는다. MySQL 접속 패키지가 없는 이전 판으로 되돌릴 때도 `SERVER_GUARD_DB` 줄부터 지운다. 남아 있으면 그 판이 켜지지 않고, `install.sh`는 환경 파일을 되돌리지 않는다.
+
+**되돌리는 연습을 했으면** 실제로 바꿀 때는 빈 DB를 새로 준비해 「바꾸는 순서」를 처음부터 한다.
+
+이미 쓰던 MySQL로 돌아갈 때는 서비스를 멈춘 채 `SERVER_GUARD_DB` 줄을 다시 넣고 아래를 실행한 뒤 켠다. 되돌린 동안 생긴 계획이 없어도 실행한다(그사이 차단한 사람의 옛 세션을 지운다).
+
+```bash
+sudo bash /opt/cpc/current/deploy/db.sh add-plans      # "sessions_cleared": true 가 나와야 한다
+sudo bash /opt/cpc/current/deploy/db.sh check
+```
+
+`check`에 작업 기록이 남았다고 나오면 SQLite로 켠 동안 생긴 기록이다. MySQL로 켜면 화면에 보이지 않고 `web.db`에는 그대로 있다.
+
+### 바꾼 뒤 새 판 설치
+
+`install.sh`는 서비스를 멈추기 전에 MySQL에 접속되는지와 `web.db`에 옮기지 않은 것이 남았는지를 읽기만 하고 확인한다. 하나라도 걸리면 서비스를 그대로 두고 끝난다. 남은 것이 작업 기록이나 운영 변경 알림뿐이고 보이지 않아도 되면 `sudo CPC_LEAVE_RECORDS=1 bash install.sh …`로 설치한다. 계획이 남았으면 이 방법으로도 넘어가지 않는다.
+
+`/var/backups/cpc/`에는 MySQL의 사본이 들어가지 않는다. MySQL의 백업은 따로 한다.

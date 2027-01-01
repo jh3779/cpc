@@ -3,6 +3,7 @@
 # 사용: sudo bash install.sh <cpc-….tar.gz> <도메인>
 # 새 판이 뜨지 않거나 로그인이 꺼져 있거나 도중에 끊기면(SSH 끊김, Ctrl-C) 직전 판으로 되돌리고 실패로 끝난다.
 # 되돌릴 틈도 없이 끊겼으면(강제 종료, 재부팅) 다음 실행이 먼저 되돌린 뒤 설치한다.
+# 공용 DB로 켤 때 옮기지 않은 작업 기록이 남았으면 서비스를 멈추기 전에 끝난다. 화면에서 보이지 않아도 되면 앞에 CPC_LEAVE_RECORDS=1을 붙인다.
 set -euo pipefail
 die() { echo "멈춤: $*" >&2; exit 1; }
 
@@ -123,6 +124,7 @@ if [ ! -f "$release/.ready" ]; then
 fi
 # 서비스가 받을 환경 그대로(systemd가 파일을 읽는다) 새 판을 불러와 본다 — 빠진 패키지와 틀린 설정을 서비스를 멈추기 전에 찾는다.
 # 위의 확인은 글자로만 본 것이라, 서비스가 실제로 받는 값도 여기서 다시 본다. 그다음 DB만 임시 파일로 바꿔 운영 DB는 건드리지 않는다.
+# 공용 DB(SERVER_GUARD_DB)는 읽기만 한다: 접속되고 표가 있는지, 웹 DB에 옮기지 않은 것이 남았는지.
 systemd-run --quiet --wait --collect --pipe -p User=cpc -p PrivateTmp=yes -p EnvironmentFile="$env_file" \
   -p WorkingDirectory="$release/code/server_guard" -p Environment="PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1" \
   "$release/venv/bin/python" -c 'import os, sys, tempfile
@@ -133,7 +135,17 @@ if any(name.startswith("AWS_") for name in os.environ):
 os.environ["SERVER_GUARD_WEB_DB"] = tempfile.mkdtemp() + "/check.db"
 from server_guard import api
 if not api.AUTH.enabled or api.AUTH.public_origin != sys.argv[2]:
-    sys.exit("로그인이 꺼져 있거나 공개 주소가 도메인과 다르다")' "$db" "https://$domain" \
+    sys.exit("로그인이 꺼져 있거나 공개 주소가 도메인과 다르다")
+shared = os.environ.get("SERVER_GUARD_DB", "").strip()
+if shared and os.path.exists(sys.argv[1]):
+    from server_guard.db import Database
+    from server_guard.db_migrate import not_moved
+    try:
+        left = not_moved(Database(shared), sys.argv[1])
+    except Exception as error:
+        sys.exit(f"웹 DB와 공용 DB를 비교하지 못했다({type(error).__name__})")
+    if left["plan_owners"] or (any(left.values()) and sys.argv[3] != "1"):
+        sys.exit(f"공용 DB로 옮기지 않은 것이 남았다: {left} — deploy/oci/README.md 5절")' "$db" "https://$domain" "${CPC_LEAVE_RECORDS:-}" \
   || die "이 환경 파일로는 새 판이 뜨지 않는다(서비스는 그대로 둔다)"
 install -d -m 0755 /etc/caddy
 sed "s/__DOMAIN__/$domain/" "$release/deploy/Caddyfile.template" > "$caddyfile.new"
