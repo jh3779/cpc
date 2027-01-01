@@ -11,6 +11,7 @@ write_record(out_dir, record) -> Path             <case_id>_arm<N>.json, 이미 
 - 기록의 모양과 `run_status` 기준은 `docs/02_technical-design/PoC-결과기록-형식-20261224.md`를 따른다.
 - 1안은 규칙이 확정하지 못한 필드만 묻고, 규칙 확정값은 덮지 않는다. **보낸 파일의 실제 줄이나 규칙이 준 줄**이 아닌 근거와 받을 수 없는 후보는 그것만 빼고, 남는 것이 없으면 필드를 버린다.
 - DB는 근거 줄에 **그 DB의 연결 코드나 접속 설정**이 있을 때만 확정한다(`poc_db_evidence`). 없으면 규칙의 후보와 함께 후보로 두고 `llm_field_rejected`를 남긴다.
+  연결 줄이 있어도 규칙이 DB를 하나로 정할 수 없다고 한 이유(redis를 뺀 DB가 둘 이상, 환경변수의 기본값, 환경을 골라야 쓰는 설정)가 있으면 똑같이 후보로 둔다.
 - 모델은 규칙 결과(확정값·후보·이유·근거)도 본다. 2안·3안의 모델이 분석 도구에서 받는 것과 같다(#595).
 - 사례별 예산은 `chat.budget`에 넣는다(사례마다 새 `Budget`). 상한에 닿으면 그 이유를 `stop_reason`에 적고, 비용은 예산 객체에서 읽는다. 예산이 없으면 비용은 null이다.
 - 파일 본문은 키 파일을 빼고, 비밀 이름은 남기고 값만 가려 보낸다(`poc_masking`, 2안·3안과 같은 함수). 실제 LLM 호출은 작업별 예산 승인(D-032) 뒤에만 한다.
@@ -397,8 +398,13 @@ def _proof(given: Any, lines: tuple[Lines, set[str]], tools: Sequence[Any] = ())
 
 
 def _unproven(options: list[dict[str, Any]], ruled: dict[str, Any], root: Path) -> bool:
-    """근거 줄 어디에도 자기 DB의 연결 코드나 접속 설정이 없는 후보가 있는지. 가리기 전의 파일을 읽는다(결과는 참·거짓뿐이다)."""
-    declared = {option["value"] for option in ruled["candidates"]} & SQL_ENGINES
+    """확정할 수 없는 답인지. 근거 줄 어디에도 자기 DB의 연결 코드나 접속 설정이 없는 후보가 있거나, 규칙이 DB를 정할 수 없다고 한 경우다.
+
+    연결 줄이 진짜여도 환경마다 다른 DB를 쓰면 하나로도 전부로도 확정할 수 없다. 가리기 전의 파일을 읽는다(결과는 참·거짓뿐이다)."""
+    found = {option["value"] for option in ruled["candidates"]}
+    if ruled["reason"] in ("env_default", "execution_condition_not_selected") or ruled["reason"] == "multiple_datastores" and len(found - {"redis"}) > 1:
+        return True
+    declared = found & SQL_ENGINES
 
     def shown(engine: str, entry: dict[str, Any]) -> bool:
         cited = range(entry["line_start"], entry["line_end"] + 1)

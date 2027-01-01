@@ -42,7 +42,7 @@ class Site:
 
     def install(self, monkeypatch, **over):
         monkeypatch.setattr(api.app.router, "routes", [r for r in api.app.router.routes if not _ours(r)])   # 앞서 붙인 것을 바꿔 끼운다
-        options = dict(auth=api.AUTH, store=self.store, owners=Owners(), manages=self.manages, make_sts=self.make_sts,
+        options = dict(auth=api.AUTH, store_for=lambda _github_id: self.store, owners=Owners(), manages=self.manages, make_sts=self.make_sts,
                        broker_principal_arn=aws.BROKER)
         api.app.include_router(oapi.build_router(**{**options, **over}))
         return self
@@ -393,7 +393,7 @@ def test_the_routes_are_not_on_the_server_yet():
 
 
 def test_wrong_settings_stop_at_startup(web):
-    options = dict(store=web.store, owners=Owners(), manages=web.manages, make_sts=web.make_sts)
+    options = dict(store_for=lambda _github_id: web.store, owners=Owners(), manages=web.manages, make_sts=web.make_sts)
     with pytest.raises(AuthConfigError):
         oapi.build_router(auth=WebAuth(enabled=False), broker_principal_arn=aws.BROKER, **options)
     with pytest.raises(OrgAwsError):

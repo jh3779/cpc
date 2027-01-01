@@ -23,9 +23,11 @@ connects(engine, path, text, lines, *, alone=False) -> bool
 from __future__ import annotations
 
 import configparser
+import io
 import json
 import re
 import secrets
+import tokenize
 import tomllib
 from bisect import bisect_right
 from collections.abc import Collection, Iterator, Mapping
@@ -143,7 +145,7 @@ def connects(engine: str, path: str, text: str, lines: Collection[int], *, alone
         source = _Source(text, suffix, set(lines))
         shown = source.names(known)
         unnamed = unnamed and not shown and source.unnamed()
-        code = _uncommented(_PY_COMMENT, text) if suffix == ".py" else source.imports
+        code = _without_python_comments(text) if suffix == ".py" else source.imports
     else:
         code = _uncommented(_HASH_TOKEN if docker else _CONFIG[suffix], text)
         pairs = list(_pairs("dockerfile" if docker else suffix, text, set(lines)))
@@ -590,6 +592,26 @@ def _listed(names: str, renamed: str) -> Iterator[Binding]:
         original, _, local = " ".join(part.split()).partition(renamed)
         if original:
             yield local or original, original
+
+
+def without_comments(place: str, text: str) -> str:
+    """주석을 지운 글. 줄 수는 그대로다. 파일의 종류를 모르면 그대로 돌려준다."""
+    suffix = PurePosixPath(place).suffix.lower()
+    if suffix == ".py":
+        return _without_python_comments(text)
+    return _uncommented(_SOURCE.get(suffix) or _CONFIG.get(suffix), text)
+
+
+def _without_python_comments(text: str) -> str:
+    """파이썬이 주석으로 읽는 것만 지운다. 파이썬으로 읽지 못하는 글은 글자 모양으로 가린다."""
+    lines = text.split("\n")
+    try:
+        starts = [token.start for token in tokenize.generate_tokens(io.StringIO(text).readline) if token.type == tokenize.COMMENT]
+    except (tokenize.TokenError, SyntaxError):
+        return _uncommented(_PY_COMMENT, text)
+    for row, column in starts:                                    # 주석은 늘 줄 끝까지다
+        lines[row - 1] = lines[row - 1][:column]
+    return "\n".join(lines)
 
 
 def _uncommented(token: re.Pattern[str] | None, text: str) -> str:

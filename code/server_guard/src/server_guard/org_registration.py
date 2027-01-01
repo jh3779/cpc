@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Protocol, TypeVar
@@ -92,6 +93,10 @@ class ConnectionStore(Protocol):
         External ID면 `CloudAccountConflict` — 끊은 연결의 계정 번호도 묶인 것으로 센다. 계정이 묶인 적 없는 등록 대기는 기관마다
         하나뿐이다 — 이 변경으로 둘이 되면 `ConnectionStateError`."""
 
+    def check_started(self, current: Connection) -> Callable[[str], None]:
+        """`current`를 점검하느라 AWS를 부르기 직전에 부른다. 예외를 내면 점검하지 않는다. 주는 함수에는 점검의 결과를 넘긴다 —
+        `passed`(통과), `failed`(어긋난 점이 있음), `error`(끝내지 못함)."""
+
     def resolve(self, org_ref: str, account_id: str) -> OrgCloudAccount:
         """그 기관이 지금 쓸 수 있는 연결의 기록. 등록 대기·끊김·다른 기관이면 `OrgAwsError`(어느 쪽인지 가르지 않는다)."""
 
@@ -126,8 +131,15 @@ def register(org_ref: str, connection_id: str, role_arns: Mapping[str, str], *, 
     issued = _call(lambda: owners.issued_owner_ids(org_ref), "발급 owner ID를 읽지 못해 점검을 시작하지 않았다")
     if _get(store, org_ref, connection_id) != current:       # 그사이 끊겼으면 역할을 맡지 않는다
         raise ConnectionStateError("그사이 연결이 바뀌었다 — 다시 시도한다")
-    check = check_connection(account, sts=sts, broker_principal_arn=broker_principal_arn, session_name=session_name, region=region,
-                             iam_factory=iam_factory, tagging_factory=tagging_factory, issued_owner_ids=issued)
+    finish = _call(lambda: store.check_started(current), "점검을 시작한다는 기록을 남기지 못해 점검하지 않았다")
+    try:
+        check = check_connection(account, sts=sts, broker_principal_arn=broker_principal_arn, session_name=session_name, region=region,
+                                 iam_factory=iam_factory, tagging_factory=tagging_factory, issued_owner_ids=issued)
+    except BaseException:
+        with suppress(Exception):                        # 기록하지 못해도 원래 오류를 알린다
+            finish("error")
+        raise
+    _call(lambda: finish("passed" if check.ok else "failed"), "점검의 결과를 남기지 못했다")
     if not check.ok:
         return Registration(current, check)
     return Registration(_swap(store, current, account=account, account_id=account.account_id, region=region, checked_at=now), check)
@@ -194,6 +206,9 @@ class InMemoryConnectionStore:
                 raise ConnectionStateError("이미 등록을 기다리는 새 연결이 있다 — 그 연결로 등록하거나 먼저 끊는다")
             self._unique(new)
             self._rows[new.connection_id] = new
+
+    def check_started(self, current: Connection) -> Callable[[str], None]:
+        return lambda _outcome: None
 
     def resolve(self, org_ref: str, account_id: str) -> OrgCloudAccount:
         for row in self.connections(org_ref):
