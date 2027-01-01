@@ -26,7 +26,7 @@ from typing import Any
 
 from .audit import FileAuditLog
 from .course_budget import KST
-from .course_settings import CourseNotFound, _lock_institution, _manager
+from .course_settings import CourseNotFound
 from .db import ENV_DB, Database, Transaction, timestamp
 from .org_audit import AUDIT_FILE, OrgAudit
 from .org_members import ACTIVE, ENV_STATE_DIR, MANAGER, STUDENT, save_user
@@ -310,6 +310,22 @@ class CourseInvites:
         with self._database.transaction() as tx:
             _lock_institution(tx, institution_id)                            # 끊긴 연결의 저장이 아직 끝나지 않았으면 여기서 기다린다
             return bool(tx.all(f"SELECT 1 AS found FROM {where}", (value,)))
+
+
+def _lock_institution(tx: Transaction, institution_id: str) -> None:
+    """회원·과정을 바꾸는 쪽이 모두 기관 행을 먼저 잠근다."""
+    if tx.one("SELECT institution_id FROM institutions WHERE institution_id = ?" + tx.for_update, (institution_id,)) is None:
+        raise CourseNotFound("institution")
+
+
+def _manager(tx: Transaction, institution_id: str, github_id: int) -> dict[str, str]:
+    """지금 그 기관의 담당이면 감사 기록에 적을 사람을 준다. 기관 행을 잠근 뒤에 부른다."""
+    row = tx.one("SELECT member_id, institution_id, role, status FROM members WHERE institution_id = ? AND github_id = ?",
+                 (institution_id, github_id))
+    # MySQL은 끝의 빈칸을 무시하고 찾으므로 기관 번호를 다시 대조한다
+    if row is None or (row["institution_id"], row["role"], row["status"]) != (institution_id, MANAGER, ACTIVE):
+        raise CourseNotFound("manager")
+    return {"actor_id": row["member_id"], "actor_role": row["role"], "institution_id": institution_id}
 
 
 # 초대에 적힌 기관과 과정의 기관이 다르면 없는 초대로 본다. DB는 이것을 막지 못한다(D-154 ⑤).
