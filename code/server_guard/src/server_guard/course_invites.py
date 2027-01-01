@@ -33,6 +33,7 @@ from .course_settings import CourseNotFound
 from .db import ENV_DB, Database, Transaction, timestamp
 from .org_audit import AUDIT_FILE, OrgAudit
 from .org_members import ACTIVE, ENV_STATE_DIR, MANAGER, STUDENT, save_user
+from .web_history import ENV_WEB_DB
 
 _log = logging.getLogger(__name__)
 MAX_NAME, MAX_NAMES, MAX_SEATS, WRONG_NAMES = 100, 500, 1000, 5
@@ -457,12 +458,16 @@ def _hash(token: str) -> str:
 
 
 def from_env(env) -> CourseInvites | None:
-    """공용 DB와 감사 기록 폴더가 모두 있어야 한다. 감사 기록이 깨졌으면 서버를 시작하지 않는다."""
-    url, state = env.get(ENV_DB, "").strip(), env.get(ENV_STATE_DIR, "").strip()
-    if not url or not state:
+    """공용 DB와 감사 기록 폴더가 모두 있어야 한다. 감사 기록이 깨졌으면 서버를 시작하지 않는다.
+
+    폴더는 기관 연결 등록(`org_registration_server`)과 같다: `SERVER_GUARD_WEB_STATE_DIR`, 없으면 로그인 DB(`SERVER_GUARD_WEB_DB`)의 폴더.
+    """
+    url, state, web_db = (env.get(name, "").strip() for name in (ENV_DB, ENV_STATE_DIR, ENV_WEB_DB))
+    if not url or not (state or web_db):
         return None
-    Path(state).mkdir(mode=0o700, parents=True, exist_ok=True)
-    invites = CourseInvites(Database(url), FileAuditLog(Path(state) / AUDIT_FILE, lambda: datetime.now(timezone.utc)))
+    folder = Path(state).expanduser() if state else Path(web_db).expanduser().parent
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    invites = CourseInvites(Database(url), FileAuditLog(folder / AUDIT_FILE, lambda: datetime.now(timezone.utc)))
     try:
         invites.forget_ended()
     except Exception as error:                     # 지우기는 다음에 명단이나 링크를 열 때 다시 한다. 드라이버 문구에는 접속 정보가 있을 수 있다

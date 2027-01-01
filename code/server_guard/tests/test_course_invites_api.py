@@ -335,3 +335,8 @@ def test_the_store_needs_the_shared_database_and_a_place_for_the_records(empty, 
     empty.initialize_schema()
     store = ci.from_env({"SERVER_GUARD_DB": url, om.ENV_STATE_DIR: state})
     assert json.loads(json.dumps(store._audit._log.entries)) == []
+    login = tmp_path / "login"                                                 # 공개 서버는 상태 폴더 없이 로그인 DB만 준다
+    store = ci.from_env({"SERVER_GUARD_DB": url, "SERVER_GUARD_WEB_DB": str(login / "web.db")})
+    assert store._audit._log.path == login / om.AUDIT_FILE
+    both = ci.from_env({"SERVER_GUARD_DB": url, "SERVER_GUARD_WEB_DB": str(login / "web.db"), om.ENV_STATE_DIR: state})
+    assert both._audit._log.path == tmp_path / "state" / om.AUDIT_FILE

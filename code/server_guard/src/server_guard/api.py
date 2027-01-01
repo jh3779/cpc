@@ -1881,7 +1881,7 @@ app.include_router(org_members_api.router(lambda: ORG_MEMBERS, _uid, _require_cu
 from . import course_invites, course_invites_api  # noqa: E402
 
 _NO_FOLDER = "여러 사람이 쓰는 서버에서는 서버 폴더 경로 분석을 쓰지 않아요 — 폴더를 끌어다 놓아 주세요."
-COURSE_INVITES = course_invites.from_env(os.environ) if AUTH.enabled else None    # `SERVER_GUARD_DB`와 `SERVER_GUARD_WEB_STATE_DIR`가 있을 때만
+COURSE_INVITES = course_invites.from_env(os.environ) if AUTH.enabled else None    # `SERVER_GUARD_DB`와 감사 기록 폴더가 있을 때만
 
 
 def _keep_state(res: Response, state: str) -> None:
