@@ -8,6 +8,7 @@
 - 바꾸는 일은 모두 기관 행을 먼저 잠근 한 트랜잭션에서 하고 감사 기록을 남긴다(`org_audit`). 기록에는 이름과 계정 이름을 넣지 않는다.
   다만 이름을 틀린 횟수는 기록 없이 세고, 막을 때만 기록한다.
 - 링크의 비밀값은 만든 직후 한 번만 주고 해시만 둔다. 날짜는 한국 시간이고 마지막 날도 든다.
+- 저장이 끊겼을 때, 이름 빼기와 막힘 풀기는 행이 지워졌는지만 본다. 그사이 다른 담당이 같은 일을 하면 둘 다 성공으로 남을 수 있다.
 - 과정이 끝나면 그 과정의 가입 시도 기록을 지운다(서버를 켤 때, 명단이나 링크를 열 때).
 
 아직 하지 않는 것: 과정에서 제외하기와 다시 허용하기, 팀 만들기. 명단의 이름을 언제 지울지는 정하지 않았다.
@@ -174,7 +175,9 @@ class CourseInvites:
 
     def cancel(self, institution_id: str, course_id: str, invite_id: str, *, github_id: int) -> dict[str, Any]:
         """이미 가입한 사람은 그대로 남는다. 이미 취소한 링크를 다시 취소해도 된다."""
+        cancelled_at = None                                                  # 이번 요청이 적은 시각
         def close(tx: Transaction, course: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+            nonlocal cancelled_at
             row = _invite(tx, "invite_id", invite_id)
             if row is None or row["course_id"] != course_id:
                 raise Refused(404, "그 초대를 찾을 수 없어요.")
@@ -183,11 +186,12 @@ class CourseInvites:
                 return self._line(row, joined), None
             if self._line(row, joined)["state"] == EXPIRED:
                 raise Refused(409, "이미 기한이 지난 초대예요.")
-            tx.execute("UPDATE invites SET cancelled_at = ? WHERE invite_id = ?", (timestamp(self._now()), invite_id))
+            cancelled_at = timestamp(self._now())
+            tx.execute("UPDATE invites SET cancelled_at = ? WHERE invite_id = ?", (cancelled_at, invite_id))
             return self._line(_invite(tx, "invite_id", invite_id), joined), {"invite_id": invite_id}
 
-        def saved(_: dict[str, Any]) -> bool:
-            return self._exists(institution_id, "invites WHERE cancelled_at IS NOT NULL AND invite_id = ?", invite_id)
+        def saved(_: dict[str, Any]) -> bool | None:
+            return self._stamped(institution_id, "invites", "cancelled_at", "invite_id", invite_id, cancelled_at)
         return self._change("invite_cancelled", institution_id, course_id, github_id, close, saved)
 
     # ---- 가입 ----
@@ -210,10 +214,10 @@ class CourseInvites:
     def join(self, invite: OpenInvite, github_id: int, login: str, *, name: str, stop_at_90: bool, text_version: str) -> str | None:
         """GitHub 로그인이 끝난 사람을 가입시킨다. 못 했으면 화면에 보낼 이유 코드를 준다."""
         membership_id = "cm_" + secrets.token_hex(12)
-        blocked_id = None                                                    # 이번에 막은 시도 기록
+        blocked_id = blocked_at = None                                       # 이번에 막은 시도 기록과 적은 시각
 
         def work(tx: Transaction, _number: str) -> tuple[str | None, dict[str, Any] | None]:
-            nonlocal blocked_id
+            nonlocal blocked_id, blocked_at
             _lock_institution(tx, invite.institution_id)
             row = _invite(tx, "invite_id", invite.invite_id)                # 로그인하는 사이 바뀌었을 수 있어 잠근 뒤 다시 읽는다
             if row is None:
@@ -231,7 +235,8 @@ class CourseInvites:
             if entry is None or entry["closed_at"] is not None or tx.all(
                     "SELECT course_membership_id FROM course_memberships WHERE roster_entry_id = ? AND is_active = 1",
                     (entry["roster_entry_id"],)):
-                blocked_id, blocked = _count_wrong_name(tx, course_id, github_id, login, attempt, timestamp(now))
+                blocked_at = timestamp(now)
+                blocked_id, blocked = _count_wrong_name(tx, course_id, github_id, login, attempt, blocked_at)
                 return (("invite_blocked", {**seen, "result": "blocked", "course_join_attempt_id": blocked_id})
                         if blocked else ("invite_name", None))
             member_id = _save_student(tx, invite.institution_id, github_id, login, member, timestamp(now))
@@ -246,10 +251,8 @@ class CourseInvites:
         def saved(reason: str | None) -> bool | None:
             if reason is None:
                 return self._exists(invite.institution_id, "course_memberships WHERE course_membership_id = ?", membership_id)
-            with self._database.transaction() as tx:
-                _lock_institution(tx, invite.institution_id)
-                row = tx.one("SELECT blocked_at FROM course_join_attempts WHERE course_join_attempt_id = ?", (blocked_id,))
-                return None if row is None else row["blocked_at"] is not None     # 행이 없으면 그사이 풀렸는지 알 수 없다
+            return self._stamped(invite.institution_id, "course_join_attempts", "blocked_at", "course_join_attempt_id",
+                                 blocked_id, blocked_at)
         return self._audit.change("student_join", work, saved, unknown=_UNKNOWN)
 
     def _why_not(self, tx: Transaction, invite: dict[str, Any], member: dict[str, Any] | None,
@@ -309,6 +312,16 @@ class CourseInvites:
             result, details = fn(tx, {**_course(tx, institution_id, course_id), **who})
             return result, None if details is None else {**who, "course_id": course_id, **details}
         return self._audit.change(code, work, saved, unknown=_UNKNOWN)
+
+    def _stamped(self, institution_id: str, table: str, column: str, key: str, value: str, mine: str) -> bool | None:
+        """`column`에 이번 요청이 적은 시각이 있으면 저장된 것이고 비어 있으면 저장되지 않은 것이다.
+        다른 시각이거나 행이 없으면 다른 요청이 손댄 것이라 알 수 없다."""
+        with self._database.transaction() as tx:
+            _lock_institution(tx, institution_id)
+            row = tx.one(f"SELECT {column} AS at FROM {table} WHERE {key} = ?", (value,))
+        if row is None:
+            return None
+        return False if row["at"] is None else True if row["at"] == mine else None
 
     def _exists(self, institution_id: str, where: str, value: str) -> bool:
         with self._database.transaction() as tx:
