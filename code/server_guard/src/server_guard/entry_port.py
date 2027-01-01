@@ -433,6 +433,11 @@ def _js_declaration(code: str, name: str, used_at: int) -> re.Match | None:
 
 
 def _js_ports(text: str, path: str) -> list[Finding]:
+    return [_js_value(expression, original, [evidence(path, line)]) for expression, original, line in _js_sites(text)]
+
+
+def _js_sites(text: str) -> list[tuple[str, str, int]]:
+    """`.listen(…)`에 준 포트 식의 (주석·문자열을 가린 식, 원문, 줄)."""
     code, found = _mask_noise(text), []
     for call in re.finditer(r"\.listen\s*\(", code):
         depth, end = 0, call.end()
@@ -455,7 +460,7 @@ def _js_ports(text: str, path: str) -> list[Finding]:
             if declared:
                 start, line = declared.start(1), _line_of(text, declared.start(1))
                 expression = declared.group(1).strip()
-        found.append(_js_value(expression, text[start:start + len(expression)], [evidence(path, line)]))
+        found.append((expression, text[start:start + len(expression)], line))
     return found
 
 
@@ -524,6 +529,11 @@ def _single_assignments(tree: ast.AST, scopes: dict[ast.AST, ast.AST | None]) ->
 
 
 def _python_ports(text: str, path: str) -> list[Finding]:
+    return [_python_value(value, visible, [evidence(path, value.lineno)]) for value, visible in _python_sites(text)]
+
+
+def _python_sites(text: str) -> list[tuple[ast.expr, dict[str, ast.expr]]]:
+    """`uvicorn.run(…)`·`app.run(…)`에 준 `port` 식과, 그 자리에서 보이는 한 번만 대입한 이름들."""
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError):
@@ -538,7 +548,7 @@ def _python_ports(text: str, path: str) -> list[Finding]:
         value = next((k.value for k in node.keywords if k.arg == "port"), None)
         if value is not None and (owner == "uvicorn" or owner.endswith("app")):
             visible = {name: bound for name, (bound, scope) in single.items() if scope is None or scope is scopes[node]}
-            found.append(_python_value(value, visible, [evidence(path, value.lineno)]))
+            found.append((value, visible))
     return found
 
 
@@ -687,3 +697,38 @@ def analyze_entry_port(service_root: str | Path, start_field: dict[str, Any]) ->
     if len(commands) == 1 and settled:
         return _response(entries[0], ports[0], errors)
     return _response(_merge(entries, settled), _merge(ports, settled), errors)
+
+
+# ---- 분석 결과 형식(`analysis_execution`)이 쓰는 것. 위의 판정은 바꾸지 않는다. ----
+command_shape = _command_shape
+_JS_ENVIRONMENT = re.compile(r"""process\.env(?:\.(\w+)|\[\s*["'`](\w+)["'`]\s*\])""")
+_PLACEHOLDER = re.compile(r"[=:]\s*[\"']?\$\{([^:}]+)(?::.*)?\}")
+
+
+def port_environment(text: str, path: str, line: int) -> tuple[str | None, int] | None:
+    """포트의 근거 줄(`line`)이 환경변수로 정하는 포트면 (그 이름, 환경변수를 읽는 줄). 이름을 모르면 None이고, 환경변수가 아니면 통째로 None이다."""
+    if path.endswith((".properties", ".yml", ".yaml")):
+        found = _PLACEHOLDER.search(text.split("\n")[line - 1])
+        return (found.group(1).strip(), line) if found else None
+    if not path.endswith(".py"):
+        for expression, original, at in _js_sites(text):
+            if at == line and "process.env" in expression:
+                named = _JS_ENVIRONMENT.search(original)
+                return (named.group(1) or named.group(2) if named else None), line
+        return None
+    for value, visible in _python_sites(text):
+        if value.lineno == line and (read := _environment_read(value, visible)) is not None:
+            name = read.args[0] if isinstance(read, ast.Call) else read.slice
+            return (name.value if isinstance(name, ast.Constant) and isinstance(name.value, str) else None), read.lineno
+    return None
+
+
+def _environment_read(node: ast.expr, assigned: dict[str, ast.expr], depth: int = 0) -> ast.Call | ast.Subscript | None:
+    """`_python_value`와 같은 순서로 풀어, 환경변수를 읽는 식을 찾는다."""
+    if isinstance(node, ast.Call) and ast.unparse(node.func) == "int" and node.args:
+        return _environment_read(node.args[0], assigned, depth)
+    if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+        node = node.values[0]
+    if _is_environment(node)[0] and (isinstance(node, ast.Subscript) or node.args):
+        return node
+    return _environment_read(assigned[node.id], assigned, 1) if isinstance(node, ast.Name) and depth == 0 and node.id in assigned else None
