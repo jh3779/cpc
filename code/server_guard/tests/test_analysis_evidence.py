@@ -74,9 +74,19 @@ def test_a_column_outside_the_agreed_ones_is_refused_without_repeating_its_conte
 
 
 def test_with_id_fills_every_column_and_leaves_the_input_alone():
-    row = {"type": "user_answer", "key": "svc-01:needs.db"}
+    row = {name: value for name, value in _row().items() if name != "key"}
+    before = dict(row)
     assert list(with_id(row)) == ["evidence_id", "source_id", "path", "line_start", "line_end", "type", "key"]
-    assert with_id(row)["path"] is None and row == {"type": "user_answer", "key": "svc-01:needs.db"}
+    assert with_id(row)["key"] is None and row == before
+
+
+def test_user_answer_has_only_its_number_type_and_key():
+    """저장소의 자리가 없는 근거다. 빈 칸을 null로 준 것도 같은 모양이 되어 모듈끼리 어긋나지 않는다."""
+    short = {"type": "user_answer", "key": "svc-01:needs.db"}
+    filled = {"source_id": None, "path": None, "line_start": None, "line_end": None, **short}
+    answer = with_id(short)
+    assert answer == with_id(filled) and list(answer) == ["evidence_id", "type", "key"]
+    assert merge_evidence([answer], [{"evidence_id": answer["evidence_id"], **filled}]) == [answer]
 
 
 def test_merging_keeps_one_row_per_number_in_the_order_they_came():

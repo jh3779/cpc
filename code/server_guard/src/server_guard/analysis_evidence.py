@@ -32,8 +32,9 @@ def evidence_id(row: Mapping[str, Any]) -> str:
 
 
 def with_id(row: Mapping[str, Any]) -> dict[str, Any]:
-    """번호를 붙이고 모든 칸을 채운 새 근거. 없는 칸은 null로 적는다."""
-    return {"evidence_id": evidence_id(row), **{name: row.get(name) for name in COLUMNS}}
+    """번호를 붙인 새 근거. 없는 칸은 null로 적는다. 사용자의 답은 저장소의 자리가 없으므로 `type`과 `key`만 적는다."""
+    names = ("type", "key") if row.get("type") == USER_ANSWER else COLUMNS
+    return {"evidence_id": evidence_id(row), **{name: row.get(name) for name in names}}
 
 
 def merge_evidence(*groups: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
