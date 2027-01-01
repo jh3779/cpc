@@ -41,7 +41,6 @@ _NODE_EVAL = frozenset({"-e", "--eval", "-p", "--print"})
 _PROJECT_OPTION = re.compile(r"""(?:^|\s)(?:-p|--project)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))""")
 _CHANGE_FOLDER = re.compile(r"\s*cd\s+(\S+)\s*")
 _TSC_PROGRAMS = {"tsc", "vue-tsc"}
-_RUNNERS = {"npx", "pnpm", "pnpx", "yarn", "bunx", "bun", "exec", "run", "cross-env", "--yes", "-y", "--no-install"}     # 프로그램 앞에 붙는 말
 _JSONC = re.compile(r'("(?:\\.|[^"\\\n])*"?)|//[^\n]*|/\*(?:.*?\*/|.*)|,(?=(?:\s|//[^\n]*\n|/\*.*?\*/)*[}\]])', re.S)   # 주석과 끝 쉼표. 닫히지 않은 것은 한 번에 넘긴다
 _TS_SOURCES = {".js": (".ts", ".tsx"), ".mjs": (".mts",), ".cjs": (".cts",)}
 _C_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`', re.S)
@@ -205,10 +204,10 @@ def build_projects(command: Any) -> list[str]:
         if moved := _CHANGE_FOLDER.fullmatch(part):                      # `cd backend && tsc`
             folder = posixpath.join(folder, moved[1].strip("\"'"))
             continue
-        program = next((word for word in part.split() if word not in _RUNNERS and "=" not in word), "")
-        if posixpath.basename(program) not in _TSC_PROGRAMS:              # `mkdir -p`의 `-p`는 설정 경로가 아니다
+        compiler = next((word for word in re.finditer(r"\S+", part) if posixpath.basename(word[0].strip("\"'")) in _TSC_PROGRAMS), None)
+        if compiler is None:                                              # `mkdir -p`의 `-p`는 설정 경로가 아니다
             continue
-        named = [found[1] or found[2] or found[3] for found in _PROJECT_OPTION.finditer(part)]
+        named = [found[1] or found[2] or found[3] for found in _PROJECT_OPTION.finditer(part, compiler.end())]
         if not named and folder != ".":
             named = ["tsconfig.json"]
         for name in named:
@@ -250,7 +249,7 @@ def _tsc_folder(reader: _Reader, config: str, key: str, seen: tuple[str, ...] = 
         if isinstance(parent, str) and parent.startswith("."):           # 패키지에서 물려받은 설정은 읽지 않는다
             name = posixpath.normpath(posixpath.join(posixpath.dirname(config), parent))
             if found := _tsc_folder(reader, name if name.endswith(".json") else f"{name}.json", key, (*seen, config)):
-                return found[0], [evidence(config, _line_of(clean, max(clean.find('"extends"'), 0))), *found[1]]
+                return found[0], [evidence(config, _line_of(clean, written.start() if (written := re.search(r'"extends"\s*:', clean)) else 0)), *found[1]]
     return None
 
 

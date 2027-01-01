@@ -462,10 +462,18 @@ def test_every_config_on_the_way_to_the_folders_is_evidence(tmp_path):
     assert {e["path"] for c in entry["candidates"] for e in c["evidence"]} >= {"tsconfig.json", "config/output.json", "config/mid.json", "config/base.json"}
 
 
+def test_the_extends_evidence_is_the_line_of_the_key(tmp_path):
+    entry, _ = _built(tmp_path, {"tsconfig.json": '{\n  "exclude": ["extends"],\n  "extends": "./base.json"\n}\n',
+                                 "base.json": '{"compilerOptions": {"rootDir": "src", "outDir": "dist"}}'})
+    assert {e["line_start"] for c in entry["candidates"] for e in c["evidence"] if e["path"] == "tsconfig.json"} == {3}, entry
+
+
 @pytest.mark.parametrize(("command", "configs"), [
     ("cd backend && mkdir -p configs && tsc", ["backend/tsconfig.json"]), ("mkdir -p dist && cp -p a b", []),
     ("npx tsc -p a.json && yarn run vue-tsc --project b.json", ["a.json", "b.json"]),
     ("NODE_ENV=production node_modules/.bin/tsc -p c.json", ["c.json"]),
+    ('"tsc" --project d.json', ["d.json"]), ("npm exec -- tsc --project e.json", ["e.json"]), ("node node_modules/typescript/bin/tsc -p f.json", ["f.json"]),
+    ("mkdir -p out/tsc", []), ("node gen.js -p g.json && tsc", []),
 ])
 def test_only_the_project_option_of_the_typescript_compiler_is_read(command, configs):
     assert entry_port.build_projects(command) == configs
