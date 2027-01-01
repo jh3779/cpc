@@ -16,7 +16,7 @@ from .org_aws import CloudAccountStore, ConnectionCheck, OrgAwsError, OrgCloudAc
 
 
 class OwnerIdDirectory(Protocol):
-    """서비스가 기관에 발급한 owner ID를 주는 쪽의 약속(저장 구현은 아직 없다)."""
+    """서비스가 기관에 발급한 owner ID를 주는 쪽의 약속. 공용 DB 구현은 `org_registration_server.SharedOwnerIds`다."""
 
     def issued_owner_ids(self, org_ref: str) -> frozenset[str]:
         """그 기관에 발급한 ID 전부. 첫 연결이면 빈 집합, **읽지 못하면 예외**다."""
