@@ -5,6 +5,7 @@
 - 「계정이 묶인 적 없는 등록 대기는 기관마다 하나」는 기관 행을 잠근 뒤에 본다. 쓰기는 모두 기관 행을 먼저 잠근다.
 - 통과한 점검의 결과와 시각이 다 있고 역할·템플릿·접두어가 지금 규칙에 맞는 행만 쓸 수 있는 연결이다. 나머지는 등록을 기다리는 것으로
   보인다 — 옛 DB에서 옮긴 연결(점검 기록이 없다)도 새 점검을 통과해야 쓴다.
+- 서버는 `RecordedConnectionStore`로 쓴다. 누가 바꿨는지를 감사 기록에 남기지 못하면 저장하지 않는다(`org_audit`).
 - 끊을 때는 달라진 칸만 쓴다. 지금 규칙으로 읽지 못하는 행의 역할 ARN과 점검 결과도 남고, 다시 열 때 비운다.
 
 `binding`·`hold`는 `org_session.OrgCloud`의 `resolve_plan`·`hold_connection` 자리에 넣는다. 둘 다 같은 표(소속·계획·연결·기관)를 읽는다.
@@ -19,10 +20,14 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from datetime import datetime
 from typing import Any
+from uuid import uuid4
 
+from .audit import FileAuditLog
 from .db import Database, Duplicate, Transaction
 from .discord_delivery_shared import timestamp
+from .org_audit import OrgAudit
 from .org_aws import PURPOSES, CloudAccountConflict, OrgAwsError, OrgCloudAccount
+from .org_members import ACTIVE, MANAGER
 from .org_read_guard import ReadBinding
 from .org_registration import Connection, ConnectionNotFound, ConnectionStateError
 
@@ -42,20 +47,22 @@ class SharedConnectionStore:
         self._database = database
 
     def open_pending(self, new: Connection) -> Connection:
-        try:
-            with self._database.transaction() as tx:
-                prefix = self._lock_institution(tx, new.org_ref)
-                if prefix is None:
-                    tx.execute("UPDATE institutions SET tag_prefix = ? WHERE institution_id = ?", (new.tag_prefix, new.org_ref))
-                elif prefix != new.tag_prefix:
-                    raise ConnectionStateError("이 기관의 태그 접두어와 다르다 — 접두어는 정한 뒤 바꾸지 않는다")
-                waiting = tx.one(_SELECT + _WAITING, (new.org_ref,))
-                if waiting is not None:
-                    return _connection(waiting)
+        def add(tx: Transaction) -> tuple[Connection, bool]:
+            prefix = self._lock_institution(tx, new.org_ref)
+            if prefix is None:
+                tx.execute("UPDATE institutions SET tag_prefix = ? WHERE institution_id = ?", (new.tag_prefix, new.org_ref))
+            elif prefix != new.tag_prefix:
+                raise ConnectionStateError("이 기관의 태그 접두어와 다르다 — 접두어는 정한 뒤 바꾸지 않는다")
+            waiting = tx.one(_SELECT + _WAITING, (new.org_ref,))
+            if waiting is not None:
+                return _connection(waiting), False
+            try:
                 tx.insert("cloud_accounts", cloud_account_id=new.connection_id, institution_id=new.org_ref, provider="aws", **_columns(new))
-                return new
-        except Duplicate:
-            raise CloudAccountConflict("이미 있는 연결 ID거나 다른 연결이 쓰는 External ID다 — 연결마다 새로 발급한다") from None
+            except Duplicate:
+                raise CloudAccountConflict("이미 있는 연결 ID거나 다른 연결이 쓰는 External ID다 — 연결마다 새로 발급한다") from None
+            return new, True
+
+        return self._change(new, add)
 
     def get(self, org_ref: str, connection_id: str) -> Connection:
         with self._database.transaction() as tx:
@@ -69,25 +76,36 @@ class SharedConnectionStore:
             return [_connection(row) for row in tx.all(_SELECT + " ORDER BY c.cloud_account_id", (org_ref,))]
 
     def swap(self, new: Connection, *, expected_version: int) -> None:
-        columns = _columns(new)
-        try:
-            with self._database.transaction() as tx:
-                self._lock_institution(tx, new.org_ref)
-                row = tx.one(_SELECT + " AND c.cloud_account_id = ?", (new.org_ref, new.connection_id))
-                if row is None:
-                    raise ConnectionNotFound()
-                if row["connection_version"] != expected_version or new.version != expected_version + 1:
-                    raise ConnectionStateError("그사이 연결이 바뀌었다 — 다시 시도한다")
-                if new.account_id is None and new.disconnected_at is None and tx.all(
-                        _SELECT + _WAITING + " AND c.cloud_account_id <> ?", (new.org_ref, new.connection_id)):
-                    raise ConnectionStateError("이미 등록을 기다리는 새 연결이 있다 — 그 연결로 등록하거나 먼저 끊는다")
-                if new.disconnected_at is not None:                       # 읽지 못한 칸을 지우지 않게, 읽은 것과 달라진 칸만 쓴다
-                    seen = _columns(_connection(row))
-                    columns = {name: value for name, value in columns.items() if value != seen[name]}
+        def write(tx: Transaction) -> tuple[Connection, bool]:
+            self._lock_institution(tx, new.org_ref)
+            row = tx.one(_SELECT + " AND c.cloud_account_id = ?", (new.org_ref, new.connection_id))
+            if row is None:
+                raise ConnectionNotFound()
+            if row["connection_version"] != expected_version or new.version != expected_version + 1:
+                raise ConnectionStateError("그사이 연결이 바뀌었다 — 다시 시도한다")
+            if new.account_id is None and new.disconnected_at is None and tx.all(
+                    _SELECT + _WAITING + " AND c.cloud_account_id <> ?", (new.org_ref, new.connection_id)):
+                raise ConnectionStateError("이미 등록을 기다리는 새 연결이 있다 — 그 연결로 등록하거나 먼저 끊는다")
+            columns = _columns(new)
+            if new.disconnected_at is not None:                          # 읽지 못한 칸을 지우지 않게, 읽은 것과 달라진 칸만 쓴다
+                seen = _columns(_connection(row))
+                columns = {name: value for name, value in columns.items() if value != seen[name]}
+            try:
                 tx.execute(f"UPDATE cloud_accounts SET {', '.join(f'{name} = ?' for name in columns)} WHERE cloud_account_id = ?",
                            (*columns.values(), new.connection_id))
-        except Duplicate:                                                # DB의 문구에는 계정 번호가 들어 있어 잇지 않는다
-            raise CloudAccountConflict("이 AWS 계정이나 External ID는 이미 다른 연결에 묶여 있다") from None
+            except Duplicate:                                            # DB의 문구에는 계정 번호가 들어 있어 잇지 않는다
+                raise CloudAccountConflict("이 AWS 계정이나 External ID는 이미 다른 연결에 묶여 있다") from None
+            return new, True
+
+        self._change(new, write)
+
+    def check_started(self, current: Connection) -> Callable[[str], None]:
+        return lambda _outcome: None
+
+    def _change(self, new: Connection, work: Callable[[Transaction], tuple[Connection, bool]]) -> Connection:
+        """`work(tx)`는 (돌려줄 연결, 바꿨는지)를 준다."""
+        with self._database.transaction() as tx:
+            return work(tx)[0]
 
     def resolve(self, org_ref: str, account_id: str) -> OrgCloudAccount:
         with self._database.transaction() as tx:
@@ -139,6 +157,67 @@ class SharedConnectionStore:
         if row is None:
             raise ConnectionNotFound()
         return row["tag_prefix"]
+
+
+class RecordedConnectionStore(SharedConnectionStore):
+    """담당 기관 회원 한 사람이 쓰는 저장소. 바꿀 때마다 그 사람의 회원 번호를 `org_changed`로 남긴다. `github_id`는 요청한 사람의 GitHub 숫자 ID다.
+
+    기관 행을 잠근 채 담당인지 다시 보므로, 저장하는 순간에 담당이 아니면 `ConnectionNotFound`다. 바뀐 것이 없으면 남기지 않는다.
+    기록에는 연결 번호와 판만 넣는다. External ID·계정 번호·역할 ARN은 넣지 않는다(D-141 ④).
+
+    기록한 뒤 저장을 확정하기 전에 프로세스가 죽으면 저장되지 않은 변경의 줄이 남는다. 판은 저장될 때만 1 오르므로 DB와 대조하면 가려진다:
+    DB의 판보다 높은 줄(또는 DB에 없는 연결의 줄)은 저장되지 않았고, 같은 연결에 판이 같은 줄이 여럿이면 `cancelled`가 붙지 않은 마지막 줄이 저장된 것이다.
+
+    점검은 `connection_check_started`와 그 결과(`connection_check_passed`·`_failed`·`_error`)를 같은 `request_id`로 남긴다.
+    결과가 없는 점검은 끝나기 전에 멈춘 것이고, AWS를 불렀을 수 있다."""
+
+    def __init__(self, database: Database, audit: FileAuditLog, github_id: int) -> None:
+        super().__init__(database)
+        self._log, self._audit, self._github_id = audit, OrgAudit(database, audit), github_id
+
+    def check_started(self, current: Connection) -> Callable[[str], None]:
+        with self._database.transaction() as tx:
+            who = self._manager(tx, current.org_ref)
+        number, details = uuid4().hex, {**who, "connection_id": current.connection_id, "connection_version": current.version}
+
+        def record(step: str) -> None:
+            self._log.append("org_changed", request_id=number, actor="human", code=f"connection_check_{step}", details=details)
+        record("started")
+        return record
+
+    def _change(self, new: Connection, work: Callable[[Transaction], tuple[Connection, bool]]) -> Connection:
+        def recorded(tx: Transaction, _number: str) -> tuple[Connection, dict[str, Any] | None]:
+            self._lock_institution(tx, new.org_ref)                      # 회원을 바꾸는 쪽도 이 행을 먼저 잠근다
+            who = self._manager(tx, new.org_ref)
+            result, changed = work(tx)
+            return result, {**who, "connection_id": new.connection_id, "connection_version": new.version} if changed else None
+
+        return self._audit.change(_code(new), recorded, lambda _: self._is_saved(new), unknown="연결을 저장했는지 확인하지 못했다")
+
+    def _manager(self, tx: Transaction, org_ref: str) -> dict[str, str]:
+        row = tx.one("SELECT member_id, institution_id, role, status FROM members WHERE institution_id = ? AND github_id = ?",
+                     (org_ref, self._github_id))
+        if row is None or (row["institution_id"], row["role"], row["status"]) != (org_ref, MANAGER, ACTIVE):   # MySQL은 끝의 빈칸을 무시하고 찾는다
+            raise ConnectionNotFound()
+        return {"actor_id": row["member_id"], "actor_role": row["role"], "institution_id": org_ref}
+
+    def _is_saved(self, new: Connection) -> bool | None:
+        with self._database.transaction() as tx:
+            self._lock_institution(tx, new.org_ref)                      # 끊긴 접속의 저장이 아직 끝나지 않았으면 여기서 기다린다
+            row = tx.one(_SELECT + " AND c.cloud_account_id = ?", (new.org_ref, new.connection_id))
+        if row is None or row["connection_version"] < new.version:
+            return False
+        if row["connection_version"] > new.version:                      # 그사이 또 바뀌었다. 이 변경이 그 앞에 있었는지는 알 수 없다
+            return None
+        return _columns(_connection(row)) == _columns(new)
+
+
+def _code(new: Connection) -> str:
+    if new.disconnected_at is not None:
+        return "connection_disconnected"
+    if new.account is not None:
+        return "connection_registered"
+    return "connection_opened" if new.version == 1 else "connection_reopened"
 
 
 def _columns(connection: Connection) -> dict[str, Any]:

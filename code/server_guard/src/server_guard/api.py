@@ -1897,3 +1897,10 @@ def _begin_login(res: Response, join: Callable[[int, str], str | None]) -> str:
 app.include_router(course_invites_api.manager_router(lambda: COURSE_INVITES, lambda: MANAGES_ORG, _uid, _require_current,
                                                      lambda token: f"{AUTH.public_url}/invite#{token}"))
 app.include_router(course_invites_api.student_router(lambda: COURSE_INVITES, lambda: AUTH.enabled, _begin_login))
+
+
+# ---- 기관 AWS 계정 연결의 등록(1.1.2, #316). 로그인·공용 DB·브로커 설정이 모두 있는 서버에만 붙는다(`org_registration_server`) ----
+from . import org_registration_server  # noqa: E402
+
+if (_org_registration := org_registration_server.from_env(os.environ, auth=AUTH, manages=MANAGES_ORG)) is not None:
+    app.include_router(_org_registration)
