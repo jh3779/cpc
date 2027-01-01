@@ -40,6 +40,8 @@ _NODE_EVAL = frozenset({"-e", "--eval", "-p", "--print"})
 # `tsc -p tsconfig.build.json`, `tsc --project './tsconfig.build.json'`
 _PROJECT_OPTION = re.compile(r"""(?:^|\s)(?:-p|--project)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))""")
 _CHANGE_FOLDER = re.compile(r"\s*cd\s+(\S+)\s*")
+_TSC_PROGRAMS = {"tsc", "vue-tsc"}
+_RUNNERS = {"npx", "pnpm", "pnpx", "yarn", "bunx", "bun", "exec", "run", "cross-env", "--yes", "-y", "--no-install"}     # 프로그램 앞에 붙는 말
 _JSONC = re.compile(r'("(?:\\.|[^"\\\n])*"?)|//[^\n]*|/\*(?:.*?\*/|.*)|,(?=(?:\s|//[^\n]*\n|/\*.*?\*/)*[}\]])', re.S)   # 주석과 끝 쉼표. 닫히지 않은 것은 한 번에 넘긴다
 _TS_SOURCES = {".js": (".ts", ".tsx"), ".mjs": (".mts",), ".cjs": (".cts",)}
 _C_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`', re.S)
@@ -196,15 +198,18 @@ def _node_target(reader: _Reader, rest: list[str]) -> tuple[str | None, str]:
 
 
 def build_projects(command: Any) -> list[str]:
-    """`build` 명령의 `-p`·`--project`가 가리키는 설정 파일(서비스 루트 기준). 폴더를 적었으면 그 안의 `tsconfig.json`이고, `cd`로 옮긴
+    """`build` 명령에서 `tsc`의 `-p`·`--project`가 가리키는 설정 파일(서비스 루트 기준). 폴더를 적었으면 그 안의 `tsconfig.json`이고, `cd`로 옮긴
     폴더를 반영한다. 서비스 폴더 밖은 뺀다."""
     paths, folder = [], "."
     for part in re.split(r"&&|\|\||;", command if isinstance(command, str) else ""):
         if moved := _CHANGE_FOLDER.fullmatch(part):                      # `cd backend && tsc`
             folder = posixpath.join(folder, moved[1].strip("\"'"))
             continue
+        program = next((word for word in part.split() if word not in _RUNNERS and "=" not in word), "")
+        if posixpath.basename(program) not in _TSC_PROGRAMS:              # `mkdir -p`의 `-p`는 설정 경로가 아니다
+            continue
         named = [found[1] or found[2] or found[3] for found in _PROJECT_OPTION.finditer(part)]
-        if not named and folder != "." and part.split()[:1] == ["tsc"]:
+        if not named and folder != ".":
             named = ["tsconfig.json"]
         for name in named:
             path = posixpath.normpath(posixpath.join(folder, name))
@@ -228,8 +233,8 @@ def _without_comments(text: str) -> str:
     return _JSONC.sub(lambda match: match.group(1) or re.sub(r"[^\n]", " ", match[0]), text)
 
 
-def _tsc_folder(reader: _Reader, config: str, key: str, seen: tuple[str, ...] = ()) -> tuple[str, str, int] | None:
-    """`config`나 그것이 `extends`한 설정에 적힌 `key` 폴더. (서비스 루트 기준 폴더, 적힌 설정 파일, 줄 번호)"""
+def _tsc_folder(reader: _Reader, config: str, key: str, seen: tuple[str, ...] = ()) -> tuple[str, list[dict[str, Any]]] | None:
+    """`config`나 그것이 `extends`한 설정에 적힌 `key` 폴더. (서비스 루트 기준 폴더, 거쳐 간 설정과 적힌 설정의 근거)"""
     if config.startswith(("/", "../")) or config in seen or len(seen) >= 5 or (text := reader.read(config)) is None:
         return None
     clean, data = _without_comments(text), _json_object(text)
@@ -239,13 +244,13 @@ def _tsc_folder(reader: _Reader, config: str, key: str, seen: tuple[str, ...] = 
         written = next(iter(re.findall(rf'"{key}"\s*:\s*"([^"\\]*)"', clean)), None)
     if isinstance(written, str):
         folder = posixpath.normpath(posixpath.join(posixpath.dirname(config), written))
-        return folder, config, _line_of(clean, max(clean.find(f'"{key}"'), 0))
+        return folder, [evidence(config, _line_of(clean, max(clean.find(f'"{key}"'), 0)))]
     parents = data.get("extends")
     for parent in reversed(parents if isinstance(parents, list) else [parents]):
         if isinstance(parent, str) and parent.startswith("."):           # 패키지에서 물려받은 설정은 읽지 않는다
             name = posixpath.normpath(posixpath.join(posixpath.dirname(config), parent))
             if found := _tsc_folder(reader, name if name.endswith(".json") else f"{name}.json", key, (*seen, config)):
-                return found
+                return found[0], [evidence(config, _line_of(clean, max(clean.find('"extends"'), 0))), *found[1]]
     return None
 
 
@@ -261,14 +266,14 @@ def _compiled(reader: _Reader, path: str, proof: list) -> dict[str, Any] | None:
             break
     else:
         return None
-    out, written_in, line = found
+    out, written = found
     base, root_dir = posixpath.dirname(config), _tsc_folder(reader, config, "rootDir")
     folders = [root_dir[0]] if root_dir else [posixpath.join(base, "src"), base]
     names = (posixpath.normpath(posixpath.join(folder, stem[len(out) + 1:])) + end for folder in folders for end in _TS_SOURCES[suffix])
     sources = [name for name in dict.fromkeys(names) if reader.read(name) is not None]
-    candidates = [{"value": path, "evidence": [*proof, evidence(written_in, line)]}]
+    candidates = [{"value": path, "evidence": [*proof, *written]}]
     if len(sources) == 1:
-        candidates.append({"value": sources[0], "evidence": [evidence(sources[0], 1)]})
+        candidates.append({"value": sources[0], "evidence": [evidence(sources[0], 1), *(root_dir[1] if root_dir else [])]})
     return field("candidate", candidates=candidates, reason="compiled_output")
 
 

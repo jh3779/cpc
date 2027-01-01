@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from server_guard import entry_port
 from server_guard.entry_port import analyze_entry_port
 from server_guard.poc_fields import field
 
@@ -451,6 +452,23 @@ def test_a_build_output_and_its_source_are_both_candidates(tmp_path, changes, va
     entry, port = _built(tmp_path, changes)
     assert (entry["status"], entry["reason"], [c["value"] for c in entry["candidates"]]) == ("candidate", "compiled_output", values), entry
     assert (port["status"], port["value"]) == ("confirmed", 4100)                      # 포트는 실행 파일에서 읽는다
+
+
+def test_every_config_on_the_way_to_the_folders_is_evidence(tmp_path):
+    entry, _ = _built(tmp_path, {"tsconfig.json": '{"extends": "./config/output.json"}', "src/main.ts": None, "app/main.ts": "x\n",
+                                 "config/output.json": '{"extends": "./mid.json", "compilerOptions": {"outDir": "../dist"}}',
+                                 "config/mid.json": '{"extends": "./base.json"}', "config/base.json": '{"compilerOptions": {"rootDir": "../app"}}'})
+    assert [c["value"] for c in entry["candidates"]] == ["dist/main.js", "app/main.ts"], entry
+    assert {e["path"] for c in entry["candidates"] for e in c["evidence"]} >= {"tsconfig.json", "config/output.json", "config/mid.json", "config/base.json"}
+
+
+@pytest.mark.parametrize(("command", "configs"), [
+    ("cd backend && mkdir -p configs && tsc", ["backend/tsconfig.json"]), ("mkdir -p dist && cp -p a b", []),
+    ("npx tsc -p a.json && yarn run vue-tsc --project b.json", ["a.json", "b.json"]),
+    ("NODE_ENV=production node_modules/.bin/tsc -p c.json", ["c.json"]),
+])
+def test_only_the_project_option_of_the_typescript_compiler_is_read(command, configs):
+    assert entry_port.build_projects(command) == configs
 
 
 @pytest.mark.parametrize("changes", [
