@@ -1,0 +1,1805 @@
+{
+  "version": "0.2",
+  "cases": [
+    {
+      "id": "T01",
+      "title": "분석에서 앱 확정, 미응답",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {},
+        "run_status": "success"
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "app_server",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": true,
+            "options": [
+              "subfolder",
+              "elsewhere",
+              "none",
+              "unknown"
+            ]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "app_server": null
+      }
+    },
+    {
+      "id": "T02",
+      "title": "사용자가 앱 선택",
+      "input": {
+        "mode": "design",
+        "role": "unknown",
+        "role_status": "unknown",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {
+          "kind": "app"
+        },
+        "run_status": "success"
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "app_server",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": true,
+            "options": [
+              "subfolder",
+              "elsewhere",
+              "none",
+              "unknown"
+            ]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "app_server": null
+      }
+    },
+    {
+      "id": "T03",
+      "title": "기술 분석 실패",
+      "input": {
+        "mode": "design",
+        "role": "unknown",
+        "role_status": "unknown",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {},
+        "run_status": "failure"
+      },
+      "expected": {
+        "issues": [],
+        "action": "retry",
+        "role": "unknown",
+        "db_engine": null
+      }
+    },
+    {
+      "id": "T04",
+      "title": "서버 하위 폴더 재분석",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {
+          "app_server": "subfolder"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "reanalyze",
+        "role": "app",
+        "db_engine": null,
+        "app_server": "subfolder"
+      }
+    },
+    {
+      "id": "T05",
+      "title": "서버 불필요",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {
+          "app_server": "none"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "exclude",
+        "role": "app",
+        "db_engine": null,
+        "app_server": "none"
+      }
+    },
+    {
+      "id": "T06",
+      "title": "명시적 모르겠음, 재질문 금지",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {
+          "app_server": "unknown"
+        },
+        "run_status": "success"
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "app_server",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": false,
+            "options": []
+          }
+        ],
+        "action": "hold",
+        "role": "app",
+        "db_engine": null,
+        "app_server": "unknown"
+      }
+    },
+    {
+      "id": "T07",
+      "title": "별도 서버, DB 미확정",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "needs.db",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": true,
+            "options": [
+              "none",
+              "postgres",
+              "mysql",
+              "unknown"
+            ]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere"
+      }
+    },
+    {
+      "id": "T08",
+      "title": "내장 DB만 확인, 앱의 DB 판정 무시",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "sql"
+        },
+        "datastores": [
+          {
+            "id": "s",
+            "engine": "sqlite",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "needs.db",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": true,
+            "options": [
+              "none",
+              "postgres",
+              "mysql",
+              "unknown"
+            ]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere"
+      }
+    },
+    {
+      "id": "T09",
+      "title": "postgres 직접 연결 확정",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": "postgres",
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere",
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T10",
+      "title": "mysql 직접 연결 확정",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "mysql",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": "mysql",
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere",
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T11",
+      "title": "설치된 드라이버만 확인",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "candidate",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "needs.db",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": true,
+            "options": [
+              "none",
+              "postgres",
+              "mysql",
+              "unknown"
+            ]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere"
+      }
+    },
+    {
+      "id": "T12",
+      "title": "웹 앱의 기존 DB 질문",
+      "input": {
+        "mode": "design",
+        "role": "web_app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {},
+        "run_status": "success"
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "needs.db",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": true,
+            "options": [
+              "none",
+              "postgres",
+              "mysql",
+              "unknown"
+            ]
+          }
+        ],
+        "action": "ask",
+        "role": "web_app",
+        "db_engine": null
+      }
+    },
+    {
+      "id": "T13",
+      "title": "웹 앱에서 DB 불필요 확정",
+      "input": {
+        "mode": "design",
+        "role": "web_app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "none"
+        },
+        "datastores": [],
+        "answers": {},
+        "run_status": "success"
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "web_app",
+        "db_engine": null,
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T14",
+      "title": "실제 배포에서 단일 DB 질문 생략",
+      "input": {
+        "mode": "aws-start",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere",
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T15",
+      "title": "실제 배포에서도 서버 여부 질문",
+      "input": {
+        "mode": "aws-start",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {},
+        "run_status": "success"
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "app_server",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": true,
+            "options": [
+              "subfolder",
+              "elsewhere",
+              "none",
+              "unknown"
+            ]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "app_server": null
+      }
+    },
+    {
+      "id": "T16",
+      "title": "복수 DB 중 확정 포함",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "m",
+            "engine": "mysql",
+            "status": "candidate",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "design_datastore",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": true,
+            "options": [
+              "p",
+              "m",
+              "unknown"
+            ]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere"
+      }
+    },
+    {
+      "id": "T17",
+      "title": "복수 DB 모두 미확정",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "candidate",
+            "scope": "runtime"
+          },
+          {
+            "id": "m",
+            "engine": "mysql",
+            "status": "conflict",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "design_datastore",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": true,
+            "options": [
+              "p",
+              "m",
+              "none",
+              "unknown"
+            ]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere"
+      }
+    },
+    {
+      "id": "T18",
+      "title": "실제 배포에서 복수 DB 질문 생략",
+      "input": {
+        "mode": "aws-start",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "m",
+            "engine": "mysql",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere",
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T19",
+      "title": "내장·캐시·시험용 DB 제외",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "s",
+            "engine": "sqlite",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "h",
+            "engine": "h2",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "r",
+            "engine": "redis",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "t",
+            "engine": "mysql",
+            "status": "confirmed",
+            "scope": "test"
+          }
+        ],
+        "answers": {
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": "postgres",
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere",
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T20",
+      "title": "DB 질문 답변 postgres",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {
+          "db": "postgres",
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": "postgres",
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere",
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T21",
+      "title": "DB 질문 답변 mysql",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {
+          "db": "mysql",
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": "mysql",
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere",
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T22",
+      "title": "DB 질문 답변 none",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {
+          "db": "none",
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere",
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T23",
+      "title": "DB 질문 답변 unknown",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {
+          "db": "unknown",
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere",
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T24",
+      "title": "복수 DB 중 하나 선택",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "m",
+            "engine": "mysql",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "design_datastore": "m",
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": "mysql",
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere",
+        "design_kind": "web_app",
+        "selected_id": "m"
+      }
+    },
+    {
+      "id": "T25",
+      "title": "별도 서버에서 none 변경, 과거 DB 답변 잔존",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {
+          "db": "mysql",
+          "app_server": "none"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "error": "unknown_question"
+      }
+    },
+    {
+      "id": "T26",
+      "title": "별도 서버에서 subfolder 변경, 과거 DB 답변 잔존",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {
+          "db": "mysql",
+          "app_server": "subfolder"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "error": "unknown_question"
+      }
+    },
+    {
+      "id": "T27",
+      "title": "서버 답변 변경 후 과거 복수 DB 선택 잔존",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "m",
+            "engine": "mysql",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "design_datastore": "m",
+          "app_server": "none"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "error": "unknown_question"
+      }
+    },
+    {
+      "id": "T28",
+      "title": "사용자가 앱 선택 후 별도 서버 선택",
+      "input": {
+        "mode": "design",
+        "role": "unknown",
+        "role_status": "candidate",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {
+          "kind": "app",
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "needs.db",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": true,
+            "options": [
+              "none",
+              "postgres",
+              "mysql",
+              "unknown"
+            ]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere"
+      }
+    },
+    {
+      "id": "T29",
+      "title": "같은 엔진의 별도 DB 두 개",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "primary",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "archive",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "design_datastore",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": true,
+            "options": [
+              "primary",
+              "archive",
+              "unknown"
+            ]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere"
+      }
+    },
+    {
+      "id": "T30",
+      "title": "복수 DB가 있어도 서버 여부부터 질문",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "m",
+            "engine": "mysql",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {},
+        "run_status": "success"
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "app_server",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": true,
+            "options": [
+              "subfolder",
+              "elsewhere",
+              "none",
+              "unknown"
+            ]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "app_server": null
+      }
+    },
+    {
+      "id": "T31",
+      "title": "복수 DB 선택 보류, 서버만 설계",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "m",
+            "engine": "mysql",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "design_datastore": "unknown",
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere",
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T32",
+      "title": "유효한 서버 답변이 없는 기존 기록",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {
+          "app_server": null
+        },
+        "run_status": "success"
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "app_server",
+            "issue_type": "missing",
+            "required": true,
+            "requires_confirmation": true,
+            "options": [
+              "subfolder",
+              "elsewhere",
+              "none",
+              "unknown"
+            ]
+          }
+        ],
+        "action": "ask",
+        "role": "app",
+        "db_engine": null,
+        "app_server": null
+      }
+    },
+    {
+      "id": "T33",
+      "title": "복수 DB 답변을 남긴 채 subfolder 변경",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "m",
+            "engine": "mysql",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "subfolder",
+          "design_datastore": "m"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "error": "unknown_question"
+      }
+    },
+    {
+      "id": "T34",
+      "title": "복수 DB 답변 삭제 후 none 재요청",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "m",
+            "engine": "mysql",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "none"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "exclude",
+        "role": "app",
+        "db_engine": null,
+        "app_server": "none"
+      }
+    },
+    {
+      "id": "T35",
+      "title": "복수 DB 답변 삭제 후 subfolder 재요청",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "m",
+            "engine": "mysql",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "subfolder"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "reanalyze",
+        "role": "app",
+        "db_engine": null,
+        "app_server": "subfolder"
+      }
+    },
+    {
+      "id": "T36",
+      "title": "실제 배포에서 확정 DB도 자원에서 제외",
+      "input": {
+        "mode": "aws-start",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere",
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T37",
+      "title": "웹 앱의 확정 MySQL 반영",
+      "input": {
+        "mode": "design",
+        "role": "web_app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "mysql",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {},
+        "run_status": "success"
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "web_app",
+        "db_engine": "mysql",
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T38",
+      "title": "정적 사이트는 DB 질문 대상에서 제외",
+      "input": {
+        "mode": "design",
+        "role": "static_site",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [],
+        "answers": {},
+        "run_status": "success"
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "static_site",
+        "db_engine": null,
+        "design_kind": "static_site"
+      }
+    },
+    {
+      "id": "T39",
+      "title": "앱 실행 정보와 확정 PostgreSQL이 있어도 서버 불필요 시 제외",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "none"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "exclude",
+        "role": "app",
+        "db_engine": null,
+        "app_server": "none"
+      }
+    },
+    {
+      "id": "T40",
+      "title": "미지원 MongoDB 확정, 별도 준비 안내",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "mongo",
+            "engine": "mongodb",
+            "scope": "runtime",
+            "status": "confirmed"
+          }
+        ],
+        "answers": {
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "notice": "external_required",
+        "app_server": "elsewhere",
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T41",
+      "title": "미지원 MongoDB 후보, 사용 시에만 별도 준비 안내",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "mongo",
+            "engine": "mongodb",
+            "scope": "runtime",
+            "status": "candidate"
+          }
+        ],
+        "answers": {
+          "app_server": "elsewhere"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "notice": "external_if_used",
+        "app_server": "elsewhere",
+        "design_kind": "web_app"
+      }
+    },
+    {
+      "id": "T42",
+      "title": "확정 DB와 후보가 함께 있을 때 후보 선택",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "confirmed",
+            "scope": "runtime"
+          },
+          {
+            "id": "m",
+            "engine": "mysql",
+            "status": "candidate",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "elsewhere",
+          "design_datastore": "m"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": "mysql",
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere",
+        "design_kind": "web_app",
+        "selected_id": "m"
+      }
+    },
+    {
+      "id": "T43",
+      "title": "확정 DB가 없을 때 필요 없음 선택",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {
+          "db": "unknown"
+        },
+        "datastores": [
+          {
+            "id": "p",
+            "engine": "postgres",
+            "status": "candidate",
+            "scope": "runtime"
+          },
+          {
+            "id": "m",
+            "engine": "mysql",
+            "status": "conflict",
+            "scope": "runtime"
+          }
+        ],
+        "answers": {
+          "app_server": "elsewhere",
+          "design_datastore": "none"
+        },
+        "run_status": "success",
+        "app_runtime": {
+          "port": 8080,
+          "runtime": "node",
+          "framework": "express",
+          "entry": "app.js"
+        }
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {
+          "port": "unknown",
+          "runtime": "unknown",
+          "framework": "unknown",
+          "entry": "unknown"
+        },
+        "app_server": "elsewhere",
+        "design_kind": "web_app"
+      }
+    }
+  ]
+}
