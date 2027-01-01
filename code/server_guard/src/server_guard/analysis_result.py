@@ -27,7 +27,7 @@ checked(result, check) -> 그 검사를 통과한 결과. 어긋나면 멈춘다
   실행 명령이 든 파일을 읽지 못했을 때도 포트의 이유는 같으므로, `start_command`가 있으면 그 이유가 `no_run_command`일 때만 바꾼다.
 - `notices`는 사용자에게 보일 안내의 코드와 DB 번호, 근거다. 문구는 화면이 정한다. 개발·시험에서만 쓰는 DB에는 붙이지 않는다.
   `embedded_database_also_used`: 설계 대상 DB와 sqlite·h2를 함께 찾았다. `datastore_provisioning_unsupported`: CPC가 만들지 못하는 DB다.
-  `datastore_not_selected`: 이번 설계에 넣지 않은 DB다. DB 질문에 답한 뒤에만 붙이므로 여기서는 만들지 않는다.
+  `datastore_not_selected`: 이번 설계에 넣지 않은 DB다. DB 질문에 답한 뒤에만 붙인다(`analysis_questions`).
 - 관계와 검증은 모듈의 결과를 통째로 받아 목록, 근거, 오류를 함께 합친다. 안쪽 모양은 여기서 정하지 않고, 가리키는 근거가 `evidence`에 있는지만 검사한다.
 - `sources`와 질문의 모양은 여기서 정하거나 검사하지 않는다.
 """

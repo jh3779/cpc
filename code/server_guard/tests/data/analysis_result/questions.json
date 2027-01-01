@@ -1,0 +1,17 @@
+[
+  {
+    "question_id": "svc-01:needs.db",
+    "target_id": "svc-01",
+    "field": "needs.db",
+    "issue_type": "missing",
+    "required": true,
+    "text": "이 웹 서비스에 DB가 필요한가요?",
+    "options": [
+      {"value": "none", "label": "필요 없음"},
+      {"value": "postgres", "label": "PostgreSQL"},
+      {"value": "mysql", "label": "MySQL"},
+      {"value": "unknown", "label": "모르겠음"}
+    ],
+    "evidence_refs": []
+  }
+]
