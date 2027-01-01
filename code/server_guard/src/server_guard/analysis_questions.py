@@ -109,15 +109,10 @@ def apply_answers(original: Item, answers: Iterable[Mapping[str, Any]], *, revis
 
 
 def _add_errors(result: Item, errors: Iterable[Item]) -> None:
-    """고른 서비스의 오류는 그 서비스에, 나머지는 결과에 적고 실행 상태를 맞춘다."""
-    selected = {service["service_id"]: service for service in result["services"] if service["service_id"] in result["selected_service_ids"]}
+    """검증의 오류는 서비스를 가리켜도 결과에만 적는다. 서비스의 `run_status`는 서비스마다 돌린 분석의 상태다."""
     for error in errors:
-        service = selected.get(error["target_id"]) if error["target_type"] == "service" else None
-        listed = result["errors"] if service is None else service["errors"]
-        if error not in listed:
-            listed.append(error)
-        if service is not None and service["run_status"] == "success":
-            service["run_status"] = "partial_failure"
+        if error not in result["errors"]:
+            result["errors"].append(error)
         if result["run_status"] == "success":
             result["run_status"] = "partial_failure"
 

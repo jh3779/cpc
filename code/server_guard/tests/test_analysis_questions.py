@@ -485,8 +485,7 @@ def test_a_partly_failed_check_is_used_and_its_error_is_written(error):
     service = made["services"][0]
     assert (needed(made)["status"], made["validation"], made["run_status"]) == ("confirmed", [left], "partial_failure")
     assert made["evidence"].count(NEW_PROOF) == 1 and check_analysis(made) == []
-    mine = error["target_type"] == "service"
-    assert (service["errors"], made["errors"], service["run_status"]) == (([error], [], "partial_failure") if mine else ([], [error], "success"))
+    assert (service["errors"], made["errors"], service["run_status"]) == ([], [error], "success")   # 검증 오류는 서비스를 바꾸지 않는다
 
 
 def test_a_check_cannot_point_at_evidence_it_did_not_give():
