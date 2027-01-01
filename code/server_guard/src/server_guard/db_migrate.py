@@ -373,11 +373,12 @@ def compare(target, web_path):
 def not_moved(target, web_path):
     """공용 DB로 켜면 화면에서 사라질 웹 DB의 행을 표별로 센다. 읽기만 하고, 서버가 도는 중에 해도 된다.
 
-    공용 DB에만 있는 행과, 옮긴 뒤 서버가 고친 행은 세지 않는다. 사용자와 로그인 시도는 다시 로그인하면 생긴다.
+    공용 DB에만 있는 행과, 옮긴 뒤 서버가 고친 감시 대상·알림은 세지 않는다. 사용자와 로그인 시도는 다시 로그인하면 생긴다.
     """
     report = compare(target, web_path)
     left = {table: report[table]["missing"] for table in ("plan_owners", "history", "ops_watches", "ops_notices", "ops_history")}
-    left["plan_owners"] += report["plan_owners"]["different"]    # 주인이 다르면 웹 DB의 주인은 열지 못한다
+    for table in ("plan_owners", "history"):    # 주인이 다르면 웹 DB의 주인은 열지 못한다. 작업 기록은 고치지 않으므로, 번호가 같고 내용이 다르면 따로 생긴 기록이다
+        left[table] += report[table]["different"]
     return left
 
 

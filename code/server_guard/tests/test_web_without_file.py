@@ -123,6 +123,15 @@ def test_the_check_counts_only_what_would_disappear(db, tmp_path):  # noqa: F811
     assert not_moved(db, web)["plan_owners"] == 1
 
 
+def test_the_check_counts_a_record_made_under_the_same_number(db, tmp_path):  # noqa: F811
+    """파일로 되돌린 동안 생긴 작업 기록은 그사이 공용 DB에 생긴 기록과 번호가 겹칠 수 있다."""
+    web = _web(tmp_path, [_plan_owner(), _history(1)])
+    migrate(db, web)
+    with closing(sqlite3.connect(web)) as source, source:
+        source.execute("UPDATE history SET project = 'other' WHERE id = 1")
+    assert not_moved(db, web)["history"] == 1
+
+
 def test_the_check_command_changes_nothing(tmp_path, capsys):
     web, target = _web(tmp_path, [_plan_owner()]), tmp_path / "cpc.db"
     env, args = {"SERVER_GUARD_DB": f"sqlite:///{target}"}, ["--web", str(web), "--check"]
