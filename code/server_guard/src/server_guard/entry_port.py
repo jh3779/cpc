@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import itertools
 import json
 import os
 import posixpath
@@ -27,7 +28,7 @@ from typing import Any
 from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import is_link_or_reparse_point
 from .poc_fields import SKIPPED_DIRS, evidence, field
-from .start_command import program_argv
+from .start_command import dockerfile_readings, program_argv
 
 MAX_SOURCE_FILES = 2000
 _MODULE_TARGET = re.compile(r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*):([A-Za-z_]\w*)(?:\(\))?$")
@@ -224,14 +225,9 @@ def _entry(reader: _Reader, argv: list[str], proof: list) -> tuple[dict[str, Any
 
 # ---- 컨테이너 경로 ----
 _PLAIN_COPY_FLAGS = frozenset({"--from", "--chown", "--chmod", "--link", "--checksum"})   # 내용과 자리를 바꾸지 않는 것
+_INLINE_FILE = re.compile(r"\d*<<")
+_EXPANDED = re.compile(r"""[$"'\\]""")                                     # 변수·따옴표·이스케이프. Docker가 값으로 바꾼다
 _INSTALLED_DIRS = frozenset({"node_modules", ".venv", "venv"})            # 다른 단계에서 가져와도 소스 경로를 바꾸지 않는다
-
-
-def _instructions(text: str) -> list[tuple[str, str]]:
-    """Dockerfile의 (명령, 인자). 주석 줄을 빼고 `\\`로 이어진 줄을 합친다."""
-    joined = re.sub(r"\\[ \t]*\n", " ", "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#")))
-    return [(match.group(1).upper(), match.group(2).strip())
-            for match in re.finditer(r"^[ \t]*([A-Za-z]+)[ \t]+(.*)$", joined, re.M)]
 
 
 def _copy_arguments(value: str) -> tuple[bool, list[str]]:
@@ -255,6 +251,17 @@ def _copy_arguments(value: str) -> tuple[bool, list[str]]:
 
 def _within(path: str, base: str) -> bool:
     return path == base or path.startswith(base.rstrip("/") + "/")
+
+
+def _joined(base: str, path: str) -> str:
+    """컨테이너 안의 경로. Docker가 바꾸는 글자가 있으면 `..`을 풀지 않는다. 변수 값에도 `..`이 있을 수 있다."""
+    whole = posixpath.join(base, path)
+    return whole if _EXPANDED.search(whole) else posixpath.normpath(whole)
+
+
+def _may_touch(target: str, workdir: str) -> bool:
+    """`target`에 복사하면 `workdir` 안이 바뀔 수 있는지. 어디인지 모르는 경로는 닿을 수 있다고 본다."""
+    return bool(_EXPANDED.search(target + workdir)) or _within(target, workdir) or _within(workdir, target)
 
 
 def _covers(root: Path, relative: str, target: str) -> bool:
@@ -294,29 +301,33 @@ def _left_out(reader: _Reader, wanted: str) -> bool:
 
 def _paths_preserved(reader: _Reader, wanted: str) -> bool:
     """마지막 단계의 작업 폴더에서 본 상대 경로가 저장소의 상대 경로와 같고, 파일 `wanted`를 복사해 넣는 줄이 있는지.
-    확인하지 못하는 복사가 있거나 넣는 줄이 없으면(파일이 기반 이미지의 것일 수 있다) 거짓."""
+    확인하지 못하는 복사가 있거나 넣는 줄이 없으면(파일이 기반 이미지의 것일 수 있다) 거짓. 읽는 규칙에 따라 명령 목록이 둘이면 둘 다 그래야 한다."""
     text = reader.read("Dockerfile")
-    if text is None:
-        return True
+    return text is None or all(_copied_in_place(reader, instructions, wanted) for instructions in dockerfile_readings(text))
+
+
+def _copied_in_place(reader: _Reader, instructions: list[tuple[str, str, int, int]], wanted: str) -> bool:
     workdir, copies = "/__base__", []
-    for name, value in _instructions(text):
+    for name, value, *_ in instructions:
         if name == "FROM":
             workdir, copies = "/__base__", []
         elif name == "WORKDIR":
-            workdir = posixpath.normpath(posixpath.join(workdir, value.strip("\"'")))
+            workdir = _joined(workdir, value.strip("\"'"))
         elif name in ("COPY", "ADD"):
             staged, parts = _copy_arguments(value)
             if len(parts) < 2:
                 return False
-            target = posixpath.normpath(posixpath.join(workdir, parts[-1]))
+            target = _joined(workdir, parts[-1])
             directory = parts[-1].endswith("/") or parts[-1] == "."
             copies += [(staged, source, target, directory) for source in parts[:-1]]
     covered = False
     for staged, source, target, directory in copies:
-        if not (_within(target, workdir) or _within(workdir, target)):
+        if not _may_touch(target, workdir):
             continue                                                    # 작업 폴더와 상관없는 곳으로 가는 복사
+        if _INLINE_FILE.match(source):                                  # `COPY <<이름`은 저장소에 없는 파일을 만든다. 실행할 파일을 덮을 수 있다
+            return False
         if staged:
-            if posixpath.basename(target) in _INSTALLED_DIRS:
+            if not _EXPANDED.search(target) and posixpath.basename(target) in _INSTALLED_DIRS:
                 continue
             return False
         relative = posixpath.normpath(source.lstrip("/") or ".")
@@ -569,7 +580,7 @@ def _spring_override(reader: _Reader, argv: list[str]) -> bool:
     """설정 파일의 포트를 다른 곳이 덮을 수 있는 신호. 무엇이 이기는지 풀지 않고 신호가 있으면 참."""
     if any(re.search(r"spring\.(config|application\.json)", token, re.I) for token in argv):
         return True
-    for name, value in _instructions(reader.read("Dockerfile") or ""):
+    for name, value, *_ in itertools.chain.from_iterable(dockerfile_readings(reader.read("Dockerfile") or "")):
         if name in ("ENV", "ARG") and (re.search(r"\bSERVER_PORT\b|\bSPRING_", value)
                                        or re.search(r"(?:-D|--)(?:server|spring)\.", value)):
             return True

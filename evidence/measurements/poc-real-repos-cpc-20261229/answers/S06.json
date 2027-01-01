@@ -1,0 +1,220 @@
+{
+  "case_id": "S06",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Procfile",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "wsgi.py",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Procfile",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_declared"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "flask",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pinterest/__init__.py",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "pinterest/__init__.py",
+          "line_start": 14,
+          "line_end": 14
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "wsgi:app",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Procfile",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "wsgi.py",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "app.py",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Procfile",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": "no_port_in_command"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "ADMIN_EMAIL",
+        "ADMIN_PASSWORD",
+        "DATABASE_URL",
+        "FLASK_DEBUG",
+        "SECRET_KEY"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pinterest/__init__.py",
+          "line_start": 19,
+          "line_end": 19
+        },
+        {
+          "path": "pinterest/__init__.py",
+          "line_start": 23,
+          "line_end": 24
+        },
+        {
+          "path": "pinterest/__init__.py",
+          "line_start": 28,
+          "line_end": 28
+        },
+        {
+          "path": "pinterest/__init__.py",
+          "line_start": 30,
+          "line_end": 30
+        },
+        {
+          "path": "app.py",
+          "line_start": 9,
+          "line_end": 9
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "sqlite",
+          "evidence": [
+            {
+              "path": "pinterest/__init__.py",
+              "line_start": 23,
+              "line_end": 25
+            },
+            {
+              "path": "pinterest/__init__.py",
+              "line_start": 52,
+              "line_end": 52
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "pinterest/__init__.py",
+          "line_start": 23,
+          "line_end": 25
+        },
+        {
+          "path": "pinterest/__init__.py",
+          "line_start": 52,
+          "line_end": 52
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "requirements.txt",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": "requirements_only"
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Procfile",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": "runs_source_directly"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Procfile",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": "no_run_command"
+    }
+  }
+}

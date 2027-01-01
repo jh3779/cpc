@@ -1,0 +1,299 @@
+{
+  "case_id": "S16",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 8,
+          "line_end": 8
+        },
+        {
+          "path": "src/index.js",
+          "line_start": 13,
+          "line_end": 13
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "javascript",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 8,
+          "line_end": 8
+        },
+        {
+          "path": "src/index.js",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "16",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 3,
+              "line_end": 3
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 3,
+          "line_end": 3
+        }
+      ],
+      "reason": "docker_base_image"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "express",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/server.js",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "src/server.js",
+          "line_start": 26,
+          "line_end": 26
+        },
+        {
+          "path": "package.json",
+          "line_start": 17,
+          "line_end": 17
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/index.js",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 8,
+          "line_end": 8
+        },
+        {
+          "path": "src/index.js",
+          "line_start": 13,
+          "line_end": 13
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 7345,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/index.js",
+          "line_start": 13,
+          "line_end": 13
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "NODE_ENV"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/config/getConfig.js",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "mysql",
+          "evidence": [
+            {
+              "path": "src/db.js",
+              "line_start": 8,
+              "line_end": 14
+            },
+            {
+              "path": "src/db.js",
+              "line_start": 20,
+              "line_end": 20
+            }
+          ]
+        },
+        {
+          "value": "redis",
+          "evidence": [
+            {
+              "path": "src/server.js",
+              "line_start": 13,
+              "line_end": 13
+            },
+            {
+              "path": "src/server.js",
+              "line_start": 59,
+              "line_end": 59
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/db.js",
+          "line_start": 8,
+          "line_end": 14
+        },
+        {
+          "path": "src/db.js",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "src/server.js",
+          "line_start": 13,
+          "line_end": 13
+        },
+        {
+          "path": "src/server.js",
+          "line_start": 59,
+          "line_end": 59
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "yarn",
+          "evidence": [
+            {
+              "path": "yarn.lock",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        },
+        {
+          "value": "npm",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 11,
+              "line_end": 11
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "yarn.lock",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 11,
+          "line_end": 11
+        }
+      ],
+      "reason": "conflicting_evidence"
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 8,
+          "line_end": 8
+        }
+      ],
+      "reason": "runs_source_directly"
+    },
+    "start_command": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": {
+            "argv": [
+              "pm2-runtime",
+              "npm start"
+            ],
+            "condition": "docker"
+          },
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 17,
+              "line_end": 17
+            }
+          ]
+        },
+        {
+          "value": {
+            "argv": [
+              "cross-env",
+              "NODE_ENV=prod",
+              "node",
+              "src/index.js"
+            ],
+            "condition": "package_script"
+          },
+          "evidence": [
+            {
+              "path": "package.json",
+              "line_start": 8,
+              "line_end": 8
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 17,
+          "line_end": 17
+        },
+        {
+          "path": "package.json",
+          "line_start": 8,
+          "line_end": 8
+        }
+      ],
+      "reason": "execution_condition_not_selected"
+    }
+  }
+}

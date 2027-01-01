@@ -1,0 +1,178 @@
+{
+  "case_id": "S18",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pom.xml",
+          "line_start": 46,
+          "line_end": 46
+        },
+        {
+          "path": "src/main/kotlin/ir/jibit/notifier/Application.kt",
+          "line_start": 6,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "kotlin",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pom.xml",
+          "line_start": 25,
+          "line_end": 25
+        },
+        {
+          "path": "src/main/kotlin/ir/jibit/notifier/Application.kt",
+          "line_start": 9,
+          "line_end": 10
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "11",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pom.xml",
+          "line_start": 24,
+          "line_end": 24
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "spring",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pom.xml",
+          "line_start": 46,
+          "line_end": 46
+        },
+        {
+          "path": "src/main/kotlin/ir/jibit/notifier/Application.kt",
+          "line_start": 3,
+          "line_end": 3
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/main/kotlin/ir/jibit/notifier/Application.kt",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/kotlin/ir/jibit/notifier/Application.kt",
+          "line_start": 6,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": "expose_only"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "MVNW_PASSWORD",
+        "MVNW_USERNAME"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".mvn/wrapper/MavenWrapperDownloader.java",
+          "line_start": 99,
+          "line_end": 101
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_database"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "maven",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pom.xml",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": ".circleci/config.yml",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": ".circleci/config.yml",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": "no_plain_build_command"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "java",
+          "-jar",
+          "app.jar"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    }
+  }
+}

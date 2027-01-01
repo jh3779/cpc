@@ -1,0 +1,251 @@
+{
+  "schema_version": "draft-1",
+  "case_id": "T14",
+  "arm": 0,
+  "commit": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "service_root": ".",
+  "rule_version": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "model_config": null,
+  "run_status": "success",
+  "stop_reason": null,
+  "errors": [],
+  "fields": {
+    "is_server": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": true,
+          "evidence": [
+            {
+              "path": "package.json",
+              "line_start": 33,
+              "line_end": 33
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "server_code_unverified"
+    },
+    "language": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "javascript",
+          "evidence": [
+            {
+              "path": "package.json",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        },
+        {
+          "value": "typescript",
+          "evidence": [
+            {
+              "path": "tsconfig.json",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "start_command_unrecognized"
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "18",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 26,
+              "line_end": 26
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "docker_base_image"
+    },
+    "framework": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "express",
+          "evidence": [
+            {
+              "path": "package.json",
+              "line_start": 33,
+              "line_end": 33
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "start_command_unrecognized"
+    },
+    "entry": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "unsupported_command"
+    },
+    "port": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "expose_only"
+    },
+    "env_names": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_signal"
+    },
+    "db_candidates": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_signal"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "yarn",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "yarn.lock",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 11,
+          "line_end": 17
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 23,
+          "line_end": 23
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 46,
+          "line_end": 46
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 58,
+          "line_end": 58
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 12,
+          "line_end": 12
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 23,
+          "line_end": 23
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 58,
+          "line_end": 58
+        }
+      ],
+      "reason": "dynamic_or_multi_step"
+    },
+    "start_command": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "argv": [
+            "dumb-init",
+            "node",
+            "dist/index.js"
+          ],
+          "condition": "docker",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 64,
+              "line_end": 64
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "dynamic_or_multi_step"
+    }
+  },
+  "measurements": {
+    "elapsed_ms": 17,
+    "cpu_ms": 17,
+    "max_memory_mb": 100.9,
+    "modules": [
+      {
+        "module": "analyze_start_command",
+        "calls": 1,
+        "elapsed_ms": 0.7,
+        "cpu_ms": 0.7
+      },
+      {
+        "module": "analyze_entry_port",
+        "calls": 1,
+        "elapsed_ms": 0.5,
+        "cpu_ms": 0.5
+      },
+      {
+        "module": "analyze_stack",
+        "calls": 1,
+        "elapsed_ms": 4.4,
+        "cpu_ms": 4.4
+      },
+      {
+        "module": "analyze_build_run",
+        "calls": 1,
+        "elapsed_ms": 1.3,
+        "cpu_ms": 1.3
+      },
+      {
+        "module": "analyze_env_db",
+        "calls": 1,
+        "elapsed_ms": 9.8,
+        "cpu_ms": 9.8
+      }
+    ],
+    "github_api_calls": 0
+  },
+  "usage": {
+    "calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cost_usd": 0,
+    "unmeasured_calls": 0,
+    "tool_calls": 0,
+    "tool_calls_rejected": 0
+  },
+  "llm_calls": []
+}

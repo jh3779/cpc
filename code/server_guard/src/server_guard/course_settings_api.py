@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .course_access import Manages, NotMine, manager_access
 from .course_settings import CourseConflict, CourseNotFound, CourseSettings, InvalidCourse, SavedCourse, checked
+from .org_audit import ResultUnknown
 
 _log = logging.getLogger(__name__)
 
@@ -55,7 +56,7 @@ def router(settings: Callable[[], CourseSettings | None], manages: Callable[[], 
 
     @contextmanager
     def allowed(request: Request, org: str):
-        """그 기관의 담당에게만 저장소를 주고, 저장소가 거절한 이유를 HTTP 응답으로 바꾼다."""
+        """그 기관의 담당에게만 저장소와 그 사람의 GitHub 숫자 ID를 주고, 저장소가 거절한 이유를 HTTP 응답으로 바꾼다."""
         uid, source, is_manager = user_id(request), settings(), manages()
         with manager_access(uid, source, is_manager, not_ready="이 서버는 아직 교육 과정을 저장하지 않아요.",
                             failed="교육 과정을 읽거나 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.", log=_log,
@@ -63,27 +64,31 @@ def router(settings: Callable[[], CourseSettings | None], manages: Callable[[], 
             try:
                 require_manager(org)
                 require_current(request)
-                yield source
+                yield source, uid
             except CourseNotFound:
                 raise NotMine from None
             except InvalidCourse as error:
                 raise HTTPException(422, str(error)) from None
             except CourseConflict as error:
                 raise HTTPException(409, str(error)) from None
+            except ResultUnknown as error:
+                _log.error("교육 과정이 저장됐는지 확인하지 못했다: %s", type(error.__cause__).__name__)
+                raise HTTPException(503, str(error)) from None
 
     @r.get("", response_model=CoursesOut)
     def courses(org: str, request: Request) -> CoursesOut:
-        with allowed(request, org) as source:
+        with allowed(request, org) as (source, _):
             return CoursesOut(courses=[_out(saved) for saved in source.of(org)])
 
     @r.post("", response_model=CourseOut)
     def create(org: str, body: CourseIn, request: Request) -> CourseOut:
-        with allowed(request, org) as source:
-            return _out(source.create(org, checked(**body.model_dump())))
+        with allowed(request, org) as (source, uid):
+            return _out(source.create(org, checked(**body.model_dump()), github_id=uid))
 
     @r.post("/{course_id}", response_model=CourseOut)
     def change(org: str, course_id: str, body: CourseChangeIn, request: Request) -> CourseOut:
-        with allowed(request, org) as source:
-            return _out(source.change(org, course_id, checked(**body.model_dump(exclude={"version"})), version=body.version))
+        with allowed(request, org) as (source, uid):
+            return _out(source.change(org, course_id, checked(**body.model_dump(exclude={"version"})), version=body.version,
+                                      github_id=uid))
 
     return r

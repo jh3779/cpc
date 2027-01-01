@@ -3,15 +3,17 @@
 - 상한 금액은 기관이 정하고 CPC는 올리거나 내리는 판단을 하지 않는다(D-121 ⑤). 이미 쓴 금액보다 낮은 예산도, 지난 과정의 변경도 받는다.
 - 예산은 0.01달러 이상이다(D-121 ②). 아직 정하지 않은 과정은 비워 두지만, 한번 정한 예산은 비우지 못한다 — 빈칸 하나로 예산 판정이 꺼지지 않게.
 - 고칠 때는 읽었던 `version`을 함께 준다. 그사이 다른 담당이 바꿨으면 거부한다(두 사람의 변경이 서로를 지우지 않게).
+  `version`은 저장할 때마다 새로 만드는 번호(`courses.settings_version`)라, 값을 되돌려도 예전 것과 다르다. 그 저장의 변경 기록 번호(`request_id`)와 같다.
+  아직 저장한 적이 없으면 빈 글자다. 바뀐 값이 없으면 그대로 둔다.
+- 저장하는 트랜잭션 안에서 요청한 사람이 아직 그 기관의 담당인지 다시 보고, 그 사람의 회원 번호로 변경 기록을 남긴다(`org_audit`).
+  기록에는 바뀐 항목의 전후 값만 넣고, 과정 이름은 바뀌었다는 사실만 넣는다. 바뀐 값이 없으면 남기지 않는다.
 - 같은 기관 안에서 같은 이름은 거부한다(두 번 누른 요청이 과정을 둘 만들지 않게). 쓰기는 모두 기관 행을 먼저 잠근다.
 
-아직 하지 않는 것: 과정 지우기, `course_tag` 채우기, 누가 언제 바꿨는지 남기기(감사 원장에 기관 설정을 적는 코드가 없다).
-부르는 쪽의 책임: 요청한 사람이 그 기관의 담당인지 확인한다.
+아직 하지 않는 것: 과정 지우기, `course_tag` 채우기, 남긴 변경 기록 보여 주기.
+부르는 쪽의 책임: `of`로 읽기 전에 요청한 사람이 그 기관의 담당인지 확인한다.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -20,14 +22,17 @@ from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
+from .audit import FileAuditLog
 from .cost_compare import MIN_LIMIT_USD, parse_usd
 from .db import Database, Transaction, money
+from .org_audit import OrgAudit
+from .org_members import ACTIVE, MANAGER, PERSONAL
 
 MAX_NAME = 100
 YEARS = range(2020, 2101)                                 # 연도를 잘못 친 기간을 거른다
-PERSONAL = "personal"                                     # `institutions.mode`. 이 모드에는 과정이 없다
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")         # `fromisoformat`은 20261227 같은 모양도 받는다
-_COLUMNS = "course_id, name, starts_on, ends_on, budget_limit_usd"
+_COLUMNS = "course_id, name, starts_on, ends_on, budget_limit_usd, settings_version"
+_UNKNOWN = "저장됐는지 확인하지 못했어요. 과정 목록을 다시 불러와 확인해 주세요."
 
 
 class InvalidCourse(ValueError):
@@ -39,7 +44,7 @@ class CourseConflict(Exception):
 
 
 class CourseNotFound(KeyError):
-    """그 기관에 그 과정이 없다(또는 기관이 없다)."""
+    """그 기관에 그 과정이 없다(또는 기관이 없거나, 요청한 사람이 그 기관의 담당이 아니다)."""
 
 
 @dataclass(frozen=True)
@@ -58,7 +63,7 @@ class SavedCourse:
     starts_on: str | None
     ends_on: str | None
     budget_limit_usd: Decimal | None
-    version: str                                          # 저장된 값이 바뀌면 달라진다
+    version: str                                          # 저장할 때마다 달라진다
 
 
 def checked(*, name: str, starts_on: str, ends_on: str, budget_limit_usd: str | None) -> CourseSetting:
@@ -72,36 +77,68 @@ def checked(*, name: str, starts_on: str, ends_on: str, budget_limit_usd: str | 
 
 
 class CourseSettings:
-    def __init__(self, database: Database) -> None:
-        self._database = database
+    """바꾸는 `create`·`change`에는 `audit`이 있어야 한다. `github_id`는 요청한 사람의 GitHub 숫자 ID다."""
+
+    def __init__(self, database: Database, audit: FileAuditLog | None = None) -> None:
+        self._database, self._audit = database, OrgAudit(database, audit)
 
     def of(self, institution_id: str) -> list[SavedCourse]:
         with self._database.transaction() as tx:
             return [_saved(row) for row in tx.all(
                 f"SELECT {_COLUMNS} FROM courses WHERE institution_id = ? ORDER BY starts_on, course_id", (institution_id,))]
 
-    def create(self, institution_id: str, new: CourseSetting) -> SavedCourse:
+    def create(self, institution_id: str, new: CourseSetting, *, github_id: int) -> SavedCourse:
         course_id = uuid4().hex
-        with self._database.transaction() as tx:
-            if _lock_institution(tx, institution_id) == PERSONAL:
+
+        def insert(tx: Transaction, number: str) -> tuple[SavedCourse, dict[str, Any]]:
+            mode = _lock_institution(tx, institution_id)
+            who = _manager(tx, institution_id, github_id)
+            if mode == PERSONAL:
                 raise CourseConflict("개인·소규모 팀 모드에는 교육 과정이 없어요.")
             _refuse_same_name(tx, institution_id, new.name, course_id)
             tx.insert("courses", course_id=course_id, institution_id=institution_id, name=new.name,
-                      starts_on=new.starts_on, ends_on=new.ends_on, budget_limit_usd=new.budget_limit_usd)
-            return _read(tx, institution_id, course_id)
+                      starts_on=new.starts_on, ends_on=new.ends_on, budget_limit_usd=new.budget_limit_usd, settings_version=number)
+            made = _read(tx, institution_id, course_id)
+            return made, {**who, "course_id": course_id, **_differences(None, made)}
 
-    def change(self, institution_id: str, course_id: str, new: CourseSetting, *, version: str) -> SavedCourse:
-        with self._database.transaction() as tx:
+        def exists(made: SavedCourse) -> bool:
+            return self._now(institution_id, course_id) is not None
+
+        return self._audit.change("course_created", insert, exists, unknown=_UNKNOWN)
+
+    def change(self, institution_id: str, course_id: str, new: CourseSetting, *, version: str, github_id: int) -> SavedCourse:
+        def update(tx: Transaction, number: str) -> tuple[SavedCourse, dict[str, Any] | None]:
             _lock_institution(tx, institution_id)
+            who = _manager(tx, institution_id, github_id)
             seen = _read(tx, institution_id, course_id)
             if seen.version != version:
                 raise CourseConflict("그사이 과정 설정이 바뀌었어요. 다시 불러온 뒤 고쳐 주세요.")
             if new.budget_limit_usd is None and seen.budget_limit_usd is not None:
                 raise CourseConflict("이미 정한 과정 예산은 비울 수 없어요. 금액을 고쳐 주세요.")
             _refuse_same_name(tx, institution_id, new.name, course_id)
-            tx.execute("UPDATE courses SET name = ?, starts_on = ?, ends_on = ?, budget_limit_usd = ? WHERE course_id = ?",
-                       (new.name, new.starts_on, new.ends_on, new.budget_limit_usd, course_id))
-            return _read(tx, institution_id, course_id)
+            if new == CourseSetting(seen.name, seen.starts_on, seen.ends_on, seen.budget_limit_usd):
+                return seen, None
+            tx.execute("UPDATE courses SET name = ?, starts_on = ?, ends_on = ?, budget_limit_usd = ?, settings_version = ? "
+                       "WHERE course_id = ?",
+                       (new.name, new.starts_on, new.ends_on, new.budget_limit_usd, number, course_id))
+            changed = _read(tx, institution_id, course_id)
+            return changed, {**who, "course_id": changed.course_id, **_differences(seen, changed)}
+
+        def is_saved(changed: SavedCourse) -> bool | None:
+            now = self._now(institution_id, course_id)
+            if now is not None and now.version in (changed.version, version):
+                return now.version == changed.version
+            return None                                   # 그사이 다른 저장이 끼어들었다. 이 변경이 그 전에 저장됐는지는 알 수 없다
+
+        return self._audit.change("course_changed", update, is_saved, unknown=_UNKNOWN)
+
+    def _now(self, institution_id: str, course_id: str) -> SavedCourse | None:
+        with self._database.transaction() as tx:
+            _lock_institution(tx, institution_id)         # 끊긴 연결의 저장이 아직 끝나지 않았으면 여기서 기다린다
+            try:
+                return _read(tx, institution_id, course_id)
+            except CourseNotFound:
+                return None
 
 
 def _day(value: str) -> date:
@@ -133,6 +170,32 @@ def _lock_institution(tx: Transaction, institution_id: str) -> str | None:
     return row["mode"]
 
 
+def _manager(tx: Transaction, institution_id: str, github_id: int) -> dict[str, str]:
+    """변경 기록에 적을 사람. 회원을 바꾸는 쪽도 기관 행을 먼저 잠그므로, 잠근 뒤에 읽으면 저장할 때까지 바뀌지 않는다."""
+    row = tx.one("SELECT member_id, institution_id, role, status FROM members WHERE institution_id = ? AND github_id = ?",
+                 (institution_id, github_id))
+    # MySQL은 끝의 빈칸을 무시하고 찾으므로 기관 번호를 다시 대조한다
+    if row is None or (row["institution_id"], row["role"], row["status"]) != (institution_id, MANAGER, ACTIVE):
+        raise CourseNotFound("manager")
+    return {"actor_id": row["member_id"], "actor_role": row["role"], "institution_id": institution_id}
+
+
+def _differences(before: SavedCourse | None, after: SavedCourse) -> dict[str, Any]:
+    """바뀐 항목의 전후 값. 새로 만든 과정(`before`가 None)은 전 값이 모두 비어 있다. 이름은 바뀌었다는 사실만 남긴다."""
+    found: dict[str, Any] = {}
+    for field in ("starts_on", "ends_on", "budget_limit_usd"):
+        old, new = (None if course is None else getattr(course, field) for course in (before, after))
+        if old != new:
+            found[f"{field}_before"], found[f"{field}_after"] = _plain(old), _plain(new)
+    if before is not None and before.name != after.name:
+        found["name_changed"] = True
+    return found
+
+
+def _plain(value: str | Decimal | None) -> str | None:
+    return format(value, "f") if isinstance(value, Decimal) else value
+
+
 def _refuse_same_name(tx: Transaction, institution_id: str, name: str, course_id: str) -> None:
     if tx.all("SELECT course_id FROM courses WHERE institution_id = ? AND name = ? AND course_id <> ?", (institution_id, name, course_id)):
         raise CourseConflict("같은 이름의 과정이 이미 있어요.")
@@ -147,7 +210,5 @@ def _read(tx: Transaction, institution_id: str, course_id: str) -> SavedCourse:
 
 def _saved(row: dict[str, Any]) -> SavedCourse:
     limit = money(row["budget_limit_usd"])
-    plain = None if limit is None else format(limit.normalize(), "f")      # MySQL은 100.00000000, SQLite는 100으로 돌려준다
-    values = [row["course_id"], row["name"], row["starts_on"], row["ends_on"], plain]
-    version = hashlib.sha256(json.dumps(values, ensure_ascii=True).encode()).hexdigest()[:32]
-    return SavedCourse(*values[:4], None if plain is None else Decimal(plain), version)
+    plain = None if limit is None else Decimal(format(limit.normalize(), "f"))      # MySQL은 100.00000000, SQLite는 100으로 돌려준다
+    return SavedCourse(row["course_id"], row["name"], row["starts_on"], row["ends_on"], plain, row["settings_version"] or "")
