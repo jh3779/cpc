@@ -2138,6 +2138,13 @@
         "source_case": "T29",
         "analysis_id": "sample-01",
         "revision": 2,
+        "schedule": [
+          "pause_archive_right_before_write",
+          "start_primary_until_right_before_write_or_waiting_for_lock",
+          "release_archive_and_wait_for_commit",
+          "release_primary_and_wait_for_rejection",
+          "revalidate"
+        ],
         "requests": [
           {
             "analysis_id": "sample-01",
@@ -2152,6 +2159,8 @@
         ]
       },
       "expected": {
+        "accepted_count": 1,
+        "rejected_count": 1,
         "accepted": {"revision": 3, "selected_id": "archive"},
         "late": {"error": "stale_revision", "revision_delta": 0},
         "after_revalidation": {
