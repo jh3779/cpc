@@ -11,13 +11,19 @@ mask_values(text, name) -> str      줄 수는 바뀌지 않는다(근거 줄 �
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Sequence
 
 from .secret_values import REDACTED, redact_secrets
 
 __all__ = ["mask_values"]
 
 _MAX_LINE = 1000                                                 # 이보다 긴 줄은 정규식이 느려진다
+_NESTED = 20                                                     # 긴 줄에서 닫히지 않은 괄호를 바깥부터 이만큼만 본다
+_MISSES = 5                                                      # 백틱의 짝을 이만큼 못 찾으면 백틱 안의 백틱은 보지 않는다
+_LOOKED = 100_000                                               # 잘못 읽은 백틱인지 살피는 글자 수의 합과, 한 번에 보는 글자 수
+_INSIDE_LENGTH = 5000
+_NEAR = 500                                                      # 여러 줄로 적은 조건식의 `?`를 찾는 거리
 _BARE_LIST = (".py", ".rb")                                  # 괄호 없이 `"A", "B"`로 목록을 만들고 `#`로 주석을 다는 언어. 자바스크립트의 쉼표 뒤는 별도의 식이다
 _XML = (".xml", ".config", ".csproj", ".props", ".html", ".htm")
 _CODE = (".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".java", ".kt", ".kts", ".gradle", ".go", ".rb", ".php", ".rs")
@@ -76,12 +82,77 @@ _ONE_TARGET = re.compile(r"\s*(?:(?:export|const|let|var|final)\s+)*[\w.]+\s*(?:
 _SECRET_CALL = re.compile(rf"(?i){_WORD}\w*\s*\(\s*$")
 # 문자열 앞이 이렇게 끝나면 그 문자열은 값이 아니라 이름이나 모듈이다
 _NAMED = re.compile(r"(?:getenv|environ|environ\.get|\benv|env\.get|getProperty|require|import|\bfrom)\s*[(\[]?\s*$")
+_NAMED_ENDS = ("env", "environ", "environ.get", "env.get", "getProperty", "require", "import", "from")
 _KEY = re.compile(r"\s*\]?\s*:(?!:)")
 # 목록의 이름에서 `key`는 단어일 때만 비밀이다. `stripe_key_list`·`stripeKeyList`는 가리고 `keywords`·`keyboard`는 보인다(#625).
-# `stripekeylist`처럼 단어를 붙여 쓰면 `keywords`와 구분하지 못해 보인다
-_KEY_WORD = r"(?:api|access|private|signing|encryption)[_.-]?key|(?-i:[Kk]eys?(?![a-z])|KEYS?(?![A-Z]))"
+# 붙여 쓴 것은 `keystore`·`stripekeylist`처럼 아는 말만 가린다
+_KEY_WORD = (r"(?:api|access|private|signing|encryption)[_.-]?key|(?-i:[Kk]eys?(?![a-z])|KEYS?(?![A-Z]))"
+             r"|keys?(?:list|store|pair|ring|file|chain|vault)|(?-i:(?<![A-Za-z])creds?(?![a-z])|Creds?(?![a-z])|(?<![A-Z])CREDS?(?![A-Z]))")
+# 이름 가운데에 있어도 비밀값일 수 있는 낱말(`DB_PASS_PROD`·`session_id`·`stripeKeyLive`). `session.store-type: redis`처럼 다른 뜻으로도 쓰여
+# 바로 적은 값만, 그것도 비밀값일 수 있는 모양만 가린다(`_direct`)
+_LOOSE_NAME = (rf"{_KEY_WORD}|passcode|(?-i:(?<![A-Za-z])pass(?![a-z])|(?<=[a-z])Pass(?![a-z])|(?<![A-Z])PASS(?![A-Z]))"
+               r"|cookies?(?![a-z])|session[_.-]?(?:id|key|cookie)|signature|(?<![a-z])sig(?![a-z])")
+_LOOSE_WORD = re.compile(rf"(?i){_LOOSE_NAME}")
 # 이보다 깊게 들여쓴 줄은 모두 이 이름의 값이다. 값을 적지 않은 이름의 목록은 같은 깊이에도 온다(`tokens:` 아래의 `- 값`)
-_PARENT = re.compile(rf"(?i)^(\s*(?:-\s+)?)[\"']?[\w.-]*(?:pass(?:word|wd|phrase)|pwd|secret|token|credential|{_KEY_WORD})[\w.-]*[\"']?\s*(?::|=\s*[\[{{])")
+_PARENT = re.compile(rf"(?i)^(\s*(?:-\s+)?)[\"']?[\w.-]*(?:pass(?:word|wd|phrase)|pwd|secret|token|credential|{_LOOSE_NAME})[\w.-]*[\"']?\s*(?::|=\s*[\[{{])")
+_NOT_VALUE = re.compile(r"(?i)(?:env|name|var)\b|key[_.-]?value|^keys?$")
+_DIRECT = re.compile(r"""(?<![\w.$-])([\w.-]+)["']?\]?\s*(?:(?::\s*[\w.|\[\] ]+)?=(?![=>])|:(?![:=]))\s*""")
+_DIRECT_TAG = re.compile(r"<([\w.:-]+)>([^<]+)(?=</)|^\s*ENV\s+([\w.-]+)\s+([^\s=]+)\s*$")
+_BARE = re.compile(r"(?:\$\{\{[^{}]*\}\}|\$\{[^{}]*\}|[^\s\"'`,;()\[\]{}<>])+")
+# 접두어(`r`·`b`)가 붙은 것과 한 줄에서 닫힌 세 따옴표도 문자열 하나다
+_TEXT = re.compile(r"(?i)((?:[bfu]|r[bf]?|[bf]r)?)(\"{3}.*?\"{3}|'{3}.*?'{3}|" + _STRING.pattern + ")")
+_MORE_TEXT = re.compile(r"\s*(?:\+\s*)?(?=(?:[bfu]|r[bf]?|[bf]r)?[\"'`])", re.I)      # `"값" + "값"`이나 `"값" "값"`
+_LISTED_TEXT = re.compile(r"\s*,\s*(?=(?:[bfu]|r[bf]?|[bf]r)?[\"'])", re.I)        # `KEYS = "값", "값"`
+_INDEXED = re.compile(r"[\w)\]]\s*[(\[]\s*$")                # 목록 안의 `item.get("이름")`·`item["이름"]`
+_OPTION_VALUE = re.compile(r"[^&;\s\"'`<>]*")
+_ADDRESS_TEXT = re.compile(r"://[^\s\"'`<>]*")
+# 왼쪽부터 읽으며 만나는 문자열과 주석(`_read`). 묶음에 걸리면 주석이다. 여러 줄 문자열은 한 덩어리다.
+# 문자열 밖의 `\"`는 여는 따옴표가 아니다. 중간에 잘린 긴 JSON에서 하나마다 줄 끝까지 다시 읽으면 느려진다
+_PIECE = r"\\.|\"{3}(?:\\[\s\S]|[^\\])*?\"{3}|'{3}(?:\\[\s\S]|[^\\])*?'{3}|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'"
+# 자바스크립트의 정규식(`/[/*]/`). 값이 올 자리의 `/`만이다. 앞의 빈칸까지 함께 읽는다
+_REGEX = r"(?:\A|(?<=[=(,:\[!&|?{;\n])|(?<==>)|(?<=\breturn)|(?<=\btypeof)|(?<=\bcase))[ \t]*/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n]){0,200}\]|[^/\\\[\n]){1,200}/"
+# `if (a) /`/.test(b)`와 `} /`/.test(b)`. 나눗셈도 이 자리에 오므로 `_read`가 사이의 글을 한 번 더 본다
+_REGEX += r"|(?:(?<=[)}])|(?<=\belse))[ \t]*/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n]){0,200}\]|[^/\\\[\n]){1,200}/(?=[a-z]{0,8}\.(?:test|exec)\()"
+_QUOTED = re.compile(r"""(["'`])(?:(?!\1).)*\1""")
+_CLASS, _ESCAPED, _LONE = re.compile(r"\\.|\[(?:\\.|[^\]\\])*\]"), re.compile(r"\\."), re.compile("[\"'`]")
+# 백틱 문자열. `${…}` 안에 또 적은 백틱 문자열은 바깥 것의 일부다. 괄호가 더 깊으면 다음 백틱까지로 본다
+_PLAIN_TEMPLATE = r"`(?:\\[\s\S]|[^`\\])*`"
+_FILLED = rf"\$\{{(?:[^{{}}`]|{_PLAIN_TEMPLATE}|\{{(?:[^{{}}`]|{_PLAIN_TEMPLATE}|\{{[^{{}}`]*\}})*\}})*\}}"
+_SCRIPT = rf"|`(?:\\[\s\S]|{_FILLED}|\$(?!\{{)|[^`\\$])*`|" + _REGEX
+_REMARK = r"(?<!\\)//.*|(?<!\S)#(?=\s).*)"
+_PIECES = {"#": re.compile(_PIECE + r"|`(?:\\.|[^`\\\n])*`|(#.*)"),                  # 파이썬·루비·TOML. 앞이 붙어 있어도 주석이다
+           "//": re.compile(_PIECE + _SCRIPT + r"|(/\*(?!(?<=\w/\*)\s*</)[\s\S]*?\*/|/\*.*?\*/|" + _REMARK + f"|({_PLAIN_TEMPLATE})"),       # 화면 글의 `image/*</p>`는 주석의 시작이 아니다
+           "/": re.compile(_PIECE + _SCRIPT + "|(" + _REMARK + f"|({_PLAIN_TEMPLATE})"),      # 닫힌 블록 주석이 없는 글. `/*`마다 끝까지 찾으면 느려진다
+           "": re.compile(_PIECE + r"|`(?:\\.|[^`\\\n])*`|((?<![^\s,;()\[\]{}\"'])(?:#|//).*|/\*.*?\*/)")}      # 설정 파일. `a#b`와 `http://`는 주석이 아니다
+# 잘못 읽었을지 모르는 백틱 문자열의 안쪽을 볼 때. 문자열과 주석이 모두 한 줄에서 끝난다
+_INSIDE = re.compile(_PIECE.replace(r"[\s\S]", ".").replace(r"[^\\])*?", r"[^\\\n])*?") + r"|/\*[^*\n]*\*/|//.*")
+_AFTER = re.compile(r"\s*(?:[;,.)\]}+?:&|=<>!]|$)")              # 문자열이 끝난 뒤에 올 수 있는 글자
+# 여러 줄을 품은 백틱 문자열은 더 좁게 본다. `!값`과 `+값`처럼 기호에 글자가 붙어 있으면 값의 첫 글자일 수 있다
+_AFTER_LINES = re.compile(r"\s*(?:[;,.)\]}+?:&|=<>](?!\w)|\.\w+\(|!(?=[=.;,)\]])|$)|\s+[;,.)\]}+?:&|=<>!]")
+# 백틱 문자열이 진짜인지. 줄 끝에 `;`을 쓰지 않는 코드에서는 다음 줄이 새 문장이거나, 앞이 대입·반환이고 뒤에서 줄이 바뀌거나 속성을 읽으면 진짜다
+_STATEMENT = re.compile(r"\s*\n\s*(?:export|import|const|let|var|(?:async[ \t]+)?function|class)[ \t]")
+_ENDED = re.compile(r"\.[a-zA-Z]|[ \t]*\n|[ \t]+(?:as|satisfies)[ \t]")
+_ASSIGNED = re.compile(r"(?:^|\n)[ \t]*(?:export[ \t]+default|(?:case\b[^`\n]*:[ \t]*)?return|"
+                       r"(?:(?:export[ \t]+)?(?:const|let|var)[ \t]+[\w$]+(?:[ \t]*:[^=\n`]*)?|[\w$.]+)\s*=(?!=)"
+                       r"(?:(?:[^`;<\n]|\n(?:(?=[ \t]*[+?:])|(?<=[+?:]\n)(?![ \t]*[+?:])))*(?:[+?:]|=>))?)\s*[\w$.]*$")
+# 백틱 안의 백틱을 보지 않고 읽는 것. 닫히지 않은 백틱이 있는 글에서 백틱마다 끝까지 다시 찾으면 느려진다
+_FLAT = {style: re.compile(_PIECES[style].pattern.replace(_SCRIPT, f"|{_PLAIN_TEMPLATE}|" + _REGEX)) for style in ("//", "/")}
+_OUTER = re.compile(_DIRECT.pattern.replace(r"\s*", r"[ \t]*"))  # 파일 전체에서 볼 때는 다음 줄까지 넘어가지 않는다
+_PREFIX = re.compile(r"(?i)(?:[bfu]|r[bf]?|[bf]r)?(?=[\"'`])")
+_JOINED = re.compile(r"\s*\+\s*")
+_RUN = re.compile(r"x{20,}| {20,}")                             # `_read`가 지운 긴 문자열과 주석
+_BRACKET = re.compile(r"[()\[\]{}]")
+_CLOSER = re.compile(r"\s*[)\]}]")
+_LINE_START = re.compile(r"(?i)\s*(?:-\s+)?(?:(?:export|ENV|ARG)\s+)?[\"']?")
+# 비밀값일 수 없는 모양: 변수를 끼운 글, 주소, 경로와 파일 이름, 짧은 수
+_SHAPE = re.compile(r"(?i)[^$]*\$[{(].*|\w+(?:\+\w+)?://.*|(?=.{1,80}$)(?:~|\.{1,2})?(?:/[\w.@-]+)+/?|[\w./-]+\.(?:pem|key|crt|cer|jks|p12|pfx|json|ya?ml|txt|env)")
+_SHORT = re.compile(r"-?\d{1,5}(?:-\d{1,5})?")
+_PASS_WORD = re.compile(r"(?i)pass|cred")
+# `auth:` 아래의 목록. 같은 이름의 서비스나 설정 묶음(`auth:` 아래의 `image:`)은 남긴다
+_LIST_NAME = r"(?:[\w.-]*[_.-])?(?:auth|sessions?)(?:[_.-][\w.-]*)?"
+_LOOSE_LIST = re.compile(rf"(?i)^(\s*(?:-\s+)?)[\"']?{_LIST_NAME}[\"']?\s*:\s*(?:#.*)?$")
+_LOOSE_ARRAY = re.compile(rf"(?i)\s*(?:-\s+)?[\"']?{_LIST_NAME}")
+_LIST_ITEM = re.compile(r"""^(\s*-\s+)("(?:\\.|[^"\\])*"|'[^']*'|[^\s"'{}\[\]#&*!|>-][^:{}\[\]]*?)(\s*,?\s*(?:#.*)?)$""")
 _EMPTY = re.compile(r":\s*(?:#.*)?$")
 _NAME_ROW = re.compile(rf"(?i)^\s*(?:-\s+)?[\"']?name[\"']?\s*[:=]\s*[\"']?[\w.-]*{_WORD}|<name>[^<]*{_WORD}")
 _VALUE_ROW = re.compile(r"(?i)^(\s*(?:-\s+)?[\"']?value[\"']?\s*[:=]\s*)\S.*$")
@@ -107,6 +178,7 @@ _GIVEN = re.compile(rf"(?i)(?<![\w.-])[\w.-]*{_WORD}[\w.-]*([\"']?)\]?\s*(?:(?::
 _LOOSE_GIVEN = re.compile(rf"(?i)(?<![\w.-])[\w.-]*{_ANY}([\"']?)\]?\s*(?:(?::\s*[\w.|\[\] ]+)?(=)(?![=>])|(:)(?!:))\s*\(?\s*$")     # `cookie = (`. 바로 다음이 문자열일 때만 값으로 본다
 _LITERAL = re.compile(r"\s*[A-Za-z]{0,2}[\"'`]")
 _FUNCTION = re.compile(r"=>|\b(?:function|class|lambda|def)\b")
+_ARROW = re.compile(r"\s*(?::[^=;\n]*)?=>")                     # `(req): Reply` 뒤의 `=>`
 _GOES_ON = re.compile(r"(?:[+\\=?:.]|\|\||&&|\bor|\band)\s*$")
 _CHILD = re.compile(r"^(\s*(?:-\s+)?[\"']?[\w.-]+[\"']?\s*:\s+)\S.*$")
 
@@ -114,21 +186,39 @@ _CHILD = re.compile(r"^(\s*(?:-\s+)?[\"']?[\w.-]+[\"']?\s*:\s+)\S.*$")
 def mask_values(text: str, name: str) -> str:
     text = _KEY_BLOCK.sub(lambda match: REDACTED + "\n" * match.group().count("\n"), text)
     kind = name.lower()
-    code, bare = kind.endswith(_CODE), kind.endswith(_BARE_LIST)
-    lines = text.split("\n")
+    code, bare, tight = kind.endswith(_CODE), kind.endswith(_BARE_LIST), kind.endswith(_TIGHT)
     if code:
-        return "\n".join(_masked_code(lines, bare, kind.endswith(_TIGHT)))
-    return "\n".join(_masked_config(lines, kind.endswith(_XML), kind.endswith(_TIGHT)))
+        return _masked_whole(text, bare, tight, "#" if bare or tight else "//")
+    return "\n".join(_masked_config(_wide(text, code, "#" if tight else "").split("\n"), kind.endswith(_XML), tight))
+
+
+def _masked_whole(text: str, bare: bool, tight: bool, style: str, depth: int = 0) -> str:
+    """코드 전체. 여러 줄 문자열과 주석의 안쪽을 따로 한 번 가린 뒤 바깥을 가린다.
+
+    화면 글의 `image/*`나 처음 보는 문법 때문에 코드를 문자열이나 주석으로 잘못 읽어도, 그 안의 목록은 가려진다."""
+    if depth < 2:
+        out, at = [], 0
+        for piece in _read(text, style)[0]:
+            if "\n" in piece.group():
+                edge = 2 if piece.group(1) else len(_mark(piece.group()))
+                begin, end = piece.start() + edge, piece.end() - edge
+                first = text.find("\n", begin)                   # 첫 줄은 바깥에서 가린다. 그 줄의 낱말로 문자열 전체를 가릴지 정한다
+                out += [text[at:first], "\n", _masked_whole(text[begin:end], bare, tight, style, depth + 1).split("\n", 1)[1]]
+                at = end
+        text = "".join(out) + text[at:]
+    lines = _wide(text, True, style).split("\n")                 # 긴 줄도 목록을 가리면 짧아진다. 토큰은 그 뒤에 찾는다
+    return "\n".join(_masked_code([line if _too_long(line) else redact_secrets(line)[0] for line in lines], bare, tight, style))
 
 
 def _too_long(line: str) -> bool:
-    return len(line) > _MAX_LINE and (_HINT.search(line) is not None or "://" in line)
+    return len(line) > _MAX_LINE and (_HINT.search(line) is not None or "://" in line or _assigned(line))
 
 
 def _masked_config(lines: list[str], xml: bool, tight: bool) -> list[str]:
     """설정·선언 파일. 값이 이어진 부분이 어디까지인지는 들여쓰기, 닫는 태그, 끝 표시로 안다."""
     out: list[str] = []
     valued = _valued(lines, tight)
+    items = None                                                 # `auth:`처럼 바로 아래의 목록만 값인 이름의 들여쓰기
     block, listed, until = None, False, ""                       # 값이 들어 있는 블록의 들여쓰기, 같은 깊이의 목록도 값인지, 이 글자가 나올 때까지 값
     for number, line in enumerate(lines):
         if until:                                                # 여러 줄 문자열·태그·여기 문서의 안쪽
@@ -154,10 +244,19 @@ def _masked_config(lines: list[str], xml: bool, tight: bool) -> list[str]:
             continue
         line = redact_secrets(line)[0]
         indent = len(line) - len(line.lstrip())
-        if block is not None and line.strip() and indent <= block and not (listed and indent == block and _ITEM.match(line)):
+        remark = block is not None and indent <= block and line.lstrip().startswith("#")       # 덜 들여쓴 주석은 블록을 끝내지 않는다
+        if block is not None and line.strip() and indent <= block and not remark and not (listed and indent == block and _ITEM.match(line)):
             block = None
         source = line
-        if block is not None and line.strip():
+        if items is not None and line.strip() and not line.lstrip().startswith("#"):
+            item = _LIST_ITEM.match(line)
+            if item and indent >= items:
+                line = item.group(1) + _hidden(item.group(2), "pass") + item.group(3)
+            else:
+                items = None
+        if found := _LOOSE_LIST.match(source):
+            items = len(found.group(1))
+        if block is not None and line.strip() and not remark:
             child = _CHILD.match(line)
             line = child.group(1) + REDACTED if child else line[:indent] + REDACTED
         if number in valued:
@@ -291,43 +390,100 @@ def _closed(line: str, mark: str, at: int) -> int | None:
     return None
 
 
-def _masked_code(lines: list[str], bare: bool, tight: bool) -> list[str]:
+def _masked_code(lines: list[str], bare: bool, tight: bool, style: str) -> list[str]:
     """코드. 비밀 이름에 넣는 값이 여러 줄이면 괄호가 닫히거나 식이 끝날 때까지 문자열을 값으로 본다."""
     out: list[str] = []
     valued = _valued(lines, tight)
-    quote, stack, start = "", None, 0                            # 닫히지 않은 따옴표, 값을 감싼 괄호들(None이면 값의 안쪽이 아니다), 값이 시작한 줄의 들여쓰기
+    blank, begins, opens = _spread(lines, style)
+    closes = {bisect_right(begins, end - 1) - 1: end for _, _, end in opens.values() if end <= len(blank)}
+    until, stack, start = None, None, 0                          # 값인 여러 줄 문자열이 닫히는 자리, 값을 감싼 괄호들(None이면 값의 안쪽이 아니다), 값이 시작한 줄의 들여쓰기
     for number, line in enumerate(lines):
-        if len(line) > _MAX_LINE and (quote or stack is not None or _too_long(line)):
-            mark = quote or "`"
-            quote = mark if (line.count(mark) % 2 == 1) != bool(quote) else ""
+        if until is not None and begins[number] + len(line) < until:         # 여러 줄 문자열의 안쪽
             out.append(REDACTED)
             continue
-        line = redact_secrets(line)[0]
-        if quote:                                                # 여러 줄 문자열의 안쪽
-            _, mark, rest = line.partition(quote)
-            out.append(REDACTED + mark + _line(rest, True, bare) if mark else REDACTED)
-            if mark:
-                quote, stack = "", None if stack is None else _walk(_plain(rest, bare), stack)
+        opened = opens.get(number)                               # 이 줄에서 열려 다음 줄로 이어지는 문자열
+        if len(line) > _MAX_LINE and (until is not None or stack is not None or _too_long(line)):
+            until = opened[2] if opened else None
+            out.append(REDACTED)
+            short, plain = _shortened(line, blank[begins[number]:begins[number] + len(line)])
+            stack = None if stack is None else _walk(plain, stack)
+            if stack is None:                                    # 값이 다음 줄로 이어지거나, 앞의 값이 끝나고 새 값이 시작할 수 있다
+                stack, start = _opened_long(short, plain, bare, _following(lines, blank, begins, number)), _outset(line, plain)
             continue
+        at = 0 if until is None else until - begins[number]      # 앞줄에서 이어진 문자열이 이 줄에서 닫힌 자리
+        head, joined = REDACTED + _mark(line[:at]) if at else "", at
+        if until is None and number in closes:                   # 값이 아닌 여러 줄 문자열. 닫힌 뒤를 따로 봐야 따옴표의 짝이 맞는다
+            at = closes[number] - begins[number]
+            head = _line(line[:at], True, bare, "", lines[max(0, number - 5):number], "")
+        until, line, here = None, line[at:], begins[number] + at
+        plain, near = blank[here:here + len(line)], blank[max(0, here - _NEAR):here]
         indent = len(line) - len(line.lstrip())
-        plain = _plain(line, bare)
-        if stack and plain.strip() and indent < start:           # 괄호를 잘못 셌어도 바깥 코드까지 가리지 않는다
+        if joined and stack is None and plain.lstrip().startswith("+"):
+            stack = []
+        if not at and stack and plain.strip() and indent < start:      # 괄호를 잘못 셌어도 바깥 코드까지 가리지 않는다
             stack = None
-        if number in valued:
+        inside, source = stack, line
+        kind = "" if inside is None else "listed" if inside and inside[-1] != "(" else "value"
+        above = lines[max(0, number - 5):number]
+        if number in valued and not at:
             line = _VALUE_TAG.sub(rf"\1{REDACTED}", _VALUE_ROW.sub(rf"\1{REDACTED}", line))
-        inside = stack
-        masked = _line(line, True, bare, "" if inside is None else "listed" if inside and inside[-1] != "(" else "value", lines[max(0, number - 5):number])
-        if inside is not None or _SECRET.search(line):
-            quote = next((mark for mark in ('"""', "'''", "`") if line.count(mark) % 2), "")
-            if quote:
-                masked = line[:line.rfind(quote) + len(quote)] + REDACTED
-        if inside is None:
-            following = next((after for after in lines[number + 1:number + 4] if _plain(after[:_MAX_LINE], bare).strip()), "")      # 빈 줄과 주석은 지나간다
-            stack, start = None if quote else _opened(line, plain, bare, following), indent
-        elif plain.strip():                                      # 빈 줄과 주석은 지나간다
+        if opened and (inside is not None or _SECRET.search(source)):
+            cut, mark, until = opened[0] - at, opened[1], opened[2]
+            masked = _line(source[:cut] + mark * 2, True, bare, kind, above, near)[:-len(mark)] + REDACTED if line == source else line
+        else:
+            masked = _line(line, True, bare, kind, above, near)
+        if inside is not None and plain.strip():                 # 빈 줄과 주석은 지나간다
             stack = _walk(plain, inside)
-        out.append(masked)
+        if stack is None:                                        # 앞의 값이 끝난 줄에서 새 값이 시작할 수 있다
+            stack, start = _opened(source, plain, bare, _following(lines, blank, begins, number), near), _outset(line, plain)
+        out.append(head + masked)
     return out
+
+
+def _following(lines: list[str], blank: str, begins: list[int], number: int) -> str:
+    """`number`번째 줄의 다음 줄. 빈 줄과 주석은 지나간다."""
+    return next((lines[after] for after in range(number + 1, min(number + 4, len(lines))) if blank[begins[after]:begins[after] + len(lines[after])].strip()), "")
+
+
+def _outset(line: str, plain: str) -> int:
+    """이 줄에서 시작한 값의 바깥 들여쓰기. 앞줄에서 연 괄호가 닫히는 줄이면 그 줄의 들여쓰기는 앞의 값의 것이라 0으로 본다."""
+    depth = 0
+    for char in _BRACKET.findall(plain):
+        depth += 1 if char in "([{" else -1
+        if depth < 0:
+            return 0
+    return len(line) - len(line.lstrip())
+
+
+def _shortened(line: str, plain: str) -> tuple[str, str]:
+    """줄과, 문자열과 주석을 지운 줄에서 긴 문자열과 주석의 가운데를 똑같이 뺀 것."""
+    cuts = [0, *(at for run in _RUN.finditer(plain) for at in (run.start() + 9, run.end() - 9)), len(line)]
+    kept = list(zip(cuts[::2], cuts[1::2]))
+    return "".join(line[begin:end] for begin, end in kept), "".join(plain[begin:end] for begin, end in kept)
+
+
+def _spread(lines: list[str], style: str) -> tuple[str, list[int], dict[int, tuple[int, str, int]]]:
+    """문자열과 주석을 지운 글, 줄마다 시작하는 자리, 줄마다 거기서 열려 다음 줄로 이어지는 문자열(열린 칸, 따옴표, 닫힌 뒤의 자리)."""
+    text = "\n".join(lines)
+    pieces, blank = _read(text, style)
+    begins = [0]
+    for line in lines:
+        begins.append(begins[-1] + len(line) + 1)
+    opens = {}
+    for piece in pieces:
+        if "\n" in piece.group() and not piece.group(1):
+            number = bisect_right(begins, piece.start()) - 1
+            opens[number] = (piece.start() - begins[number], _mark(piece.group()), piece.end())
+    for mark in ('"""', "'''", "`"):                              # 닫히지 않은 것은 끝까지다
+        if (at := blank.find(mark)) >= 0:
+            number = bisect_right(begins, at) - 1
+            opens.setdefault(number, (at - begins[number], mark, len(text) + 1))
+    return blank, begins, opens
+
+
+def _mark(text: str) -> str:
+    """문자열의 따옴표."""
+    return text[-3:] if text.endswith(('"""', "'''")) else text[-1:]
 
 
 def _plain(line: str, bare: bool) -> str:
@@ -336,24 +492,40 @@ def _plain(line: str, bare: bool) -> str:
     return re.split(r"#" if bare else r"//|/\*", blank, maxsplit=1)[0]
 
 
-def _opened(line: str, plain: str, bare: bool, following: str) -> list[str] | None:
-    """이 줄에서 비밀 이름에 넣기 시작한 값이 다음 줄로 이어지면 열려 있는 괄호들, 아니면 None. `following`은 그다음 줄이다."""
+def _opened(line: str, plain: str, bare: bool, following: str, near: str) -> list[str] | None:
+    """이 줄에서 비밀 이름에 넣기 시작한 값이 다음 줄로 이어지면 열려 있는 괄호들, 아니면 None. `following`은 그다음 줄, `near`는 이 줄의 앞이다."""
     for given in _GIVEN.finditer(line):
         at = given.end() - 1
         if plain[at:at + 1] != line[at]:                         # 문자열이나 주석 속의 글자
             continue
         if bare and given.group(3) and not given.group(1):       # 파이썬의 `if token:`은 값을 넣는 것이 아니다
             continue
-        if _FUNCTION.search(plain, at + 1):                      # `const authenticate = (req) => {`의 몸통은 값이 아니다
+        if plain[at + 1:].lstrip()[:1] != "[" and _FUNCTION.search(plain, at + 1):       # `const authenticate = (req) => {`의 몸통은 값이 아니다. 목록은 항목에 함수가 있어도 목록이다
             continue
         stack = _walk(plain[at + 1:], [], True)
         if stack is not None:
             return stack
     loose = _LOOSE_GIVEN.search(plain) if _LITERAL.match(following) else None     # `session = (` 다음의 `sessionmaker(…)`는 값이 아니다
-    chosen = loose is not None and loose.group(3) is not None and _ternary(plain.rstrip(" \t\r("))      # `원격 ? remoteSession :` 다음의 문자열은 다른 선택지다
+    chosen = loose is not None and loose.group(3) is not None and _ternary(near + plain.rstrip(" \t\r("))      # `원격 ? remoteSession :` 다음의 문자열은 다른 선택지다
     if loose and not chosen and not (bare and loose.group(3) and not loose.group(1)):
         return ["("] if plain.rstrip().endswith("(") else []
     return None
+
+
+def _opened_long(line: str, plain: str, bare: bool, following: str) -> list[str] | None:
+    """긴 줄의 `_opened`. 줄이 끝나도 닫히지 않은 괄호마다 그 앞 1,000자를, 없으면 줄의 끝 1,000자를 본다."""
+    left: list[int] = []
+    for found in _BRACKET.finditer(plain):
+        if found.group() in "([{":
+            left.append(found.start())
+        elif left:
+            left.pop()
+    for order, at in enumerate(left[:_NESTED], 1):
+        since = max(0, at + 1 - _MAX_LINE)
+        stack = _opened(line[since:at + 1], plain[since:at + 1], bare, "", "")
+        if stack is not None:
+            return stack + [plain[more] for more in left[order:]]
+    return _opened(line[-_MAX_LINE:], plain[-_MAX_LINE:], bare, following, "")
 
 
 def _walk(plain: str, stack: list[str], begins: bool = False) -> list[str] | None:
@@ -455,7 +627,7 @@ def _listed(before: str, rest: str, raw: str) -> bool:
 def _ternary(before: str) -> bool:
     """맨 뒤의 `:`가 `조건 ? customToken : "이름"`의 것인지. 그러면 값을 지정하는 `:`가 아니다. 중첩된 조건식은 `?`와 `:`의 짝을 맞춘다."""
     depth, pairs, at = 0, 0, len(before.rstrip()) - 1
-    if at < 0 or before[at] != ":":
+    if at < 0 or before[at] != ":" or "?" not in before:
         return False
     while (at := at - 1) >= 0:
         char = before[at]
@@ -467,6 +639,8 @@ def _ternary(before: str) -> bool:
             depth -= 1
         elif depth:
             continue
+        elif char in ",;":                                       # 다른 항목이나 앞의 문장이다
+            return False
         elif char == ":":
             pairs += 1
         elif char == "?" and before[at - 1:at] == "?":           # `??`
@@ -637,19 +811,283 @@ def _secret_name(text: str, called: bool = False) -> bool:
     return (_RESULT_NAME if called else _HINT).search(found.group(1)) is not None
 
 
-def _line(line: str, code: bool, bare: bool, inside: str = "", above: Sequence[str] = ()) -> str:
+def _direct(line: str, code: bool, bare: bool, near: str = "") -> str:
+    """비밀 낱말이 가운데에 있는 이름(`stripe_key_v2`·`DB_PASS_PROD`)에 바로 적은 값과 한 줄 목록을 가린다. 코드에서는 문자열만 값이다.
+    `near`는 이 줄의 앞에 있는 글이다. 여러 줄로 적은 조건식인지 볼 때만 쓴다."""
+    if not _LOOSE_WORD.search(line):
+        return line
+    if not code:
+        line = _DIRECT_TAG.sub(lambda match: match.group() if (found := match.group(2) or match.group(4)) is None or not _loose(match.group(1) or match.group(3))
+                               else match.group().replace(found, _hidden(found, "pass")), line)
+    pieces, blank = _read(line, "" if not code else "#" if bare else "//")
+    out, at, done, closing = [], 0, 0, _brackets(blank)          # done: 이미 본 묶음의 끝. 그 안의 묶음을 다시 보면 느려진다
+    remarks = [piece.span() for piece in pieces if piece.group(1)] if code else []
+    addresses = [address.span() for address in _ADDRESS_TEXT.finditer(line)]
+    for found in _DIRECT.finditer(line):
+        name, begin = found.group(1), found.end()
+        limit = next((until for since, until in remarks if since < found.start() < until), len(line))       # 주석에 적은 이름의 값은 주석 안에서 끝난다
+        if found.start() < at or begin > limit or not _loose(name) or code and _SECRET.search(name):       # `API_KEYS`는 `_line`이 줄 전체를 보고 가린다
+            continue
+        if code and line[begin - 1:begin + 1].strip()[:1] != "=" and _ternary(near + blank[:begin]):       # `조건 ? session_id : "이름"`의 `:`
+            continue
+        if line[found.end(1):begin] == "=" and line[found.start() - 1:found.start()] in ("?", "&", ";") and any(since < found.start() <= until for since, until in addresses):       # 값은 다음 `&`나 `;` 앞까지다
+            end = _OPTION_VALUE.match(line, begin).end()
+            shown = _hidden(line[begin:end], name) if end > begin else ""
+        elif text := _TEXT.match(line, begin, limit):
+            end, shown = begin, ""
+            first, listed, at_list = text, bare and _ONE_TARGET.fullmatch(line, 0, begin), False
+            while text:
+                more = _MORE_TEXT.match(line, text.end(), limit) or listed and _LISTED_TEXT.match(line, text.end(), limit)
+                named = _WORD_NAME.fullmatch(text.group(2)[1:-1]) and (at_list or more and "," in more.group())      # 나열한 `"APIKEY"`는 환경변수 이름이다
+                at_list = at_list or bool(more and "," in more.group())
+                filled = "f" in text.group(1).lower() and "{" in text.group(2)       # `f"run:{run.id}"`는 변수를 끼운 글이다
+                kept = named or filled or text is not first and _KEY.match(line, text.end()) or code and _checked(blank[:text.start()], blank[text.end():])
+                shown += line[end:text.start(2)] + (text.group(2) if kept else _hidden(text.group(2), name))
+                end = text.end()
+                text = more and _TEXT.match(line, more.end(), limit)
+        elif line[begin:begin + 1] in ("[", "(", "{") and (line[begin] != "{" or re.search(_KEY_WORD, name, re.I)):
+            if begin < done or code and blank[begin] == "x":       # 정규식이나 문자열 속의 괄호
+                continue
+            end = done = closing.get(begin, limit)
+            if _callable(blank, begin, end):                     # `onKeyDown={e => …}`
+                continue
+            shown = _hidden_items(line, pieces, blank, begin, end, name, code)
+        elif not code and (word := _BARE.match(line, begin)) and line[word.end():word.end() + 1] not in ("(", "<"):      # `const x = ref(false)`은 `.vue`의 코드다
+            rest = re.split(r"\s+#", line[begin:], maxsplit=1)[0].rstrip(" \t\r,;")
+            whole = _LINE_START.fullmatch(line, 0, found.start()) and not re.search(r"[={}\[\]\"']", rest)
+            end = begin + len(rest) if whole else word.end()
+            shown = _hidden(line[begin:end], name)
+        else:
+            continue
+        if shown != line[begin:end]:
+            out += [line[at:begin], shown]
+            at = end
+    return "".join(out) + line[at:]
+
+
+def _wide(text: str, code: bool, style: str) -> str:
+    """`_direct`가 보는 이름에 넣은 값이 여러 줄에 걸치면 그 값을 가린다. 한 줄에서 끝나는 값은 `_direct`가 가린다.
+
+    파일 전체의 문자열과 주석을 먼저 가려내므로, 값이 어디서 끝나는지를 주석 속의 괄호나 따옴표와 헷갈리지 않는다.
+    여러 줄 문자열, `+`로 이은 문자열, 여러 줄 목록이 그런 값이다. 설정 파일에서는 `auth: [`의 목록도 본다."""
+    if not _LOOSE_WORD.search(text) and (code or not re.search(r"(?i)auth|session", text)):
+        return text
+    pieces, blank = _read(text, style)
+    starts, closing = [piece.start() for piece in pieces], _brackets(blank)
+    out, at = [], 0
+    for found in _OUTER.finditer(text):
+        name, begin, line = found.group(1), found.end(), text.rfind("\n", 0, found.start()) + 1
+        array = not code and text.startswith("[", begin) and _LOOSE_ARRAY.fullmatch(text, line, found.end(1)) is not None
+        if found.start() < at or not array and (not _loose(name) or code and _SECRET.search(name)):
+            continue
+        around = bisect_right(starts, found.start(1)) - 1         # 이름을 품은 문자열이나 주석. `"이름": 값`의 따옴표는 이름의 것이다
+        if around >= 0 and pieces[around].end() > found.start(1) and (pieces[around].group(1) or pieces[around].span() != (found.start(1) - 1, found.end(1) + 1)):
+            continue
+        if code and text[found.end(1):begin].rstrip().endswith(":") and _ternary(blank[max(0, begin - _NEAR):begin]):
+            continue
+        if code and style == "//" and text[begin:begin + 1] in ("\n", "\r"):      # `const stripeKeyLive =` 다음 줄의 문자열
+            begin = re.compile(r"\s*").match(text, begin).end()
+        if text[begin:begin + 1] == "[" or code and text[begin:begin + 1] == "(":
+            end = closing.get(begin) or _until(text, line, begin)
+            if not array and "\n" not in text[begin:end] or code and _callable(blank, begin, end):      # `onKey = (…) => {`
+                continue
+            within = pieces[bisect_left(starts, begin):bisect_left(starts, end)]
+            shown = _hidden_items(text, within, blank, begin, end, "pass" if array else name, code)
+        else:
+            end, shown, joined = begin, "", begin
+            while (prefix := _PREFIX.match(text, joined)) and (order := bisect_left(starts, prefix.end())) < len(starts) and starts[order] == prefix.end():
+                value = pieces[order].group()
+                filled = "f" in prefix.group().lower() and "{" in value and "\n" not in value
+                shown += text[end:prefix.end()] + (value if filled else _hidden(value, name))
+                end = pieces[order].end()
+                joined = more.end() if (more := _JOINED.match(text, end)) else len(text)
+            if "\n" not in text[found.end(1):end]:
+                continue
+        out += [text[at:begin], shown]
+        at = end
+    return "".join(out) + text[at:]
+
+
+def _callable(blank: str, begin: int, end: int) -> bool:
+    """`blank[begin:end]`의 괄호가 함수의 인자나 몸통인지. 목록은 항목에 함수가 있어도 목록이다."""
+    return blank[begin] != "[" and (_FUNCTION.search(blank, begin, end) or _ARROW.match(blank, end)) is not None
+
+
+def _until(text: str, line: int, begin: int) -> int:
+    """닫히지 않은 괄호가 있는 값의 끝. `line`에서 시작한 줄보다 깊지 않은 다음 줄의 앞이라, 파일의 나머지를 모두 가리지 않는다."""
+    indent = re.compile(r"[ \t]*").match(text, line).end() - line
+    while (begin := text.find("\n", begin) + 1):
+        start = re.compile(r"[ \t]*").match(text, begin).end()
+        if start - begin <= indent and text[start:start + 1].strip() and not _CLOSER.match(text, start):
+            return begin - 1
+    return len(text)
+
+
+def _read(text: str, style: str) -> tuple[list[re.Match[str]], str]:
+    """문자열과 주석을 차례로 담은 목록과, 문자열을 `x`로 주석을 빈칸으로 지운 글. 자리는 그대로다.
+
+    왼쪽부터 한 번에 읽어, 주석 속의 따옴표와 문자열 속의 주석 기호를 서로 헷갈리지 않는다. `style`은 `_PIECES`의 주석 모양이다."""
+    if style == "//" and text.rfind("*/") < text.find("/*") + 2:
+        style = "/"
+    pieces: list[re.Match[str]] = []
+    out, at, missed, checked, pattern = [], 0, 0, 0, _PIECES[style]
+    while match := pattern.search(text, at):
+        found = match.group()
+        out.append(text[at:match.start()])
+        at = match.end()
+        if found[0] == "\\":
+            out.append(found)
+            continue
+        if found.lstrip(" \t")[0] == "/" and match.group(1) is None and text[max(0, match.start() - 1):match.start()] in (")", "}", "e") \
+                and _divided(found):
+            out.append(found[:found.index("/") + 1].replace("/", "x"))
+            at = match.start() + found.index("/") + 1
+            continue
+        if found[0] == "`" and style in ("//", "/") and checked < _LOOKED and not (_AFTER_LINES if "\n" in found else _AFTER).match(text, at):
+            checked += min(len(found), _INSIDE_LENGTH)
+            if _cut_short(found[1:-1]) and not _is_text(text, match.start(), at):      # 닫는 것으로 본 백틱이 값을 여는 백틱이다. 여는 것으로 본 백틱은 문자열이 아니다
+                out.append("x")
+                at = match.start() + 1
+                continue
+        out.append((" " if match.group(1) else "x") * len(found))
+        if match.group(1) or found.lstrip(" \t")[0] != "/":       # 정규식은 값이 아니다
+            pieces.append(match)
+        missed += match.lastindex == 2                           # 짝을 찾지 못해 다음 백틱까지로 읽은 것
+        if missed == _MISSES:
+            pattern = _FLAT[style]
+    return pieces, "".join(out) + text[at:]
+
+
+def _divided(text: str) -> bool:
+    """`/…/`이 정규식이 아니라 나눗셈 두 번인지. 온전한 문자열만 품었거나 괄호의 짝이 맞지 않으면 나눗셈이다.
+
+    정규식의 `\\(`와 `[(`]`는 찾는 글자라 괄호와 따옴표로 세지 않는다. 온전한 문자열을 품은 대괄호는 목록이다."""
+    rest = _CLASS.sub(lambda match: match.group() if _QUOTED.search(match.group()) else "", text)
+    return rest.count("(") != rest.count(")") or _QUOTED.search(rest) is not None and _LONE.search(_QUOTED.sub("", _ESCAPED.sub("", text))) is None
+
+
+def _cut_short(text: str) -> bool:
+    """백틱 사이의 글이, 비밀 이름에 넣는 값이 시작되고 끝나지 않은 코드인지. 정규식이나 화면 글의 백틱을 문자열의 시작으로 읽으면 그렇게 된다."""
+    text = text[-_INSIDE_LENGTH:]
+    if not _HINT.search(text) and not _LOOSE_WORD.search(text):
+        return False
+    blank = _INSIDE.sub(lambda match: ("x" if match.group()[0] != "/" else " ") * len(match.group()), text)
+    return any((_SECRET.search(found.group(1)) or _loose(found.group(1))) and blank[found.end(1):found.end()].rstrip()[-1:] in ("=", ":")
+               and _walk(blank[found.end():], [], True) is not None for found in _DIRECT.finditer(text))
+
+
+def _is_text(text: str, begin: int, end: int) -> bool:
+    """`text[begin:end]`의 백틱 문자열이 앞뒤의 코드로 보아 진짜인지. 뒤의 글자만으로는 모를 때 본다.
+
+    닫는 태그를 품었으면 화면 글의 백틱을 잘못 읽은 것일 수 있어, 값이 보이지 않도록 앞의 모양은 믿지 않는다."""
+    return bool(_STATEMENT.match(text, end) or _ENDED.match(text, end) and "</" not in text[begin:end] and _ASSIGNED.search(text[max(0, begin - 200):begin]))
+
+
+def _brackets(blank: str) -> dict[int, int]:
+    """여는 괄호의 자리마다 그 짝이 닫힌 뒤의 자리. 짝이 없으면 담지 않는다."""
+    opened, closing = [], {}
+    for found in _BRACKET.finditer(blank):
+        if found.group() in "([{":
+            opened.append(found.start())
+        elif opened and blank[opened[-1]] + found.group() in ("()", "[]", "{}"):
+            closing[opened.pop()] = found.end()
+    return closing
+
+
+def _hidden_items(text: str, pieces: Sequence[re.Match[str]], blank: str, begin: int, end: int, name: str, code: bool) -> str:
+    """`text[begin:end]`에 나열한 항목을 가린 것. 객체의 키, 환경변수 조회와 `item["이름"]`의 이름, 주석의 설명은 남긴다.
+    `pieces`는 `_read`가 찾은 문자열과 주석이다. 코드에서는 문자열만 값이고, 주석에 따옴표로 적은 옛 값도 가린다."""
+    def item(match: re.Match[str]) -> str:
+        near = slice(max(begin, match.start() - 60), match.start())
+        ahead = "".join(" " if kind == " " else char for char, kind in zip(text[near], blank[near]))       # 주석에 적은 `get(`은 보지 않는다
+        kept = (code and _WORD_NAME.fullmatch(match.group()[1:-1]) or _KEY.match(text, match.end()) or match.group().endswith(":") or _named(ahead) or _INDEXED.search(ahead)
+                or code and _checked(blank[max(0, match.start() - 200):match.start()], blank[match.end():match.end() + 200]))
+        return match.group() if kept else _hidden(match.group(), name)
+
+    out, at = [], begin
+    for piece in [*(piece for piece in pieces if begin <= piece.start() and piece.end() <= end), None]:
+        stop = piece.start() if piece else end
+        for word in () if code else _BARE.finditer(text, at, stop):
+            out += [text[at:word.start()], item(word)]
+            at = word.end()
+        out.append(text[at:stop])
+        if piece:
+            out.append(_STRING.sub(lambda match: _hidden(match.group(), name), piece.group()) if piece.group(1) else item(piece))
+            at = piece.end()
+    return "".join(out)
+
+
+def _assigned(line: str) -> bool:
+    """이 줄에 `_direct`가 보는 이름의 대입이 있는지."""
+    return _LOOSE_WORD.search(line) is not None and any(_loose(found.group(1)) for found in _DIRECT.finditer(line))
+
+
+def _loose(name: str) -> bool:
+    return _LOOSE_WORD.search(name) is not None and not _NOT_VALUE.search(name)
+
+
+def _hidden(value: str, name: str) -> str:
+    """비밀값일 수 있는 모양이면 가린 것, 아니면 그대로."""
+    mark = next((each for each in ('"""', "'''", '"', "'", "`") if value.startswith(each) and value.endswith(each) and len(value) >= 2 * len(each)), "")
+    text = value[len(mark):len(value) - len(mark)]
+    if not text or _PLAIN.fullmatch(text) or _NAME.fullmatch(text) or _SHAPE.fullmatch(text) or _SHORT.fullmatch(text) and not _PASS_WORD.search(name):
+        return value
+    return mark + "\n".join([REDACTED] * (text.count("\n") + 1)) + mark
+
+
+def _given(before: str) -> bool:
+    """문자열 앞이 `_VALUE`의 모양으로 끝나는지. 그럴 수 없는 끝 글자면 앞을 뒤지지 않는다."""
+    last = before.rstrip()[-1:]
+    return (last in ("=", ":", "(", ",") or before[-1:].isspace()) and _VALUE.search(before) is not None
+
+
+def _named(before: str) -> bool:
+    """문자열 앞이 `getenv(`나 `import`처럼 이름이나 모듈이 오는 자리로 끝나는지."""
+    text = before.rstrip()
+    if text.endswith(("(", "[")):
+        text = text[:-1].rstrip()
+    return text.endswith(_NAMED_ENDS) and _NAMED.search(before[-200:]) is not None
+
+
+def _strings(line: str, style: str) -> list[re.Match[str]]:
+    """코드 한 줄의 문자열. 주석에 따옴표로 적은 옛 값도 담지만, 주석 속의 따옴표 하나를 주석 밖의 것과 짝짓지 않는다."""
+    found, at = [], 0
+    for piece in _read(line, style)[0]:
+        found += _STRING.finditer(line, at, piece.start())
+        alone = piece.group(1) is None and not piece.group().startswith(('"""', "'''"))
+        found += [piece] if alone else _STRING.finditer(line, piece.start(), piece.end())
+        at = piece.end()
+    return [*found, *_STRING.finditer(line, at)]
+
+
+def _replaced(line: str, found: Sequence[re.Match[str]], new: Callable[[re.Match[str]], str]) -> str:
+    out, at = [], 0
+    for match in found:
+        out += [line[at:match.start()], new(match)]
+        at = match.end()
+    return "".join(out) + line[at:]
+
+
+def _line(line: str, code: bool, bare: bool, inside: str = "", above: Sequence[str] = (), near: str = "") -> str:
     """`inside`는 앞줄에서 이어진 값의 안쪽인지다. `value`는 값 하나, `listed`는 대괄호나 중괄호 안이라 이름을 나열했을 수 있다.
-    `above`는 바로 앞의 몇 줄이다. DB 주소를 어느 이름에 넣는지 볼 때만 쓴다."""
+    `above`는 바로 앞의 몇 줄이다. DB 주소를 어느 이름에 넣는지 볼 때만 쓴다. `near`는 `_direct`에 넘긴다."""
     line = _SCHEME.sub(rf"\1\2{REDACTED}", _USER.sub(rf"\1{REDACTED}\2", _USERINFO.sub(rf"\1{REDACTED}\2", line)))
-    if not inside and not _HINT.search(line):
+    line = _direct(line, code, bare, near)
+    if not inside and not _HINT.search(line) and not _assigned(line):
         return line
     secret = inside or _SECRET.search(line)
     line = _TAG.sub(rf"\1{REDACTED}\3", _DEFAULT.sub(rf"\1{REDACTED}\2", line))
 
-    blank = _STRING.sub(lambda match: "x" * len(match.group()), line)        # 문자열 속 괄호와 쉼표는 세지 않는다
+    strings = _strings(line, "#" if bare else "//") if code else list(_STRING.finditer(line))
+    blank = _replaced(line, strings, lambda match: "x" * len(match.group()))         # 문자열 속 괄호와 쉼표는 세지 않는다
 
     def string(match: re.Match[str]) -> str:
         text, before, after = match.group()[1:-1], line[:match.start()], line[match.end():]
+        if not text or _PLAIN.fullmatch(text):
+            return match.group()
+        address = _DB_ADDRESS.fullmatch(text)
+        if address is None and (_KEY.match(after) or _named(before)):       # 값인지 살필 필요가 없는 문자열이 많은 줄에서 시간이 걸리지 않게 먼저 거른다
+            return match.group()
         near = before[-200:]
         name = _NAME.fullmatch(text) or _WORD_NAME.fullmatch(text) and not _SECRET_CALL.search(near)
         shape, rest = blank[:match.start()][-200:], blank[match.end():]
@@ -661,20 +1099,20 @@ def _line(line: str, code: bool, bare: bool, inside: str = "", above: Sequence[s
             if not (group := _GROUP.search(shape[:end])):
                 break
             end = group.start()
-        given = ((_VALUE.search(near) or _VALUE.search(near[:end])) and not (lookup == "name" and _ternary(shape[:end]))
+        given = ((_given(near) or _given(near[:end])) and not (lookup == "name" and _ternary(shape[:end]))
                  and not (bare and match.start() <= 200 and _listed(shape[:end], rest, after)))
         alone = inside == "value" and not shape.strip() and not rest.lstrip().startswith(",")       # `API_KEY = (` 다음 줄에 홀로 적힌 값
         value = not _checked(shape, rest) and (given or alone or lookup == "default" or lookup is None and _FALLBACK.search(near[:end]))
-        if _DB_ADDRESS.fullmatch(text):
+        if address:
             ahead = [(row, _plain(row, bare).ljust(len(row))) for row in above if len(row) <= _MAX_LINE]
             raw, plain = ("\n".join([*(pair[side] for pair in ahead), now[:match.start()]]) for side, now in enumerate((line, blank)))
-            if (address := _address(text, raw, plain, after)) is not None:
-                return match.group()[0] + address + match.group()[-1]
-        keep = (not text or _PLAIN.fullmatch(text) or name and not value or not secret and not value or _KEY.match(after)
-                or _NAMED.search(before) or re.fullmatch(r"\.{0,2}/[\w/.:-]{0,60}", text) and before.rstrip().endswith("("))
+            if (shown := _address(text, raw, plain, after)) is not None:
+                return match.group()[0] + shown + match.group()[-1]
+        keep = (name and not value or not secret and not value or _KEY.match(after) or _named(before)
+                or re.fullmatch(r"\.{0,2}/[\w/.:-]{0,60}", text) and before.rstrip().endswith("("))
         return match.group() if keep else match.group()[0] + REDACTED + match.group()[-1]
 
-    line = _STRING.sub(string, line)
+    line = _replaced(line, strings, string)
     if code:
         return line
     whole = _ASSIGN.match(line)
