@@ -105,6 +105,43 @@ def test_hardlink_never_open(tmp_path, monkeypatch):
     assert reasons(skipped)["alias.py"] == "hardlink"
 
 
+def test_only_the_head_of_a_big_file_is_read(tmp_path):
+    big, small = write(tmp_path, "a.jar", b"ab" * 20_000), write(tmp_path, "b.jar", b"abc")
+    assert llm.read_safe_bytes(big, tmp_path, head=3) == b"aba"
+    assert llm.read_safe_bytes(small, tmp_path, head=256) == b"abc"
+    with pytest.raises(llm.UnsafeFile, match="file_too_large"):      # 주지 않으면 그대로 20KB까지다
+        llm.read_safe_bytes(big, tmp_path)
+
+
+@pytest.mark.parametrize(("make", "reason"), [
+    (lambda path, target: os.link(target, path), "hardlink"),
+    (lambda path, target: path.symlink_to(target), "link_or_reparse_point"),
+])
+def test_the_head_of_a_linked_file_is_not_read(tmp_path, make, reason):
+    path, target = tmp_path / "a.jar", write(tmp_path, ".env", b"A=1")
+    try:
+        make(path, target)
+    except OSError as e:
+        pytest.skip(type(e).__name__)
+    with pytest.raises(llm.UnsafeFile, match=reason):
+        llm.read_safe_bytes(path, tmp_path, head=256)
+    with pytest.raises(llm.UnsafeFile, match="secret_file"):
+        llm.read_safe_bytes(target, tmp_path, head=256)
+
+
+def test_the_head_of_a_file_changed_before_it_is_opened_is_not_used(tmp_path, monkeypatch):
+    file = write(tmp_path, "a.jar", b"a" * 30_000)
+    original = os.open
+
+    def changed(path, flags, *args, **kwargs):
+        file.write_bytes(b"b" * 30_001)
+        return original(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", changed)
+    with pytest.raises(llm.UnsafeFile, match="file_changed"):
+        llm.read_safe_bytes(file, tmp_path, head=256)
+
+
 def test_file_byte_limit_and_utf8(tmp_path, monkeypatch):
     exact = "한" * 6666 + "ab"  # 20,000 bytes
     assert len(exact.encode()) == rules.MAX_FILE_BYTES

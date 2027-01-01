@@ -1,6 +1,6 @@
 """기관 AWS 계정 연결의 등록 API(WBS 1.1.2, D-137 ①). `org_registration`의 흐름을 웹 경로로 연다.
 
-`build_router`를 부르는 곳은 아직 없다 — 「이 사람이 이 기관의 담당인가」를 주는 쪽이 생기면 연결 저장(`org_connection_store`)과 함께 붙인다.
+서버에는 `org_registration_server`가 연결 저장(`org_connection_store`)과 함께 붙인다.
 로그인을 켠 서버에만 붙인다. 앱의 미들웨어(`api.py`)가 로그인·Host·Origin을 먼저 확인하고 응답에 `no-store`를 붙인다.
 
 - 요청한 사람이 그 기관의 담당인지와 로그인이 살아 있는지를 **저장소를 읽고 쓸 때마다** 다시 본다. 점검이 몇 초 걸리는 사이에
@@ -57,33 +57,32 @@ class _Refused(OrgAwsError):
 
 
 class _GuardedStore:
-    """저장소를 부르기 직전마다 `require`를 먼저 부르고, 저장소가 약속을 어겨도 다른 기관의 연결은 돌려주지 않는다."""
+    """저장소를 부르기 직전마다 `checked`로 요청한 사람을 다시 확인하고 그 사람의 저장소를 받는다. 저장소가 약속을 어겨도 다른 기관의 연결은
+    돌려주지 않는다."""
 
-    def __init__(self, store: ConnectionStore, require: Callable[[], None]) -> None:
-        self._store, self._require = store, require
+    def __init__(self, checked: Callable[[], ConnectionStore]) -> None:
+        self._checked = checked
 
     def open_pending(self, new: Connection) -> Connection:
-        self._require()
-        return self._store.open_pending(new)
+        return self._checked().open_pending(new)
 
     def get(self, org_ref: str, connection_id: str) -> Connection:
-        self._require()
-        found = self._store.get(org_ref, connection_id)
+        found = self._checked().get(org_ref, connection_id)
         if found.org_ref != org_ref or found.connection_id != connection_id:
             raise ConnectionNotFound()
         return found
 
     def connections(self, org_ref: str) -> list[Connection]:
-        self._require()
-        return [row for row in self._store.connections(org_ref) if row.org_ref == org_ref]
+        return [row for row in self._checked().connections(org_ref) if row.org_ref == org_ref]
 
     def swap(self, new: Connection, *, expected_version: int) -> None:
-        self._require()
-        self._store.swap(new, expected_version=expected_version)
+        self._checked().swap(new, expected_version=expected_version)
+
+    def check_started(self, current: Connection) -> Callable[[str], None]:
+        return self._checked().check_started(current)
 
     def resolve(self, org_ref: str, account_id: str) -> OrgCloudAccount:
-        self._require()
-        return self._store.resolve(org_ref, account_id)
+        return self._checked().resolve(org_ref, account_id)
 
 
 class _LazySts:
@@ -96,10 +95,11 @@ class _LazySts:
         return self._make().assume_role(**kwargs)
 
 
-def build_router(*, auth: WebAuth, store: ConnectionStore, owners: OwnerIdDirectory, manages: Callable[[int, str], bool],
+def build_router(*, auth: WebAuth, store_for: Callable[[int], ConnectionStore], owners: OwnerIdDirectory, manages: Callable[[int, str], bool],
                  make_sts: Callable[[], Any], broker_principal_arn: str, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  iam_factory: Callable[..., Any] | None = None, tagging_factory: Callable[..., Any] | None = None) -> APIRouter:
-    """`manages(GitHub 숫자 ID, 기관 ID)`는 그 사람이 지금 그 기관의 담당일 때만 참이고, 읽지 못하면 예외다.
+    """`store_for(GitHub 숫자 ID)`는 그 사람이 쓰는 저장소다(`org_connection_store.RecordedConnectionStore`). 누가 바꿨는지는 그 저장소가 남긴다.
+    `manages(GitHub 숫자 ID, 기관 ID)`는 그 사람이 지금 그 기관의 담당일 때만 참이고, 읽지 못하면 예외다.
     `make_sts`는 브로커 신원의 STS 클라이언트를 준다(`broker_sts.broker_sts_client`). 설정이 틀리면 여기서 예외가 나 서버가 뜨지 않는다."""
     if not auth.enabled:
         raise AuthConfigError("기관 연결 등록은 로그인을 켠 서버에서만 쓴다")
@@ -111,7 +111,7 @@ def build_router(*, auth: WebAuth, store: ConnectionStore, owners: OwnerIdDirect
     def scope_of(request: Request, org: str) -> _GuardedStore:
         user, token = getattr(request.state, "user", None), request.cookies.get(SESSION_COOKIE)
 
-        def require() -> None:
+        def checked() -> ConnectionStore:
             if user is None or auth.session_member(token) != user.github_id:
                 raise _Refused(401, "로그인이 필요해요.")
             still_current = request.scope.get("cpc.require_current")     # 작업 프로세스 공용 세션 회수를 켠 서버(`web_session_guard`)
@@ -122,8 +122,9 @@ def build_router(*, auth: WebAuth, store: ConnectionStore, owners: OwnerIdDirect
                     raise _Refused(403, "권한이 회수됐어요. 다시 로그인해 주세요.") from None
             if manages(user.github_id, org) is not True:
                 raise ConnectionNotFound()
+            return store_for(user.github_id)
 
-        return _GuardedStore(store, require)
+        return _GuardedStore(checked)
 
     @contextmanager
     def one_check(org: str):

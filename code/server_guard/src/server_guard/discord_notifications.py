@@ -37,21 +37,34 @@ class ExpiryNotice:
     dashboard_url: str
     # 서버가 기록한 만든 사람의 Discord 숫자 ID(D-120 ③). 없으면 멘션 없이 올린다(설계 6-2절).
     creator_discord_id: str | None = None
+    # 글(`text`) 안에 적은 다른 멘션: 만든 사람의 다른 계정, 승인자, 관리자
+    also_mention: tuple[str, ...] = ()
+    # 대시보드 링크 버튼의 이름. 있으면 `text`가 완성된 글이라 멘션과 주소를 덧붙이지 않는다
+    link_button: str | None = None
 
     def __post_init__(self) -> None:
         if self.creator_discord_id is not None and not SNOWFLAKE.fullmatch(self.creator_discord_id):
             raise ValueError("만든 사람 ID는 Discord 숫자 ID여야 합니다")
+        if not all(SNOWFLAKE.fullmatch(person) for person in self.also_mention):
+            raise ValueError("멘션할 사람 ID는 Discord 숫자 ID여야 합니다")
 
     @property
     def allowed_mentions(self) -> dict:
-        # parse: []는 그대로 두고 만든 사람 한 명만 연다. 본문 속 @everyone 등은 호출되지 않는다.
-        if self.creator_discord_id is None:
-            return {"parse": []}
-        return {"parse": [], "users": [self.creator_discord_id]}
+        # parse: []는 그대로 두고 적어 둔 사람만 연다. 본문 속 @everyone 등은 호출되지 않는다.
+        people = list(dict.fromkeys(person for person in (self.creator_discord_id, *self.also_mention) if person))
+        return {"parse": [], "users": people} if people else {"parse": []}
+
+    @property
+    def components(self) -> list[dict]:
+        """대시보드로 가는 링크 버튼. 누름이 서버로 오지 않아 서명 검사 없이 쓸 수 있다."""
+        if self.link_button is None:
+            return []
+        return [{"type": 1, "components": [{"type": 2, "style": 5, "label": self.link_button, "url": self.dashboard_url}]}]
 
     def render(self, notice_id: str) -> str:
         mention = f"<@{self.creator_discord_id}> " if self.creator_discord_id else ""
-        content = f"{mention}{self.text}\n대시보드: {self.dashboard_url}\n알림 ID: {notice_id}"
+        content = (f"{self.text}\n-# 알림 ID: {notice_id}" if self.link_button is not None
+                   else f"{mention}{self.text}\n대시보드: {self.dashboard_url}\n알림 ID: {notice_id}")
         if len(content) > MAX_CONTENT:
             raise ValueError("Discord 알림이 메시지 길이 한도를 넘었습니다")
         return content
@@ -62,6 +75,8 @@ class Destination:
     channel_id: str
     recipient_id: str | None = None
     is_dm: bool = False
+    # 승인자 채널이 없어 팀 채널로 대신 보낸다. 알림 키가 달라, 이 채널이 나중에 승인자 채널이 되어도 승인자 채널에 전달한 기록으로 세지 않는다
+    stand_in: bool = False
 
     def __post_init__(self) -> None:
         if not SNOWFLAKE.fullmatch(self.channel_id):
@@ -70,10 +85,12 @@ class Destination:
             raise ValueError("수신자 ID는 Discord 숫자 ID여야 합니다")
         if self.is_dm and self.recipient_id is None:
             raise ValueError("DM의 수신자 ID가 필요합니다")
+        if self.is_dm and self.stand_in:
+            raise ValueError("DM은 승인자 채널을 대신할 수 없습니다")
 
     @property
     def key(self) -> str:
-        return f"dm:{self.recipient_id}" if self.is_dm else f"channel:{self.channel_id}"
+        return f"dm:{self.recipient_id}" if self.is_dm else f"{'team' if self.stand_in else 'channel'}:{self.channel_id}"
 
 
 def told_link_version(notice: ExpiryNotice, destination: Destination, link_version: int | None) -> int | None:
@@ -356,11 +373,14 @@ class NotificationDelivery:
         self.retry_delay = retry_delay
 
     def deliver(
-        self, notice: ExpiryNotice, destination: Destination, *, retry_on_history_miss: bool = True,
+        self, notice: ExpiryNotice, destination: Destination, *, retry_on_history_miss: bool = True, look_only: bool = False,
         review_deadline: datetime | None = None, team_id: str | None = None, resource_no: int | None = None,
         link_version: int | None = None, response_gen: int | None = None,
     ) -> DeliveryRecord:
-        """team_id·resource_no·link_version·response_gen은 공용 DB 저장소만 받는다. 넘긴 것만 저장소에 전달한다."""
+        """team_id·resource_no·link_version·response_gen은 공용 DB 저장소만 받는다. 넘긴 것만 저장소에 전달한다.
+
+        `look_only`는 보냈는지 모르는 앞 전송을 채널에서 찾기만 한다. 없으면 「전달 안 됨」으로 적고, 어느 경우에도 보내지 않는다.
+        """
         if resource_no is not None and notice.resource_id != resource_ref(resource_no):
             raise ValueError("등록한 자원의 알림은 resource_id가 resource:<resource_no>여야 합니다")
         shared = {key: value for key, value in (("team_id", team_id), ("resource_no", resource_no),
@@ -391,9 +411,13 @@ class NotificationDelivery:
                     self.now(), message_id=message_id, sent_at=sent_at,
                 )
 
+            if look_only:
+                return self._finish(notice, destination, token, DeliveryState.FAILED)
             if not retry_on_history_miss or review_deadline is not None:
                 return self._finish(notice, destination, token, DeliveryState.NEEDS_CHECK, review_deadline=review_deadline)
 
+        if look_only:                                    # 그사이 다른 실행기가 「전달 안 됨」으로 끝냈다
+            return self._finish(notice, destination, token, DeliveryState.FAILED)
         # A stored DM key points to the original channel for the lifetime of the record.
         if claim.record.channel_id != destination.channel_id:
             return self._finish(notice, destination, token, DeliveryState.FAILED)
@@ -416,7 +440,8 @@ class NotificationDelivery:
         try:
             code, body = self.transport.request(
                 "POST", f"/channels/{destination.channel_id}/messages",
-                body={"content": content, "allowed_mentions": notice.allowed_mentions},
+                body={"content": content, "allowed_mentions": notice.allowed_mentions,
+                      **({"components": notice.components} if notice.components else {})},
             )
         except TransportError:
             return self._finish(notice, destination, token, DeliveryState.NEEDS_CHECK, review_deadline=review_deadline)
