@@ -8,6 +8,7 @@
 - 저장하는 트랜잭션 안에서 요청한 사람이 아직 그 기관의 담당인지 다시 보고, 그 사람의 회원 번호로 변경 기록을 남긴다(`org_audit`).
   기록에는 바뀐 항목의 전후 값만 넣고, 과정 이름은 바뀌었다는 사실만 넣는다. 바뀐 값이 없으면 남기지 않는다.
 - 같은 기관 안에서 같은 이름은 거부한다(두 번 누른 요청이 과정을 둘 만들지 않게). 쓰기는 모두 기관 행을 먼저 잠근다.
+  고칠 때는 과정 행도 잠근다. SQL로 과정을 직접 고치는 일과 겹쳐도 그 변경을 덮어쓰지 않게.
 
 아직 하지 않는 것: 과정 지우기, `course_tag` 채우기, 남긴 변경 기록 보여 주기.
 부르는 쪽의 책임: `of`로 읽기 전에 요청한 사람이 그 기관의 담당인지 확인한다.
@@ -110,7 +111,7 @@ class CourseSettings:
         def update(tx: Transaction, number: str) -> tuple[SavedCourse, dict[str, Any] | None]:
             _lock_institution(tx, institution_id)
             who = _manager(tx, institution_id, github_id)
-            seen = _read(tx, institution_id, course_id)
+            seen = _read(tx, institution_id, course_id, lock=True)
             if seen.version != version:
                 raise CourseConflict("그사이 과정 설정이 바뀌었어요. 다시 불러온 뒤 고쳐 주세요.")
             if new.budget_limit_usd is None and seen.budget_limit_usd is not None:
@@ -201,8 +202,9 @@ def _refuse_same_name(tx: Transaction, institution_id: str, name: str, course_id
         raise CourseConflict("같은 이름의 과정이 이미 있어요.")
 
 
-def _read(tx: Transaction, institution_id: str, course_id: str) -> SavedCourse:
-    row = tx.one(f"SELECT {_COLUMNS} FROM courses WHERE institution_id = ? AND course_id = ?", (institution_id, course_id))
+def _read(tx: Transaction, institution_id: str, course_id: str, *, lock: bool = False) -> SavedCourse:
+    row = tx.one(f"SELECT {_COLUMNS} FROM courses WHERE institution_id = ? AND course_id = ?" + (tx.for_update if lock else ""),
+                 (institution_id, course_id))
     if row is None:
         raise CourseNotFound("course")
     return _saved(row)
