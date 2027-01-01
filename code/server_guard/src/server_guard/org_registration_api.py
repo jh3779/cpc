@@ -78,6 +78,9 @@ class _GuardedStore:
     def swap(self, new: Connection, *, expected_version: int) -> None:
         self._checked().swap(new, expected_version=expected_version)
 
+    def check_started(self, current: Connection) -> Callable[[str], None]:
+        return self._checked().check_started(current)
+
     def resolve(self, org_ref: str, account_id: str) -> OrgCloudAccount:
         return self._checked().resolve(org_ref, account_id)
 

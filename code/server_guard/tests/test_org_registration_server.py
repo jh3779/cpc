@@ -101,6 +101,28 @@ def test_the_changes_are_recorded_next_to_the_login_database(site, broker, share
         _router(broker, shared)
 
 
+def test_a_record_that_cannot_be_written_stops_the_server(site, broker, shared):  # noqa: F811
+    path = shared[2].parent / om.AUDIT_FILE
+    path.parent.mkdir(exist_ok=True)
+    log = FileAuditLog(path, lambda: datetime.now(timezone.utc))
+    log.append("org_changed", code="kept")
+    before = path.read_bytes()
+    assert _router(broker, shared) is not None and path.read_bytes() == before   # 확인하느라 바꾸지 않는다
+    path.chmod(0o400)
+    with pytest.raises(PermissionError):
+        _router(broker, shared)
+
+
+def test_the_first_manager_is_recorded_in_the_same_file_as_the_server(site, broker, shared):  # noqa: F811
+    """배포 점검표의 첫 담당자 등록: 그 명령에만 로그인 DB의 폴더를 `SERVER_GUARD_WEB_STATE_DIR`로 준다."""
+    env = {ENV_DB: shared[1], om.ENV_STATE_DIR: str(shared[2].parent)}
+    assert om.main(["register", "--github-id", "9100", "--name", "first"], env, lookup=lambda _: "someone", ask=lambda _: "y") == 0
+    path = shared[2].parent / om.AUDIT_FILE
+    enrolled = path.read_bytes()
+    assert enrolled and _router(broker, shared) is not None
+    assert path.read_bytes() == enrolled and [p.name for p in path.parent.glob("*.jsonl")] == [om.AUDIT_FILE]
+
+
 def test_making_the_router_does_not_ask_aws(site, broker, shared, monkeypatch):  # noqa: F811
     monkeypatch.setattr(broker_sts, "broker_sts_client", lambda *_: pytest.fail("서버를 켤 때 브로커 자격을 받았다"))
     assert _router(broker, shared) is not None
@@ -151,7 +173,8 @@ def test_the_manager_registers_an_account_and_it_is_stored(web, values, monkeypa
     assert client.post(f"{OURS}/{waiting['connection_id']}/disconnect").json()["state"] == "disconnected"
     assert log.has_event("org_changed", request_id="") is False                  # 파일을 다시 읽는다
     assert [(e["code"], e["details"]["actor_id"], e["details"]["connection_id"]) for e in log.entries] == [
-        (code, BOSS, waiting["connection_id"]) for code in ("connection_opened", "connection_registered", "connection_disconnected")]
+        (code, BOSS, waiting["connection_id"]) for code in (
+            "connection_opened", "connection_check_started", "connection_check_passed", "connection_registered", "connection_disconnected")]
 
 
 def test_only_a_current_manager_of_that_institution_gets_in(web):

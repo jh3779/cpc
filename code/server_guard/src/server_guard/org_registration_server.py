@@ -3,12 +3,14 @@
 로그인, 공용 DB(`SERVER_GUARD_DB`), 브로커 설정 파일(`SERVER_GUARD_BROKER_IDENTITY`, 저장소 밖 JSON·권한 600 — `broker_sts`)이 모두 있는
 서버에만 붙인다. 하나라도 없으면 경로가 생기지 않는다. 브로커 설정이 있는데 틀리면 예외가 나 서버가 뜨지 않는다.
 누가 연결을 바꿨는지는 `org_audit.jsonl`에 남긴다(`org_connection_store.RecordedConnectionStore`). 자리는 `SERVER_GUARD_WEB_STATE_DIR`가 있으면 그 폴더,
-없으면 로그인 DB(`SERVER_GUARD_WEB_DB`)와 같은 폴더다. 공개 서버는 앞의 변수를 쓰지 않는다. 이 기록을 열지 못해도 서버가 뜨지 않는다.
-서버를 켤 때는 AWS를 부르지 않는다. 브로커 자격은 역할을 점검할 때마다 새로 받는다.
+없으면 로그인 DB(`SERVER_GUARD_WEB_DB`)와 같은 폴더다. 공개 서버는 앞의 변수를 쓰지 않는다. 이 기록을 읽거나 쓸 수 없어도 서버가 뜨지 않는다.
+서버를 켤 때는 AWS를 부르지 않는다. 담당자가 등록을 누를 때만 그 기관의 읽기 역할로 부르고, 부르기 전과 끝난 뒤를 같은 파일에 남긴다.
+브로커 자격은 역할을 점검할 때마다 새로 받는다.
 """
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,4 +66,6 @@ def _audit_log(env: Mapping[str, str]) -> FileAuditLog:
     state = env.get(ENV_STATE_DIR, "").strip()
     folder = Path(state).expanduser() if state else Path(env[ENV_WEB_DB].strip()).expanduser().parent
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return FileAuditLog(folder / AUDIT_FILE, lambda: datetime.now(timezone.utc))
+    log = FileAuditLog(folder / AUDIT_FILE, lambda: datetime.now(timezone.utc))
+    os.close(os.open(log.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600))     # 여는 것은 읽기만 본다. 쓸 수 없으면 첫 변경 때가 아니라 지금 멈춘다
+    return log

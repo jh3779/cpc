@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from datetime import datetime
 from typing import Any
+from uuid import uuid4
 
 from .audit import FileAuditLog
 from .db import Database, Duplicate, Transaction
@@ -98,6 +99,9 @@ class SharedConnectionStore:
 
         self._change(new, write)
 
+    def check_started(self, current: Connection) -> Callable[[str], None]:
+        return lambda _outcome: None
+
     def _change(self, new: Connection, work: Callable[[Transaction], tuple[Connection, bool]]) -> Connection:
         """`work(tx)`는 (돌려줄 연결, 바꿨는지)를 준다."""
         with self._database.transaction() as tx:
@@ -159,11 +163,27 @@ class RecordedConnectionStore(SharedConnectionStore):
     """담당 기관 회원 한 사람이 쓰는 저장소. 바꿀 때마다 그 사람의 회원 번호를 `org_changed`로 남긴다. `github_id`는 요청한 사람의 GitHub 숫자 ID다.
 
     기관 행을 잠근 채 담당인지 다시 보므로, 저장하는 순간에 담당이 아니면 `ConnectionNotFound`다. 바뀐 것이 없으면 남기지 않는다.
-    기록에는 연결 번호와 판만 넣는다. External ID·계정 번호·역할 ARN은 넣지 않는다(D-141 ④)."""
+    기록에는 연결 번호와 판만 넣는다. External ID·계정 번호·역할 ARN은 넣지 않는다(D-141 ④).
+
+    기록한 뒤 저장을 확정하기 전에 프로세스가 죽으면 저장되지 않은 변경의 줄이 남는다. 판은 저장될 때만 1 오르므로 DB와 대조하면 가려진다:
+    DB의 판보다 높은 줄(또는 DB에 없는 연결의 줄)은 저장되지 않았고, 같은 연결에 판이 같은 줄이 여럿이면 `cancelled`가 붙지 않은 마지막 줄이 저장된 것이다.
+
+    점검은 `connection_check_started`와 그 결과(`connection_check_passed`·`_failed`·`_error`)를 같은 `request_id`로 남긴다.
+    결과가 없는 점검은 끝나기 전에 멈춘 것이고, AWS를 불렀을 수 있다."""
 
     def __init__(self, database: Database, audit: FileAuditLog, github_id: int) -> None:
         super().__init__(database)
-        self._audit, self._github_id = OrgAudit(database, audit), github_id
+        self._log, self._audit, self._github_id = audit, OrgAudit(database, audit), github_id
+
+    def check_started(self, current: Connection) -> Callable[[str], None]:
+        with self._database.transaction() as tx:
+            who = self._manager(tx, current.org_ref)
+        number, details = uuid4().hex, {**who, "connection_id": current.connection_id, "connection_version": current.version}
+
+        def record(step: str) -> None:
+            self._log.append("org_changed", request_id=number, actor="human", code=f"connection_check_{step}", details=details)
+        record("started")
+        return record
 
     def _change(self, new: Connection, work: Callable[[Transaction], tuple[Connection, bool]]) -> Connection:
         def recorded(tx: Transaction) -> tuple[Connection, dict[str, Any] | None]:
