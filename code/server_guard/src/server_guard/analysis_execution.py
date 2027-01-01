@@ -8,7 +8,7 @@ analyze_execution(roots, services, analysis_id=…) -> {"schema_version", "analy
 - 포트: 숫자 하나를 `{default, env_name, effective}`로 나눈다. 환경변수의 기본값만 `default`다.
 - 상태: 같은 조건에서 근거가 어긋난 값이 둘 이상이면 `conflict`다. 실행 방법에 따라 다른 것은 `candidate`로 둔다.
 - 이유: 시작 명령이 없는 것(`no_start_command`)과 풀지 못한 것(`start_command_unresolved`), 파일이 없는 것(`module_not_found`)과 읽지 못한 것을 나눈다.
-- `start_script`는 시작 명령을 확정했거나 없을 때만 답하고, 나머지와 `output_path`는 아직 분석하지 않는다(`not_implemented`).
+- `start_script`와 `output_path`는 `start_script_field`·`static_output`이 정한다. 여기서는 근거에 번호만 붙인다.
 
 서비스 하나가 실패해도 다른 서비스의 결과는 남긴다. 예외 문구와 로컬 경로는 결과에 적지 않는다.
 """
@@ -27,6 +27,8 @@ from .build_rules import detect_build, script_name
 from .entry_port import analyze_entry_port, command_shape, port_environment
 from .service_root import service_root_in
 from .start_command import analyze_start_command, program_argv, read_service_text
+from .start_script_field import find_start_script
+from .static_output import find_static_output
 
 SCHEMA_VERSION = "phase1-draft-1"
 FIELDS = ("entry", "port", "start_command", "build_tool", "build_command", "start_script", "output_path")
@@ -98,8 +100,10 @@ class _Service:
     def fields(self) -> tuple[dict[str, Item], list[Item]]:
         start = analyze_start_command(self.root)
         entry_port, build = analyze_entry_port(self.root, start["field"]), detect_build(self.root)
+        script = find_start_script(self.root, start["field"])
+        output = find_static_output(self.root, build["fields"]["build_command"], self.service_path)
         errors: list[Item] = []
-        for error in (*start["errors"], *entry_port["errors"], *build["errors"]):
+        for error in (error for result in (start, entry_port, build, script, output) for error in result["errors"]):
             if error not in errors:
                 errors.append(error)
         command, entry, port = start["field"], entry_port["fields"]["entry"], entry_port["fields"]["port"]
@@ -111,8 +115,8 @@ class _Service:
                                            for item in command["candidates"]]}, self._start_row),
             "build_tool": self._convert(build["fields"]["build_tool"], _tool_row(build["fields"]["build_command"])),
             "build_command": self._convert(build["fields"]["build_command"], self._build_row(build["fields"]["build_command"]["reason"])),
-            "start_script": _start_script(command),
-            "output_path": _field("unknown", reason="not_implemented"),
+            "start_script": self._convert(script["field"], self._script_row),
+            "output_path": self._convert(output["field"], lambda proof, _value: {"type": proof["type"], "key": proof["key"]}),
         }
         return fields, errors
 
@@ -153,6 +157,10 @@ class _Service:
         """Dockerfile에서 그 줄이 시작하는 명령의 이름."""
         line = self._text(proof["path"]).split("\n")[proof["line_start"] - 1:][:1]
         return line[0].split()[0].upper() if line and line[0].split() else None
+
+    def _script_row(self, proof: Item, _value: Any) -> Item:
+        row = self._start_row(proof)
+        return {**row, "type": "file_copy"} if row["key"] in ("COPY", "ADD") else row
 
     def _entry_row(self, proof: Item, value: Any) -> Item:
         if proof["path"] in ("Dockerfile", "package.json"):
@@ -237,9 +245,3 @@ def _unread(errors: list[Item]) -> str | None:
 
 def _spring_config(path: str | None) -> bool:
     return path is not None and posixpath.basename(path).startswith("application") and path.endswith(_CONFIGS)
-
-
-def _start_script(command: Item) -> Item:
-    if command["status"] == "confirmed":                          # 셸 스크립트는 시작 명령으로 확정하지 않는다(`start_command`)
-        return _field("not_applicable", reason="not_a_script")
-    return _field("unknown", reason="no_run_command" if command["reason"] == "no_run_command" else "not_implemented")

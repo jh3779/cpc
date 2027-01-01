@@ -14,7 +14,6 @@ from server_guard.analysis_execution import analyze_execution
 from server_guard.entry_port import port_environment
 from test_analysis_contract import DATA, FIELDS, _load, _refs, _table
 
-NOT_YET = {"output_path"}                                   # 아직 분석하지 않는 칸
 DOCKER_UVICORN = 'FROM python:3.12\nWORKDIR /srv\nCOPY . .\nCMD ["uvicorn", "app.main:app"]\n'
 
 
@@ -73,11 +72,8 @@ def test_the_agreed_example_comes_out_of_the_analyzers():
     assert {name: result[name] for name in result if name not in ("services", "evidence")} == {
         name: agreed[name] for name in agreed if name not in ("services", "evidence")}
     for made, written in zip(result["services"], agreed["services"], strict=True):
-        later = NOT_YET | ({"start_script"} if written["fields"]["start_script"]["status"] == "confirmed" else set())
-        for name in FIELDS - later:
-            assert made["fields"][name] == written["fields"][name], (written["service_id"], name)
-        assert {made["fields"][name]["reason"] for name in later} == {"not_implemented"}
-    assert {row["evidence_id"] for row in result["evidence"]} <= {row["evidence_id"] for row in agreed["evidence"]}
+        assert made["fields"] == written["fields"], written["service_id"]
+    assert sorted(result["evidence"], key=lambda row: row["evidence_id"]) == sorted(agreed["evidence"], key=lambda row: row["evidence_id"])
 
 
 def test_the_agreed_partial_failure_comes_out_when_a_file_is_too_large(tmp_path):
@@ -89,8 +85,7 @@ def test_the_agreed_partial_failure_comes_out_when_a_file_is_too_large(tmp_path)
     result = analyze_execution({"src-01": root}, agreed["services"], analysis_id=agreed["analysis_id"])
     for made, written in zip(result["services"], agreed["services"], strict=True):
         assert made["run_status"] == written["run_status"]
-        for name in FIELDS - NOT_YET:
-            assert made["fields"][name] == written["fields"][name], (written["service_id"], name)
+        assert made["fields"] == written["fields"], written["service_id"]
     assert result["errors"] == [error for error in agreed["errors"] if error["module"] == "execution"]
 
 
@@ -212,13 +207,30 @@ def test_the_file_that_names_the_build_tool(tmp_path, name, kind, key):
     assert _rows(result, _fields(result)["build_tool"]) == [(name, 1, kind, key)]
 
 
+# ---- 시작 스크립트와 출력 폴더 ----
+
+def test_the_start_script_and_the_line_that_copies_it_have_their_own_evidence(tmp_path):
+    result = _one(tmp_path, {"Dockerfile": 'FROM node:20\nADD run.sh /run.sh\nENTRYPOINT ["/run.sh"]\n', "run.sh": "#!/bin/sh\nnode a.js\n",
+                             "package.json": '{"scripts": {"start": "sh run.sh"}}'})
+    script = _fields(result)["start_script"]
+    assert (script["status"], script["value"]) == ("confirmed", "run.sh")
+    assert _rows(result, script) == [("Dockerfile", 2, "file_copy", "ADD"), ("Dockerfile", 3, "run_command", "ENTRYPOINT"), ("package.json", 1, "run_command", "scripts.start")]
+
+
+def test_the_output_folder_may_be_in_another_folder_of_the_same_repository(tmp_path):
+    result = _one(tmp_path, {"web/package.json": '{"scripts": {"build": "vite build"}}', "web/vite.config.js": "export default { build: { outDir: '../api/static' } }"}, "web")
+    output = _fields(result)["output_path"]
+    assert (output["status"], output["value"]) == ("confirmed", "../api/static")
+    assert _rows(result, output) == [("web/vite.config.js", 1, "build_setting", "build.outDir")]
+
+
 # ---- 이유 ----
 
 def test_an_unreadable_start_file_is_not_a_missing_start_command(tmp_path):
     result = _one(tmp_path, {"package.json": '{"scripts": {"start": "node a.js"}, "x": "' + "x" * 20_000 + '"}'})
     fields = _fields(result)
     assert {name: fields[name]["reason"] for name in ("start_command", "entry", "port")} == dict.fromkeys(("start_command", "entry", "port"), "too_large")
-    assert fields["start_script"]["reason"] == "not_implemented" and [error["path"] for error in result["errors"]] == ["package.json"]
+    assert fields["start_script"]["reason"] == fields["output_path"]["reason"] == "too_large" and [error["path"] for error in result["errors"]] == ["package.json"]
 
 
 def test_a_missing_file_and_a_file_that_was_not_read_have_different_reasons(tmp_path):

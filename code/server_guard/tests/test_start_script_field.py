@@ -1,0 +1,154 @@
+"""`start_script`: 시작할 때 도는 셸 스크립트 하나와, 그 파일을 이미지에 넣은 줄."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from server_guard.start_command import analyze_start_command
+from server_guard.start_script_field import find_start_script
+
+SCRIPT = '#!/bin/sh\nexec python worker.py\n'
+PASSES_ON = '#!/bin/sh\nexec "$@"\n'
+
+
+def _find(root: Path, files: dict[str, str]) -> dict:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    root = root.resolve()
+    return find_start_script(root, analyze_start_command(root)["field"])
+
+
+def _lines(proofs: list[dict]) -> list[tuple]:
+    return [(proof["path"], proof["line_start"], proof["line_end"]) for proof in proofs]
+
+
+def _package(**scripts: str) -> str:
+    return json.dumps({"scripts": scripts}, indent=1)
+
+
+def _docker(*lines: str) -> str:
+    return "\n".join(("FROM python:3.12", "WORKDIR /app", *lines)) + "\n"
+
+
+# ---- Docker ----
+
+@pytest.mark.parametrize("lines, copied", [
+    (["COPY . .", 'ENTRYPOINT ["/app/run.sh"]'], 3),
+    (["COPY . .", "RUN pip list", "CMD ./run.sh"], 3),
+    (["COPY run.sh /usr/local/bin/", "COPY src ./src", 'CMD ["run.sh"]'], 3),
+    (["COPY src ./src", "ADD run.sh ./", 'CMD ["sh", "run.sh"]'], 4),
+    (["COPY src /app/", "COPY . .", "COPY src ./src", 'ENTRYPOINT ["/app/run.sh"]'], 4)])
+def test_a_script_points_at_the_line_that_starts_it_and_the_line_that_copies_it(tmp_path, lines, copied):
+    found = _find(tmp_path, {"Dockerfile": _docker(*lines), "run.sh": SCRIPT, "src/a.py": ""})
+    field = found["field"]
+    assert (field["status"], field["value"], field["reason"]) == ("confirmed", "run.sh", None) and found["errors"] == []
+    assert _lines(field["evidence"]) == [("Dockerfile", copied, copied), ("Dockerfile", 2 + len(lines), 2 + len(lines))]
+
+
+def test_a_copy_written_over_several_lines_is_one_piece_of_evidence(tmp_path):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY a.py \\", "  run.sh \\", "  ./", 'CMD ["./run.sh"]'), "run.sh": SCRIPT, "a.py": ""})["field"]
+    assert _lines(field["evidence"]) == [("Dockerfile", 3, 5), ("Dockerfile", 6, 6)]
+
+
+def test_the_path_starts_at_the_service_folder_not_at_the_container(tmp_path):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY docker/start.sh /start.sh", 'CMD ["/start.sh"]'), "docker/start.sh": SCRIPT})["field"]
+    assert field["value"] == "docker/start.sh"
+
+
+def test_a_script_that_is_not_in_the_repository_is_unknown(tmp_path):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", 'ENTRYPOINT ["docker-entrypoint.sh"]')})["field"]
+    assert (field["status"], field["reason"], _lines(field["evidence"])) == ("unknown", "script_not_found", [("Dockerfile", 4, 4)])
+
+
+def test_a_missing_script_in_one_way_keeps_the_other_from_being_confirmed(tmp_path):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", 'ENTRYPOINT ["docker-entrypoint.sh"]'), "package.json": _package(start="sh run.sh"), "run.sh": SCRIPT})["field"]
+    assert (field["status"], field["reason"]) == ("candidate", "start_command_unresolved")
+
+
+def test_windows_line_endings_do_not_change_the_lines(tmp_path):
+    (tmp_path / "Dockerfile").write_bytes(_docker("COPY a.py \\", "  run.sh ./", 'CMD ["./run.sh"]').replace("\n", "\r\n").encode())
+    field = _find(tmp_path, {"run.sh": SCRIPT, "a.py": ""})["field"]
+    assert _lines(field["evidence"]) == [("Dockerfile", 3, 4), ("Dockerfile", 5, 5)]
+
+
+def test_two_scripts_that_both_run_are_candidates(tmp_path):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", 'ENTRYPOINT ["/app/first.sh"]', 'CMD ["/app/second.sh"]'), "first.sh": PASSES_ON, "second.sh": SCRIPT})["field"]
+    assert (field["status"], field["reason"]) == ("candidate", "multiple_scripts")
+    assert [option["value"] for option in field["candidates"]] == ["first.sh", "second.sh"]
+
+
+def test_a_script_given_to_another_program_may_not_run(tmp_path):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", 'CMD ["sh", "-n", "run.sh"]'), "run.sh": SCRIPT})["field"]
+    assert (field["status"], field["reason"]) == ("candidate", "start_command_unresolved")
+    assert [option["value"] for option in field["candidates"]] == ["run.sh"]
+
+
+# ---- 스크립트가 아닌 시작 명령 ----
+
+@pytest.mark.parametrize("command", ['["python", "worker.py"]', '["python", "worker.py", "/app/launch"]'])
+def test_a_confirmed_command_that_is_not_a_script_is_not_applicable(tmp_path, command):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", f"CMD {command}"), "launch": SCRIPT, "worker.py": ""})["field"]
+    assert (field["status"], field["reason"], field["evidence"]) == ("not_applicable", "not_a_script", [])
+
+
+def test_a_confirmed_program_that_turns_out_to_be_a_script_is_not_hidden(tmp_path):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", 'CMD ["/app/launch"]'), "launch": SCRIPT})["field"]
+    assert (field["status"], field["value"]) == ("confirmed", "launch")
+
+
+def test_no_start_command_and_an_unresolved_one_have_different_reasons(tmp_path):
+    assert _find(tmp_path / "a", {"Dockerfile": _docker("COPY . .")})["field"]["reason"] == "no_run_command"
+    several = _find(tmp_path / "b", {"Dockerfile": _docker("COPY . .", "CMD python a.py && python b.py")})["field"]
+    assert (several["status"], several["reason"], _lines(several["evidence"])) == ("unknown", "start_command_unresolved", [("Dockerfile", 4, 4)])
+
+
+# ---- package.json ----
+
+def test_a_package_script_can_start_a_shell_script(tmp_path):
+    field = _find(tmp_path, {"package.json": _package(build="tsc", start="sh ./scripts/run.sh"), "scripts/run.sh": SCRIPT})["field"]
+    assert (field["status"], field["value"], _lines(field["evidence"])) == ("confirmed", "scripts/run.sh", [("package.json", 4, 4)])
+
+
+def test_docker_that_follows_the_package_script_is_not_another_way_to_start(tmp_path):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", 'CMD ["npm", "start"]'), "package.json": _package(start="sh run.sh"), "run.sh": SCRIPT})["field"]
+    assert (field["status"], field["value"]) == ("confirmed", "run.sh")
+
+
+@pytest.mark.parametrize("start", ["node server.js", "node a.js && node b.js"])
+def test_a_script_that_only_one_way_of_starting_uses_is_a_candidate(tmp_path, start):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", 'CMD ["./run.sh"]'), "package.json": _package(start=start), "run.sh": SCRIPT})["field"]
+    assert (field["status"], field["reason"]) == ("candidate", "execution_condition_not_selected")
+    assert [option["value"] for option in field["candidates"]] == ["run.sh"]
+
+
+def test_the_same_script_in_both_ways_is_confirmed_with_both_lines(tmp_path):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", 'CMD ["./run.sh"]'), "package.json": _package(start="./run.sh"), "run.sh": SCRIPT})["field"]
+    assert field["status"] == "confirmed" and [line[:2] for line in _lines(field["evidence"])] == [("Dockerfile", 3), ("Dockerfile", 4), ("package.json", 3)]
+
+
+@pytest.mark.parametrize("start", ["cat <<EOF run.sh", '["run.sh"]', "sh run.sh \\", "echo\nCMD ./run.sh"])
+def test_text_that_docker_would_read_differently_is_not_guessed(tmp_path, start):
+    field = _find(tmp_path, {"package.json": _package(start=start), "run.sh": SCRIPT})["field"]
+    assert (field["status"], field["reason"]) == ("unknown", "start_command_unresolved")
+
+
+# ---- 읽지 못한 파일 ----
+
+def test_a_start_file_that_was_not_read_gives_its_own_reason(tmp_path):
+    found = _find(tmp_path, {"Dockerfile": "#" * 20_001})
+    assert found["field"]["reason"] == "too_large" and found["errors"] == [{"code": "too_large", "path": "Dockerfile"}]
+
+
+def test_a_program_file_that_is_not_a_script_is_not_reported_as_unread(tmp_path):
+    found = _find(tmp_path, {"Dockerfile": _docker("COPY . .", 'CMD ["java", "-jar", "/app/app.jar"]'), "app.jar": "x" * 20_001})
+    assert (found["field"]["reason"], found["errors"]) == ("not_a_script", [])
+
+
+def test_many_copies_are_searched_quickly(tmp_path):
+    lines = [f"COPY a{number}.py ./" for number in range(400)]
+    found = _find(tmp_path, {"Dockerfile": _docker("COPY run.sh ./", *lines, 'CMD ["./run.sh"]'), "run.sh": SCRIPT})
+    assert _lines(found["field"]["evidence"])[0] == ("Dockerfile", 3, 3)

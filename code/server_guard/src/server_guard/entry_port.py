@@ -701,6 +701,7 @@ def analyze_entry_port(service_root: str | Path, start_field: dict[str, Any]) ->
 
 # ---- 분석 결과 형식(`analysis_execution`)이 쓰는 것. 위의 판정은 바꾸지 않는다. ----
 command_shape = _command_shape
+mask_noise = _mask_noise
 _JS_ENVIRONMENT = re.compile(r"""process\.env(?:\.(\w+)|\[\s*["'`](\w+)["'`]\s*\])""")
 _PLACEHOLDER = re.compile(r"[=:]\s*[\"']?\$\{([^:}]+)(?::.*)?\}")
 
