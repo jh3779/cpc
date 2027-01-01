@@ -445,6 +445,7 @@ def test_kotlin_build_scripts_tests_and_databases_are_left_as_before(tmp_path):
 @pytest.mark.parametrize("code", [
     'val r = System.getenv() /* c */ ["REGION"]\n', 'val r = System.getenv( /* c */ "REGION")\n', 'val r = System.getenv() // c\n  .get("REGION")\n',
     'val r = System.getenv() /* c */ .getValue( /* d */ "REGION")\n', 'class A(@Value( /* c */ "\\${REGION}") val r: String)\n',
+    'val r = System.getenv()["REGION" /* c */]\n', 'val r = System.getenv("REGION" /* c */)\n', 'class A(@Value("\\${REGION}" /* c */) val r: String)\n',
 ])
 def test_a_comment_inside_a_kotlin_call_does_not_hide_the_name(tmp_path, code):
     field = _env(analyze_env_db(_project(tmp_path, {KOTLIN: code + REAL})))
@@ -455,6 +456,7 @@ def test_a_comment_inside_a_kotlin_call_does_not_hide_the_name(tmp_path, code):
     {"shared/__init__.py": "from pydantic_settings import BaseSettings as SettingsBase\n", "c.py": "from shared import SettingsBase\nclass Settings(SettingsBase):\n    region: str\n"},
     {"a.py": "from pydantic_settings import BaseSettings as First\n", "b.py": "from a import First as Second\n",
      "c.py": "from b import Second\nclass Settings(Second):\n    region: str\n"},
+    {"shared.py": "from pydantic_settings import (BaseSettings as\n    SettingsBase)\n", "c.py": "from shared import SettingsBase\nclass Settings(SettingsBase):\n    region: str\n"},
 ])
 def test_a_settings_base_exported_under_another_name_is_followed(tmp_path, files):
     root = _project(tmp_path, {**files, "main.py": 'import os\nLEVEL = os.getenv("LOG_LEVEL")\n'})

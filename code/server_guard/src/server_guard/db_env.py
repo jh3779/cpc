@@ -78,9 +78,10 @@ _JAVA_ENV = re.compile(r'''(?<![\w$])System\s*\.\s*getenv\s*\(\s*"([A-Za-z_]\w*)
 # Spring의 `@Value(...)`. 괄호가 없거나 `value` 말고 다른 인자만 있는 것(Lombok의 `@Value`)은 뺀다
 _JAVA_VALUE = re.compile(r"@(?:org\.springframework\.beans\.factory\.annotation\.)?Value\s*\((?!\s*(?!value\b)\w+\s*=(?!=))\s*(?:value\s*=\s*)?")
 _JAVA_VALUE_TEXT = re.compile(r'"((?:[^"\\\n]|\\.)*)"\s*\)')
+_KOTLIN_VALUE_TEXT = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 # Kotlin. `System.getenv()["X"]`·`System.getenv().get("X")`와 `@param:Value`처럼 자리를 적은 표기가 더 있다
 _KOTLIN_ENV_MAP = re.compile(r"(?<![\w$])System\s*\.\s*getenv\s*\(\s*\)\s*(?:!!\s*)?(?:\[|\??\.\s*(?:get|getValue|getOrDefault|getOrElse)\s*\()")
-_KOTLIN_ENV_KEY = re.compile(r'\s*"([A-Za-z_]\w*)"\s*[\],)]')
+_KOTLIN_ENV_KEY = re.compile(r'\s*"([A-Za-z_]\w*)"')
 _KOTLIN_VALUE = re.compile(_JAVA_VALUE.pattern.replace("@", r"@(?:(?:param|field|get|set|property|setparam)\s*:\s*)?", 1))
 _KOTLIN_TEMPLATE = re.compile(r"(?<!\\)(?:\\\\)*\$[{A-Za-z_]")                # `\\`로 막지 않은 `$`. 값을 끼워 넣는 자리다
 _KOTLIN_CODE = re.compile(r"""//[^\n]*|/\*|\"\"\"|"|'(?:\\u[0-9A-Fa-f]{4}|\\.|[^'\\\n])'|[{}]""")
@@ -342,7 +343,7 @@ class _Class(NamedTuple):
 
 
 def _classes(path: str, text: str) -> list[_Class]:
-    if "class" not in text and " as " not in text:
+    if "class" not in text and not re.search(r"\bas\b", text):
         return []
     nodes = list(ast.walk(ast.parse(text.lstrip("\ufeff"))))
     original: dict[str, str] = {}                                        # 가져온 이름 → 원래 이름. `pydantic`에서 온 것은 구분해 둔다
@@ -503,7 +504,9 @@ def _java_value(text: str, code: str | None = None, pattern: re.Pattern[str] = _
     for m in pattern.finditer(code if kotlin else text):
         if not code.startswith("@", m.start()):                        # 주석·문자열 안
             continue
-        literal = _JAVA_VALUE_TEXT.match(text, m.end())
+        literal = (_KOTLIN_VALUE_TEXT if kotlin else _JAVA_VALUE_TEXT).match(text, m.end())
+        if kotlin and literal and not code.startswith(")", _SPACES.match(code, literal.end()).end()):
+            literal = None                                             # 닫는 괄호는 주석을 가린 글에서 본다
         if literal is None or "systemEnvironment" in literal.group(1) or kotlin and _KOTLIN_TEMPLATE.search(literal.group(1)):
             out.append((None, _line_of(text, m.start())))               # 상수·이어 붙인 글·SpEL·끼워 넣은 값은 이름을 읽지 못한다
         else:                                                          # 이름 규칙은 설정 파일과 같다. 기본값은 담지 않는다
@@ -519,7 +522,8 @@ def _kotlin_env(text: str) -> list[tuple[str | None, int]]:
     for pattern in (_JAVA_ENV_CALL, _KOTLIN_ENV_MAP):                 # 호출은 주석을 가린 글에서 찾고, 키는 같은 자리의 원문에서 읽는다
         for m in pattern.finditer(code):
             named = _KOTLIN_ENV_KEY.match(text, _SPACES.match(code, m.end()).end())
-            out.append((named.group(1) if named else None, _line_of(text, m.start())))
+            closed = named and code.startswith(("]", ",", ")"), _SPACES.match(code, named.end()).end())
+            out.append((named.group(1) if closed else None, _line_of(text, m.start())))
     return out
 
 

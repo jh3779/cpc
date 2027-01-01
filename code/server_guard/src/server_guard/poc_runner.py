@@ -37,7 +37,7 @@ from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import analyze_rules
 from .build_run import BUILD_FIELDS, VERSION_PATH, has_local_path, run_part
 from .db_env import settings_files
-from .entry_port import analyze_entry_port
+from .entry_port import analyze_entry_port, build_projects
 from .llm_arm import AuditFailed, CallCapReached
 from .poc_budget import BudgetExceeded
 from .poc_db_evidence import SQL_ENGINES, connects
@@ -56,12 +56,9 @@ STACK_FIELDS = ("is_server", "language", "version", "framework")
 _LANGUAGES = ("python", "javascript", "typescript", "java", "kotlin")   # 확정으로 받는 언어. 지시문(`STACK_DUTY`)에도 같은 이름을 적는다
 _CANDIDATE_LANGUAGES = ("c++", "rust")                               # 후보로만 받는 언어. 확정으로 답해도 후보로 낮춘다
 MAX_SENT_FILES = 12
-_CHANGE_FOLDER = re.compile(r"\s*cd\s+(\S+)\s*")
 MAX_SENT_BYTES = 60_000
 MAX_SETTINGS_FILES = 2                                               # 그 가운데 설정 클래스 파일
 MAX_BUILD_CONFIGS = 2                                                # 그 가운데 빌드 명령이 가리키는 설정 파일
-# `tsc -p tsconfig.build.json`, `tsc --project './tsconfig.build.json'`
-_PROJECT_OPTION = re.compile(r"""(?:^|\s)(?:-p|--project)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))""")
 _CONFIG_NAMES = ("Dockerfile", "package.json", "requirements.txt", "pyproject.toml", "pom.xml", "build.gradle",
                  "build.gradle.kts", "Cargo.toml", "CMakeLists.txt", "tsconfig.json",
                  "src/main/resources/application.properties", "src/main/resources/application.yml")
@@ -220,20 +217,7 @@ def _build_configs(root: Path) -> list[str]:
         command = data["scripts"]["build"]
     except (ValueError, KeyError, TypeError, RecursionError):
         return []
-    paths, folder = [], "."
-    for part in re.split(r"&&|\|\||;", command if isinstance(command, str) else ""):
-        if moved := _CHANGE_FOLDER.fullmatch(part):                      # `cd backend && tsc`
-            folder = posixpath.join(folder, moved[1].strip("\"'"))
-            continue
-        named = [found[1] or found[2] or found[3] for found in _PROJECT_OPTION.finditer(part)]
-        if not named and folder != "." and part.split()[:1] == ["tsc"]:
-            named = ["tsconfig.json"]
-        for name in named:
-            path = posixpath.normpath(posixpath.join(folder, name))
-            path = path if path.endswith(".json") else posixpath.normpath(f"{path}/tsconfig.json")
-            if not path.startswith(("/", "../")) and "\\" not in path and ":" not in path:
-                paths.append(path)
-    return list(dict.fromkeys(paths))[:MAX_BUILD_CONFIGS]
+    return build_projects(command)[:MAX_BUILD_CONFIGS]
 
 
 def _select(record: dict[str, Any], root: Path) -> dict[str, str]:

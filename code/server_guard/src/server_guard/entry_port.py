@@ -5,9 +5,8 @@ analyze_entry_port(service_root, start_field) -> {"run_status", "fields": {"entr
 
 ④가 판정한 시작 명령을 입력으로 받는다.
 - 진입점: Python ASGI·WSGI는 `모듈:객체`, Node·Python 스크립트·Spring Boot는 파일 경로. 파일이 루트 안에 있어야 확정한다.
-- Node 실행 파일이 `tsconfig`의 `outDir` 안에 있으면 빌드 결과다. `build` 명령이 `tsc`나 `tsc -p <설정>`뿐이고, 그 설정에 `rootDir`과
-  `outDir`이 둘 다 적혀 있고, 그 자리에 원본이 하나만 있으면 원본을 확정한다. 하나라도 아니면 실행 파일과 원본(하나만 있을 때)을 후보로
-  둔다(`compiled_output`). 포트는 실행 파일에서 읽는다.
+- Node 실행 파일이 `tsconfig`의 `outDir`(`extends`로 물려받은 것 포함) 안에 있으면 빌드 결과다. 원본이 실제로 빌드되는지는 확인하지
+  않으므로 확정하지 않고, 실행 파일과 원본(하나만 있을 때)을 후보로 둔다(`compiled_output`). 포트는 실행 파일에서 읽는다.
 - 포트 우선순위: ① 명령 인자 ② 직접 실행하는 파일의 코드(node·python) ③ Spring 설정 파일(java).
   환경변수 기본값은 candidate(`env_default`), `EXPOSE`만 있으면 unknown(`expose_only`). 프레임워크 기본 포트는 추정하지 않는다.
 - 시작 명령이 조건에 따라 갈리면(candidate) 후보마다 판정해 같을 때만 확정한다.
@@ -38,11 +37,10 @@ _MODULE_TARGET = re.compile(r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*):([A-Za-z_]\w*)(
 _PYTHON = re.compile(r"^python(3(\.\d+)?)?$")
 _NODE_VALUE_OPTIONS = frozenset({"-r", "--require", "--import", "--loader", "--env-file", "--title", "--conditions", "-C"})
 _NODE_EVAL = frozenset({"-e", "--eval", "-p", "--print"})
-_TSC_BUILD = re.compile(r"""\s*tsc(?:\s+(?:-p|--project)(?:\s+|=)(["']?)([^\s"';&|]+)\1)?\s*""")       # `build` 명령 전체
-_TSC_PROJECT = re.compile(r"""(?:^|\s)(?:-p|--project)(?:\s+|=)["']?([^\s"';&|]+)""")
-_OTHER_BUILD = re.compile(r"\b(?:tsc|webpack|esbuild|swc|tsup|rollup|vite|nest)\b|\brun\s+build:")        # Dockerfile이 따로 빌드한다
+# `tsc -p tsconfig.build.json`, `tsc --project './tsconfig.build.json'`
+_PROJECT_OPTION = re.compile(r"""(?:^|\s)(?:-p|--project)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))""")
+_CHANGE_FOLDER = re.compile(r"\s*cd\s+(\S+)\s*")
 _JSONC = re.compile(r'("(?:\\.|[^"\\\n])*"?)|//[^\n]*|/\*(?:.*?\*/|.*)|,(?=(?:\s|//[^\n]*\n|/\*.*?\*/)*[}\]])', re.S)   # 주석과 끝 쉼표. 닫히지 않은 것은 한 번에 넘긴다
-_OUT_DIR = re.compile(r'"outDir"\s*:\s*"([^"\\]*)"')
 _TS_SOURCES = {".js": (".ts", ".tsx"), ".mjs": (".mts",), ".cjs": (".cts",)}
 _C_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`', re.S)
 _PROFILE_OPTION = re.compile(r"(?:--|-D)spring\.profiles\.(?:active|include)=(.+)")
@@ -197,13 +195,58 @@ def _node_target(reader: _Reader, rest: list[str]) -> tuple[str | None, str]:
     return None, "module_not_found"
 
 
+def build_projects(command: Any) -> list[str]:
+    """`build` 명령의 `-p`·`--project`가 가리키는 설정 파일(서비스 루트 기준). 폴더를 적었으면 그 안의 `tsconfig.json`이고, `cd`로 옮긴
+    폴더를 반영한다. 서비스 폴더 밖은 뺀다."""
+    paths, folder = [], "."
+    for part in re.split(r"&&|\|\||;", command if isinstance(command, str) else ""):
+        if moved := _CHANGE_FOLDER.fullmatch(part):                      # `cd backend && tsc`
+            folder = posixpath.join(folder, moved[1].strip("\"'"))
+            continue
+        named = [found[1] or found[2] or found[3] for found in _PROJECT_OPTION.finditer(part)]
+        if not named and folder != "." and part.split()[:1] == ["tsc"]:
+            named = ["tsconfig.json"]
+        for name in named:
+            path = posixpath.normpath(posixpath.join(folder, name))
+            path = path if path.endswith(".json") else posixpath.normpath(f"{path}/tsconfig.json")
+            if not path.startswith(("/", "../")) and "\\" not in path and ":" not in path:
+                paths.append(path)
+    return list(dict.fromkeys(paths))
+
+
 def _json_object(text: str | None) -> dict[str, Any]:
     """`tsconfig.json`처럼 주석과 끝 쉼표가 있을 수 있는 글. 객체로 읽지 못하면 빈 객체다."""
     try:
-        data = json.loads(_JSONC.sub(lambda match: match.group(1) or "", text or ""))
+        data = json.loads(_without_comments(text or ""))
     except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _without_comments(text: str) -> str:
+    """주석과 끝 쉼표를 같은 길이의 빈칸으로 바꾼다. 줄 번호가 그대로다."""
+    return _JSONC.sub(lambda match: match.group(1) or re.sub(r"[^\n]", " ", match[0]), text)
+
+
+def _tsc_folder(reader: _Reader, config: str, key: str, seen: tuple[str, ...] = ()) -> tuple[str, str, int] | None:
+    """`config`나 그것이 `extends`한 설정에 적힌 `key` 폴더. (서비스 루트 기준 폴더, 적힌 설정 파일, 줄 번호)"""
+    if config.startswith(("/", "../")) or config in seen or len(seen) >= 5 or (text := reader.read(config)) is None:
+        return None
+    clean, data = _without_comments(text), _json_object(text)
+    options = data.get("compilerOptions")
+    written = options.get(key) if isinstance(options, dict) else None
+    if not data:                                                          # 깨진 설정은 주석을 뺀 글에서 단서를 찾는다
+        written = next(iter(re.findall(rf'"{key}"\s*:\s*"([^"\\]*)"', clean)), None)
+    if isinstance(written, str):
+        folder = posixpath.normpath(posixpath.join(posixpath.dirname(config), written))
+        return folder, config, _line_of(clean, max(clean.find(f'"{key}"'), 0))
+    parents = data.get("extends")
+    for parent in reversed(parents if isinstance(parents, list) else [parents]):
+        if isinstance(parent, str) and parent.startswith("."):           # 패키지에서 물려받은 설정은 읽지 않는다
+            name = posixpath.normpath(posixpath.join(posixpath.dirname(config), parent))
+            if found := _tsc_folder(reader, name if name.endswith(".json") else f"{name}.json", key, (*seen, config)):
+                return found
+    return None
 
 
 def _compiled(reader: _Reader, path: str, proof: list) -> dict[str, Any] | None:
@@ -212,43 +255,20 @@ def _compiled(reader: _Reader, path: str, proof: list) -> dict[str, Any] | None:
     if suffix not in _TS_SOURCES:
         return None
     scripts = _json_object(reader.read("package.json")).get("scripts")
-    scripts = scripts if isinstance(scripts, dict) else {}
-    build = scripts.get("build") if isinstance(scripts.get("build"), str) else ""
-    tsc = _TSC_BUILD.fullmatch(build)
-    named = [name if name.endswith(".json") else posixpath.join(name, "tsconfig.json") for name in _TSC_PROJECT.findall(build)]
-    for config in dict.fromkeys(posixpath.normpath(name) for name in [*named, "tsconfig.json"]):
-        text = reader.read(config)
-        if text is None:
-            continue
-        options = _json_object(text).get("compilerOptions")
-        options = options if isinstance(options, dict) else {}
-        written = options.get("outDir") or next(iter(_OUT_DIR.findall(text)), None)
-        if not isinstance(written, str):
-            continue
-        base = posixpath.dirname(config)
-        out = posixpath.normpath(posixpath.join(base, written))
-        if out != "." and path.startswith(out + "/"):
+    build = scripts.get("build") if isinstance(scripts, dict) else None
+    for config in dict.fromkeys([*build_projects(build), "tsconfig.json"]):
+        if (found := _tsc_folder(reader, config, "outDir")) and found[0] != "." and path.startswith(found[0] + "/"):
             break
     else:
         return None
-    inner = stem[len(out) + 1:]
-    line = lambda key: _line_of(text, max(text.find(f'"{key}"'), 0))
-
-    def sources(*folders: str) -> list[str]:
-        names = (posixpath.normpath(posixpath.join(base, folder, inner)) + end for folder in folders for end in _TS_SOURCES[suffix])
-        return [name for name in dict.fromkeys(names) if reader.read(name) is not None]
-
-    root_dir = options.get("rootDir")
-    used = posixpath.normpath(named[0] if named else "tsconfig.json")
-    proven = (tsc is not None and config == used and isinstance(root_dir, str) and isinstance(options.get("outDir"), str)
-              and not {"prebuild", "postbuild"} & scripts.keys() and not any(options.get(key) for key in ("noEmit", "outFile", "emitDeclarationOnly"))
-              and not _OTHER_BUILD.search(reader.read("Dockerfile") or ""))
-    if proven and len(found := sources(root_dir)) == 1:
-        return field("confirmed", found[0], [*proof, evidence(config, line("rootDir")), evidence(config, line("outDir")), evidence(found[0], 1)])
-    found = sources(*([root_dir] if isinstance(root_dir, str) else []), "src", ".")
-    candidates = [{"value": path, "evidence": [*proof, evidence(config, line("outDir"))]}]
-    if len(found) == 1:
-        candidates.append({"value": found[0], "evidence": [evidence(found[0], 1)]})
+    out, written_in, line = found
+    base, root_dir = posixpath.dirname(config), _tsc_folder(reader, config, "rootDir")
+    folders = [root_dir[0]] if root_dir else [posixpath.join(base, "src"), base]
+    names = (posixpath.normpath(posixpath.join(folder, stem[len(out) + 1:])) + end for folder in folders for end in _TS_SOURCES[suffix])
+    sources = [name for name in dict.fromkeys(names) if reader.read(name) is not None]
+    candidates = [{"value": path, "evidence": [*proof, evidence(written_in, line)]}]
+    if len(sources) == 1:
+        candidates.append({"value": sources[0], "evidence": [evidence(sources[0], 1)]})
     return field("candidate", candidates=candidates, reason="compiled_output")
 
 
