@@ -810,4 +810,3 @@ mask_js_noncode = _mask_js_noncode
 package_name = _package_name
 pep621_dependencies = _pep621_dependencies
 rel = _rel
-open_checked = _open_checked

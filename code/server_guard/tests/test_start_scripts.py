@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from server_guard import db_env, start_scripts
+from server_guard.analyzer_llm import UnsafeFile
 from server_guard.db_env import analyze_env_db
 from server_guard.start_scripts import find_start_scripts, shell_env
 
@@ -335,10 +336,35 @@ def test_a_big_script_with_another_suffix_is_not_passed_over(tmp_path, words):
     assert (answer["fields"]["env_names"]["status"], answer["fields"]["env_names"]["reason"]) == ("candidate", "incomplete_scan")
 
 
-@pytest.mark.parametrize("opened", [lambda path, root: None, lambda path, root: os.open(root / "none", os.O_RDONLY)])
-def test_a_big_file_whose_first_line_cannot_be_read_is_an_error(tmp_path, monkeypatch, opened):
+@pytest.mark.parametrize("error", [UnsafeFile("file_changed"), OSError()])
+def test_a_big_file_whose_first_line_cannot_be_read_is_an_error(tmp_path, monkeypatch, error):
     root = _project(tmp_path, {"Dockerfile": 'FROM a\nCOPY . /app\nCMD ["java", "-jar", "/app/app.jar"]\n', "app.jar": "x" * 20_001})
-    monkeypatch.setattr(db_env, "open_checked", opened)
+    original = db_env.read_safe_bytes
+
+    def head_fails(path, root, **options):
+        if options:
+            raise error
+        return original(path, root)
+
+    monkeypatch.setattr(db_env, "read_safe_bytes", head_fails)
+    assert analyze_env_db(root)["errors"] == [{"code": "too_large", "path": "app.jar"}]
+
+
+def test_a_big_file_swapped_for_a_secret_one_is_not_read(tmp_path, monkeypatch):
+    """크기를 본 뒤 첫 부분을 읽기 전에 파일이 비밀 파일의 하드링크로 바뀌는 경우."""
+    root = _project(tmp_path, {"Dockerfile": 'FROM a\nCOPY . /app\nCMD ["java", "-jar", "/app/app.jar"]\n', "app.jar": "x" * 20_001, ".env": "A=1\n" * 6_000})
+    original = db_env.read_safe_bytes
+
+    def swapped(path, root, **options):
+        try:
+            return original(path, root, **options)
+        except UnsafeFile:
+            if path.name == "app.jar" and not options:
+                path.unlink()
+                os.link(root / ".env", path)
+            raise
+
+    monkeypatch.setattr(db_env, "read_safe_bytes", swapped)
     assert analyze_env_db(root)["errors"] == [{"code": "too_large", "path": "app.jar"}]
 
 
