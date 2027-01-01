@@ -62,7 +62,7 @@
 
 ## 따로 집계하는 칸
 
-아래 16칸은 네 방식 모두에서 기본 합계에서 빼고, 표 하나에 방식마다 따로 적는다. 새로 정한 기준이 아니라 [#620의 답안지](../poc-real-repos-20261229/README.md)와 #595에서 쓴 기준을 그대로 적용했다. 버전 20칸도 빼므로 기본 합계는 220칸 중 184칸이다.
+아래 15칸은 네 방식 모두에서 기본 합계에서 빼고, 표 하나에 방식마다 따로 적는다. 새로 정한 기준이 아니라 [#620의 답안지](../poc-real-repos-20261229/README.md)와 #595에서 쓴 기준을 그대로 적용했다. 버전 20칸도 빼므로 기본 합계는 220칸 중 185칸이다. 파일 하나를 40KB까지 읽는 본 실험의 한도([제안](https://github.com/jh3779/cpc/issues/595#issuecomment-8209967118), [동의](https://github.com/jh3779/cpc/issues/595#issuecomment-8210068217))를 기준으로 셌다.
 
 | 칸 | 서비스 | 정답 | 따로 적는 이유 |
 |---|---|---|---|
@@ -70,18 +70,23 @@
 | `env_names` 1칸 | S20 | 빈 목록으로 확정 | 0안은 이름을 찾지 못하면 `unknown`을 낸다. 이름을 실제로 놓친 것과 섞이지 않게 한다. |
 | `entry` 2칸 | S14, S15 | 빌드 전 원본 파일로 확정 | 0안의 규칙 분석기는 시작 명령이 띄우는 파일만 찾는다. |
 | `build_command` 6칸 | S01, S06, S07, S09, S10, S11 | 해당 없음 | 셸 스크립트, `Procfile`, compose처럼 시작 명령 칸이 미확인인 자리의 줄을 근거로 적었다. 분석 도구는 이 칸에 `unknown`을 낼 수 있다. |
-| `env_names`, `db_candidates` 2칸 | S02 | 후보 이름 54개, `sqlite` | 네 방식 모두 20KB가 넘는 파일을 읽지 못하는데, 정답의 근거가 그런 파일에 있다(`env_names`는 54개 중 21개, `db_candidates`는 하나뿐인 근거)([#595](https://github.com/jh3779/cpc/issues/595#issuecomment-8209967118)). |
+| `env_names` 1칸 | S02 | 후보 이름 54개 | 54개 중 8개는 정답의 근거가 40KB를 넘는 파일에만 있어, 네 방식 모두 찾을 수 없다. |
+
+지금 코드의 한도는 20KB다(`analyzer_rules.py`의 `MAX_FILE_BYTES`). 20KB로 돌리면 S02의 `db_candidates`(근거가 37.9KB인 `database.py` 하나)와 S07의 `env_names`(42개 중 7개의 근거가 23.8KB인 `billing.py`에만 있음)도 빼서, 따로 세는 칸은 17칸, 기본 합계는 183칸이다.
 
 **집계 방법**
 
 1. 취합기(`poc_collect.py`)의 기본 대상은 합성 사례 `01`~`06`이다. `--cases`로 번호를 모두 넘긴다. 넘기지 않으면 한 칸도 채점되지 않는다.
    ```bash
-   cd code/server_guard
-   PYTHONPATH=src python3 -m server_guard.poc_collect --runs <결과 폴더> --out <새 폴더> \
-     --answers ../../evidence/measurements/poc-real-repos-cpc-20261229/answers --cases S{01..20}
+   # 저장소 맨 위 폴더에서 돌린다. 앞의 두 줄만 바꾼다
+   runs="$PWD/결과-폴더"
+   out="$PWD/새-폴더"
+   PYTHONPATH=code/server_guard/src python3 -m server_guard.poc_collect --runs "$runs" --out "$out" \
+     --answers evidence/measurements/poc-real-repos-cpc-20261229/answers \
+     --cases S01 S02 S03 S04 S05 S06 S07 S08 S09 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19 S20
    ```
 2. 합계를 내기 전에 네 방식 모두 서비스 20개의 채점 행이 있는지 확인한다.
-3. 취합기의 표는 버전 칸만 합계에서 빼므로 그 합계를 그대로 쓰지 않는다. 위 16칸의 판정을 네 방식 모두에서 빼고 따로 센다.
+3. 취합기의 표는 버전 칸만 합계에서 빼므로 그 합계를 그대로 쓰지 않는다. 위에서 정한 칸의 판정을 네 방식 모두에서 빼고 따로 센다.
 
 ## 환경변수 이름이 없을 때의 표기
 
