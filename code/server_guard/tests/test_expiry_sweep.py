@@ -247,6 +247,16 @@ def test_a_resource_registered_during_the_sweep_is_not_gone(seeded):
     assert result.without_team == (rows["i-new"]["resource_no"],)
 
 
+def test_only_the_kinds_that_were_not_read_are_held(seeded):
+    _sweep(seeded, _resource(), _resource("i-prod"), _resource("vol-1", "volume"), _resource("vol-gone", "volume"))
+    result = _sweep(seeded, _resource(), _resource("i-prod", tags=_tags(env="prod")), _resource("vol-1", "volume"), denied=("instance",))
+    number = {name: row["resource_no"] for name, row in _rows(seeded).items()}
+    assert result.unread == {number["i-1"], number["i-prod"]}
+    assert result.leave_out == {number["i-1"], number["i-prod"], number["vol-gone"]}
+    again = _sweep(seeded, _resource(), _resource("i-prod", tags=_tags(env="prod")), _resource("vol-1", "volume"))
+    assert again.unread == frozenset() and again.leave_out == {number["i-prod"], number["vol-gone"]}
+
+
 def test_an_error_the_adapter_does_not_translate_stops_only_that_kind(seeded):
     class Expired(Cloud):
         def list_inventory(self, kinds=None):
@@ -273,7 +283,9 @@ def test_nothing_is_written_when_the_connection_changed_while_reading(seeded, ch
                        _resource("vol-1", "volume", {"provision-id": "plan-1"}), denied=("role",))
     result = _sweep_cloud(seeded, changed)
     assert _rows(seeded) == before
-    assert result == Sweep(counts=result.counts, unchecked=(("role", "AccessDenied"),), discarded=True)
+    held = frozenset({before["i-1"]["resource_no"]})
+    assert result == Sweep(counts=result.counts, unchecked=(("role", "AccessDenied"),), discarded=True, unread=held)
+    assert result.leave_out == held                          # 지금 태그를 모르므로 옛 만료일로 알리지 않는다
     assert dict(result.counts) == {kind: {"instance": 2, "volume": 1}.get(kind, 0) for kind in SWEEP_KINDS if kind != "role"}
 
 
@@ -319,7 +331,8 @@ def test_one_account_is_read_by_one_sweep_at_a_time(seeded, first):
     second = []
     _sweep_cloud(seeded, Overlap(lambda: second.append(_sweep(seeded, _resource(tags=_tags("2027-02-01")), _resource("i-2"))),
                                  _resource(tags=_tags(first))))
-    assert second == [Sweep(busy=True)] and set(_rows(seeded)) == {"i-1"}
+    held = frozenset({_rows(seeded)["i-1"]["resource_no"]})
+    assert second == [Sweep(busy=True, unread=held)] and set(_rows(seeded)) == {"i-1"}
     _sweep(seeded, _resource(tags=_tags("2027-02-01")))      # 앞 실행이 끝나면 바로 읽고, 나중에 읽은 날짜가 남는다
     assert _rows(seeded)["i-1"]["expires_at"] == "2027-02-01T15:00:00+00:00"
 
@@ -332,7 +345,8 @@ def test_a_sweep_that_lost_its_turn_writes_nothing(seeded, latest):
     stale = Overlap(lambda: second.append(_sweep(seeded, _resource(tags=_tags(latest)), now=later)),
                     _resource(tags=_tags("2027-01-20")), _resource("i-2"))
     result = _sweep_cloud(seeded, stale)
-    assert result == Sweep(counts=result.counts, discarded=True) and not second[0].busy and not second[0].discarded
+    held = frozenset({_rows(seeded)["i-1"]["resource_no"]})
+    assert result == Sweep(counts=result.counts, discarded=True, unread=held) and not second[0].busy and not second[0].discarded
     assert set(_rows(seeded)) == {"i-1"} and _rows(seeded)["i-1"]["expires_at"] == f"{latest}T15:00:00+00:00"
 
 

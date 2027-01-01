@@ -4,11 +4,14 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from server_guard.discord_delivery_shared import SharedDeliveryStore
-from server_guard.discord_notifications import DeliveryState, NotificationDelivery
+from server_guard.discord_channel import TransportError
+from server_guard.discord_notifications import DeliveryState, Destination, NotificationDelivery
 from server_guard.discord_responses_shared import SharedResponseStore
 from server_guard.expiry_alerts import due_alerts
 from server_guard.expiry_day import KST
-from server_guard.expiry_sweep import record_expiry
+from server_guard.expiry_sweep import record_expiry, sweep_account
+from server_guard.model import Resource
+from server_guard.org_connection_store import PASSED
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 
 NOW = datetime(2027, 1, 8, 11, tzinfo=KST)               # 1월 8일 오전 11시
@@ -59,7 +62,7 @@ def _finish(database, alert, state, *, now=NOW, available_at=None):
 
 
 @pytest.mark.parametrize("expires,kind", [
-    ("2027-01-11", None), ("2027-01-10", "expiry_2d"), ("2027-01-09", None), ("2027-01-08", "expiry_day"),
+    ("2027-01-11", None), ("2027-01-10", "expiry_2d"), ("2027-01-09", "expiry_2d"), ("2027-01-08", "expiry_day"),
 ])
 def test_the_days_left_pick_the_alert(seeded, expires, kind):
     _record(seeded, _tags(expires))
@@ -73,14 +76,54 @@ def test_a_server_made_after_ten_and_expiring_today_is_alerted_the_same_day(seed
     assert alert.notice.kind == "expiry_day"
 
 
-@pytest.mark.parametrize("days,kind", [(1, "grace_1"), (2, "grace_2"), (3, "grace_3"), (4, None), (9, None), (10, "grace_10"),
-                                       (11, None), (17, "grace_17"), (24, "grace_24")])
-def test_grace_alerts_follow_a_delivered_day_alert(seeded, days, kind):
+def test_grace_alerts_come_on_their_days_when_each_one_is_delivered(seeded):
+    _record(seeded)
+    sent = {}
+    for days in range(25):
+        now = NOW + timedelta(days=days)
+        for alert in _due(seeded, now=now):
+            sent[days] = alert.notice.kind
+            assert days == 0 or f"만료일이 {days}일 지났습니다" in alert.notice.text and "알리지 못해" not in alert.notice.text
+            _finish(seeded, alert, DeliveryState.DELIVERED, now=now)
+    assert sent == {0: "expiry_day", 1: "grace_1", 2: "grace_2", 3: "grace_3", 10: "grace_10", 17: "grace_17", 24: "grace_24"}
+
+
+# ---------- 놓친 2일 전 알림과 만료 뒤 알림 ----------
+def test_a_missed_two_day_alert_goes_out_the_next_day(seeded):
+    _record(seeded)
+    alert, = _due(seeded, now=NOW - timedelta(days=1))
+    assert alert.notice.kind == "expiry_2d" and alert.notice.text.startswith("### 📅 만료 1일 전입니다\n**사용 범위:**")
+    assert "\n1월 8일(금)까지 쓸 수 있습니다. 더 쓰려면 그 전에 연장해 주세요.\n" in alert.notice.text
+    _finish(seeded, alert, DeliveryState.DELIVERED, now=NOW - timedelta(days=1))
+    assert _due(seeded, now=NOW - timedelta(hours=23)) == ()
+    assert [a.notice.kind for a in _due(seeded)] == ["expiry_day"]
+
+
+def test_a_delivered_two_day_alert_is_not_repeated_the_next_day(seeded):
+    _record(seeded)
+    _finish(seeded, _due(seeded, now=NOW - timedelta(days=2))[0], DeliveryState.DELIVERED, now=NOW - timedelta(days=2))
+    assert _due(seeded, now=NOW - timedelta(days=1)) == ()
+
+
+@pytest.mark.parametrize("days,kind,then", [(4, "grace_3", 10), (9, "grace_3", 10), (11, "grace_10", 17), (16, "grace_10", 17), (30, "grace_24", 31)])
+def test_missed_grace_alerts_are_made_up_for_once(seeded, days, kind, then):
     _record(seeded)
     _finish(seeded, _due(seeded)[0], DeliveryState.DELIVERED)
-    found = _due(seeded, now=NOW + timedelta(days=days))
-    assert [a.notice.kind for a in found] == ([kind] if kind else [])
-    assert all(f"만료일이 {days}일 지났습니다" in a.notice.text and "알리지 못해" not in a.notice.text for a in found)
+    late = NOW + timedelta(days=days)
+    alert, = _due(seeded, now=late)
+    assert alert.notice.kind == kind and f"만료일이 {days}일 지났습니다\n**사용 범위:**" in alert.notice.text
+    _finish(seeded, alert, DeliveryState.DELIVERED, now=late)
+    quiet = [_due(seeded, now=NOW + timedelta(days=d, hours=1)) for d in range(days, then)]
+    assert quiet == [()] * len(quiet)
+    assert [a.notice.kind for a in _due(seeded, now=NOW + timedelta(days=then))] == [f"grace_{then}"]
+
+
+def test_a_late_day_alert_stands_for_the_grace_alerts_before_it(seeded):
+    _record(seeded)
+    late = NOW + timedelta(days=5)
+    _finish(seeded, _due(seeded, now=late)[0], DeliveryState.DELIVERED, now=late)
+    assert [_due(seeded, now=NOW + timedelta(days=d, hours=1)) for d in range(5, 10)] == [()] * 5
+    assert [a.notice.kind for a in _due(seeded, now=NOW + timedelta(days=10))] == ["grace_10"]
 
 
 # ---------- 늦은 당일 알림 ----------
@@ -138,7 +181,9 @@ def test_the_day_alert_is_handed_out_at_any_hour_of_the_korean_day(seeded, hour,
 
 def test_a_missed_day_alert_does_not_wait_for_the_morning(seeded):
     _record(seeded)
-    assert _due(seeded, now=NOW.replace(day=7, hour=23, minute=59)) == ()     # 하루 전에는 보낼 것이 없다
+    before = NOW.replace(day=7, hour=23, minute=59)
+    _finish(seeded, _due(seeded, now=before)[0], DeliveryState.DELIVERED, now=before)     # 1일 전 알림
+    assert _due(seeded, now=before) == ()
     alert, = _due(seeded, now=NOW.replace(day=9, hour=3))
     assert alert.notice.kind == "expiry_day" and "에 알리지 못해" in alert.notice.text
 
@@ -203,20 +248,33 @@ def test_a_failed_alert_is_handed_out_again_with_the_same_id(seeded):
 
 
 class _Channel:
+    """채널 하나. `posted`는 새로 올린 글의 수다. `history`는 채널에서 찾은 결과이고, None이면 글이 없고 예외면 읽지 못한 것이다."""
     post_timeout = timedelta(seconds=1)
 
+    def __init__(self, history=None):
+        self.posted, self.history, self.asked = 0, history, []
+
     def request(self, method, path, *, body=None, query=None):
-        self.body = body
+        self.body, self.posted = body, self.posted + 1
         return 201, {"id": SECOND}
+
+    def look(self, channel_id, notice_id, since):
+        self.asked.append((channel_id, notice_id, since))
+        if isinstance(self.history, Exception):
+            raise self.history
+        return self.history
+
+    def deliver(self, database, alert, now):
+        return alert.deliver(NotificationDelivery(
+            SharedDeliveryStore(database), self, self.look, lambda _: True, lambda: now,
+            lease=timedelta(seconds=5), confirmation_delay=timedelta(seconds=2), retry_delay=timedelta(seconds=1)))
 
 
 def test_sending_writes_what_the_unattended_basis_reads(seeded):
     number, _ = _record(seeded)
     alert, = _due(seeded)
     channel = _Channel()
-    alert.deliver(NotificationDelivery(
-        SharedDeliveryStore(seeded), channel, lambda *_: None, lambda _: True, lambda: NOW,
-        lease=timedelta(seconds=5), confirmation_delay=timedelta(seconds=2), retry_delay=timedelta(seconds=1)))
+    channel.deliver(seeded, alert, NOW)
     assert channel.body == {
         "content": f"{alert.notice.text}\n-# 알림 ID: {alert.notice.notice_id}", "allowed_mentions": {"parse": [], "users": [DISCORD]},
         "components": [{"type": 1, "components": [{"type": 2, "style": 5, "label": "대시보드에서 정리하기", "url": alert.notice.dashboard_url}]}]}
@@ -227,6 +285,78 @@ def test_sending_writes_what_the_unattended_basis_reads(seeded):
     basis = SharedResponseStore(seeded, now=lambda: NOW + MINUTE).unattended_basis(
         alert.notice.resource_id, 1, 0, approver_channel=alert.destination)
     assert basis.alert_id == alert.notice.notice_id
+
+
+# ---------- 보냈는지 모르는 알림 ----------
+def _unsure(database, alert, now, state=DeliveryState.NEEDS_CHECK):
+    """보냈는지 모르는 채로 남긴다. `보내는 중`이면 보내던 프로그램이 꺼진 것이다."""
+    if state == DeliveryState.NEEDS_CHECK:
+        return _finish(database, alert, state, now=now)
+    SharedDeliveryStore(database).claim(alert.notice, alert.destination, now, MINUTE, MINUTE, team_id=alert.team_id,
+                                        resource_no=alert.resource_no, response_gen=alert.response_gen)
+
+
+def _state(database, alert):
+    with database.transaction() as tx:
+        return tx.one("SELECT state FROM bot_deliveries WHERE alert_id = ?", (alert.notice.notice_id,))["state"]
+
+
+@pytest.mark.parametrize("state", [DeliveryState.NEEDS_CHECK, DeliveryState.SENDING])
+@pytest.mark.parametrize("history,after,posted", [((BOSS, NOW), DeliveryState.DELIVERED, 0), (None, DeliveryState.DELIVERED, 1),
+                                                  (TransportError("x"), DeliveryState.NEEDS_CHECK, 0)])
+def test_an_unsure_two_day_alert_is_looked_up_before_the_one_day_text(seeded, state, history, after, posted):
+    _record(seeded)
+    old, = _due(seeded, now=NOW - timedelta(days=2))
+    _unsure(seeded, old, NOW - timedelta(days=2), state)
+    now = NOW - timedelta(days=1)
+    alert, = _due(seeded, now=now)
+    assert alert.notice.notice_id == old.notice.notice_id and not alert.look_only and "만료 1일 전입니다" in alert.notice.text
+    channel = _Channel(history)
+    channel.deliver(seeded, alert, now)
+    assert (_state(seeded, old), channel.posted, len(channel.asked)) == (after, posted, 1)
+
+
+@pytest.mark.parametrize("state", [DeliveryState.NEEDS_CHECK, DeliveryState.SENDING])
+@pytest.mark.parametrize("history,after,left", [((BOSS, NOW), DeliveryState.DELIVERED, 0), (None, DeliveryState.FAILED, 0),
+                                                (TransportError("x"), DeliveryState.NEEDS_CHECK, 1)])
+@pytest.mark.parametrize("sent,asked", [(-2, 0), (2, 3)])
+def test_an_alert_whose_day_is_over_is_looked_up_and_never_sent(seeded, sent, asked, state, history, after, left):
+    _record(seeded)
+    if sent > 0:
+        _finish(seeded, _due(seeded)[0], DeliveryState.DELIVERED)
+    old, = _due(seeded, now=NOW + timedelta(days=sent))
+    _unsure(seeded, old, NOW + timedelta(days=sent), state)
+    now = NOW + timedelta(days=asked)
+    look, fresh = _due(seeded, now=now)
+    assert look.look_only and look.notice.notice_id == old.notice.notice_id and not fresh.look_only and fresh.notice.kind != old.notice.kind
+    channel = _Channel(history)
+    channel.deliver(seeded, look, now)
+    assert (_state(seeded, old), channel.posted) == (after, 0)
+    assert channel.asked == [(CHANNEL, old.notice.notice_id, NOW + timedelta(days=sent))]
+    later = _due(seeded, now=now + timedelta(hours=1))
+    assert [a.look_only for a in later] == [True] * left + [False]
+
+
+def test_an_unsure_alert_is_looked_up_after_an_extension_or_a_hold(seeded):
+    number, _ = _record(seeded)
+    _unsure(seeded, _due(seeded)[0], NOW)
+    now = NOW + timedelta(hours=1)
+    assert [a.look_only for a in _due(seeded, now=now, leave_out={number})] == [True]
+    with seeded.transaction() as tx:
+        tx.execute("UPDATE resources SET expires_at = ?, response_gen = 1 WHERE resource_no = ?", ("2027-01-20T15:00:00+00:00", number))
+    look, = _due(seeded, now=now)
+    assert look.look_only
+    assert _due(seeded, "t2", now=now) == ()               # 다른 팀의 기록은 보지 않는다
+
+
+def test_a_look_up_that_lost_the_race_sends_nothing(seeded):
+    _record(seeded)
+    _unsure(seeded, _due(seeded, now=NOW - timedelta(days=2))[0], NOW - timedelta(days=2))
+    look = _due(seeded)[0]
+    for _ in range(2):                                     # 둘째는 앞 실행기가 「전달 안 됨」으로 끝낸 뒤에 온다
+        channel = _Channel()
+        channel.deliver(seeded, look, NOW)
+        assert channel.posted == 0 and _state(seeded, look) == DeliveryState.FAILED
 
 
 def test_an_alert_another_worker_is_sending_is_left_out(seeded):
@@ -426,14 +556,102 @@ def test_the_team_channel_stands_in_for_a_missing_approver_channel(seeded, appro
     assert alert.notice.allowed_mentions["users"] == [DISCORD, BOSS]
 
 
-def test_the_approver_channel_gets_the_alert_once_it_is_registered(seeded):
+def _channels(database, approver, team):
+    with database.transaction() as tx:
+        tx.execute("UPDATE teams SET approver_channel_id = ?, team_channel_id = ? WHERE team_id = 't1'", (approver, team))
+
+
+@pytest.mark.parametrize("approver,team", [(CHANNEL, TEAM_CHANNEL), (TEAM_CHANNEL, NEW_CHANNEL)])     # 둘째는 팀 채널이던 채널을 등록한다
+def test_an_alert_the_team_channel_got_is_not_repeated_but_the_next_one_goes_to_the_approver_channel(seeded, approver, team):
     _team_channel(seeded, None)
     _record(seeded)
     _finish(seeded, _due(seeded)[0], DeliveryState.DELIVERED)
+    _channels(seeded, approver, team)
+    assert _due(seeded, now=NOW + MINUTE) == ()
+    alert, = _due(seeded, now=NOW + timedelta(days=1))
+    assert (alert.destination, alert.notice.kind) == (Destination(approver), "grace_1")
+    assert "팀 채널로 보냅니다" not in alert.notice.text and "다시 알립니다" not in alert.notice.text
+
+
+def test_the_approver_channel_is_looked_for_each_time(seeded):
+    _team_channel(seeded, None)
+    _record(seeded)
+    places = []
+    for days, approver in ((0, None), (1, CHANNEL), (2, None), (3, CHANNEL)):
+        _channels(seeded, approver, TEAM_CHANNEL)
+        now = NOW + timedelta(days=days)
+        alert, = _due(seeded, now=now)
+        places.append(alert.destination)
+        _finish(seeded, alert, DeliveryState.DELIVERED, now=now)
+    team = Destination(TEAM_CHANNEL, stand_in=True)
+    assert places == [team, Destination(CHANNEL), team, Destination(CHANNEL)]
+
+
+@pytest.mark.parametrize("stand_in", [True, False])
+def test_a_stand_in_alert_is_no_basis_for_an_unattended_delete(seeded, stand_in):
+    """팀 채널로 대신 보낸 뒤 그 채널을 승인자 채널로 등록해도, 승인자 채널에 알린 것으로 세지 않는다."""
+    _team_channel(seeded, None if stand_in else TEAM_CHANNEL)
+    _record(seeded)
+    alert, = _due(seeded)
+    _Channel().deliver(seeded, alert, NOW)
+    _channels(seeded, TEAM_CHANNEL, NEW_CHANNEL)
+    basis = SharedResponseStore(seeded, now=lambda: NOW + MINUTE).unattended_basis(
+        alert.notice.resource_id, 1, 0, approver_channel=Destination(TEAM_CHANNEL))
+    assert (basis is None) == stand_in
+
+
+def test_a_channel_that_was_told_as_the_approver_channel_is_not_told_again_as_the_team_channel(seeded):
+    _team_channel(seeded, CHANNEL)
+    _record(seeded)
+    _finish(seeded, _due(seeded)[0], DeliveryState.DELIVERED)
+    _channels(seeded, None, CHANNEL)
+    assert _due(seeded, now=NOW + MINUTE) == ()
+
+
+@pytest.mark.parametrize("history,then", [((BOSS, NOW), []), (None, [CHANNEL])])
+def test_an_unsure_stand_in_alert_is_looked_up_before_the_approver_channel_is_told(seeded, history, then):
+    _team_channel(seeded, None)
+    _record(seeded)
+    _unsure(seeded, _due(seeded)[0], NOW)
+    _channels(seeded, CHANNEL, TEAM_CHANNEL)
+    now = NOW + timedelta(hours=1)
+    look, = _due(seeded, now=now)                          # 결과를 알기 전에는 승인자 채널에 보내지 않는다
+    assert look.look_only and look.destination == Destination(TEAM_CHANNEL, stand_in=True)
+    _Channel(history).deliver(seeded, look, now)
+    assert [a.destination.channel_id for a in _due(seeded, now=now + timedelta(hours=1))] == then
+
+
+def test_a_new_creator_is_told_in_the_approver_channel_without_a_channel_note(seeded):
+    _team_channel(seeded, None)
+    number, _ = _record(seeded)
+    _finish(seeded, _due(seeded)[0], DeliveryState.DELIVERED)
+    _channels(seeded, CHANNEL, TEAM_CHANNEL)
     with seeded.transaction() as tx:
-        tx.execute("UPDATE teams SET approver_channel_id = ? WHERE team_id = 't1'", (CHANNEL,))
+        tx.execute("UPDATE resources SET responsibility_seq = 2 WHERE resource_no = ?", (number,))
     alert, = _due(seeded, now=NOW + MINUTE)
-    assert alert.destination.channel_id == CHANNEL and "새 승인자 채널로 등록되어" in alert.notice.text
+    assert "님으로 바뀌어 다시 알립니다." in alert.notice.text and "새 승인자 채널" not in alert.notice.text
+
+
+# ---------- 읽지 못한 종류 ----------
+class _Cloud:
+    def __init__(self, tags, fails):
+        self.tags, self.fails = tags, fails
+
+    def list_inventory(self, kinds=None):
+        if self.fails and "instance" in kinds:
+            raise RuntimeError("AccessDenied")
+        return [Resource("i-1", self.tags, NOW, kind="instance")] if "instance" in kinds else []
+
+
+@pytest.mark.parametrize("fails,connection,count", [(False, 1, 1), (True, 1, 0), (False, 2, 0)])     # 읽음, 조회 거부, 결과를 버림
+def test_a_server_that_was_not_read_is_not_alerted_by_its_old_date(seeded, fails, connection, count):
+    with seeded.transaction() as tx:
+        tx.execute("UPDATE cloud_accounts SET check_result = ?, checked_at = ? WHERE cloud_account_id = 'acc'", (PASSED, NOW.isoformat()))
+    _record(seeded)
+    sweep = sweep_account(seeded, _Cloud(_tags(), fails), cloud_account_id="acc", location="ap-northeast-2", now=NOW,
+                          connection_version=connection)
+    assert (bool(sweep.unchecked), sweep.discarded) == (fails, connection == 2)
+    assert len(_due(seeded, leave_out=sweep.leave_out)) == count
 
 
 # ---------- 답이 있을 때 ----------

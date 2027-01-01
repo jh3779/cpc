@@ -3,14 +3,17 @@
 봇이 한 시간마다 팀별로 묻는 것의 답이다. 밤이나 새벽에도 내준다. 만료일은 `expiry_sweep`이 적는다.
 같은 알림을 한 번만 보내는 일은 전달 기록(`bot_deliveries`)의 알림 키가 맡는다. 아직 서비스와 봇 창구에 연결하지 않았다.
 보내는 때는 만료 2일 전, 당일, 1·2·3일 뒤, 그 뒤 7일마다다. 만료 당일에 알리지 못했으면 며칠이 지났든 늦게라도 한 번 보낸다. 사람에게
-알리는 용도이고, 늦은 알림만 있는 만료일은 무응답 자동 삭제를 보류한다(모듈 지도 설계안 5단계 ⑩).
+알리는 용도이고, 늦은 알림만 있는 만료일은 무응답 자동 삭제를 보류한다(모듈 지도 설계안 5단계 ⑩). 2일 전에 알리지 못했으면 1일 전에
+보낸다. 만료 뒤 알림을 놓쳤으면 보낼 수 있게 되는 대로, 놓친 것 가운데 마지막 하나만 보낸다. 글의 날 수는 늘 보내는 날 기준이다.
+보냈는지 모르는 알림은 채널에서 먼저 찾는다. 날짜나 받는 곳이 바뀌어 다시 보내지 않을 것도 찾아서 결과를 적는다(`look_only`).
 서버·디스크·스냅샷만 알린다. DB·DB 스냅샷·IAM 역할은 글을 정하지 않아 뺐고, 매일 보내는 연결을 켜기 전에 정해야 한다.
-[알려진 한계] 놓친 2일 전 알림과 만료 뒤의 매일·7일마다 알림은 늦게 보내지 않는다. 계획이나 팀을 모르는 자원은 보낼 채널이
-없어 알림이 나가지 않는다(`Sweep.without_team`으로만 알 수 있다).
+[알려진 한계] 계획이나 팀을 모르는 자원은 보낼 채널이 없어 알림이 나가지 않는다(`Sweep.without_team`으로만 알 수 있다). 버튼이 여는
+`/ops` 화면이 아직 없다. 화면이 열리기 전에는 보내는 연결을 켜지 않는다.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -70,17 +73,21 @@ _KINDS = {
 
 @dataclass(frozen=True)
 class DueAlert:
-    """지금 보낼 알림 하나와, 전달 기록에 함께 적을 값."""
+    """지금 보낼 알림 하나와, 전달 기록에 함께 적을 값.
+
+    `look_only`면 새로 보낼 알림이 아니다. 보냈는지 모르는 앞 알림을 채널에서 찾아 결과만 적는다. 글은 비어 있다.
+    """
     notice: ExpiryNotice
     destination: Destination
     team_id: str
     resource_no: int
     response_gen: int
     link_version: int | None
+    look_only: bool = False
 
     def deliver(self, delivery: NotificationDelivery) -> DeliveryRecord:
         return delivery.deliver(self.notice, self.destination, team_id=self.team_id, resource_no=self.resource_no,
-                                response_gen=self.response_gen, link_version=self.link_version)
+                                response_gen=self.response_gen, link_version=self.link_version, look_only=self.look_only)
 
 
 @dataclass(frozen=True)
@@ -95,9 +102,11 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
                server_icon: str | None = None) -> tuple[DueAlert, ...]:
     """이 팀에 지금 보낼 만료 알림. 이미 전달했거나 다른 실행기가 보내는 중인 것은 뺀다.
 
-    `leave_out`과 `keep_tagged`는 마지막 `sweep_account`의 결과다(`gone | silent`, `keep_tagged`). 태그는 DB에 없어 넘겨받는다. 승인자 채널이
-    등록되지 않았거나, 부르는 쪽이 Discord에서 찾지 못해 `approver_channel_found=False`로 부르면 팀 채널로 대신 보낸다(D-146 ⑨). 팀 채널도
-    없으면 조용히 넘기지 않고 LookupError를 낸다. `server_icon`은 Discord에 등록한 서버 그림이고 없으면 글만 보낸다.
+    `leave_out`과 `keep_tagged`는 마지막 `sweep_account`의 결과다(`Sweep.leave_out`, `Sweep.keep_tagged`). 태그는 DB에 없어 넘겨받는다. 읽지 못한
+    자원도 `leave_out`에 있어, 다시 읽힐 때까지 알리지 않는다. 승인자 채널이 등록되지 않았거나, 부르는 쪽이 Discord에서 찾지 못해
+    `approver_channel_found=False`로 부르면 팀 채널로 대신 보낸다(#566의 D-146 ⑨, 병합 전). 승인자 채널이 있는지는 부를 때마다 다시 본다. 대신
+    보낸 알림은 승인자 채널이 생겨도 다시 보내지 않는다. 팀 채널도 없으면 조용히 넘기지 않고 LookupError를 낸다. `server_icon`은 Discord에
+    등록한 서버 그림이고 없으면 글만 보낸다.
     """
     if server_icon is not None and not _ICON.fullmatch(server_icon):
         raise ValueError("서버 그림은 <:이름:번호> 모양이어야 합니다")
@@ -111,13 +120,13 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
         channel = channel or (team and team["team_channel_id"])
         if not channel:
             raise LookupError("등록되지 않은 팀이거나 알림을 보낼 채널이 없습니다")
-        destination = Destination(channel)
+        destination = Destination(channel, stand_in=instead)
         approvers, admins = _approvers_and_admin(tx, team_id, team["admin_enrollment_id"]) if instead else ([], [])
         rows = tx.all("SELECT r.*, u.link_version, a.provider, a.account_ref FROM resources r JOIN plan_owners p ON p.plan_id = r.plan_id "
                       "JOIN cloud_accounts a ON a.cloud_account_id = r.cloud_account_id "
                       "LEFT JOIN users u ON u.github_id = r.responsible_github_id "
                       "WHERE p.team_id = ? AND r.expires_at IS NOT NULL ORDER BY r.expires_at, r.resource_no", (team_id,))
-        alerts = []
+        alerts, keys = [], set()
         for row in rows:
             number = row["resource_no"]
             day = tag_day_of(datetime.fromisoformat(row["expires_at"]))
@@ -134,17 +143,16 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
                 _, progress, finished_on = _progress(tx, number, "expiry_day", day, seq, destination, now)
                 if progress != "finished":
                     kind = "expiry_day"
-                elif finished_on == today:               # 늦은 당일 알림을 오늘 보냈다. 같은 날 한 번 더 보내지 않는다
-                    continue
-            if kind is None:
-                continue
+                elif finished_on is not None and (finished_on - day).days >= _grace_days(-left):
+                    continue                             # 당일 알림이 늦게 나갔다. 그날까지의 만료 뒤 알림은 따로 보내지 않는다
             key, progress, _ = _progress(tx, number, kind, day, seq, destination, now)
             if progress is not None:
                 continue
             creator = _person(tx, row["responsible_github_id"])
             notes = [f"> 승인자 채널을 찾을 수 없어 팀 채널로 보냅니다.\n> **승인자:** {_people(approvers)} · **관리자:** {_people(admins)}"] if instead else []
-            notes += _why_now(tx, number, kind, day, seq, channel, creator, late=left < 0 and kind == "expiry_day", instead=instead)
+            notes += _why_now(tx, number, kind, day, seq, destination, creator, late=left < 0 and kind == "expiry_day")
             text = _text(row, team, day, left, creator, notes, keep=number in keep_tagged, instead=instead, icon=server_icon)
+            keys.add(key)
             others = [person for one in (creator, *approvers, *admins) for person in one.discord]
             alerts.append(DueAlert(
                 # 알림 ID를 키로 만들어, 다시 계산해도 같은 알림이 같은 ID를 갖는다
@@ -152,27 +160,65 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
                              _link(row, public_url), creator_discord_id=creator.discord[0] if creator.discord else None,
                              also_mention=tuple(dict.fromkeys(others)), link_button=_BUTTON),
                 destination, team_id, number, row["response_gen"], row["link_version"]))
-        return tuple(alerts)
+        return (*_unsettled(tx, team_id, keys, now), *alerts)
 
 
-def _kind_for(left: int) -> str | None:
-    if left in (2, 0):
-        return "expiry_2d" if left else "expiry_day"
-    passed = -left
-    return f"grace_{passed}" if passed in (1, 2, 3) or (passed > 3 and (passed - 3) % 7 == 0) else None
+def _kind_for(left: int) -> str:
+    """오늘까지 보냈어야 할 마지막 알림의 종류. 이미 보냈는지는 `_progress`가 본다."""
+    return "expiry_2d" if left > 0 else "expiry_day" if left == 0 else f"grace_{_grace_days(-left)}"
+
+
+def _grace_days(passed: int) -> int:
+    """만료 뒤 `passed`일까지 오는 마지막 알림 날. 1·2·3일 뒤와 그 뒤 7일마다(10, 17, 24…)다."""
+    return passed if passed <= 3 else passed - (passed - 3) % 7
+
+
+def _unsettled(tx, team_id: str, keys: Collection[str], now: datetime) -> list[DueAlert]:
+    """보냈는지 모르는 채로 남은 만료 알림 가운데 `keys`로 다시 다루지 않는 것. 자원을 연장했거나 지웠어도 앞 전송의 결과는 적는다."""
+    found = []
+    for row in tx.all("SELECT * FROM bot_deliveries WHERE team_id = ? AND state IN (?, ?) AND escalated_at IS NULL ORDER BY alert_id",
+                      (team_id, DeliveryState.SENDING, DeliveryState.NEEDS_CHECK)):
+        if (not row["kind"].startswith(("expiry_2d", "expiry_day", "grace_")) or row["resource_no"] is None
+                or row["alert_key"] in keys or datetime.fromisoformat(row["available_at"]) > now):
+            continue
+        resource, kind, day, seq, place = json.loads(row["alert_key"])
+        if resource != resource_ref(row["resource_no"]) or not place.startswith(("channel:", "team:")):
+            continue                                     # 이전한 옛 기록
+        found.append(DueAlert(
+            ExpiryNotice(row["alert_id"].split("\n")[0], resource, kind, date.fromisoformat(day), seq, "", ""),
+            Destination(row["channel_id"], stand_in=place.startswith("team:")), team_id, row["resource_no"], row["response_gen"],
+            row["link_version"], look_only=True))
+    return found
 
 
 def _progress(tx, number: int, kind: str, day: date, seq: int, destination: Destination,
               now: datetime) -> tuple[str, str | None, date | None]:
-    """(알림 키, 진행 상태, 끝난 날짜). 전달했거나 운영자 확인으로 넘겼으면 "finished", 보내는 중이거나 다시 보낼 때가 아니면 "waiting", 보내도 되면 None."""
+    """(알림 키, 진행 상태, 끝난 날짜). 전달했거나 운영자 확인으로 넘겼으면 "finished", 보내는 중이거나 다시 보낼 때가 아니면 "waiting", 보내도 되면 None.
+
+    팀 채널로 대신 보낸 기록도 센다. 승인자 채널로 쓰며 알린 채널이 지금의 팀 채널이면 그 기록도 센다. 보냈는지 모르는 대신 보낸 알림이
+    있으면, 채널에서 찾아 결과를 적을 때까지 기다린다.
+    """
     key = alert_key(resource_ref(number), kind, day.isoformat(), seq, destination.key)
-    sent = tx.one("SELECT state, escalated_at, available_at, sent_at FROM bot_deliveries WHERE alert_key = ?", (key,))
-    if sent is None:
-        return key, None, None
-    if sent["state"] == DeliveryState.DELIVERED or sent["escalated_at"]:
-        at = sent["sent_at"] or sent["escalated_at"]
-        return key, "finished", None if at is None else expiry_day(datetime.fromisoformat(at))
-    return key, "waiting" if datetime.fromisoformat(sent["available_at"]) > now else None, None
+    waiting = False
+    for sent in tx.all("SELECT alert_key, state, escalated_at, available_at, sent_at FROM bot_deliveries WHERE alert_key = ? "
+                       "OR (resource_no = ? AND kind = ? AND expires_on = ? AND creator_seq = ?)", (key, number, kind, day.isoformat(), seq)):
+        place = _place(sent)
+        if (sent["alert_key"] != key and not place.startswith("team:")
+                and not (destination.stand_in and place == f"channel:{destination.channel_id}")):
+            continue
+        if sent["state"] == DeliveryState.DELIVERED or sent["escalated_at"]:
+            at = sent["sent_at"] or sent["escalated_at"]
+            return key, "finished", None if at is None else expiry_day(datetime.fromisoformat(at))
+        if sent["alert_key"] == key:
+            waiting = waiting or datetime.fromisoformat(sent["available_at"]) > now
+        else:
+            waiting = waiting or sent["state"] != DeliveryState.FAILED
+    return key, "waiting" if waiting else None, None
+
+
+def _place(sent) -> str:
+    """알림 키의 마지막 값인 받는 곳(`Destination.key`)."""
+    return str(json.loads(sent["alert_key"])[-1])
 
 
 def _answered(tx, number: int, seq: int) -> bool:
@@ -210,9 +256,9 @@ def _approvers_and_admin(tx, team_id: str, admin_enrollment_id: str | None) -> t
             [_person(tx, row["github_id"]) for row in rows if row["enrollment_id"] == admin_enrollment_id])
 
 
-def _why_now(tx, number: int, kind: str, day: date, seq: int, channel: str, creator: _Person, *, late: bool, instead: bool) -> list[str]:
+def _why_now(tx, number: int, kind: str, day: date, seq: int, destination: Destination, creator: _Person, *, late: bool) -> list[str]:
     """제목 아래에 적을, 늦었거나 다시 보내는 이유. 같은 만료일의 같은 알림을 마지막으로 전달한 기록과 견준다."""
-    sent = tx.all("SELECT creator_seq, channel_id FROM bot_deliveries WHERE resource_no = ? AND kind = ? AND expires_on = ? AND state = ? "
+    sent = tx.all("SELECT creator_seq, alert_key FROM bot_deliveries WHERE resource_no = ? AND kind = ? AND expires_on = ? AND state = ? "
                   "ORDER BY sent_at DESC", (number, kind, day.isoformat(), DeliveryState.DELIVERED))
     if not sent:
         return [f"> 만료일({_short(day)})에 알리지 못해 지금 알립니다."] if late else []
@@ -222,14 +268,14 @@ def _why_now(tx, number: int, kind: str, day: date, seq: int, channel: str, crea
             notes.append("> 만든 사람 기록이 지워져 다시 알립니다.")
         else:
             notes.append("> 만든 사람 기록이 " + ("" if creator.text == _UNKNOWN else f"{creator.text} 님으로 ") + "바뀌어 다시 알립니다.")
-    if sent[0]["channel_id"] != channel and not instead:
+    if not destination.stand_in and _place(sent[0]).startswith("channel:") and _place(sent[0]) != destination.key:
         notes.append("> 이 채널이 새 승인자 채널로 등록되어 다시 알립니다.")
     return notes
 
 
 def _text(row, team, day: date, left: int, creator: _Person, notes: list[str], *, keep: bool, instead: bool, icon: str | None) -> str:
     cloud, kind = _CLOUDS.get(row["provider"], _ANY_CLOUD), _KINDS[row["resource_type"]]
-    title = "### 📅 만료 2일 전입니다" if left > 0 else "### ⏰ 오늘이 만료일입니다" if left == 0 else f"### ⚠️ 만료일이 {-left}일 지났습니다"
+    title = f"### 📅 만료 {left}일 전입니다" if left > 0 else "### ⏰ 오늘이 만료일입니다" if left == 0 else f"### ⚠️ 만료일이 {-left}일 지났습니다"
     if keep:
         notes = [*notes, f"> **확인해 주세요:** 이 {kind.name}에는 만료 없이 유지한다는 `keep=true` {cloud.tags[0]} 있습니다.\n"
                          f"> CPC는 만료일 없는 {kind.object} 지원하지 않아, 만료일에 맞춰 알립니다. `keep` {cloud.tags[1]} "

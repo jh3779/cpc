@@ -115,19 +115,26 @@ class Sweep:
     """
     counts: tuple[tuple[str, int], ...] = ()                # 읽은 종류와 자원 개수
     unchecked: tuple[tuple[str, str], ...] = ()             # 읽지 못한 종류와 오류 클래스 이름. 오류 문구에는 계정 번호가 있을 수 있어 넣지 않는다
-    busy: bool = False                    # 같은 계정을 다른 실행이 읽고 있어 시작하지 않았다. 나머지 값은 모두 비어 있다
-    discarded: bool = False               # 읽는 동안 기관 연결이 바뀌었거나 다른 실행이 이어받아 아무것도 적지 않았다. 아래 목록은 모두 비어 있다
+    busy: bool = False                    # 같은 계정을 다른 실행이 읽고 있어 시작하지 않았다. `unread` 말고는 모두 비어 있다
+    discarded: bool = False               # 읽는 동안 기관 연결이 바뀌었거나 다른 실행이 이어받아 아무것도 적지 않았다. 아래 목록은 `unread` 말고는 비어 있다
     different: tuple[int, ...] = ()       # 태그와 DB의 만료·유지가 다른데 DB를 그대로 둔 자원
     gone: frozenset[int] = field(default_factory=frozenset)     # 읽기 전부터 DB에 있었고 만료일이 있는데 클라우드에 없는 자원
     # 클라우드에 있고 DB에 만료일도 있지만 지금 태그로는 알리지 않는 자원. `env`가 `test`가 아니거나, 사람이 답한 적이 없는데 만료일 태그가
     # 없어졌거나 읽을 수 없거나, CPC의 백업 스냅샷이다. DB의 만료일은 지우지 않아 태그가 돌아오면 다시 알린다
     silent: frozenset[int] = field(default_factory=frozenset)
+    # 만료일이 있는데 이번에 읽지 못해 지금 태그를 모르는 자원. 못 읽은 종류의 자원이고, `busy`나 `discarded`면 이 계정·위치의 자원 모두다
+    unread: frozenset[int] = field(default_factory=frozenset)
     keep_tagged: frozenset[int] = field(default_factory=frozenset)      # 만료일이 있는데 `keep=true` 태그도 있는 자원. 알림에 태그를 지워 달라고 적는다
     failed: tuple[str, ...] = ()          # 만료일을 적지 못한 자원(`종류:ID`)
     without_team: tuple[int, ...] = ()    # 만료일이 있는데 팀을 몰라 알림을 보낼 수 없는 자원
     without_expiry: tuple[tuple[str, str], ...] = ()        # 만료일 태그를 읽을 수 없는 자원의 (종류, ID)(`Registered`)
     without_plan: tuple[tuple[str, str], ...] = ()          # 계획을 찾지 못한 자원의 (종류, ID)(`Registered`)
     unregistered: tuple[str, ...] = ()    # 자원 등록이 중간에 멈춘 위치. 그 위치의 자원은 위 두 목록에 없다
+
+    @property
+    def leave_out(self) -> frozenset[int]:
+        """만료 알림을 보내지 않을 자원. `expiry_alerts.due_alerts`에 그대로 넘긴다."""
+        return self.gone | self.silent | self.unread
 
 
 class _Held:
@@ -139,6 +146,14 @@ class _Held:
     @contextmanager
     def transaction(self):
         yield self._tx
+
+
+def _expiring(tx: Transaction, cloud_account_id: str, location: str) -> list:
+    """이 계정·위치의 자원 가운데 DB에 만료일이 있는 것."""
+    return tx.all("SELECT r.resource_no, r.location, r.resource_type, r.resource_id, r.response_gen, p.team_id FROM resources r "
+                  "LEFT JOIN plan_owners p ON p.plan_id = r.plan_id "
+                  "WHERE r.cloud_account_id = ? AND r.location IN (?, 'global') AND r.expires_at IS NOT NULL "
+                  "ORDER BY r.resource_no", (cloud_account_id, location))
 
 
 def _still_connected(tx: Transaction, cloud_account_id: str, connection_version: int) -> bool:
@@ -184,7 +199,8 @@ def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, loca
     turn = f"expiry_sweep:{cloud_account_id}"
     token = _take_turn(database, turn, now)
     if token is None:
-        return Sweep(busy=True)
+        with database.transaction() as tx:
+            return Sweep(busy=True, unread=frozenset(r["resource_no"] for r in _expiring(tx, cloud_account_id, location)))
     try:
         return _sweep(database, cloud, cloud_account_id, location, now, connection_version, turn, token)
     finally:
@@ -210,7 +226,8 @@ def _sweep(database: Database, cloud: Any, cloud_account_id: str, location: str,
     with database.transaction() as tx:
         mine = tx.one("SELECT lease_name FROM bot_lease WHERE lease_name = ? AND holder_token = ?" + tx.for_update, (turn, token))
         if mine is None or not _still_connected(tx, cloud_account_id, connection_version):
-            return Sweep(tuple(counts), tuple(unchecked), discarded=True)
+            return Sweep(tuple(counts), tuple(unchecked), discarded=True,
+                         unread=frozenset(r["resource_no"] for r in _expiring(tx, cloud_account_id, location)))
         return _write(tx, read, before, counts, unchecked, cloud_account_id, location, now)
 
 
@@ -240,13 +257,11 @@ def _write(tx: Transaction, read: list[tuple[str, list[Resource]]], before: Mapp
             continue
         without_expiry += registered.without_expiry
         without_plan += registered.without_plan
-    rows = tx.all("SELECT r.resource_no, r.location, r.resource_type, r.resource_id, r.response_gen, p.team_id FROM resources r "
-                  "LEFT JOIN plan_owners p ON p.plan_id = r.plan_id "
-                  "WHERE r.cloud_account_id = ? AND r.location IN (?, 'global') AND r.expires_at IS NOT NULL "
-                  "ORDER BY r.resource_no", (cloud_account_id, location))
+    rows = _expiring(tx, cloud_account_id, location)
     checked = [r for r in rows if r["resource_type"] in dict(counts)]
     gone = frozenset(r["resource_no"] for r in checked
                      if (key := (r["location"], r["resource_type"], r["resource_id"])) in before and key not in seen)
+    unread = frozenset(r["resource_no"] for r in rows) - frozenset(r["resource_no"] for r in checked)
     silent, keep_tagged = set(), set()
     for r in rows:
         tags = seen.get((r["location"], r["resource_type"], r["resource_id"]))
@@ -257,7 +272,8 @@ def _write(tx: Transaction, read: list[tuple[str, list[Resource]]], before: Mapp
             silent.add(r["resource_no"])
         elif tags.get("keep") == "true":
             keep_tagged.add(r["resource_no"])
-    return Sweep(tuple(counts), tuple(unchecked), False, False, tuple(different), gone, frozenset(silent), frozenset(keep_tagged), tuple(failed),
+    return Sweep(tuple(counts), tuple(unchecked), False, False, tuple(different), gone, frozenset(silent), unread,
+                 frozenset(keep_tagged), tuple(failed),
                  tuple(r["resource_no"] for r in rows if r["team_id"] is None and r["resource_no"] not in gone | silent),
                  tuple(without_expiry), tuple(without_plan), tuple(unregistered))
 
