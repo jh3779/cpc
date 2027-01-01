@@ -28,11 +28,12 @@ class OrgAudit:
     def __init__(self, database: Database, log: FileAuditLog | None) -> None:
         self._database, self._log = database, log
 
-    def change(self, code: str, fn: Callable[[Transaction], tuple[T, dict[str, Any] | None]],
+    def change(self, code: str, fn: Callable[[Transaction, str], tuple[T, dict[str, Any] | None]],
                saved: Callable[[T], bool | None], *, unknown: str) -> T:
-        """`fn(tx)`가 바꾼 것을 저장하고 `code`로 기록한다. 다른 쓰기와 겹치거나 교착하면 처음부터 다시 한다.
+        """`fn(tx, 시도 번호)`가 바꾼 것을 저장하고 `code`로 기록한다. 다른 쓰기와 겹치거나 교착하면 처음부터 다시 한다.
 
         `fn`은 (돌려줄 값, 기록할 내용)을 준다. 내용이 None이면 바뀐 것이 없어 남기지 않는다.
+        시도 번호는 그 기록의 `request_id`다. 변경과 함께 DB에 적어 두면 `saved`가 내 저장인지 가릴 수 있다.
         `saved(돌려줄 값)`은 그 변경이 지금 DB에 있는지다. 알 수 없으면 None을 준다. `unknown`은 그때 보여 줄 문장이다.
         """
         if self._log is None:
@@ -41,7 +42,7 @@ class OrgAudit:
             details, number = None, uuid4().hex
             try:
                 with self._database.transaction() as tx:
-                    result, details = fn(tx)
+                    result, details = fn(tx, number)
                     if details is not None:
                         self._record(code, number, details)
                 return result
