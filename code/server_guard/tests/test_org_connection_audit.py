@@ -287,19 +287,16 @@ def test_a_check_that_cannot_be_recorded_does_not_call_aws(store, checks, log, m
     assert checks.seen == [] and store.get(ORG_A, waiting.connection_id) == waiting
 
 
-def test_an_account_is_not_registered_when_the_result_of_its_check_cannot_be_recorded(store, log, monkeypatch):
+def test_an_account_is_not_registered_when_the_result_of_its_check_cannot_be_recorded(store, checks, log, monkeypatch):  # noqa: F811
     waiting, append = issue(ORG_A, "cpc-", store=store), log.append
 
-    def full(*_args, **_kwargs):
-        raise OSError("disk full")
-
-    def check(*_args, **_kwargs):
-        monkeypatch.setattr(log, "append", full)
-        return PASSED
-    monkeypatch.setattr(reg, "check_connection", check)
+    def not_the_result(event, **kwargs):                                         # 뒤따를 등록 기록은 막지 않는다
+        if kwargs["code"] == "connection_check_passed":
+            raise OSError("disk full")
+        return append(event, **kwargs)
+    monkeypatch.setattr(log, "append", not_the_result)
     with pytest.raises(ConnectionStoreError):
         _register(store, waiting)
-    monkeypatch.setattr(log, "append", append)
     assert store.get(ORG_A, waiting.connection_id) == waiting and attempts(log)[-1] == ["connection_check_started"]
 
 
