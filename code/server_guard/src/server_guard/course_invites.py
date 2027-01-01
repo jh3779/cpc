@@ -6,6 +6,7 @@
   모두 똑같이 세고 똑같이 답한다(명단에 있는 이름을 알아내지 못하게). 틀리게 적은 이름은 저장하지 않는다.
 - 가입할 수 있는 인원은 정원(`student_cap`)과 과정의 상한(`member_cap`) 가운데 작은 수다. 팀을 기다리는 사람도 센다.
 - 바꾸는 일은 모두 기관 행을 먼저 잠근 한 트랜잭션에서 하고 감사 기록을 남긴다(`org_audit`). 기록에는 이름과 계정 이름을 넣지 않는다.
+  다만 이름을 틀린 횟수는 기록 없이 세고, 막을 때만 기록한다.
 - 링크의 비밀값은 만든 직후 한 번만 주고 해시만 둔다. 날짜는 한국 시간이고 마지막 날도 든다.
 - 과정이 끝나면 그 과정의 가입 시도 기록을 지운다(서버를 켤 때, 명단이나 링크를 열 때).
 
@@ -37,7 +38,8 @@ OPEN, FULL, CANCELLED, EXPIRED = "open", "full", "cancelled", "expired"
 STOP_AT_90 = "stop_at_90"
 # 동의받은 문구를 나중에 확인할 수 있게, 문구를 바꿀 때는 새 판을 더하고 앞의 것은 지우지 않는다. 마지막 것이 지금 쓰는 판이다.
 CONSENT_TEXTS = {
-    "2027-01": "교육 과정의 예상 비용이 과정 예산의 90%에 이르면, 켜져 있는 내 서버를 CPC가 중지할 수 있어요. 서버와 데이터는 지우지 않아요. "
+    "2027-01": "교육 과정의 클라우드 예상 비용과 CPC 사용료를 더한 금액이 과정 예산의 90%에 이르면, 켜져 있는 내 서버를 CPC가 중지할 수 있어요. "
+               "담당 기관이 자동 중지를 켠 경우에만 적용돼요. 서버와 데이터는 지우지 않아요. "
                "동의하지 않아도 가입할 수 있고, 그때는 내 서버를 자동으로 중지하지 않아요.",
 }
 CONSENT_VERSION = list(CONSENT_TEXTS)[-1]
@@ -208,8 +210,10 @@ class CourseInvites:
     def join(self, invite: OpenInvite, github_id: int, login: str, *, name: str, stop_at_90: bool, text_version: str) -> str | None:
         """GitHub 로그인이 끝난 사람을 가입시킨다. 못 했으면 화면에 보낼 이유 코드를 준다."""
         membership_id = "cm_" + secrets.token_hex(12)
+        blocked_id = None                                                    # 이번에 막은 시도 기록
 
         def work(tx: Transaction, _number: str) -> tuple[str | None, dict[str, Any] | None]:
+            nonlocal blocked_id
             _lock_institution(tx, invite.institution_id)
             row = _invite(tx, "invite_id", invite.invite_id)                # 로그인하는 사이 바뀌었을 수 있어 잠근 뒤 다시 읽는다
             if row is None:
@@ -227,8 +231,8 @@ class CourseInvites:
             if entry is None or entry["closed_at"] is not None or tx.all(
                     "SELECT course_membership_id FROM course_memberships WHERE roster_entry_id = ? AND is_active = 1",
                     (entry["roster_entry_id"],)):
-                attempt_id, blocked = _count_wrong_name(tx, course_id, github_id, login, attempt, timestamp(now))
-                return (("invite_blocked", {**seen, "result": "blocked", "course_join_attempt_id": attempt_id})
+                blocked_id, blocked = _count_wrong_name(tx, course_id, github_id, login, attempt, timestamp(now))
+                return (("invite_blocked", {**seen, "result": "blocked", "course_join_attempt_id": blocked_id})
                         if blocked else ("invite_name", None))
             member_id = _save_student(tx, invite.institution_id, github_id, login, member, timestamp(now))
             tx.insert("course_memberships", course_membership_id=membership_id, course_id=course_id, member_id=member_id,
@@ -239,13 +243,13 @@ class CourseInvites:
             return None, {**seen, "actor_id": member_id, "result": "joined", "course_membership_id": membership_id,
                           "roster_entry_id": entry["roster_entry_id"]}
 
-        def saved(reason: str | None) -> bool:
+        def saved(reason: str | None) -> bool | None:
             if reason is None:
                 return self._exists(invite.institution_id, "course_memberships WHERE course_membership_id = ?", membership_id)
             with self._database.transaction() as tx:
                 _lock_institution(tx, invite.institution_id)
-                return bool(tx.all("SELECT a.github_id FROM course_join_attempts a JOIN invites i ON i.course_id = a.course_id "
-                                   "WHERE i.invite_id = ? AND a.github_id = ? AND a.blocked_at IS NOT NULL", (invite.invite_id, github_id)))
+                row = tx.one("SELECT blocked_at FROM course_join_attempts WHERE course_join_attempt_id = ?", (blocked_id,))
+                return None if row is None else row["blocked_at"] is not None     # 행이 없으면 그사이 풀렸는지 알 수 없다
         return self._audit.change("student_join", work, saved, unknown=_UNKNOWN)
 
     def _why_not(self, tx: Transaction, invite: dict[str, Any], member: dict[str, Any] | None,

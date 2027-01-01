@@ -193,6 +193,27 @@ def test_a_student_without_a_team_sees_only_their_own_status(school, db):  # noq
     assert kim.get(f"{COURSE}/students").status_code == 404              # 팀이 생겨도 기관 관리는 담당 기관만
 
 
+def test_a_team_of_an_earlier_course_opens_nothing_in_the_new_one(school, db):  # noqa: F811
+    gh, boss = school
+    kim = browser()
+    _join(kim, gh, _link(boss))
+    _put_in_a_team(db, KIM[0], leader=True)
+    assert kim.get("/api/history").status_code == 200
+    with db.transaction() as tx:                       # 앞 과정이 끝난 뒤 새 과정에 가입한 모습
+        tx.insert("courses", course_id="c2", institution_id="org", name="클라우드 2기", starts_on=TODAY.isoformat(), ends_on=LAST)
+        tx.execute("UPDATE courses SET ends_on = ? WHERE course_id = 'c1'", ((TODAY - timedelta(days=1)).isoformat(),))
+    url = f"/api/org/org/courses/c2"
+    _post(boss, f"{url}/roster", {"names": ["김하나"]})
+    link = _post(boss, f"{url}/invites", {"student_cap": 5, "expires_on": LAST})["url"]
+    assert _join(kim, gh, link.split("#")[1]) == "/"
+    assert kim.get("/api/history").status_code == 403
+    mine, = kim.get("/api/me/memberships").json()["memberships"]
+    assert (mine["course"]["course_id"], mine["team"]) == ("c2", None)
+    with db.transaction() as tx:
+        tx.execute("UPDATE teams SET course_id = 'c2' WHERE team_id = 't1'")
+    assert kim.get("/api/history").status_code == 200
+
+
 def test_a_manager_uses_only_the_paths_of_the_institution(school):
     _, boss = school
     for method, path in _everything_else():

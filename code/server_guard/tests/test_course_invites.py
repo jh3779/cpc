@@ -398,6 +398,23 @@ def test_every_change_is_read_back_when_the_connection_is_lost(course, db, log, 
         assert (log.entries[-1]["code"] == "cancelled") is not after_commit
 
 
+def test_a_block_released_before_it_is_read_back_is_not_recorded_as_cancelled(course, db, log, monkeypatch):  # noqa: F811
+    _, invite, _ = _link(course)
+    for _ in range(4):
+        _join(course, invite, name="최없음")
+    real = course._audit._settle
+
+    def released_first(*args):
+        _run(db, "DELETE FROM course_join_attempts WHERE blocked_at IS NOT NULL")    # 담당 기관이 먼저 풀었다
+        return real(*args)
+    monkeypatch.setattr(course._audit, "_settle", released_first)
+    restore = _break_first(db, monkeypatch, after_commit=True)
+    with pytest.raises(ResultUnknown):
+        _join(course, invite, name="최없음")
+    restore()
+    assert log.entries[-1]["code"] == "result_unknown"
+
+
 def test_an_unreadable_database_leaves_the_result_unknown(course, db, log, monkeypatch):  # noqa: F811
     restore = _break_first(db, monkeypatch, after_commit=True, then_down=True)
     with pytest.raises(ResultUnknown, match="다시 불러와"):

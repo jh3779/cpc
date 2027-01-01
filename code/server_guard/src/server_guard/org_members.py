@@ -60,10 +60,7 @@ class SharedMembers:
             rows = tx.all("SELECT m.member_id, m.role, m.institution_id, i.name FROM members m "
                           "JOIN institutions i ON i.institution_id = m.institution_id "
                           "WHERE m.github_id = ? AND m.status = ? ORDER BY m.institution_id", (github_id, ACTIVE))
-            return [{"institution_id": row["institution_id"], "institution_name": row["name"], "member_id": row["member_id"],
-                     "role": row["role"], "course": _course(tx, row["member_id"]) if row["role"] == STUDENT else None,
-                     "team": _team(tx, row) if row["role"] == STUDENT else None}
-                    for row in rows if row["role"] in (MANAGER, STUDENT)]
+            return [_membership(tx, row) for row in rows if row["role"] in (MANAGER, STUDENT)]
 
     def institution_name(self, institution_id: str) -> str | None:
         """명령이 확인받을 때 보여 줄 이름. 기관이 없으면 거부한다. 옛 DB에서 옮긴 기관은 이름이 없을 수 있다."""
@@ -104,7 +101,17 @@ class SharedMembers:
         return row is not None and (row["role"], row["status"]) == (MANAGER, ACTIVE)
 
 
-def _course(tx, member_id: str) -> dict | None:
+def _membership(tx, row) -> dict:
+    course = team = None
+    if row["role"] == STUDENT:
+        course, team = current_course(tx, row["member_id"]), _team(tx, row)
+        if course and team and team["course_id"] != course["course_id"]:
+            team = None                                              # 앞 과정의 팀은 보이지 않는다
+    return {"institution_id": row["institution_id"], "institution_name": row["name"], "member_id": row["member_id"],
+            "role": row["role"], "course": course, "team": team}
+
+
+def current_course(tx, member_id: str) -> dict | None:
     """참여 중인 과정. 끝난 과정의 기록도 남아 있으므로 가장 늦게 끝나는 것을 준다."""
     rows = tx.all("SELECT c.course_id, c.name FROM course_memberships s JOIN courses c ON c.course_id = s.course_id "
                   "WHERE s.member_id = ? AND s.is_active = 1 ORDER BY c.ends_on DESC, s.joined_at DESC", (member_id,))
