@@ -1,5 +1,5 @@
 {
-  "version": "0.3",
+  "version": "0.4",
   "cases": [
     {
       "id": "T01",
@@ -106,7 +106,8 @@
         "answers": {"app_server": "subfolder"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
       "expected": {"issues": [], "action": "reanalyze", "role": "app", "db_engine": null, "app_server": "subfolder"}
     },
@@ -122,7 +123,8 @@
         "answers": {"app_server": "none"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
       "expected": {"issues": [], "action": "exclude", "role": "app", "db_engine": null, "app_server": "none"}
     },
@@ -169,7 +171,8 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
       "expected": {
         "issues": [
@@ -205,7 +208,11 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-s", "type": "connection", "key": "s"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [
@@ -241,7 +248,11 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [],
@@ -269,7 +280,11 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [],
@@ -297,7 +312,10 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "evidence": [{"evidence_id": "ev-p", "type": "dependency", "key": "postgres-driver"}],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "dependency", "key": "postgres-driver"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ],
         "runtime_refs": ["ev-start"]
       },
       "expected": {
@@ -388,7 +406,8 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
       "expected": {
         "issues": [],
@@ -446,7 +465,12 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "dependency", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [
@@ -486,7 +510,12 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "dependency", "key": "p"},
+          {"evidence_id": "ev-m", "type": "conflicting_configuration", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [
@@ -526,7 +555,12 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "connection", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [],
@@ -557,7 +591,16 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-s", "type": "connection", "key": "s"},
+          {"evidence_id": "ev-h", "type": "connection", "key": "h"},
+          {"evidence_id": "ev-r", "type": "connection", "key": "r"},
+          {"evidence_id": "ev-t", "type": "connection", "key": "t"},
+          {"evidence_id": "ev-dev", "type": "connection", "key": "dev"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [],
@@ -588,7 +631,8 @@
         "answers": {"db": "postgres", "app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
       "expected": {
         "issues": [],
@@ -616,7 +660,8 @@
         "answers": {"db": "mysql", "app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
       "expected": {
         "issues": [],
@@ -644,7 +689,8 @@
         "answers": {"db": "none", "app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
       "expected": {
         "issues": [],
@@ -671,7 +717,8 @@
         "answers": {"db": "unknown", "app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
       "expected": {
         "issues": [
@@ -712,7 +759,12 @@
         "answers": {"design_datastore": "m", "app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "connection", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [],
@@ -740,7 +792,8 @@
         "answers": {"db": "mysql", "app_server": "none"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
       "expected": {"error": "unknown_question", "revision_delta": 0},
       "scope": "answer"
@@ -757,7 +810,8 @@
         "answers": {"db": "mysql", "app_server": "subfolder"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
       "expected": {"error": "unknown_question", "revision_delta": 0},
       "scope": "answer"
@@ -777,7 +831,12 @@
         "answers": {"design_datastore": "m", "app_server": "none"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "connection", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {"error": "unknown_question", "revision_delta": 0},
       "scope": "answer"
@@ -795,7 +854,11 @@
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
         "runtime_refs": ["ev-start"],
-        "candidates": [{"value": "app", "evidence_refs": ["ev-app"]}]
+        "candidates": [{"value": "app", "evidence_refs": ["ev-app"]}],
+        "evidence": [
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"},
+          {"evidence_id": "ev-app", "type": "framework_import", "key": "mobile"}
+        ]
       },
       "expected": {
         "issues": [
@@ -846,7 +909,12 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-primary", "type": "connection", "key": "primary"},
+          {"evidence_id": "ev-archive", "type": "connection", "key": "archive"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [
@@ -884,7 +952,11 @@
           {"id": "m", "engine": "mysql", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-m"]}
         ],
         "answers": {},
-        "run_status": "success"
+        "run_status": "success",
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "connection", "key": "m"}
+        ]
       },
       "expected": {
         "issues": [
@@ -920,7 +992,12 @@
         "answers": {"design_datastore": "unknown", "app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "connection", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [
@@ -995,7 +1072,12 @@
         "answers": {"app_server": "subfolder", "design_datastore": "m"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "connection", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {"error": "unknown_question", "revision_delta": 0},
       "scope": "answer"
@@ -1015,7 +1097,12 @@
         "answers": {"app_server": "none"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "connection", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {"issues": [], "action": "exclude", "role": "app", "db_engine": null, "app_server": "none"}
     },
@@ -1034,7 +1121,12 @@
         "answers": {"app_server": "subfolder"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "connection", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {"issues": [], "action": "reanalyze", "role": "app", "db_engine": null, "app_server": "subfolder"}
     },
@@ -1050,7 +1142,11 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [],
@@ -1072,7 +1168,8 @@
         "needs": {"db": "sql", "db_engine": "mysql"},
         "datastores": [{"id": "p", "engine": "mysql", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]}],
         "answers": {},
-        "run_status": "success"
+        "run_status": "success",
+        "evidence": [{"evidence_id": "ev-p", "type": "connection", "key": "p"}]
       },
       "expected": {
         "issues": [],
@@ -1112,7 +1209,11 @@
         "answers": {"app_server": "none"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {"issues": [], "action": "exclude", "role": "app", "db_engine": null, "app_server": "none"}
     },
@@ -1128,7 +1229,11 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-mongo", "type": "connection", "key": "mongo"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [],
@@ -1157,7 +1262,11 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-mongo", "type": "dependency", "key": "mongo"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [],
@@ -1188,7 +1297,12 @@
         "answers": {"app_server": "elsewhere", "design_datastore": "m"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "dependency", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [],
@@ -1219,7 +1333,12 @@
         "answers": {"app_server": "elsewhere", "design_datastore": "none"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "dependency", "key": "p"},
+          {"evidence_id": "ev-m", "type": "conflicting_configuration", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [],
@@ -1249,7 +1368,8 @@
         "answers": {"db": "mysql", "app_server": "unknown"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
       "expected": {"error": "unknown_question", "revision_delta": 0},
       "scope": "proposal"
@@ -1266,7 +1386,8 @@
         "answers": {"app_server": "unknown"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
       "expected": {
         "issues": [
@@ -1304,7 +1425,12 @@
         "answers": {"design_datastore": "m", "app_server": "unknown"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "connection", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {"error": "unknown_question", "revision_delta": 0},
       "scope": "proposal"
@@ -1324,7 +1450,12 @@
         "answers": {"app_server": "unknown"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "connection", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [
@@ -1369,7 +1500,8 @@
           }
         ],
         "role_refs": ["ev-web"],
-        "framework": {"status": "unknown", "value": null}
+        "framework": {"status": "unknown", "value": null},
+        "evidence": [{"evidence_id": "ev-web", "type": "server_object", "key": "app"}]
       },
       "expected": {
         "issues": [
@@ -1418,7 +1550,8 @@
           }
         ],
         "candidates": [{"value": "static_site", "evidence_refs": ["ev-build"]}],
-        "build_command": "npm run build"
+        "execution": {"build_command": "npm run build"},
+        "evidence": [{"evidence_id": "ev-build", "type": "build_command", "key": "scripts.build"}]
       },
       "expected": {
         "issues": [
@@ -1455,7 +1588,11 @@
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
         "app_source": {"present": true},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [],
@@ -1487,7 +1624,12 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "dependency", "key": "p"},
+          {"evidence_id": "ev-m", "type": "dependency", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [
@@ -1528,7 +1670,12 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "conflicting_configuration", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [
@@ -1566,7 +1713,11 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-mongo", "type": "conflicting_configuration", "key": "mongo"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {"invariants": ["preserve_conflict", "no_automatic_provision"], "open_question": "ask_or_notice_only"},
       "scope": "pending"
@@ -1587,7 +1738,12 @@
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
         "other_service_ids": ["svc-02/db-01"],
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "dependency", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {"error": "invalid_choice", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
       "scope": "answer"
@@ -1608,7 +1764,13 @@
         "answers": {"app_server": "elsewhere", "design_datastore": "s"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "dependency", "key": "m"},
+          {"evidence_id": "ev-s", "type": "connection", "key": "s"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {"error": "invalid_choice", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
       "scope": "answer"
@@ -1628,7 +1790,12 @@
         "answers": {"app_server": "elsewhere", "design_datastore": "absent"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "dependency", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {"error": "invalid_choice", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
       "scope": "answer"
@@ -1648,7 +1815,12 @@
         "answers": {"app_server": "elsewhere", "design_datastore": "none"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-m", "type": "dependency", "key": "m"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {"error": "invalid_choice", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
       "scope": "answer"
@@ -1680,7 +1852,13 @@
         "answers": {"app_server": "elsewhere", "design_datastore": "archive"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-primary", "type": "connection", "key": "primary"},
+          {"evidence_id": "ev-archive", "type": "connection", "key": "archive"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ],
+        "source_case": "T29"
       },
       "expected": {
         "issues": [],
@@ -1712,7 +1890,12 @@
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-mongo", "type": "connection", "key": "mongo"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [
@@ -1735,7 +1918,7 @@
         "eligible_ids": ["p", "mongo"],
         "design_datastore": {"status": "unknown", "reason": "multiple_datastores"},
         "notices": [{"code": "datastore_provisioning_unsupported", "target_id": "mongo", "evidence_refs": ["ev-mongo"]}],
-        "approval_message": "required"
+        "approval_message": "unsupported_pending"
       },
       "scope": "integration"
     },
@@ -1754,7 +1937,12 @@
         "answers": {"app_server": "elsewhere", "design_datastore": "mongo"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-mongo", "type": "connection", "key": "mongo"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [],
@@ -1790,7 +1978,12 @@
         "answers": {"app_server": "elsewhere", "design_datastore": "p"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "runtime_refs": ["ev-start"]
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "connection", "key": "p"},
+          {"evidence_id": "ev-mongo", "type": "connection", "key": "mongo"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
       },
       "expected": {
         "issues": [],
@@ -1804,7 +1997,7 @@
         "eligible_ids": ["p", "mongo"],
         "design_datastore": {"status": "confirmed", "value": "p"},
         "notices": [{"code": "datastore_provisioning_unsupported", "target_id": "mongo", "evidence_refs": ["ev-mongo"]}],
-        "approval_message": "required"
+        "approval_message": "excluded"
       },
       "scope": "integration"
     },
@@ -1834,7 +2027,8 @@
         "datastores": [],
         "answers": {},
         "run_status": "success",
-        "candidates": [{"value": "static_site", "evidence_refs": ["ev-build"]}]
+        "candidates": [{"value": "static_site", "evidence_refs": ["ev-build"]}],
+        "evidence": [{"evidence_id": "ev-build", "type": "build_command", "key": "scripts.build"}]
       },
       "expected": {
         "issues": [
@@ -1866,7 +2060,8 @@
         "datastores": [],
         "answers": {"kind": "unknown"},
         "run_status": "success",
-        "candidates": [{"value": "static_site", "evidence_refs": ["ev-build"]}]
+        "candidates": [{"value": "static_site", "evidence_refs": ["ev-build"]}],
+        "evidence": [{"evidence_id": "ev-build", "type": "build_command", "key": "scripts.build"}]
       },
       "expected": {
         "issues": [
@@ -1914,7 +2109,10 @@
         "answers": {"app_server": "elsewhere", "db": "postgres"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
-        "evidence": [{"evidence_id": "ev-p", "type": "dependency", "key": "postgres-driver"}],
+        "evidence": [
+          {"evidence_id": "ev-p", "type": "dependency", "key": "postgres-driver"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ],
         "runtime_refs": ["ev-start"]
       },
       "expected": {
@@ -1931,6 +2129,38 @@
         "notices": []
       },
       "scope": "service"
+    },
+    {
+      "id": "T67",
+      "title": "같은 revision에서 늦게 온 Q3 답변 거절",
+      "scope": "integration",
+      "input": {
+        "source_case": "T29",
+        "analysis_id": "sample-01",
+        "revision": 2,
+        "requests": [
+          {
+            "analysis_id": "sample-01",
+            "base_revision": 2,
+            "answers": {"app_server": "elsewhere", "design_datastore": "archive"}
+          },
+          {
+            "analysis_id": "sample-01",
+            "base_revision": 2,
+            "answers": {"app_server": "elsewhere", "design_datastore": "primary"}
+          }
+        ]
+      },
+      "expected": {
+        "accepted": {"revision": 3, "selected_id": "archive"},
+        "late": {"error": "stale_revision", "revision_delta": 0},
+        "after_revalidation": {
+          "revision": 3,
+          "answers": {"app_server": "elsewhere", "design_datastore": "archive"},
+          "answer_revisions": {"app_server": 2, "design_datastore": 3},
+          "selected_id": "archive"
+        }
+      }
     }
   ]
 }
