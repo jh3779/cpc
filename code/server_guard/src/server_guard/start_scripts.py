@@ -12,6 +12,8 @@ shell_env(text) -> ShellEnv                          스크립트가 밖에서 �
   인자를 실행한다고 보는 것은 셸, `gosu`·`su-exec`·`tini`·`dumb-init`과 자기 자신(`"$0" "$@"`)뿐이다. `exec printf '%s' "$@"`는 아니다.
   `sh -n`처럼 실행하지 않을 수도 있는 옵션이 있으면 아니다. 그대로 실행하는 것으로 아는 옵션은 `_RUNS_ON`에 있다.
   `cat info.sh`나 `gosu app start.sh`처럼 다른 명령의 인자로만 나온 것은 실행되는지 알 수 없다. Docker 버전에 따라 다르게 읽히는 `Dockerfile`에서 한쪽에만 나온 것도 같다.
+- 확장자가 없는 파일은 첫 줄로 셸 스크립트인지 가린다. 프로그램 자리가 아니면 실행될 수 있는 것만 연다: 경로를 적은 것(`gosu app /app/start`), 시작 스크립트의 첫 인자,
+  셸이나 `tini`에 모르는 옵션을 준 명령의 낱말(`bash -o pipefail start`). `npm start`의 `start`는 파일로 보지 않는다.
 - 스크립트 안에서 만든 변수는 뺀다. 값을 주기 전에 읽은 이름(`PORT=${PORT:-8000}`)은 밖에서 받는 것이다.
 - 어느 길로 가도 값을 준 이름만 스크립트 안의 변수로 본다(`if`와 `else` 양쪽). 한쪽에서만 값을 준 이름을 뒤에서 읽으면 밖에서 받는지 알 수 없다(`unnamed`).
 - 파이프로 이은 명령(`… | read X`, `… | while read X`)이 준 값은 뒤에 남는지 셸마다 달라, 뒤에서 읽으면 알 수 없다(`unnamed`). `&`로 따로 돌린 명령도 같다.
@@ -53,6 +55,7 @@ _NAME = re.compile(r"[A-Za-z_]\w*")
 _ASSIGN = re.compile(r"([A-Za-z_]\w*)(?:\[[^\]\n]*\])?\+?=")
 _ARGUMENTS = re.compile(r'("?)\$(?:@|\{@\})\1')                    # `"$@"`
 _RUNS_ON = {**dict.fromkeys(_SHELLS, re.compile(r"-[celuvx]+|--|--login")),      # 뒤의 파일을 그대로 실행하는 옵션. `sh -n`은 문법만 본다
+            "bash": re.compile(r"-[celuvx]+|--|--login|--noprofile|--norc|--posix"),
             **dict.fromkeys(_INIT_WRAPPERS, re.compile(r"-[cgsvw]+|--|--single-child|--verbose"))}
 _MOST_MATCHES = 20_000                                               # `COPY`와 견주는 횟수. 넘으면 찾지 못한 것으로 둔다
 _TAKES_CODE = re.compile(r"-\w*c")                                 # `sh -c`·`bash -lc`
@@ -138,11 +141,11 @@ def _scripts_in(root: Path, read: Callable[[Path], str], dockerfile: str, instru
                 entrypoint: _Start | None, command: _Start | None) -> list[StartScript]:
     files = _ImageFiles(root, instructions)
     out: list[StartScript] = []
-    passes = False                                                       # 지금 명령의 프로그램이 받은 인자를 실행하는 스크립트인가
-    for args, start, end, program, first, opened in _start_words(entrypoint, command):
+    passes = script = False                                              # 지금 명령의 프로그램이 받은 인자를 실행하는 스크립트인가, 스크립트이기는 한가
+    for args, start, end, program, first, opened, doubtful in _start_words(entrypoint, command):
         named = args.endswith(_SCRIPT_SUFFIXES)
-        passes = passes and not program
-        if not named and not program:
+        passes, script = passes and not program, script and not program
+        if not (named or program or "/" in args or doubtful or first and script):
             continue
         runs = program or (first and passes)
         paths = files.find(args, by_path=runs and not opened)
@@ -152,11 +155,12 @@ def _scripts_in(root: Path, read: Callable[[Path], str], dockerfile: str, instru
             if not paths:
                 continue
         if program:
-            passes = certain and bool(paths) and _runs_arguments(read(paths[0]))
+            script = bool(paths)
+            passes = certain and script and _runs_arguments(read(paths[0]))
         for path in paths or [None]:
-            script = StartScript(path, (dockerfile, start, end), runs and certain)
-            if script not in out:
-                out.append(script)
+            found = StartScript(path, (dockerfile, start, end), runs and certain)
+            if found not in out:
+                out.append(found)
     return out
 
 
@@ -167,19 +171,21 @@ def _runs_arguments(text: str) -> bool:
         return False
 
 
-def _start_words(entrypoint: _Start | None, command: _Start | None) -> Iterator[tuple[str, int, int, bool, bool, bool]]:
-    """(낱말, 시작 줄, 끝 줄, 프로그램 자리인지, 그 프로그램의 첫 인자인지, 셸이 여는 파일인지). 셸 형식 ENTRYPOINT는 CMD를 무시한다."""
+def _start_words(entrypoint: _Start | None, command: _Start | None) -> Iterator[tuple[str, int, int, bool, bool, bool, bool]]:
+    """(낱말, 시작 줄, 끝 줄, 프로그램 자리인지, 그 프로그램의 첫 인자인지, 셸이 여는 파일인지, 셸이나 `tini`에 모르는 옵션을 준 뒤인지).
+
+    셸 형식 ENTRYPOINT는 CMD를 무시한다."""
     used = [item for item in (entrypoint, command) if item is not None]
     if entrypoint is not None and entrypoint.args and entrypoint.items is None:
         used = [entrypoint]
     wrapper = ""                                                         # 바로 앞의 셸이나 `tini`
-    program_seen = argument_seen = opens_file = False                    # `opens_file`: `sh start.sh`처럼 셸이 파일을 연다. `PATH`보다 작업 폴더가 먼저다
+    program_seen = argument_seen = opens_file = doubtful = False         # `opens_file`: `sh start.sh`처럼 셸이 파일을 연다. `PATH`보다 작업 폴더가 먼저다
     for one in used:
         own_command = not program_seen                                    # 앞의 ENTRYPOINT가 프로그램을 정했으면 CMD는 모두 그 인자다
         for item in [one.args] if one.items is None else one.items:
             for number, part in enumerate(re.split(r"[;&|()\n]+", item)):    # `sh -c "./a.sh && ./b.sh"`는 명령 둘이다
                 if number and own_command:
-                    program_seen = argument_seen = False
+                    program_seen = argument_seen = doubtful = False
                 for word in filter(None, re.split(r"[\s\"']+", part)):
                     base, after_shell = word.rsplit("/", 1)[-1], opens_file
                     wraps = word.startswith("-") or base in _SHELLS or base in _INIT_WRAPPERS or base == "exec" or word in _LEADS or _ASSIGN.match(word) is not None
@@ -187,10 +193,11 @@ def _start_words(entrypoint: _Start | None, command: _Start | None) -> Iterator[
                     if word.startswith("-"):                             # 실행하지 않을 수도 있는 옵션이면 뒤의 파일은 프로그램도 첫 인자도 아니다
                         if wrapper not in _RUNS_ON or not _RUNS_ON[wrapper].fullmatch(word):
                             program_seen = argument_seen = True
+                            doubtful = doubtful or wrapper in _RUNS_ON
                     else:
                         wrapper = base
                     program, first = not wraps and not program_seen, not wraps and program_seen and not argument_seen
-                    yield word, one.start, one.end, program, first, after_shell
+                    yield word, one.start, one.end, program, first, after_shell, doubtful and not wraps
                     program_seen, argument_seen = program_seen or program, argument_seen or first
 
 

@@ -276,6 +276,25 @@ def test_a_script_that_is_only_an_argument_may_not_run(tmp_path, start, expected
     assert [(script.path.name, script.runs) for script in found] == expected
 
 
+@pytest.mark.parametrize(("start", "expected"), [
+    *((f'CMD ["bash", {options}, "/app/start"]', {"start": True}) for options in ('"--noprofile", "--norc"', '"--posix"', '"--norc", "-e"')),
+    ('CMD ["bash", "--noprofile", "start"]', {"start": True}),
+    *((f'CMD [{words}, "/app/start"]', {"start": False}) for words in (
+        '"bash", "-o", "pipefail"', '"sh", "-n"', '"sh", "--norc"', '"tini", "-p", "SIGTERM", "--"', '"gosu", "app"', '"su-exec", "app", "bash", "--norc"')),
+    ('CMD ["bash", "-eo", "pipefail", "start"]', {"start": False}),
+    ('ENTRYPOINT ["/app/passes.sh"]\nCMD ["/app/start"]', {"passes.sh": True, "start": True}),
+    ('ENTRYPOINT ["/app/passes.sh"]\nCMD ["start"]', {"passes.sh": True, "start": True}),
+    ('ENTRYPOINT ["/app/maybe.sh"]\nCMD ["start"]', {"maybe.sh": True, "start": False}),
+    ('CMD sh -n start; npm start', {"start": False}),
+    *((command, {}) for command in ('CMD ["npm", "start"]', 'CMD ["node", "/app/www"]', 'CMD ["python", "/app/none"]')),      # 셸 스크립트가 아니다
+])
+def test_a_script_without_a_suffix_is_not_passed_over(tmp_path, start, expected):
+    root = _project(tmp_path, {"Dockerfile": f"FROM a\nENV PATH=/app\nWORKDIR /app\nCOPY . /app\n{start}\n", "start": "#!/bin/bash\necho $A\n",
+                               "www": "#!/usr/bin/env node\n", "passes.sh": 'exec "$@"\n', "maybe.sh": 'if [ "$X" ]; then exec node a.js; fi\nexec "$@"\n'})
+    found = find_start_scripts(root, lambda path: path.read_text(encoding="utf-8"))
+    assert {script.path.name: script.runs for script in found} == expected
+
+
 @pytest.mark.parametrize(("lines", "expected"), [
     ('CMD ["/a.sh"]\nCOPY in<< <<EOF /tmp/\nCMD ["/b.sh"]\nEOF', {"a.sh": False, "b.sh": False}),
     ('CMD ["/a.sh"]\nCOPY in<< <<EOF /tmp/\nCMD ["/a.sh"]\nEOF', {"a.sh": True}),           # 어느 쪽으로 읽어도 같은 스크립트다
