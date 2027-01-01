@@ -141,7 +141,7 @@ if shared and os.path.exists(sys.argv[1]):
     from server_guard.db import Database
     from server_guard.db_migrate import not_moved
     try:
-        left = not_moved(Database(shared), sys.argv[1])
+        left = not_moved(Database(shared, read_only=True), sys.argv[1])
     except Exception as error:
         sys.exit(f"웹 DB와 공용 DB를 비교하지 못했다({type(error).__name__})")
     if left["plan_owners"] or (any(left.values()) and sys.argv[3] != "1"):
