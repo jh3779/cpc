@@ -42,7 +42,8 @@ EVENT_KO = {"proposed": "제안", "approval_issued": "승인 발급", "gate_deci
             "human_deletion_detected": "사람의 직접 삭제 감지", "owner_asked": "소유자 확인 요청",
             "owner_no_response": "무응답", "stopped": "중지 실행", "retention_set": "보존 기간 설정",
             "provisioned": "생성", "started": "다시 시작", "start_unknown": "시작 결과 불명", "post_delete_check": "삭제 뒤 재검사",
-            "dispatch_resolved": "결과 불명 해제(사람 확인)", "extra_resource_decision": "추가 자원 확인"}   # `audit.EVENTS` 전부(시험으로 확인)
+            "dispatch_resolved": "결과 불명 해제(사람 확인)", "extra_resource_decision": "추가 자원 확인",
+            "org_changed": "기관 회원·팀·과정 변경"}   # `audit.EVENTS` 전부(시험으로 확인)
 CHECK_KO = {"SUCCEEDED": "복원 검사 통과", "FAILED": "복원 검사 실패", "RUNNING": "복원 검사 진행 중"}
 LEVEL_KO = {"content": "내용 검증", "block_integrity": "블록 무결성", "shallow": "얕은 검증"}
 

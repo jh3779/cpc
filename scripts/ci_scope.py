@@ -5,8 +5,8 @@ import sys
 def scopes(paths):
     common = any(p.startswith((b".github/workflows/", b"scripts/")) for p in paths)
     frontend = common or any(p.startswith(b"frontend/") for p in paths)
-    # 화면 파일을 읽는 Python 시험이 있어 `frontend/`만 바뀌어도 코드 시험을 돌린다.
-    return frontend or any(p.startswith(b"code/") for p in paths), frontend
+    # 화면 파일과 배포 파일을 읽는 Python 시험이 있어 `frontend/`나 `deploy/`만 바뀌어도 코드 시험을 돌린다.
+    return frontend or any(p.startswith((b"code/", b"deploy/")) for p in paths), frontend
 
 
 if __name__ == "__main__":

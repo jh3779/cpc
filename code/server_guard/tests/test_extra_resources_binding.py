@@ -10,7 +10,7 @@ import pytest
 
 from server_guard.audit import AuditLog
 from server_guard.backup import BackupVerifier
-from server_guard.extra_resources import (EXTRA_KIND_UNREADABLE, EXTRA_SERVER_RUNNING, ExtraDecisions, ExtraResourceProposer, find_extra)
+from server_guard.extra_resources import (EXTRA_KIND_UNREADABLE, EXTRA_SERVER_RUNNING, STATUS_BY_REASON, ExtraDecisions, ExtraResourceProposer, find_extra)
 from server_guard.gate import Verdict, evaluate_delete
 from server_guard.model import ResourceSpec
 from server_guard.pipeline import Pipeline, ScriptedChannel
@@ -260,6 +260,18 @@ def test_a_db_snapshot_hidden_from_the_default_listing_is_found_and_even_when_co
     again = {i.resource_id: i for i in prop.propose(w.cloud, w.clock.now(), set())}
     assert (again[snap].label, again[snap].action) == ("ask_owner", "none")                        # 삭제 후보가 아니다
     assert again[snap].reason == "extra_db_snapshot_manual"                                        # #309 2차 자동 리뷰(선택): 함수와 사유 코드를 구분한다
+
+
+def test_a_volume_snapshot_is_asked_manually_even_when_confirmed_for_cleanup():
+    """삭제 게이트는 볼륨 스냅샷도 다루지 않는다. 정리로 확인해도 승인할 수 있는 삭제 후보로 올리지 않는다."""
+    w = World()
+    vol = w.fake.add_volume(tags=dict(OWNER_TAGS))
+    snap = w.fake.seed_snapshot(vol, timedelta(days=3), tags=dict(OWNER_TAGS))
+    dec = ExtraDecisions(audit=AuditLog(w.clock.now), approvers=frozenset({"owner"}))
+    dec.confirm(next(e for e in find_extra(w.cloud) if e.resource_id == snap), "cleanup", "owner")
+    [item] = [i for i in ExtraResourceProposer(dec).propose(w.cloud, w.clock.now(), set()) if i.resource_id == snap]
+    assert (item.label, item.action, item.reason) == ("ask_owner", "none", "extra_snapshot_manual")
+    assert STATUS_BY_REASON[item.reason] == "manual"
 
 
 def test_a_confirmed_function_keeps_its_own_manual_reason_code():

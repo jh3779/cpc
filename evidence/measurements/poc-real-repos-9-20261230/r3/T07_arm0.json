@@ -1,0 +1,445 @@
+{
+  "schema_version": "draft-1",
+  "case_id": "T07",
+  "arm": 0,
+  "commit": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "service_root": ".",
+  "rule_version": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "model_config": null,
+  "run_status": "success",
+  "stop_reason": null,
+  "errors": [
+    {
+      "code": "too_large",
+      "path": "scripts/e2e_ui_tests.py"
+    },
+    {
+      "code": "too_large",
+      "path": "src/streamlit_app.py"
+    },
+    {
+      "code": "too_large",
+      "path": "src/service/service.py"
+    }
+  ],
+  "fields": {
+    "is_server": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": true,
+          "evidence": [
+            {
+              "path": "pyproject.toml",
+              "line_start": 22,
+              "line_end": 22
+            },
+            {
+              "path": "pyproject.toml",
+              "line_start": 55,
+              "line_end": 55
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "server_code_unverified"
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": ">=3.12,<3.15",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 16,
+          "line_end": 16
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "fastapi",
+          "evidence": [
+            {
+              "path": "pyproject.toml",
+              "line_start": 22,
+              "line_end": 22
+            }
+          ]
+        },
+        {
+          "value": "streamlit",
+          "evidence": [
+            {
+              "path": "pyproject.toml",
+              "line_start": 55,
+              "line_end": 55
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "multiple_frameworks"
+    },
+    "entry": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_start_command"
+    },
+    "port": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_start_command"
+    },
+    "env_names": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "AGENT_URL",
+          "evidence": [
+            {
+              "path": "scripts/agui-client/client.mjs",
+              "line_start": 19,
+              "line_end": 19
+            }
+          ]
+        },
+        {
+          "value": "ANTHROPIC_API_KEY",
+          "evidence": [
+            {
+              "path": "scripts/check_live_models.py",
+              "line_start": 33,
+              "line_end": 33
+            }
+          ]
+        },
+        {
+          "value": "AUTH_SECRET",
+          "evidence": [
+            {
+              "path": "scripts/agui-client/client.mjs",
+              "line_start": 25,
+              "line_end": 25
+            },
+            {
+              "path": "src/client/client.py",
+              "line_start": 46,
+              "line_end": 46
+            }
+          ]
+        },
+        {
+          "value": "AWS_KB_ID",
+          "evidence": [
+            {
+              "path": "src/agents/knowledge_base_agent.py",
+              "line_start": 31,
+              "line_end": 31
+            }
+          ]
+        },
+        {
+          "value": "CHROMIUM_EXECUTABLE",
+          "evidence": [
+            {
+              "path": "scripts/smoke_live_app.py",
+              "line_start": 125,
+              "line_end": 125
+            }
+          ]
+        },
+        {
+          "value": "DEEPGRAM_API_KEY",
+          "evidence": [
+            {
+              "path": "src/voice/stt.py",
+              "line_start": 71,
+              "line_end": 71
+            }
+          ]
+        },
+        {
+          "value": "ELEVENLABS_API_KEY",
+          "evidence": [
+            {
+              "path": "src/voice/tts.py",
+              "line_start": 73,
+              "line_end": 73
+            }
+          ]
+        },
+        {
+          "value": "IGNORE_DOTENV",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 69,
+              "line_end": 69
+            }
+          ]
+        },
+        {
+          "value": "LIVE_APP_URL",
+          "evidence": [
+            {
+              "path": "scripts/smoke_live_app.py",
+              "line_start": 118,
+              "line_end": 118
+            }
+          ]
+        },
+        {
+          "value": "OPENAI_API_KEY",
+          "evidence": [
+            {
+              "path": "scripts/create_chroma_db.py",
+              "line_start": 21,
+              "line_end": 21
+            },
+            {
+              "path": "src/voice/stt.py",
+              "line_start": 69,
+              "line_end": 69
+            },
+            {
+              "path": "src/voice/tts.py",
+              "line_start": 71,
+              "line_end": 71
+            }
+          ]
+        },
+        {
+          "value": "THREAD_ID",
+          "evidence": [
+            {
+              "path": "scripts/agui-client/client.mjs",
+              "line_start": 20,
+              "line_end": 20
+            }
+          ]
+        },
+        {
+          "value": "VOICE_STT_PROVIDER",
+          "evidence": [
+            {
+              "path": "src/voice/stt.py",
+              "line_start": 131,
+              "line_end": 131
+            }
+          ]
+        },
+        {
+          "value": "VOICE_TTS_PROVIDER",
+          "evidence": [
+            {
+              "path": "src/voice/tts.py",
+              "line_start": 139,
+              "line_end": 139
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "scripts/agui-client/client.mjs",
+          "line_start": 19,
+          "line_end": 19
+        },
+        {
+          "path": "scripts/agui-client/client.mjs",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "scripts/agui-client/client.mjs",
+          "line_start": 25,
+          "line_end": 25
+        },
+        {
+          "path": "scripts/check_live_models.py",
+          "line_start": 33,
+          "line_end": 33
+        },
+        {
+          "path": "scripts/create_chroma_db.py",
+          "line_start": 21,
+          "line_end": 21
+        },
+        {
+          "path": "scripts/smoke_live_app.py",
+          "line_start": 118,
+          "line_end": 118
+        },
+        {
+          "path": "scripts/smoke_live_app.py",
+          "line_start": 125,
+          "line_end": 125
+        },
+        {
+          "path": "src/agents/knowledge_base_agent.py",
+          "line_start": 31,
+          "line_end": 31
+        },
+        {
+          "path": "src/client/client.py",
+          "line_start": 46,
+          "line_end": 46
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 69,
+          "line_end": 69
+        },
+        {
+          "path": "src/voice/stt.py",
+          "line_start": 69,
+          "line_end": 69
+        },
+        {
+          "path": "src/voice/stt.py",
+          "line_start": 71,
+          "line_end": 71
+        },
+        {
+          "path": "src/voice/stt.py",
+          "line_start": 131,
+          "line_end": 131
+        },
+        {
+          "path": "src/voice/tts.py",
+          "line_start": 71,
+          "line_end": 71
+        },
+        {
+          "path": "src/voice/tts.py",
+          "line_start": 73,
+          "line_end": 73
+        },
+        {
+          "path": "src/voice/tts.py",
+          "line_start": 139,
+          "line_end": 139
+        }
+      ],
+      "reason": "incomplete_scan"
+    },
+    "db_candidates": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "pyproject.toml",
+              "line_start": 47,
+              "line_end": 47
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "reason": "declared_dependency_only"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "uv",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "uv.lock",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_build_command"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_run_command"
+    }
+  },
+  "measurements": {
+    "elapsed_ms": 59,
+    "cpu_ms": 59,
+    "max_memory_mb": 100.9,
+    "modules": [
+      {
+        "module": "analyze_start_command",
+        "calls": 1,
+        "elapsed_ms": 0.1,
+        "cpu_ms": 0.1
+      },
+      {
+        "module": "analyze_entry_port",
+        "calls": 1,
+        "elapsed_ms": 0.0,
+        "cpu_ms": 0.0
+      },
+      {
+        "module": "analyze_stack",
+        "calls": 1,
+        "elapsed_ms": 9.3,
+        "cpu_ms": 9.3
+      },
+      {
+        "module": "analyze_build_run",
+        "calls": 1,
+        "elapsed_ms": 0.5,
+        "cpu_ms": 0.5
+      },
+      {
+        "module": "analyze_env_db",
+        "calls": 1,
+        "elapsed_ms": 49.2,
+        "cpu_ms": 49.2
+      }
+    ],
+    "github_api_calls": 0
+  },
+  "usage": {
+    "calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cost_usd": 0,
+    "unmeasured_calls": 0,
+    "tool_calls": 0,
+    "tool_calls_rejected": 0
+  },
+  "llm_calls": []
+}

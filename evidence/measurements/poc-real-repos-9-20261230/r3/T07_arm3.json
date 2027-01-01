@@ -1,0 +1,1707 @@
+{
+  "schema_version": "draft-1",
+  "case_id": "T07",
+  "arm": 3,
+  "commit": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "service_root": ".",
+  "rule_version": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "model_config": "gpt-6-luna",
+  "run_status": "success",
+  "stop_reason": null,
+  "errors": [
+    {
+      "code": "too_large",
+      "role": "language"
+    },
+    {
+      "code": "too_large",
+      "path": "uv.lock",
+      "role": "language"
+    },
+    {
+      "code": "unreadable",
+      "path": "data/AcmeTech_Employee_Handbook.pdf",
+      "role": "language"
+    },
+    {
+      "code": "too_large",
+      "path": "media/agent_architecture.excalidraw",
+      "role": "language"
+    },
+    {
+      "code": "too_large",
+      "path": "media/agent_architecture.png",
+      "role": "language"
+    },
+    {
+      "code": "too_large",
+      "path": "media/agent_diagram.png",
+      "role": "language"
+    },
+    {
+      "code": "too_large",
+      "path": "media/app_screenshot.png",
+      "role": "language"
+    },
+    {
+      "code": "too_large",
+      "path": "scripts/e2e_ui_tests.py",
+      "role": "language"
+    },
+    {
+      "code": "too_large",
+      "path": "src/streamlit_app.py",
+      "role": "language"
+    },
+    {
+      "code": "too_large",
+      "path": "docs/maintenance/Weekly_Maintenance_Run.md",
+      "role": "language"
+    },
+    {
+      "code": "too_large",
+      "path": "src/service/service.py",
+      "role": "language"
+    },
+    {
+      "code": "too_large",
+      "path": ".claude/skills/maintainer-response/SKILL.md",
+      "role": "language"
+    },
+    {
+      "code": "too_large",
+      "path": "scripts/e2e_ui_tests.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "src/streamlit_app.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "src/service/service.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "uv.lock",
+      "role": "db_env"
+    },
+    {
+      "code": "unreadable",
+      "path": "data/AcmeTech_Employee_Handbook.pdf",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "media/agent_architecture.excalidraw",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "media/agent_architecture.png",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "media/agent_diagram.png",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "media/app_screenshot.png",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "docs/maintenance/Weekly_Maintenance_Run.md",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": ".claude/skills/maintainer-response/SKILL.md",
+      "role": "db_env"
+    },
+    {
+      "code": "llm_field_rejected",
+      "field": "db_candidates",
+      "role": "db_env"
+    }
+  ],
+  "roles": {
+    "language": {
+      "run_status": "success",
+      "stop_reason": null,
+      "calls": 6,
+      "input_tokens": 27964,
+      "output_tokens": 1806,
+      "elapsed_ms": 12524,
+      "tool_calls": 17,
+      "tool_calls_rejected": 0
+    },
+    "entrypoint": {
+      "run_status": "success",
+      "stop_reason": null,
+      "calls": 2,
+      "input_tokens": 2956,
+      "output_tokens": 97,
+      "elapsed_ms": 1603,
+      "tool_calls": 0,
+      "tool_calls_rejected": 0
+    },
+    "db_env": {
+      "run_status": "success",
+      "stop_reason": null,
+      "calls": 6,
+      "input_tokens": 46848,
+      "output_tokens": 4551,
+      "elapsed_ms": 23214,
+      "tool_calls": 15,
+      "tool_calls_rejected": 0
+    },
+    "build_run": {
+      "run_status": "success",
+      "stop_reason": null,
+      "calls": 4,
+      "input_tokens": 11730,
+      "output_tokens": 577,
+      "elapsed_ms": 5193,
+      "tool_calls": 5,
+      "tool_calls_rejected": 0
+    }
+  },
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/run_service.py",
+          "line_start": 31,
+          "line_end": 37
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": ">=3.12,<3.15",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 16,
+          "line_end": 16
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "fastapi",
+          "evidence": [
+            {
+              "path": "pyproject.toml",
+              "line_start": 22,
+              "line_end": 22
+            }
+          ]
+        },
+        {
+          "value": "streamlit",
+          "evidence": [
+            {
+              "path": "pyproject.toml",
+              "line_start": 55,
+              "line_end": 55
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 22,
+          "line_end": 22
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 55,
+          "line_end": 55
+        }
+      ],
+      "reason": "multiple_frameworks"
+    },
+    "entry": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_start_command"
+    },
+    "port": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_start_command"
+    },
+    "env_names": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "MODE",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 75,
+              "line_end": 75
+            }
+          ]
+        },
+        {
+          "value": "HOST",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 77,
+              "line_end": 77
+            }
+          ]
+        },
+        {
+          "value": "PORT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 78,
+              "line_end": 78
+            }
+          ]
+        },
+        {
+          "value": "GRACEFUL_SHUTDOWN_TIMEOUT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 79,
+              "line_end": 79
+            }
+          ]
+        },
+        {
+          "value": "AGENT_RECURSION_LIMIT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 81,
+              "line_end": 81
+            }
+          ]
+        },
+        {
+          "value": "LOG_LEVEL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 82,
+              "line_end": 82
+            }
+          ]
+        },
+        {
+          "value": "AUTH_SECRET",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 84,
+              "line_end": 84
+            },
+            {
+              "path": "src/client/client.py",
+              "line_start": 46,
+              "line_end": 46
+            }
+          ]
+        },
+        {
+          "value": "OPENAI_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 86,
+              "line_end": 86
+            },
+            {
+              "path": "src/voice/stt.py",
+              "line_start": 69,
+              "line_end": 69
+            }
+          ]
+        },
+        {
+          "value": "DEEPSEEK_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 87,
+              "line_end": 87
+            }
+          ]
+        },
+        {
+          "value": "ANTHROPIC_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 88,
+              "line_end": 88
+            },
+            {
+              "path": "scripts/check_live_models.py",
+              "line_start": 33,
+              "line_end": 33
+            }
+          ]
+        },
+        {
+          "value": "GOOGLE_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 89,
+              "line_end": 89
+            }
+          ]
+        },
+        {
+          "value": "GOOGLE_APPLICATION_CREDENTIALS",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 90,
+              "line_end": 90
+            }
+          ]
+        },
+        {
+          "value": "GROQ_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 91,
+              "line_end": 91
+            }
+          ]
+        },
+        {
+          "value": "USE_AWS_BEDROCK",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 92,
+              "line_end": 92
+            }
+          ]
+        },
+        {
+          "value": "OLLAMA_MODEL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 93,
+              "line_end": 93
+            }
+          ]
+        },
+        {
+          "value": "OLLAMA_BASE_URL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 94,
+              "line_end": 94
+            }
+          ]
+        },
+        {
+          "value": "USE_FAKE_MODEL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 95,
+              "line_end": 95
+            }
+          ]
+        },
+        {
+          "value": "OPENROUTER_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 96,
+              "line_end": 96
+            }
+          ]
+        },
+        {
+          "value": "DEFAULT_MODEL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 99,
+              "line_end": 99
+            }
+          ]
+        },
+        {
+          "value": "AVAILABLE_MODELS",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 100,
+              "line_end": 100
+            }
+          ]
+        },
+        {
+          "value": "COMPATIBLE_MODEL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 103,
+              "line_end": 103
+            }
+          ]
+        },
+        {
+          "value": "COMPATIBLE_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 104,
+              "line_end": 104
+            }
+          ]
+        },
+        {
+          "value": "COMPATIBLE_BASE_URL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 105,
+              "line_end": 105
+            }
+          ]
+        },
+        {
+          "value": "OPENWEATHERMAP_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 107,
+              "line_end": 107
+            }
+          ]
+        },
+        {
+          "value": "GITHUB_PAT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 111,
+              "line_end": 111
+            }
+          ]
+        },
+        {
+          "value": "MCP_GITHUB_SERVER_URL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 112,
+              "line_end": 112
+            }
+          ]
+        },
+        {
+          "value": "LANGCHAIN_TRACING_V2",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 113,
+              "line_end": 113
+            }
+          ]
+        },
+        {
+          "value": "LANGCHAIN_PROJECT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 114,
+              "line_end": 114
+            }
+          ]
+        },
+        {
+          "value": "LANGCHAIN_ENDPOINT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 115,
+              "line_end": 117
+            }
+          ]
+        },
+        {
+          "value": "LANGCHAIN_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 118,
+              "line_end": 118
+            }
+          ]
+        },
+        {
+          "value": "LANGFUSE_TRACING",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 120,
+              "line_end": 120
+            }
+          ]
+        },
+        {
+          "value": "LANGFUSE_HOST",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 121,
+              "line_end": 121
+            }
+          ]
+        },
+        {
+          "value": "LANGFUSE_PUBLIC_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 122,
+              "line_end": 122
+            }
+          ]
+        },
+        {
+          "value": "LANGFUSE_SECRET_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 123,
+              "line_end": 123
+            }
+          ]
+        },
+        {
+          "value": "DATABASE_TYPE",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 126,
+              "line_end": 128
+            }
+          ]
+        },
+        {
+          "value": "SQLITE_DB_PATH",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 129,
+              "line_end": 129
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_USER",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 132,
+              "line_end": 132
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_PASSWORD",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 133,
+              "line_end": 133
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_HOST",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 134,
+              "line_end": 134
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_PORT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 135,
+              "line_end": 135
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_DB",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 136,
+              "line_end": 136
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_APPLICATION_NAME",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 137,
+              "line_end": 137
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_MIN_CONNECTIONS_PER_POOL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 138,
+              "line_end": 138
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_MAX_CONNECTIONS_PER_POOL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 139,
+              "line_end": 139
+            }
+          ]
+        },
+        {
+          "value": "MONGO_HOST",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 142,
+              "line_end": 142
+            }
+          ]
+        },
+        {
+          "value": "MONGO_PORT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 143,
+              "line_end": 143
+            }
+          ]
+        },
+        {
+          "value": "MONGO_DB",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 144,
+              "line_end": 144
+            }
+          ]
+        },
+        {
+          "value": "MONGO_USER",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 145,
+              "line_end": 145
+            }
+          ]
+        },
+        {
+          "value": "MONGO_PASSWORD",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 146,
+              "line_end": 146
+            }
+          ]
+        },
+        {
+          "value": "MONGO_AUTH_SOURCE",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 147,
+              "line_end": 147
+            }
+          ]
+        },
+        {
+          "value": "MONGO_TLS",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 148,
+              "line_end": 148
+            }
+          ]
+        },
+        {
+          "value": "AZURE_OPENAI_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 151,
+              "line_end": 151
+            }
+          ]
+        },
+        {
+          "value": "AZURE_OPENAI_ENDPOINT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 152,
+              "line_end": 152
+            }
+          ]
+        },
+        {
+          "value": "AZURE_OPENAI_API_VERSION",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 153,
+              "line_end": 153
+            }
+          ]
+        },
+        {
+          "value": "AZURE_OPENAI_DEPLOYMENT_MAP",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 154,
+              "line_end": 156
+            }
+          ]
+        },
+        {
+          "value": "IGNORE_DOTENV",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 69,
+              "line_end": 69
+            }
+          ]
+        },
+        {
+          "value": "AGENT_URL",
+          "evidence": [
+            {
+              "path": "scripts/agui-client/client.mjs",
+              "line_start": 19,
+              "line_end": 19
+            }
+          ]
+        },
+        {
+          "value": "THREAD_ID",
+          "evidence": [
+            {
+              "path": "scripts/agui-client/client.mjs",
+              "line_start": 20,
+              "line_end": 20
+            }
+          ]
+        },
+        {
+          "value": "CHROMIUM_EXECUTABLE",
+          "evidence": [
+            {
+              "path": "scripts/smoke_live_app.py",
+              "line_start": 125,
+              "line_end": 125
+            }
+          ]
+        },
+        {
+          "value": "LIVE_APP_URL",
+          "evidence": [
+            {
+              "path": "scripts/smoke_live_app.py",
+              "line_start": 118,
+              "line_end": 118
+            }
+          ]
+        },
+        {
+          "value": "AWS_KB_ID",
+          "evidence": [
+            {
+              "path": "src/agents/knowledge_base_agent.py",
+              "line_start": 31,
+              "line_end": 31
+            }
+          ]
+        },
+        {
+          "value": "DEEPGRAM_API_KEY",
+          "evidence": [
+            {
+              "path": "src/voice/stt.py",
+              "line_start": 71,
+              "line_end": 71
+            }
+          ]
+        },
+        {
+          "value": "ELEVENLABS_API_KEY",
+          "evidence": [
+            {
+              "path": "src/voice/tts.py",
+              "line_start": 73,
+              "line_end": 73
+            }
+          ]
+        },
+        {
+          "value": "VOICE_STT_PROVIDER",
+          "evidence": [
+            {
+              "path": "src/voice/stt.py",
+              "line_start": 131,
+              "line_end": 131
+            }
+          ]
+        },
+        {
+          "value": "VOICE_TTS_PROVIDER",
+          "evidence": [
+            {
+              "path": "src/voice/tts.py",
+              "line_start": 139,
+              "line_end": 139
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/core/settings.py",
+          "line_start": 67,
+          "line_end": 69
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 75,
+          "line_end": 156
+        },
+        {
+          "path": "src/run_service.py",
+          "line_start": 8,
+          "line_end": 10
+        }
+      ],
+      "reason": "incomplete_scan"
+    },
+    "db_candidates": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "src/memory/__init__.py",
+              "line_start": 20,
+              "line_end": 21
+            },
+            {
+              "path": "src/memory/postgres.py",
+              "line_start": 64,
+              "line_end": 77
+            }
+          ]
+        },
+        {
+          "value": "mongodb",
+          "evidence": [
+            {
+              "path": "src/memory/__init__.py",
+              "line_start": 22,
+              "line_end": 23
+            },
+            {
+              "path": "src/memory/mongodb.py",
+              "line_start": 71,
+              "line_end": 76
+            }
+          ]
+        },
+        {
+          "value": "sqlite",
+          "evidence": [
+            {
+              "path": "src/memory/__init__.py",
+              "line_start": 24,
+              "line_end": 25
+            },
+            {
+              "path": "src/memory/sqlite.py",
+              "line_start": 9,
+              "line_end": 11
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/memory/__init__.py",
+          "line_start": 20,
+          "line_end": 25
+        },
+        {
+          "path": "src/memory/__init__.py",
+          "line_start": 33,
+          "line_end": 37
+        }
+      ],
+      "reason": "declared_dependency_only"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "uv",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "uv.lock",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_build_command"
+    },
+    "start_command": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "argv": [
+            "streamlit",
+            "run",
+            "streamlit_app.py"
+          ],
+          "condition": "docker",
+          "evidence": [
+            {
+              "path": "docker/Dockerfile.app",
+              "line_start": 22,
+              "line_end": 22
+            }
+          ]
+        },
+        {
+          "argv": [
+            "python",
+            "run_service.py"
+          ],
+          "condition": "docker",
+          "evidence": [
+            {
+              "path": "docker/Dockerfile.service",
+              "line_start": 20,
+              "line_end": 20
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "docker/Dockerfile.app",
+          "line_start": 22,
+          "line_end": 22
+        },
+        {
+          "path": "docker/Dockerfile.service",
+          "line_start": 20,
+          "line_end": 20
+        }
+      ],
+      "reason": null
+    }
+  },
+  "measurements": {
+    "elapsed_ms": 42533,
+    "cpu_ms": 2326,
+    "max_memory_mb": 118.0,
+    "github_api_calls": 0,
+    "modules": [
+      {
+        "role": "language",
+        "module": "llm",
+        "calls": 6,
+        "elapsed_ms": 11811.4,
+        "cpu_ms": 263.0
+      },
+      {
+        "role": "language",
+        "module": "analyze_stack",
+        "calls": 1,
+        "elapsed_ms": 10.1,
+        "cpu_ms": 10.1
+      },
+      {
+        "role": "language",
+        "module": "list_files",
+        "calls": 1,
+        "elapsed_ms": 4.1,
+        "cpu_ms": 4.1
+      },
+      {
+        "role": "language",
+        "module": "read_file",
+        "calls": 6,
+        "elapsed_ms": 4.6,
+        "cpu_ms": 4.6
+      },
+      {
+        "role": "language",
+        "module": "search_files",
+        "calls": 10,
+        "elapsed_ms": 691.2,
+        "cpu_ms": 691.2
+      },
+      {
+        "role": "entrypoint",
+        "module": "llm",
+        "calls": 2,
+        "elapsed_ms": 1602.2,
+        "cpu_ms": 95.6
+      },
+      {
+        "role": "entrypoint",
+        "module": "analyze_entry_port",
+        "calls": 1,
+        "elapsed_ms": 0.3,
+        "cpu_ms": 0.4
+      },
+      {
+        "role": "db_env",
+        "module": "llm",
+        "calls": 6,
+        "elapsed_ms": 22431.3,
+        "cpu_ms": 275.0
+      },
+      {
+        "role": "db_env",
+        "module": "analyze_env_db",
+        "calls": 1,
+        "elapsed_ms": 54.0,
+        "cpu_ms": 54.0
+      },
+      {
+        "role": "db_env",
+        "module": "read_file",
+        "calls": 7,
+        "elapsed_ms": 23.9,
+        "cpu_ms": 23.9
+      },
+      {
+        "role": "db_env",
+        "module": "list_files",
+        "calls": 1,
+        "elapsed_ms": 1.0,
+        "cpu_ms": 1.0
+      },
+      {
+        "role": "db_env",
+        "module": "search_files",
+        "calls": 7,
+        "elapsed_ms": 696.0,
+        "cpu_ms": 696.1
+      },
+      {
+        "role": "build_run",
+        "module": "llm",
+        "calls": 4,
+        "elapsed_ms": 5181.4,
+        "cpu_ms": 185.1
+      },
+      {
+        "role": "build_run",
+        "module": "analyze_build_run",
+        "calls": 1,
+        "elapsed_ms": 1.4,
+        "cpu_ms": 1.4
+      },
+      {
+        "role": "build_run",
+        "module": "list_files",
+        "calls": 1,
+        "elapsed_ms": 4.2,
+        "cpu_ms": 4.2
+      },
+      {
+        "role": "build_run",
+        "module": "read_file",
+        "calls": 4,
+        "elapsed_ms": 3.9,
+        "cpu_ms": 3.9
+      }
+    ],
+    "parallel_estimate_ms": 23214
+  },
+  "usage": {
+    "calls": 18,
+    "input_tokens": 89498,
+    "output_tokens": 7031,
+    "cost_usd": 0.01470275,
+    "unmeasured_calls": 0,
+    "tool_calls": 37,
+    "tool_calls_rejected": 0
+  },
+  "llm_calls": [
+    {
+      "call_id": "f91ed8efa8134fe0b4d43ffd509e5f8c",
+      "role": "language",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:12:25.226245+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "b03f2d135ea92019d85f90a5a68d9d2f2e626531d6548481f1abaf5b769d58cc",
+      "usage": {
+        "prompt_tokens": 1462,
+        "completion_tokens": 20,
+        "total_tokens": 1482,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1459
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 662
+    },
+    {
+      "call_id": "147828e21697438c85b3407a332a7623",
+      "role": "language",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:12:26.490390+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "0d22a8b6332ed369a85cee8064c24037f8171a74222f8ea03eb07b3bb245df4c",
+      "usage": {
+        "prompt_tokens": 1813,
+        "completion_tokens": 122,
+        "total_tokens": 1935,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1810
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 49
+        }
+      },
+      "elapsed_ms": 1207
+    },
+    {
+      "call_id": "1138463875bd46fd8d29cdd8bfec95f4",
+      "role": "language",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:12:28.213375+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "e8d5ebf36ee130973d75740990d1d3e84fedeb4154919260649c96787bc4897c",
+      "usage": {
+        "prompt_tokens": 3965,
+        "completion_tokens": 239,
+        "total_tokens": 4204,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 2152,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 2152
+          },
+          "cached_tokens": 1810
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 66
+        }
+      },
+      "elapsed_ms": 1669
+    },
+    {
+      "call_id": "ad35ca03fd1f4af6a4bba003e5cbefbb",
+      "role": "language",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:12:31.358395+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "7d8c36a656ac25afcdec7614098f6fd98a5524774683ef1bb96e5a2a64011033",
+      "usage": {
+        "prompt_tokens": 6129,
+        "completion_tokens": 457,
+        "total_tokens": 6586,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 2164,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 2164
+          },
+          "cached_tokens": 3962
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 297
+        }
+      },
+      "elapsed_ms": 2749
+    },
+    {
+      "call_id": "76bbad47b7ac407bade88affef304b3f",
+      "role": "language",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:12:33.540025+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "7e1d7ef21a229bf33d8cef6c1879e802c2039bbc88fff5355ec56871252360d3",
+      "usage": {
+        "prompt_tokens": 7040,
+        "completion_tokens": 331,
+        "total_tokens": 7371,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 911,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 911
+          },
+          "cached_tokens": 6126
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 190
+        }
+      },
+      "elapsed_ms": 1787
+    },
+    {
+      "call_id": "0ac4c3858be741d8849cf47e0ee1d57f",
+      "role": "language",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:12:37.038582+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "9efc2c0587d042b20bd1c2f5bbd33e11ed709d551eb09d4ff1554f50efc23c35",
+      "usage": {
+        "prompt_tokens": 7555,
+        "completion_tokens": 637,
+        "total_tokens": 8192,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 515,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 515
+          },
+          "cached_tokens": 7037
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 431
+        }
+      },
+      "elapsed_ms": 3450
+    },
+    {
+      "call_id": "90c9cfb173284bea8dd48aba7766026e",
+      "role": "entrypoint",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:12:37.851982+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "68e9955b6a4bc16ff1936943d93743159d3044f47b6cea987d89243076e723af",
+      "usage": {
+        "prompt_tokens": 1421,
+        "completion_tokens": 21,
+        "total_tokens": 1442,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1418
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 763
+    },
+    {
+      "call_id": "6d59b99c4f1b4cf99ae145571b7c14c1",
+      "role": "entrypoint",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:12:38.642122+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "f343d5e646e5bc2849ece956b7cc5cb9321a607f4d1fcf23bbf30259db168442",
+      "usage": {
+        "prompt_tokens": 1535,
+        "completion_tokens": 76,
+        "total_tokens": 1611,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1532
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 26
+        }
+      },
+      "elapsed_ms": 736
+    },
+    {
+      "call_id": "899b37fbbf07435fb2d8249221b9ce5e",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:12:39.355824+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "314abc735daccba2a9227bbdc6a0ec05187755927ef0c380d281b63c6700781b",
+      "usage": {
+        "prompt_tokens": 1617,
+        "completion_tokens": 21,
+        "total_tokens": 1638,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1614
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 661
+    },
+    {
+      "call_id": "0d9fbb9a80e24967bc2486152eeae1de",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:12:41.337918+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "c0ecfb95d43977fd6658b3841debda8ed7bf9a4b125374bf61c19716d752959e",
+      "usage": {
+        "prompt_tokens": 2807,
+        "completion_tokens": 297,
+        "total_tokens": 3104,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 2804
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 162
+        }
+      },
+      "elapsed_ms": 1881
+    },
+    {
+      "call_id": "258cef32b6f94280b6086b0c5c0e6fc9",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:12:44.005462+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "7702e3dc959b18555cc750c82dba58d5cc9f8d0ce2916555f3e0f42aab5fdc10",
+      "usage": {
+        "prompt_tokens": 6294,
+        "completion_tokens": 351,
+        "total_tokens": 6645,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 3487,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 3487
+          },
+          "cached_tokens": 2804
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 203
+        }
+      },
+      "elapsed_ms": 2263
+    },
+    {
+      "call_id": "a1549da9e84d49689621865cd904ffe1",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:12:45.691563+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "53f72e1f4f4b2219e3fdbb2351bdb1c3ad847faaf5d7b790363fc8f82e7cf4d0",
+      "usage": {
+        "prompt_tokens": 11014,
+        "completion_tokens": 240,
+        "total_tokens": 11254,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 4720,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 4720
+          },
+          "cached_tokens": 6291
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 116
+        }
+      },
+      "elapsed_ms": 1625
+    },
+    {
+      "call_id": "8c96668da223489b88f2a0ab0f138095",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:12:51.068681+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "32bb3cb9755bfa5b534a981933161806b364aed1478f510d9717e91341a338ca",
+      "usage": {
+        "prompt_tokens": 11879,
+        "completion_tokens": 860,
+        "total_tokens": 12739,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 865,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 865
+          },
+          "cached_tokens": 11011
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 829
+        }
+      },
+      "elapsed_ms": 4979
+    },
+    {
+      "call_id": "9a7b6b90cad245bf9de1be51bfe6eb9d",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:13:01.846862+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "9f9921beca54e527d5342d3c693c2a9a02d7d6ef9324af791df3883337d997e9",
+      "usage": {
+        "prompt_tokens": 13237,
+        "completion_tokens": 2782,
+        "total_tokens": 16019,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 1358,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 1358
+          },
+          "cached_tokens": 11876
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 516
+        }
+      },
+      "elapsed_ms": 10723
+    },
+    {
+      "call_id": "fe64a8dab7194dc680ad68df27c35f6d",
+      "role": "build_run",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:13:02.716923+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "11cf3027c93b651e1356230f16460c6b341d12aa6e3762bf120e0b1925c6d991",
+      "usage": {
+        "prompt_tokens": 1703,
+        "completion_tokens": 21,
+        "total_tokens": 1724,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1700
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 809
+    },
+    {
+      "call_id": "aa99c06f822040c1be55eb0e3cb08bd2",
+      "role": "build_run",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:13:03.594332+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "4930fa10597ce69b11443492c674e1bbc62208a8018218f8a7ffa07198d5f310",
+      "usage": {
+        "prompt_tokens": 1870,
+        "completion_tokens": 50,
+        "total_tokens": 1920,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1867
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 25
+        }
+      },
+      "elapsed_ms": 828
+    },
+    {
+      "call_id": "9035b447ba4142b690d46adcf35968c2",
+      "role": "build_run",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:13:04.870239+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "cffee8900e62d92cf0aa8f6874794c93097a3bce7cf60e1a3845d3104ce26353",
+      "usage": {
+        "prompt_tokens": 2774,
+        "completion_tokens": 162,
+        "total_tokens": 2936,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 904,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 904
+          },
+          "cached_tokens": 1867
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 48
+        }
+      },
+      "elapsed_ms": 1226
+    },
+    {
+      "call_id": "f0fe9e37b5ff4843b2702fceb5122af2",
+      "role": "build_run",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:13:07.047420+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "f78cbf1071737161eb7816c2846ca46969a55682e4dc155b7ee9ebc6ba97d582",
+      "usage": {
+        "prompt_tokens": 5383,
+        "completion_tokens": 344,
+        "total_tokens": 5727,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 2609,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 2609
+          },
+          "cached_tokens": 2771
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 173
+        }
+      },
+      "elapsed_ms": 2124
+    }
+  ]
+}

@@ -20,8 +20,8 @@ from server_guard.poc_role_prompts import ROLE_INSTRUCTIONS, compose_instruction
 from server_guard.poc_runner import run_arm0, run_arm1, write_record
 from test_agent_loop import ask
 from test_agent_run import answer, codes, said
-from test_llm_budget import USAGE, _Resp, http_error, lines, server  # noqa: F401
-from test_llm_turn import reply
+from test_llm_budget import USAGE, http_error, lines, server  # noqa: F401
+from test_llm_responses import reply
 
 budget_module = pytest.importorskip("server_guard.poc_budget")
 detect_build = pytest.importorskip("server_guard.build_rules").detect_build
@@ -132,8 +132,8 @@ def test_every_arm_takes_the_same_languages(setup, tmp_path, item, status, value
 
 def shown_languages(server):
     """2안·3안의 모델이 `analyze_stack`에서 받은 언어 필드. 요청마다 앞 대화가 되풀이되므로 답 하나에 한 번만 센다."""
-    given = {message["tool_call_id"] + str(sent["messages"][0]): json.loads(message["content"])
-             for sent in server.sent for message in sent["messages"] if message["role"] == "tool"}
+    given = {item["call_id"] + sent["instructions"]: json.loads(item["output"])
+             for sent in server.sent for item in sent["input"] if item.get("type") == "function_call_output"}
     return [response["fields"]["language"] for response in given.values() if "language" in response.get("fields", {})]
 
 
@@ -310,8 +310,7 @@ def test_roles_that_run_together_never_pass_the_case_budget(setup, monkeypatch, 
 
     def open_(req, timeout=0):
         count.append(1)
-        body = {"model": "m", "choices": [{"message": ask(("list_files", {}))}], "usage": USAGE}
-        return _Resp(json.dumps(body).encode())
+        return reply(ask(("list_files", {})))()
     monkeypatch.setattr(llm_arm, "_open", open_)
     budget = new_budget(calls=calls)
     with ThreadPoolExecutor(4) as pool:

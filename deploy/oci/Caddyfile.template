@@ -1,0 +1,67 @@
+# CPC 공개 주소. install.sh가 __DOMAIN__을 바꿔 /etc/caddy/Caddyfile에 둔다.
+# GitHub 로그인 콜백은 주소에 code·state를 싣고, 로그인 시작 응답의 Location에도 state가 있다.
+# 그래서 접근 로그와 오류 로그 모두에서 쿼리와 헤더를 지운다.
+(private_log) {
+	format filter {
+		request>uri regexp "\?.*" ""
+		request>headers delete
+		resp_headers delete
+		wrap json
+	}
+}
+
+# API 응답의 보안 머리글은 앱이 붙인다(web_privacy.py). 여기서는 화면 파일에만 붙인다.
+(page_headers) {
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+	}
+}
+
+{
+	log default {
+		output stderr
+		import private_log
+	}
+}
+
+__DOMAIN__ {
+	log {
+		output file /var/log/caddy/cpc-access.log {
+			roll_size 20MiB
+			roll_keep 5
+			roll_keep_for 720h
+		}
+		import private_log
+	}
+
+	header Strict-Transport-Security "max-age=86400"
+
+	# 업로드 상한은 앱이 20MiB로 본다. 여러 부분으로 나눠 보내는 형식의 덧붙는 크기만큼 여유를 둔다.
+	request_body {
+		max_size 24MiB
+	}
+
+	handle /api/* {
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	# 빌드 때 이름에 해시가 붙는 파일. 없으면 404(index.html로 넘기지 않는다).
+	handle /assets/* {
+		root * /opt/cpc/current/dist
+		header Cache-Control "public, max-age=31536000, immutable"
+		import page_headers
+		file_server
+	}
+
+	handle {
+		root * /opt/cpc/current/dist
+		header Cache-Control no-cache
+		import page_headers
+		encode gzip
+		try_files {path} /index.html
+		file_server
+	}
+}
