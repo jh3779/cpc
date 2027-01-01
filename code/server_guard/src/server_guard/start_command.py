@@ -416,5 +416,7 @@ def analyze_start_command(service_root: str | Path) -> dict[str, Any]:
     return {"field": _decide(docker, script, errors), "errors": errors}
 
 
-# ---- 다른 모듈(`stack`)이 같은 규칙을 쓰기 위한 공개 이름. 동작은 위와 같다. ----
+# ---- 다른 모듈(`stack`·`start_scripts`)이 같은 규칙을 쓰기 위한 공개 이름. 동작은 위와 같다. ----
 JSON_TOKEN = _JSON_TOKEN
+dockerfile_final_stage = _final_stage
+dockerfile_exec_form = _exec_form
