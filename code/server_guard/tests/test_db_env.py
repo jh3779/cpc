@@ -333,6 +333,137 @@ def test_no_signal_is_unknown_not_an_empty_confirmation(tmp_path):
         assert (field["status"], field["value"], field["candidates"], field["reason"]) == ("unknown", None, [], "no_signal")
 
 
+PYDANTIC = "from pydantic_settings import BaseSettings\n"
+
+
+@pytest.mark.parametrize("files", [
+    {"config.py": PYDANTIC + "class Settings(BaseSettings):\n    region: str\n"},
+    {"config.py": "import pydantic_settings\nclass Settings(pydantic_settings.BaseSettings):\n    region: str\n"},
+    {"config.py": "from pydantic import BaseSettings as Env\nclass Settings(Env):\n    region: str\n"},
+    {"base.py": PYDANTIC + "class Shared(BaseSettings):\n    pass\n", "config.py": "from base import Shared as Base\nclass Settings(Base):\n    region: str\n"},
+    {"base.py": PYDANTIC + "class BaseSettings(BaseSettings):\n    pass\n", "config.py": "from base import BaseSettings\nclass Settings(BaseSettings):\n    region: str\n"},
+    {"compat.py": "class BaseSettings:\n    pass\n", "config.py": PYDANTIC + "class Settings(BaseSettings):\n    region: str\n"},
+])
+def test_a_settings_class_keeps_the_list_open(tmp_path, files):
+    """도구는 설정 클래스의 필드 이름을 찾지 않는다. 직접 읽는 이름만으로 확정하면 그 이름이 빠진다(#417)."""
+    root = _project(tmp_path, files)
+    field = _env(analyze_env_db(root))
+    assert (field["status"], field["candidates"], field["reason"]) == ("unknown", [], "settings_class")
+    _project(root, {"main.py": 'import os\nLEVEL = os.getenv("LOG_LEVEL")\n'})
+    field = _env(analyze_env_db(root))
+    assert (field["status"], [c["value"] for c in field["candidates"]], field["reason"]) == ("candidate", ["LOG_LEVEL"], "settings_class")
+
+
+@pytest.mark.parametrize("files", [
+    {"config.py": "class BaseSettings:\n    pass\nclass Settings(BaseSettings):\n    region: str\n"},
+    {"config.py": "from pydantic import BaseModel\nclass Settings(BaseModel):\n    region: str\n"},
+    {"tests/config.py": PYDANTIC + "class Settings(BaseSettings):\n    region: str\n"},
+])
+def test_other_classes_do_not_keep_the_list_open(tmp_path, files):
+    root = _project(tmp_path, {**files, "main.py": 'import os\nLEVEL = os.getenv("LOG_LEVEL")\n'})
+    assert (_env(analyze_env_db(root))["status"], _env(analyze_env_db(root))["value"]) == ("confirmed", ["LOG_LEVEL"])
+
+
+START = 'FROM python:3.12\nWORKDIR /app\nCOPY . .\nCMD ["sh", "start.sh"]\n'
+
+
+@pytest.mark.parametrize(("files", "expected"), [
+    # 시작 스크립트에서 이름을 찾아도 설정 클래스의 필드 이름은 빠져 있다
+    ({"Dockerfile": START, "start.sh": 'echo "$REGION"\n'}, ("candidate", ["REGION"], "settings_class")),
+    ({"Dockerfile.prod": START, "start.sh": 'echo "$REGION"\n'}, ("candidate", ["REGION"], "settings_class")),
+    # 가리킨 스크립트를 찾지 못했으면 다 보지 못한 것이 먼저다
+    ({"Dockerfile": START}, ("unknown", [], "incomplete_scan")),
+])
+def test_a_settings_class_and_a_start_script_are_both_kept(tmp_path, files, expected):
+    root = _project(tmp_path, {**files, "config.py": PYDANTIC + "class Settings(BaseSettings):\n    region: str\n"})
+    field = _env(analyze_env_db(root))
+    assert (field["status"], [c["value"] for c in field["candidates"]], field["reason"]) == expected
+
+
+KOTLIN = "src/main/kotlin/App.kt"
+REAL = 'val real = System.getenv("REAL")\n'
+
+
+@pytest.mark.parametrize(("code", "names"), [
+    ('val a = System.getenv("REGION")\n', ["REGION"]),
+    ('val a = System.getenv("REGION") ?: "kr"\n', ["REGION"]),
+    ('val a = System.getenv()["REGION"]\n', ["REGION"]),
+    ('val a = System.getenv().getOrDefault("REGION", "kr")\n', ["REGION"]),
+    ('val a = System.getenv()!!.getValue( "REGION" )\n', ["REGION"]),
+    ('class A(@Value("\\${DB_HOST}") val host: String)\n', ["DB_HOST"]),
+    ('class A(@param:Value("\\${DB_HOST:localhost}") val host: String)\n', ["DB_HOST"]),
+    # 문자열에 끼운 `${…}` 안은 코드다
+    ('val u = "http://${System.getenv("HOST")}/x"\n', ["HOST"]),
+    ('val u = """\n  ${System.getenv("HOST")}\n"""\n', ["HOST"]),
+    ('val u = "${ if (x) { "a" } else { System.getenv("HOST") } }"\n', ["HOST"]),
+    # 주석과 문자열 안은 읽지 않는다
+    ('// System.getenv("OLD")\n' + REAL, ["REAL"]),
+    ('/* a /* b */ System.getenv("OLD") */\n' + REAL, ["REAL"]),
+    ('val s = """\n  System.getenv("DOC") \\\n"""\n' + REAL, ["REAL"]),
+    ('val s = """ say "hi" """"\n' + REAL, ["REAL"]),
+    ('val s = "System.getenv(\\"DOC\\")"\n' + REAL, ["REAL"]),
+    ('val s = "${ if (x) { "a" } else { "b" } } System.getenv(\\"DOC\\")"\n' + REAL, ["REAL"]),
+    ("val q = '\"'\n" + REAL + '// "\n', ["REAL"]),
+    ('val s = "http://x\n' + REAL, ["REAL"]),                              # 닫히지 않은 문자열은 그 줄에서 끝난다
+    ('// @Value("\\${OLD}")\n' + REAL, ["REAL"]),
+    ('class A(@Value("\\${app.db.host}") val host: String)\n' + REAL, ["REAL"]),      # 점이 있는 이름은 설정 키다(Java와 같다)
+])
+def test_kotlin_files_are_read(tmp_path, code, names):
+    """도구가 `.kt`를 읽지 않으면 다른 파일에서 찾은 이름만으로 목록을 확정해, Kotlin 코드가 읽는 이름이 빠진다(#417)."""
+    field = _env(analyze_env_db(_project(tmp_path, {KOTLIN: code})))
+    assert (field["status"], field["value"]) == ("confirmed", names)
+
+
+@pytest.mark.parametrize("code", [
+    "val a = System.getenv(name)\n", 'val a = System.getenv("APP_$name")\n', "val a = System.getenv()[name]\n", "val a = System.getenv().get(key)\n",
+    'class A(@Value("${HOST}") val host: String)\n',                      # `\\`로 막지 않은 `$`는 Kotlin의 값을 끼워 넣는다
+    'class A(@Value("\\\\${HOST}") val host: String)\n',
+    "class A(@Value(HOST_KEY) val host: String)\n",
+])
+def test_a_kotlin_read_without_a_written_name_keeps_the_list_open(tmp_path, code):
+    field = _env(analyze_env_db(_project(tmp_path, {KOTLIN: code + REAL})))
+    assert (field["status"], [c["value"] for c in field["candidates"]], field["reason"]) == ("candidate", ["REAL"], "dynamic_name")
+
+
+def test_a_kotlin_name_is_not_left_out_when_another_file_has_names(tmp_path):
+    root = _project(tmp_path, {KOTLIN: 'val a = System.getenv("REGION")\n', "Dockerfile": START, "start.sh": 'echo "$JAVA_OPTS"\n'})
+    assert (_env(analyze_env_db(root))["status"], _env(analyze_env_db(root))["value"]) == ("confirmed", ["JAVA_OPTS", "REGION"])
+
+
+def test_a_kotlin_value_the_config_file_supplies_is_not_confirmed(tmp_path):
+    root = _project(tmp_path, {KOTLIN: 'class A(@Value("\\${APP_MODE}") val mode: String)\n', "src/main/resources/application.properties": "APP_MODE=local\n"})
+    assert (_env(analyze_env_db(root))["status"], _env(analyze_env_db(root))["reason"]) == ("candidate", "config_key")
+
+
+def test_kotlin_build_scripts_tests_and_databases_are_left_as_before(tmp_path):
+    root = _project(tmp_path, {"build.gradle.kts": 'val ci = System.getenv("CI")\n', "src/test/kotlin/T.kt": 'val a = System.getenv("TEST_ONLY")\n',
+                               KOTLIN: 'val url = "jdbc:postgresql://db/app"\n'})
+    response = analyze_env_db(root)
+    assert (_env(response)["status"], _env(response)["reason"], response["fields"]["db_candidates"]["status"]) == ("unknown", "no_signal", "unknown")
+
+
+def test_a_kotlin_file_that_was_not_read_stops_only_the_names(tmp_path):
+    root = _project(tmp_path, {KOTLIN: "// 긴 파일\n" * 4000, "db.py": 'import os, sqlite3\nconn = sqlite3.connect("app.db")\nA = os.getenv("A")\n'})
+    response = analyze_env_db(root)
+    assert response["errors"] == [{"code": "too_large", "path": KOTLIN}]
+    assert (_env(response)["status"], _env(response)["reason"], response["fields"]["db_candidates"]["status"]) == ("candidate", "incomplete_scan", "confirmed")
+
+
+@pytest.mark.parametrize("text", ['"${' * 6000, "/*" * 9000, '"""' * 6000, "{" * 9000 + '"${' + "}" * 9000, "'" * 19000, '"\\' * 9000])
+def test_long_kotlin_files_are_read_quickly(text):
+    started = time.perf_counter()
+    db_env._kotlin_env('val a = System.getenv("A")\n' + text)
+    assert time.perf_counter() - started < 2
+
+
+def test_settings_files_follow_the_parents_and_put_the_fields_first(tmp_path):
+    root = _project(tmp_path, {
+        "a_empty.py": PYDANTIC + "class Unused(BaseSettings):\n    model_config = {}\n", "broken.py": "class (",
+        "core/base.py": PYDANTIC + "class Shared(BaseSettings):\n    model_config = {'env_prefix': 'APP_'}\n",
+        "core/zapp.py": "from core.base import Shared\nclass Settings(Shared):\n    region: str\n"})
+    assert db_env.settings_files(root) == ["core/zapp.py", "core/base.py", "a_empty.py"]
+
+
 def test_writing_an_env_var_is_not_reading_it(tmp_path):
     root = _project(tmp_path, {"app.py": 'import os\nos.environ["SET_HERE"] = "1"\n',
                                "server.js": 'process.env.ALSO_SET = "1";\n'})

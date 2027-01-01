@@ -1618,3 +1618,86 @@ def test_a_file_replaced_just_before_the_result_is_written_stops(tmp_path, monke
         chat.json_call("a", strict=True)
     assert [json.loads(line)["status"] for line in moved.read_text(encoding="utf-8").splitlines()] == ["reserved"]
     assert path.read_text(encoding="utf-8") == "" if left == "empty" else not path.exists()
+
+
+def test_the_first_arm_is_sent_the_settings_class_and_the_typescript_config(tmp_path):
+    """1안은 파일을 찾아볼 수 없다. 지시문이 보라고 한 파일을 실행기가 보내지 않으면 2안·3안만 답할 수 있다."""
+    root = _case(tmp_path)
+    for name, text in {"app/core/config.py": "from pydantic_settings import BaseSettings\nclass Settings(BaseSettings):\n    region: str\n",
+                       "tests/config.py": "class Fake(BaseSettings):\n    x: str\n", "app/plain.py": "class Plain(Base):\n    pass\n",
+                       "tsconfig.json": '{"compilerOptions": {"outDir": "dist"}}\n'}.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    base, chat = poc_runner.run_arm0(root, case_id="01", commit="0000000"), FakeChat()
+    poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert "=== app/core/config.py ===" in chat.prompts[0] and "region: str" in chat.prompts[0] and "=== tsconfig.json ===" in chat.prompts[0]
+    assert "=== tests/config.py ===" not in chat.prompts[0] and "=== app/plain.py ===" not in chat.prompts[0]
+
+
+def test_the_settings_class_and_the_typescript_config_are_not_pushed_out(tmp_path):
+    """0안의 근거 파일만으로 상한(12개, 60,000바이트)이 차도, 필드가 있는 파일과 부모 클래스의 파일은 남는다."""
+    root = _case(tmp_path)
+    for name, text in {"core/app.py": "from core.base import Shared\nclass Settings(Shared):\n    region: str\n",
+                       "core/base.py": "from pydantic_settings import BaseSettings\nclass Shared(BaseSettings):\n    model_config = {}\n",
+                       "tsconfig.json": "{}\n", **{f"r{n}.py": "x = 1\n" * (1000 if n < 9 else 1) for n in range(20)}}.items():
+        (root / name).parent.mkdir(exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    record = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    proof = [{"path": f"r{n}.py", "line_start": 1, "line_end": 1} for n in range(20)]
+    record["fields"]["env_names"], record["fields"]["entry"] = field("unknown", None, proof, reason="settings_class"), field("unknown", reason="no_signal")
+    sent = poc_runner._select(record, root)
+    assert list(sent)[:3] == ["core/app.py", "core/base.py", "tsconfig.json"] and len(sent) == poc_runner.MAX_SENT_FILES
+    assert sum(len(text.encode("utf-8")) for text in sent.values()) <= poc_runner.MAX_SENT_BYTES
+    record["fields"]["env_names"] = field("confirmed", ["PORT"], proof)
+    assert "core/app.py" not in poc_runner._select(record, root)
+
+
+def test_an_empty_list_of_names_is_accepted_with_a_line_of_the_start_file(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    base["fields"]["env_names"] = field("unknown", reason="no_signal")
+    for proof, status in (([{"path": "main.py", "line_start": 2, "line_end": 2}], "confirmed"), ([], "unknown")):
+        reply = {"fields": {"env_names": {"status": "confirmed", "value": [], "evidence": proof}}}
+        assert poc_runner.run_arm1(base, root, FakeChat(reply), synthetic_case=True)["fields"]["env_names"]["status"] == status
+
+
+@pytest.mark.parametrize("name", ["src/main.ts", "src/index.ts", "src/server.ts"])
+def test_arm1_sends_the_usual_typescript_entry_files(tmp_path, name):
+    """실행 명령은 빌드 결과만 가리켜 규칙이 원본을 짚지 못한다. 1안은 파일을 찾아볼 수 없어, 흔한 이름의 원본은 있으면 보낸다."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / name).write_text("import express from 'express'\nexpress().listen(3000)\n", encoding="utf-8")
+    (tmp_path / "package.json").write_text('{"scripts": {"build": "tsc", "start": "node dist/x.js"}}\n', encoding="utf-8")
+    record = poc_runner.run_arm0(tmp_path, case_id="01", commit="0000000")
+    assert set(poc_runner._select(record, tmp_path)) == {"package.json", name}
+
+
+@pytest.mark.parametrize(("command", "sent"), [
+    ("tsc --project './tsconfig.build.json'", ["tsconfig.build.json"]), ("tsc -p tsconfig.build.json && cp -p a.txt dist", ["tsconfig.build.json"]),
+    ('tsc --project="tsconfig.build.json"', ["tsconfig.build.json"]), ("tsc -p config", ["config/tsconfig.json"]), ("tsc -p .", ["tsconfig.json"]),
+    ("tsc", []), ("tsc -p missing.json", []), ("tsc -p ../outside.json", []), ("tsc -p config/../../outside.json", []), ("tsc -p OUTSIDE", []), (3, []),
+])
+def test_arm1_sends_the_config_that_the_build_command_points_to(tmp_path, command, sent):
+    """`src`를 빌드한다는 줄이 그 파일에 있을 수 있다. 서비스 폴더 밖을 가리키면 보내지 않고, 다른 파일처럼 비밀값을 가린다."""
+    root = tmp_path / "service"
+    (root / "config").mkdir(parents=True)
+    text = '{"compilerOptions": {"outDir": "dist"},\n "password": "hunter2"}\n'
+    for path in (tmp_path / "outside.json", root / "tsconfig.build.json", root / "config/tsconfig.json", root / "tsconfig.json"):
+        path.write_text(text, encoding="utf-8")
+    command = command.replace("OUTSIDE", (tmp_path / "outside.json").as_posix()) if isinstance(command, str) else command
+    (root / "package.json").write_text(json.dumps({"scripts": {"build": command, "start": "node dist/x.js"}}), encoding="utf-8")
+    record = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    found = poc_runner._select(record, root)
+    assert set(found) == {"package.json", "tsconfig.json", *sent}
+    assert "outDir" in found["tsconfig.json"] and not any("hunter2" in given for given in found.values())
+
+
+def test_the_build_config_is_not_pushed_out_by_other_files(tmp_path):
+    for name in ("tsconfig.json", "tsconfig.build.json", *(f"r{n}.ts" for n in range(20))):
+        (tmp_path / name).write_text("{}\n", encoding="utf-8")
+    (tmp_path / "package.json").write_text('{"scripts": {"build": "tsc -p tsconfig.build.json"}}\n', encoding="utf-8")
+    record = poc_runner.run_arm0(tmp_path, case_id="01", commit="0000000")
+    record["fields"]["env_names"] = field("unknown", None, [{"path": f"r{n}.ts", "line_start": 1, "line_end": 1} for n in range(20)], reason="no_signal")
+    sent = poc_runner._select(record, tmp_path)
+    assert list(sent)[:2] == ["tsconfig.json", "tsconfig.build.json"] and len(sent) == poc_runner.MAX_SENT_FILES
+    record["fields"]["entry"] = field("confirmed", "server.js", [{"path": "package.json", "line_start": 1, "line_end": 1}])
+    assert "tsconfig.build.json" not in poc_runner._select(record, tmp_path)
