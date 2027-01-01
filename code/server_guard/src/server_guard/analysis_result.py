@@ -14,8 +14,8 @@ checked(result, check) -> 그 검사를 통과한 결과. 어긋나면 멈춘다
 - 필드 하나는 `status`, `value`, `candidates`, `evidence_refs`, `reason`이다. PoC의 모양(`poc_fields.field`)에서 근거를 번호로 바꾸고 상태에 `conflict`를 더했다.
 - 근거는 결과마다 `evidence`에 한 번만 적고 번호로 가리킨다. 같은 번호가 다른 내용을 가리키면 합치지 않고 멈춘다. 틀린 근거로 이어지는 것을 막기 위해서다.
 - 만드는 쪽이 돌려주기 전에 검사 함수를 부른다(`checked`). 검사 결과에는 자리만 적고 값은 적지 않는다.
-- 서비스 번호는 소스 번호, 서비스 폴더, 실행 대상의 순서로 붙인다. 실행 대상은 `kind`, `name`의 순서로 견주고, 후보이면 첫 번째 후보의 것으로 견준다. 같은 분석 안에서 다시 탐색하면 이미 붙인 번호를 유지하고, 빠진 서비스의 번호는 다시 쓰지 않는다.
-- 서비스나 모듈 하나가 실패해도 나머지 결과는 남기고 전체를 `partial_failure`로 적는다. 고른 서비스가 모두 실패하면 `failure`다.
+- 서비스 번호는 소스 번호, 서비스 폴더, 실행 대상의 순서로 붙인다. 실행 대상은 `kind`, `name`의 순서로 견주고, 후보이면 첫 번째 후보의 것으로 견준다. 같은 분석 안에서 다시 탐색하면 이미 붙인 번호를 유지하고, 빠진 서비스의 번호는 다시 쓰지 않는다. 양쪽에 실행 대상의 값이 있는데 겹치는 것이 없으면 번호를 잇지 않는다.
+- 서비스나 모듈 하나가 실패해도 나머지 결과는 남기고 전체를 `partial_failure`로 적는다. 고른 서비스가 모두 실패하면 `failure`다. 모듈이 성공하지 못했는데 그 서비스의 오류를 주지 않았으면 `analysis_failed`를 적는다.
 - 고르지 않은 서비스도 목록에 남긴다. 분석하지 않았으므로 `run_status`는 `None`이다.
 - 근거 번호는 순서가 아니라 근거의 내용으로 만든다. 모듈마다 따로 붙여도 겹치지 않는다. `evidence_id`는 공용 함수(`jh3779`)가 나올 때까지만 쓴다.
 - **설계 대상 DB**(D-133 보탬 ㉡)는 redis·sqlite·h2와 개발·시험에서만 쓰는 DB를 뺀 것이다. 확정된 것과 후보·충돌로 남은 것을 모두 센다.
@@ -167,7 +167,8 @@ def _join(kept: Item, other: Item) -> None:
         for option in options:
             more = [ref for same in second["candidates"] if same["value"] == option["value"] for ref in same["evidence_refs"]]
             option["evidence_refs"] = _once([*option["evidence_refs"], *more])
-        kept[name] = {**first, "candidates": options, "evidence_refs": _once([*first["evidence_refs"], *second["evidence_refs"]])}
+        agreed = [ref for same in second["candidates"] if first["status"] == "confirmed" and same["value"] == first["value"] for ref in same["evidence_refs"]]
+        kept[name] = {**first, "candidates": options, "evidence_refs": _once([*first["evidence_refs"], *second["evidence_refs"], *agreed])}
     kept["alias_refs"] = _once([*kept["alias_refs"], *other["alias_refs"]])
     shared = {item["path"]: list(item["evidence_refs"]) for item in kept["shared_paths"]}
     for item in other["shared_paths"]:
@@ -192,8 +193,9 @@ def _only_one_left(service: Item, left: list[Item], waiting: list[Item]) -> Item
     here = [kept for kept in left if _place(kept) == _place(service)]
     if len(here) != 1 or sum(_place(other) == _place(service) for other in waiting) != 1:
         return None
-    both_known = here[0]["target"]["status"] == service["target"]["status"] == "confirmed"      # 서로 다른 파일을 실행하면 다른 서비스다
-    return None if both_known else here[0]
+    before, now = values_of(here[0]["target"]), values_of(service["target"])
+    different = before and now and not any(value in before for value in now)      # 서로 다른 파일을 실행하면 다른 서비스다
+    return None if different else here[0]
 
 
 # --- 최종 결과(C-06) ---
@@ -322,6 +324,8 @@ def _service(service: Item, given: Mapping[str, list[Item]], errors: list[Item])
             whole["fields"].update(part["fields"])
             whole.update(own_parts)
             filled |= own_parts.keys()
+        if any(part["run_status"] != "success" for part in parts) and not any(error["module"] == module for error in own):      # 소스 오류만 준 실패
+            own.append({"code": "analysis_failed", "target_type": "service", "target_id": number, "module": module, "path": None, "retryable": True})
     run_status = states[0] if len(set(states)) == 1 else "partial_failure"
     if run_status == "success" and own:
         run_status = "partial_failure"
@@ -535,7 +539,7 @@ def check_analysis(result: Any) -> list[str]:
     check.need(type(result["revision"]) is int and result["revision"] >= 1, "revision", "1 이상의 정수가 아니다")
     check.coverage(result["coverage"])
     selected = check.items(result["selected_service_ids"], "selected_service_ids")
-    numbers, stores, failed = [], [], False
+    numbers, stores, failed, states = [], [], False, []
     for index, service in enumerate(check.items(result["services"], "services")):
         where = f"services[{index}]"
         check.service(service, where)
@@ -552,6 +556,7 @@ def check_analysis(result: Any) -> list[str]:
         if service["service_id"] in selected:
             check.run(service["run_status"], service["errors"], f"{where}.")
             failed = failed or service["run_status"] != "success"
+            states.append(service["run_status"])
         else:
             check.need(service["run_status"] is None, f"{where}.run_status", "고르지 않은 서비스인데 실행 상태가 있다")
         check.dependency(service, f"{where}.")
@@ -559,6 +564,8 @@ def check_analysis(result: Any) -> list[str]:
             for stage in SUPPORT_STAGES:
                 check.one_of(service["support"][stage], SUPPORT, f"{where}.support.{stage}")
     check.run(result["run_status"], result["errors"], "", elsewhere=failed)
+    if states:
+        check.need((result["run_status"] == "failure") == all(state == "failure" for state in states), "run_status", "서비스의 실행 상태와 맞지 않는다")
     check.need(len(set(map(str, numbers))) == len(numbers), "services", "같은 번호가 두 번 있다")
     check.need(all(number in numbers for number in selected), "selected_service_ids", "`services`에 없는 서비스다")
     for index, item in enumerate(check.items(result["notices"], "notices")):

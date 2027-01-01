@@ -370,3 +370,42 @@ def test_an_answer_of_the_user_can_be_the_evidence():
     result["evidence"].append({"evidence_id": "ev-e6d906f6d1b8", "type": "user_answer", "key": "svc-01:needs.db"})
     result["needs"]["db"] = field("confirmed", "none", ["ev-e6d906f6d1b8"])
     assert check_dependency(result) == []
+
+
+# --- 조립과 번호의 빠진 경우 ---
+
+def test_a_module_that_failed_with_only_a_source_error_does_not_lose_the_others():
+    error = {"code": "unreadable", "target_type": "source", "target_id": "src-01", "module": "run", "path": None, "retryable": True}
+    parts = [{"service_id": number, "run_status": "failure", "errors": errors, "evidence": [], "fields": {}} for number, errors in (("svc-01", [error]), ("svc-02", []))]
+    made = combine(example("candidates_found"), {"dependency": [example("dependency_found"), example("dependency_undecided")], "run": parts},
+                   analysis_id="a", sources=[], selected=["svc-01", "svc-02"])
+    assert (made["run_status"], made["errors"], check_analysis(made)) == ("partial_failure", [error], [])
+    for found in made["services"][:2]:
+        assert (found["run_status"], [item["code"] for item in found["errors"] if item["module"] == "run"]) == ("partial_failure", ["analysis_failed"])
+    assert [len(found["datastores"]) for found in made["services"][:2]] == [len(example(name)["datastores"]) for name in ("dependency_found", "dependency_undecided")]
+
+
+def candidate(*names, ref="ev-2"):
+    options = [{"value": {"kind": "file", "name": name}, "evidence_refs": [ref]} for name in names]
+    return {**service("api"), "target": field("candidate", candidates=options, reason="x")}
+
+
+@pytest.mark.parametrize("before, now, number", [
+    (candidate("app.py"), service("api", "jobs.py"), "svc-02"), (candidate("app.py"), candidate("jobs.py"), "svc-02"),
+    (service("api", "app.py"), candidate("jobs.py"), "svc-02"), (candidate("app.py", "jobs.py"), service("api", "jobs.py"), "svc-01"),
+    (service("api", "app.py"), candidate("app.py", "jobs.py"), "svc-01"), (candidate("app.py"), service("api"), "svc-01"),
+])
+def test_a_number_is_not_passed_to_something_else_that_is_run(before, now, number):
+    assert [item["service_id"] for item in number_services([now], number_services([before]))] == [number]
+
+
+def test_the_evidence_of_the_agreeing_candidate_stays_with_the_confirmed_value():
+    for order in ([service("api", "app.py"), candidate("app.py")], [candidate("app.py"), service("api", "app.py")]):
+        [joined] = number_services(order)
+        assert joined["target"]["evidence_refs"] == ["ev-1", "ev-2"]
+
+
+def test_the_whole_failed_only_when_every_chosen_service_failed():
+    result = example("analysis")
+    result["run_status"] = "failure"
+    assert any(problem.startswith("run_status") for problem in check_analysis(result))
