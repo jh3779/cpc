@@ -217,7 +217,7 @@ def combine(candidates: Item, modules: Mapping[str, Item | Iterable[Item] | None
     결과가 없으면 `None`을 준다. 고른 서비스의 결과가 없으면 그 모듈의 오류로 적고 나머지는 그대로 남긴다.
     `relations`와 `validation`도 모듈의 결과다. 아직 돌리지 않았으면 주지 않는다. 실패했어도 다른 결과는 남기고 전체를 `partial_failure`로 적는다.
     이 둘의 오류는 서비스를 가리켜도 전체 결과에만 적는다. 서비스의 `run_status`는 서비스마다 돌린 분석의 상태다.
-    모듈의 결과에 `analysis_id`나 `revision`이 있는데 이번 것과 다르면 합치지 않는다.
+    모듈의 결과에 `analysis_id`나 `revision`이 있는데 이번 것과 다르면 합치지 않는다. `services`로 묶은 안쪽 결과도 같다.
     """
     selected = list(selected)
     unknown = set(selected) - {service["service_id"] for service in candidates["services"]}
@@ -271,6 +271,8 @@ def _check_before_merge(given: Mapping[str, list[Item]], across: Mapping[str, It
         for result in results:
             for part in result.get("services", [result]):
                 check.one_of(part["run_status"], RUN_STATUSES, f"{module}.run_status")
+                for key, value in same.items():
+                    check.need(part is result or part.get(key, value) == value, f"{module}.services.{key}", "다른 분석의 결과다")
     for name, result in across.items():
         if result is not None:
             check.run(result["run_status"], result["errors"], f"{name}.")

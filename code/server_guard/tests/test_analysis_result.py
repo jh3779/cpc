@@ -463,3 +463,12 @@ def test_a_result_of_another_analysis_is_refused(module, key, other):
     {"candidates": candidates, "dependency": part, **given}[module][key] = other
     with pytest.raises(ValueError, match=f"{module}.{key}"):
         combine(candidates, {"dependency": [part]}, analysis_id="analysis-01", sources=[], selected=["svc-01"], **given)
+
+
+@pytest.mark.parametrize("key, other", [("analysis_id", "analysis-02"), ("revision", 2)])
+def test_a_service_result_of_another_analysis_inside_a_bundle_is_refused(key, other):
+    inner = example("dependency_found")
+    bundle = {"analysis_id": "analysis-01", "revision": 1, "run_status": "success", "errors": [], "evidence": inner["evidence"], "services": [inner]}
+    inner[key] = other                                            # 묶음에는 이번 번호가 적혀 있고 안쪽 서비스만 다르다
+    with pytest.raises(ValueError, match=f"dependency.services.{key}"):
+        combine(example("candidates_found"), {"dependency": [bundle]}, analysis_id="analysis-01", sources=[], selected=["svc-01"])
