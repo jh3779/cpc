@@ -191,12 +191,14 @@ class ExtraResourceProposer:
 EXTRA_FUNCTION_MANUAL = "extra_function_manual"
 EXTRA_DB_SNAPSHOT_MANUAL = "extra_db_snapshot_manual"
 EXTRA_SNAPSHOT_MANUAL = "extra_snapshot_manual"
-_MANUAL_REASONS = {"function": EXTRA_FUNCTION_MANUAL, "snapshot": EXTRA_SNAPSHOT_MANUAL, "db_snapshot": EXTRA_DB_SNAPSHOT_MANUAL}
+EXTRA_DB_INSTANCE_MANUAL = "extra_db_instance_manual"
+_MANUAL_REASONS = {"function": EXTRA_FUNCTION_MANUAL, "snapshot": EXTRA_SNAPSHOT_MANUAL, "db_snapshot": EXTRA_DB_SNAPSHOT_MANUAL,
+                   "db_instance": EXTRA_DB_INSTANCE_MANUAL}
 EXTRA_SERVER_UNSETTLED = "extra_server_state_unsettled"
 # 화면·API가 쓰는 상태 이름(기능명세서 3·4절). 종류 전체를 읽지 못한 항목(`EXTRA_KIND_UNREADABLE`)은 자원 행이 아니라 `unreadableKinds`로 따로 나간다.
 STATUS_BY_REASON = {EXTRA_UNCONFIRMED: "unconfirmed", EXTRA_CHANGED: "changed", EXTRA_KEPT: "kept", EXTRA_CONFIRMED: "confirmed",
                     EXTRA_SERVER_RUNNING: "server_running", EXTRA_SERVER_UNSETTLED: "server_unsettled", EXTRA_FUNCTION_MANUAL: "manual",
-                    EXTRA_SNAPSHOT_MANUAL: "manual", EXTRA_DB_SNAPSHOT_MANUAL: "manual", EXTRA_UNREADABLE: "unreadable"}
+                    EXTRA_SNAPSHOT_MANUAL: "manual", EXTRA_DB_SNAPSHOT_MANUAL: "manual", EXTRA_DB_INSTANCE_MANUAL: "manual", EXTRA_UNREADABLE: "unreadable"}
 BLOCKING_REASONS = frozenset({EXTRA_UNCONFIRMED, EXTRA_CHANGED, EXTRA_UNREADABLE, EXTRA_KIND_UNREADABLE})    # 소유자가 풀기 전에는 백업을 만들지 않는 사유
 
 
