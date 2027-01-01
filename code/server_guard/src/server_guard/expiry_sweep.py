@@ -188,13 +188,14 @@ def _end_turn(database: Database, name: str, token: str) -> None:
 
 
 def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, location: str, now: datetime,
-                  connection_version: int) -> Sweep:
+                  connection_version: int, kinds: tuple[str, ...] = SWEEP_KINDS) -> Sweep:
     """계정 하나의 한 위치를 읽어 만료일을 적고, 만료일을 모르는 자원까지 계획과 함께 등록한다. 클라우드는 읽기만 한다.
 
     `connection_version`은 부르는 쪽이 `cloud`를 열 때 확인한 연결의 버전이다. 모든 종류를 읽은 뒤 연결을 다시 확인하고, 해제됐거나 버전이
     다르면 아무것도 적지 않는다. 확인과 저장은 한 트랜잭션이다.
     겹쳐 읽으면 먼저 읽은 옛 날짜가 나중에 저장될 수 있어, 한 계정은 한 실행만 읽게 하고 다른 실행은 `busy`로 끝낸다. 30분이 지나면 다른
     실행이 이어받는다. 그때는 앞 실행의 조회가 아직 이어질 수 있지만, 차례를 잃은 실행의 결과는 저장하지 않는다(`discarded`).
+    `kinds`에서 뺀 종류는 조회하지 않는다. 그 종류의 자원은 읽지 못한 것(`unread`)으로 남는다.
     """
     turn = f"expiry_sweep:{cloud_account_id}"
     token = _take_turn(database, turn, now)
@@ -202,20 +203,20 @@ def sweep_account(database: Database, cloud: Any, *, cloud_account_id: str, loca
         with database.transaction() as tx:
             return Sweep(busy=True, unread=frozenset(r["resource_no"] for r in _expiring(tx, cloud_account_id, location)))
     try:
-        return _sweep(database, cloud, cloud_account_id, location, now, connection_version, turn, token)
+        return _sweep(database, cloud, cloud_account_id, location, now, connection_version, kinds, turn, token)
     finally:
         _end_turn(database, turn, token)
 
 
 def _sweep(database: Database, cloud: Any, cloud_account_id: str, location: str, now: datetime, connection_version: int,
-           turn: str, token: str) -> Sweep:
+           kinds: tuple[str, ...], turn: str, token: str) -> Sweep:
     counts, unchecked = [], []
     with database.transaction() as tx:                   # 읽는 도중 등록되거나 바뀐 자원을 가려내려고 먼저 적어 둔다
         before = {(r["location"], r["resource_type"], r["resource_id"]): (r["resource_no"], r["expires_at"], r["kept_at"])
                   for r in tx.all("SELECT resource_no, location, resource_type, resource_id, expires_at, kept_at FROM resources "
                                   "WHERE cloud_account_id = ? AND location IN (?, 'global')", (cloud_account_id, location))}
     read: list[tuple[str, list[Resource]]] = []
-    for kind in SWEEP_KINDS:
+    for kind in kinds:
         try:
             resources = list(cloud.list_inventory([kind]))
         except Exception as error:                       # 어댑터가 바꾸지 않은 SDK 오류(`ExpiredToken` 등)도 이 종류만 못 읽은 것으로 남긴다
