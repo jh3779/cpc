@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 import pytest
 
@@ -13,6 +14,7 @@ pytest.importorskip("boto3")
 
 import test_org_aws_check as aws  # noqa: E402
 from server_guard import api, broker_sts, org_members as om, org_registration as reg, org_registration_server as server, web_auth as wa  # noqa: E402
+from server_guard.audit import AuditLogCorrupt, FileAuditLog  # noqa: E402
 from server_guard.db import ENV_DB, Database  # noqa: E402
 from test_broker_sts import values  # noqa: E402,F401
 from test_db import db, empty  # noqa: E402,F401
@@ -66,33 +68,42 @@ def shared(tmp_path):
     database = Database(f"sqlite:///{tmp_path / 'cpc.db'}")
     database.initialize_schema()
     _people(database)
-    return database, f"sqlite:///{tmp_path / 'cpc.db'}"
+    return database, f"sqlite:///{tmp_path / 'cpc.db'}", tmp_path / "login" / "web.db"
 
 
-def _router(broker, url, **over):
-    env = {server.ENV_BROKER: str(broker), ENV_DB: url, **over}
+def _router(broker, shared, **over):
+    env = {server.ENV_BROKER: str(broker), ENV_DB: shared[1], wa.ENV_WEB_DB: str(shared[2]), **over}
     members = om.from_env(env)
     return server.from_env(env, auth=api.AUTH, manages=members.manages if members else None)
 
 
 def test_it_is_attached_only_when_everything_is_set(site, broker, shared, monkeypatch):  # noqa: F811
-    assert _router(broker, shared[1]) is not None
-    assert _router("", shared[1]) is _router("  ", shared[1]) is _router(broker, "") is None
+    assert _router(broker, shared) is not None
+    assert _router("", shared) is _router("  ", shared) is _router(broker, shared, **{ENV_DB: ""}) is None
     monkeypatch.setattr(api, "AUTH", wa.WebAuth(enabled=False))
-    assert _router(broker, shared[1]) is None
+    assert _router(broker, shared) is None
 
 
 def test_a_wrong_broker_file_stops_the_server_instead_of_hiding_the_routes(site, broker, shared):  # noqa: F811
     broker.chmod(0o644)
     with pytest.raises(broker_sts.BrokerIdentityError):
-        _router(broker, shared[1])
+        _router(broker, shared)
     with pytest.raises(broker_sts.BrokerIdentityError):
-        _router(broker.with_name("missing.json"), shared[1])
+        _router(broker.with_name("missing.json"), shared)
+
+
+def test_the_changes_are_recorded_next_to_the_login_database(site, broker, shared, tmp_path):  # noqa: F811
+    assert _router(broker, shared) is not None and not (tmp_path / "state").exists()
+    FileAuditLog(shared[2].parent / om.AUDIT_FILE, lambda: datetime.now(timezone.utc)).append("org_changed", code="kept")
+    assert _router(broker, shared, **{om.ENV_STATE_DIR: str(tmp_path / "state")}) is not None and (tmp_path / "state").is_dir()   # 등록 명령과 같은 폴더
+    (shared[2].parent / om.AUDIT_FILE).write_text("{broken\n")
+    with pytest.raises(AuditLogCorrupt):
+        _router(broker, shared)
 
 
 def test_making_the_router_does_not_ask_aws(site, broker, shared, monkeypatch):  # noqa: F811
     monkeypatch.setattr(broker_sts, "broker_sts_client", lambda *_: pytest.fail("서버를 켤 때 브로커 자격을 받았다"))
-    assert _router(broker, shared[1]) is not None
+    assert _router(broker, shared) is not None
 
 
 # ---- 붙인 서버 ----
@@ -101,8 +112,8 @@ def test_making_the_router_does_not_ask_aws(site, broker, shared, monkeypatch): 
 def web(site, broker, shared, monkeypatch):  # noqa: F811
     others = [r for r in api.app.router.routes if "aws-connections" not in getattr(r, "path", "")]
     monkeypatch.setattr(api.app.router, "routes", others)
-    api.app.include_router(_router(broker, shared[1]))
-    return site[0], shared[0]
+    api.app.include_router(_router(broker, shared))
+    return site[0], shared[0], FileAuditLog(shared[2].parent / om.AUDIT_FILE, lambda: datetime.now(timezone.utc))
 
 
 def _signed_in(gh, user):
@@ -118,7 +129,7 @@ def _register(client):
 
 
 def test_the_manager_registers_an_account_and_it_is_stored(web, values, monkeypatch):  # noqa: F811
-    gh, database = web
+    gh, database, log = web
     seen, made = [], []
     monkeypatch.setattr(broker_sts, "broker_sts_client", lambda identity: made.append(identity.role_arn) or aws.FakeSts())
 
@@ -137,10 +148,14 @@ def test_the_manager_registers_an_account_and_it_is_stored(web, values, monkeypa
         row = tx.one("SELECT institution_id, account_ref, check_result FROM cloud_accounts")
     assert (row["institution_id"], row["account_ref"], row["check_result"]) == (ORG, ACCT, "passed")
     assert ACCT not in client.get(OURS).text
+    assert client.post(f"{OURS}/{waiting['connection_id']}/disconnect").json()["state"] == "disconnected"
+    assert log.has_event("org_changed", request_id="") is False                  # 파일을 다시 읽는다
+    assert [(e["code"], e["details"]["actor_id"], e["details"]["connection_id"]) for e in log.entries] == [
+        (code, BOSS, waiting["connection_id"]) for code in ("connection_opened", "connection_registered", "connection_disconnected")]
 
 
 def test_only_a_current_manager_of_that_institution_gets_in(web):
-    gh, database = web
+    gh, database, _ = web
     assert browser().get(OURS).status_code == 401
     assert _signed_in(gh, B).get(OURS).status_code == 404                        # 다른 기관의 담당자
     client = _signed_in(gh, A)
