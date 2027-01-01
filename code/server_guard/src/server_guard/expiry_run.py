@@ -1,7 +1,7 @@
 """만료일을 읽고 만료 알림을 보내는 한 차례. 부르는 쪽이 몇 분마다 `run_expiry`를 부르고, 돌려받은 `RunState`를 다음에 넘긴다.
 
 - 그날 AWS는 오전 10시(KST) 뒤 첫 차례에 읽고 바로 보낸다. 10시 뒤에는 시간 제한이 없다.
-- 읽지 못한 것이 있으면 한 시간마다 그 계정만 다시 읽는다.
+- 읽지 못한 것이 있으면 한 시간마다 그 계정만 다시 읽는다. 만료 하루 전부터는 DB의 만료일로 한 번 알린다(`due_alerts`의 `unreadable`).
 - 10시 전에는 새로 읽지 않는다. 전날 읽어 확인했지만 보내지 못한 알림만 기다리지 않고 보낸다.
 - 한 팀이나 알림 한 건이 실패해도 나머지는 계속 보낸다.
 
@@ -60,7 +60,8 @@ def run_expiry(database: Database, *, sts: Any, audit: AuditLog, delivery: Notif
             def select(moment: datetime) -> tuple[DueAlert, ...]:
                 try:
                     return due_alerts(database, team_id, now=moment, public_url=public_url, leave_out=state.read.leave_out,
-                                      keep_tagged=state.read.keep_tagged, approver_channel_found=found, server_icon=server_icon)
+                                      keep_tagged=state.read.keep_tagged, approver_channel_found=found, server_icon=server_icon,
+                                      unreadable=state.read.unreadable)
                 except NoAlertChannel as error:
                     _log.warning("알림을 보낼 채널이 없는 팀이 있다")
                     return error.unsettled

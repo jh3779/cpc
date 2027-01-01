@@ -47,6 +47,7 @@ class DailyRead:
     accounts: Mapping[str, AccountRead] = field(default_factory=dict)      # 연결 ID → 마지막으로 읽은 결과
     failed: Mapping[str, str] = field(default_factory=dict)                # 읽기 시작하지 못했거나 도중에 멈춘 연결 ID → 오류 클래스 이름
     untouched: frozenset[int] = field(default_factory=frozenset)           # 만료일이 있는데 `accounts`가 보지 않은 계정·위치의 자원
+    unreadable: frozenset[int] = field(default_factory=frozenset)          # 연결된 AWS 계정인데 이번에 읽지 못한 자원(`leave_out`에도 있다)
 
     @property
     def complete(self) -> bool:
@@ -86,7 +87,7 @@ def read_accounts(database: Database, *, sts: Any, audit: AuditLog, now: Callabl
             accounts[connection_id] = _read_account(database, org_ref, connection_id, sts, audit, now, cloud_factory)
         except Exception as error:                       # 한 기관의 실패가 다음 기관을 막지 않게 한다. 오류 문구에는 계정 번호가 있을 수 있다
             failed[connection_id] = type(error).__name__
-    return DailyRead(accounts, failed, _untouched(database, accounts))
+    return DailyRead(accounts, failed, _untouched(database, accounts), _unreadable(database, accounts, failed))
 
 
 def _connected(database: Database) -> list[tuple[str, str]]:
@@ -101,6 +102,17 @@ def _untouched(database: Database, accounts: Mapping[str, AccountRead]) -> froze
         rows = tx.all("SELECT resource_no, cloud_account_id, location FROM resources WHERE expires_at IS NOT NULL")
     return frozenset(row["resource_no"] for row in rows if (read := accounts.get(row["cloud_account_id"])) is None
                      or row["location"] not in (read.location, "global"))
+
+
+def _unreadable(database: Database, accounts: Mapping[str, AccountRead], failed: Mapping[str, str]) -> frozenset[int]:
+    """못 읽은 종류의 자원과, 읽지 못한 계정의 자원. 다른 실행이 읽고 있거나(`busy`) 결과를 버린(`discarded`) 계정은 넣지 않는다.
+    곧 다시 읽으면 알 수 있다."""
+    found = frozenset().union(*(read.sweep.unread for read in accounts.values() if not (read.sweep.busy or read.sweep.discarded)))
+    if not failed:
+        return found
+    with database.transaction() as tx:
+        rows = tx.all("SELECT resource_no, cloud_account_id FROM resources WHERE expires_at IS NOT NULL")
+    return found | frozenset(row["resource_no"] for row in rows if row["cloud_account_id"] in failed)
 
 
 def _read_account(database: Database, org_ref: str, connection_id: str, sts: Any, audit: AuditLog, now: Callable[[], datetime],

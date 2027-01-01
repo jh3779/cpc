@@ -41,6 +41,7 @@ class Bot:
 
     def __init__(self, database):
         self.database, self.at, self.code, self.posted, self.sts = database, NOW, 200, [], Sts()
+        self.texts = []
         self.delivery = NotificationDelivery(SharedDeliveryStore(database), self, lambda *a: None, lambda d: True, lambda: self.at,
                                              lease=timedelta(minutes=1), confirmation_delay=timedelta(minutes=1),
                                              retry_delay=timedelta(minutes=1))
@@ -48,6 +49,7 @@ class Bot:
     def request(self, method, path, *, body=None, query=None):
         if self.code == 200:
             self.posted.append((path.split("/")[2], body["content"].split("\n")[0]))
+            self.texts.append(body["content"])
         return self.code, {"id": str(523456789012345678 + len(self.posted))}
 
     def run(self, at, clouds, state=None):
@@ -104,3 +106,70 @@ def test_one_team_without_a_channel_does_not_stop_the_other(seeded):
     bot = Bot(seeded)
     bot.run(NOW, _clouds())
     assert [channel for channel, _ in bot.posted] == [CHANNELS["team-conn-b"]]
+
+
+A, B = CHANNELS["team-conn-a"], CHANNELS["team-conn-b"]
+UNREAD = ("111111111111", "instance")
+
+
+def _titles(bot, channel):
+    return [title.split(" ", 2)[2] for where, title in bot.posted if where == channel]
+
+
+def _known(bot, **expires):
+    """만료일이 DB에만 적히고 아직 알리지 않은 상태를 만든다."""
+    clouds = _clouds(**expires)
+    state = bot.run(NOW, clouds)
+    return clouds, state
+
+
+def test_the_day_before_an_unread_server_is_told_once_from_the_recorded_date(seeded):
+    bot = Bot(seeded)
+    clouds, _ = _known(bot, a="2027-01-11", b="2027-01-30")
+    assert bot.posted == []
+    clouds.denied = {UNREAD}
+    state = bot.run(NOW + timedelta(days=1), clouds)                 # 만료 2일 전: 보통 알림처럼 미룬다
+    assert bot.posted == []
+    state = bot.run(NOW + timedelta(days=2), clouds, state)
+    assert _titles(bot, A) == ["CPC에 기록된 만료일이 가까워지고 있습니다"]
+    text = bot.texts[0]
+    assert "> AWS에서 서버 목록을 읽지 못해, CPC에 기록된 만료일로 미리 알립니다." in text
+    assert "**CPC에 기록된 만료일:** 1월 11일(월) · **자동으로 지우지 않습니다**" in text
+    assert "서버를 더 쓸지 미리 확인해 주세요." in text and "할 수 있는 일" not in text and "비용" not in text
+    state = bot.run(NOW + timedelta(days=2, hours=1), clouds, state)
+    clouds.denied = set()                                            # 같은 날 다시 읽혀도 「1일 전」을 또 보내지 않는다
+    state = bot.run(NOW + timedelta(days=2, hours=2), clouds, state)
+    assert len(bot.posted) == 1 and state.read.complete
+    bot.run(NOW + timedelta(days=3), clouds, state)
+    assert _titles(bot, A)[-1] == "오늘이 만료일입니다" and len(bot.posted) == 2
+
+
+def test_a_server_already_told_is_not_told_again_from_the_recorded_date(seeded):
+    bot, clouds = Bot(seeded), _clouds(a="2027-01-10", b="2027-01-30")
+    state = bot.run(NOW, clouds)                                     # 2일 전 알림이 갔다
+    clouds.denied = {UNREAD}
+    state = bot.run(NOW + timedelta(days=1), clouds, state)
+    bot.run(NOW + timedelta(days=2), clouds, state)
+    assert _titles(bot, A) == ["만료 2일 전입니다"]
+
+
+@pytest.mark.parametrize("later, title", [(0, "CPC에 기록된 만료일이 오늘입니다"), (1, "CPC에 기록된 만료일이 지났습니다")])
+def test_on_or_after_the_day_the_recorded_notice_drops_the_word_early(seeded, later, title):
+    bot = Bot(seeded)
+    clouds, _ = _known(bot, a="2027-01-11", b="2027-01-30")
+    bot.sts = Sts(refused=("111111111111",))                          # 계정 전체를 읽지 못한다
+    state = bot.run(NOW + timedelta(days=3 + later), clouds)
+    bot.run(NOW + timedelta(days=3 + later, hours=1), clouds, state)
+    assert _titles(bot, A) == [title]
+    assert "미리" not in bot.texts[0] and "서버를 더 쓸지 확인해 주세요." in bot.texts[0]
+
+
+def test_a_recorded_notice_that_failed_yesterday_is_sent_before_ten(seeded):
+    bot = Bot(seeded)
+    clouds, _ = _known(bot, a="2027-01-11", b="2027-01-30")
+    clouds.denied = {UNREAD}
+    bot.code = 400
+    state = bot.run(NOW + timedelta(days=2), clouds)
+    bot.code = 200
+    bot.run(NOW + timedelta(days=3, hours=-1), clouds, state)
+    assert _titles(bot, A) == ["CPC에 기록된 만료일이 오늘입니다"]
