@@ -22,6 +22,7 @@ from urllib.parse import urlencode
 
 from .db import Database
 from .discord_delivery_shared import alert_key
+from .discord_channel import MAX_CONTENT
 from .discord_notifications import DeliveryRecord, DeliveryState, Destination, ExpiryNotice, NotificationDelivery, resource_ref
 from .discord_responses_shared import SharedResponseStore, tag_day_of
 from .expiry_day import expiry_day
@@ -164,17 +165,25 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
             if progress is not None:
                 continue
             creator = _person(tx, row["responsible_github_id"])
-            notes = [f"> 승인자 채널을 찾을 수 없어 팀 채널로 보냅니다.\n> **승인자:** {_people(approvers)} · **관리자:** {_people(admins)}"] if instead else []
-            if recorded:
-                text = _recorded_text(row, team, day, left, creator, notes, instead=instead, icon=server_icon)
-            else:
-                notes += _why_now(tx, number, kind, day, seq, destination, creator, late=left < 0 and kind == "expiry_day")
-                text = _text(row, team, day, left, creator, notes, keep=number in keep_tagged, instead=instead, icon=server_icon)
+            why = [] if recorded else _why_now(tx, number, kind, day, seq, destination, creator, late=left < 0 and kind == "expiry_day")
+            alert_id = "expiry-" + hashlib.sha256(key.encode()).hexdigest()[:16]      # 알림 ID를 키로 만들어, 다시 계산해도 같은 ID다
+            named = len(approvers)
+            while True:
+                notes = [f"> 승인자 채널을 찾을 수 없어 팀 채널로 보냅니다.\n> **승인자:** {_people(approvers[:named], len(approvers) - named)}"
+                         f" · **관리자:** {_people(admins)}"] if instead else []
+                notes += why
+                if recorded:
+                    text = _recorded_text(row, team, day, left, creator, notes, instead=instead, icon=server_icon)
+                else:
+                    text = _text(row, team, day, left, creator, notes, keep=number in keep_tagged, instead=instead, icon=server_icon)
+                # 글이 Discord 한도를 넘으면 알림이 아예 가지 않는다. 넘을 때만 승인자를 뒤에서부터 「외 N명」으로 줄인다
+                if not named or len(f"{text}\n-# 알림 ID: {alert_id}") <= MAX_CONTENT:
+                    break
+                named -= 1
             keys.add(key)
-            others = [person for one in (creator, *approvers, *admins) for person in one.discord]
+            others = [person for one in (creator, *approvers[:named], *admins) for person in one.discord]     # 적지 않은 사람은 멘션하지 않는다
             alerts.append(DueAlert(
-                # 알림 ID를 키로 만들어, 다시 계산해도 같은 알림이 같은 ID를 갖는다
-                ExpiryNotice("expiry-" + hashlib.sha256(key.encode()).hexdigest()[:16], resource_ref(number), kind, day, seq, text,
+                ExpiryNotice(alert_id, resource_ref(number), kind, day, seq, text,
                              _link(row, public_url), creator_discord_id=creator.discord[0] if creator.discord else None,
                              also_mention=tuple(dict.fromkeys(others)), link_button=_BUTTON),
                 destination, team_id, number, row["response_gen"], row["link_version"]))
@@ -283,8 +292,11 @@ def _shown(person: _Person) -> str:
     return person.text if person.discord or not person.known else f"{person.text}(Discord 연결 안 됨)"
 
 
-def _people(people: list[_Person]) -> str:
-    return ", ".join(_shown(person) for person in people) or _UNKNOWN
+def _people(people: list[_Person], more: int = 0) -> str:
+    named = ", ".join(_shown(person) for person in people)
+    if more:
+        return f"{named} 외 {more}명" if named else f"{more}명"
+    return named or _UNKNOWN
 
 
 def _approvers_and_admin(tx, team_id: str, admin_enrollment_id: str | None) -> tuple[list[_Person], list[_Person]]:

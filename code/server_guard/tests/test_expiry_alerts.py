@@ -579,6 +579,24 @@ def test_the_team_channel_stands_in_for_a_missing_approver_channel(seeded, appro
     assert alert.notice.allowed_mentions["users"] == [DISCORD, BOSS]
 
 
+def test_too_many_approvers_are_counted_instead_of_losing_the_alert(seeded):
+    _team_channel(seeded, None)
+    with seeded.transaction() as tx:
+        for number in range(3, 103):
+            tx.insert("users", github_id=number, login=f"u{number}", revoke_epoch=0, link_version=1)
+            tx.insert("account_links", discord_user_id=str(800000000000000000 + number), github_id=number, verified_at=NOW.isoformat())
+            tx.insert("members", member_id=f"m{number}", institution_id="org", github_id=number, status="active", membership_version=1)
+            tx.insert("enrollments", enrollment_id=f"e{number:03}", member_id=f"m{number}", team_id="t1", team_role="approver",
+                      active_member_id=f"m{number}")
+    _record(seeded)
+    alert, = _due(seeded)
+    content = alert.notice.render(alert.notice.notice_id)             # 한도를 넘으면 여기서 ValueError다
+    named = content.count("<@8")
+    assert 0 < named < 100 and f" 외 {101 - named}명 · **관리자:** <@{BOSS}>" in content
+    users = alert.notice.allowed_mentions["users"]
+    assert len(users) == named + 2 and all(f"<@{user}>" in content for user in users)
+
+
 def _channels(database, approver, team):
     with database.transaction() as tx:
         tx.execute("UPDATE teams SET approver_channel_id = ?, team_channel_id = ? WHERE team_id = 't1'", (approver, team))
