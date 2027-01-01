@@ -90,6 +90,14 @@ class DueAlert:
                                 response_gen=self.response_gen, link_version=self.link_version, look_only=self.look_only)
 
 
+class NoAlertChannel(LookupError):
+    """등록되지 않은 팀이거나 알림을 보낼 채널이 없다. `unsettled`는 그래도 앞서 보낸 채널에서 결과를 찾아볼 알림(`look_only`)이다."""
+
+    def __init__(self, unsettled: tuple[DueAlert, ...]) -> None:
+        super().__init__("등록되지 않은 팀이거나 알림을 보낼 채널이 없습니다")
+        self.unsettled = unsettled
+
+
 @dataclass(frozen=True)
 class _Person:
     text: str                             # 멘션이나 GitHub 계정 이름
@@ -105,7 +113,7 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
     `leave_out`과 `keep_tagged`는 마지막 `sweep_account`의 결과다(`Sweep.leave_out`, `Sweep.keep_tagged`). 태그는 DB에 없어 넘겨받는다. 읽지 못한
     자원도 `leave_out`에 있어, 다시 읽힐 때까지 알리지 않는다. 승인자 채널이 등록되지 않았거나, 부르는 쪽이 Discord에서 찾지 못해
     `approver_channel_found=False`로 부르면 팀 채널로 대신 보낸다(D-146 ⑨). 승인자 채널이 있는지는 부를 때마다 다시 보고, 새로 생겼으면
-    같은 알림을 한 번 다시 보낸다. 팀 채널도 없으면 조용히 넘기지 않고 LookupError를 낸다. `server_icon`은 Discord에
+    같은 알림을 한 번 다시 보낸다. 팀 채널도 없으면 조용히 넘기지 않고 `NoAlertChannel`을 낸다. `server_icon`은 Discord에
     등록한 서버 그림이고 없으면 글만 보낸다.
     """
     if server_icon is not None and not _ICON.fullmatch(server_icon):
@@ -119,7 +127,7 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
         instead = not channel
         channel = channel or (team and team["team_channel_id"])
         if not channel:
-            raise LookupError("등록되지 않은 팀이거나 알림을 보낼 채널이 없습니다")
+            raise NoAlertChannel(tuple(_unsettled(tx, team_id, (), now)))
         destination = Destination(channel, stand_in=instead)
         approvers, admins = _approvers_and_admin(tx, team_id, team["admin_enrollment_id"]) if instead else ([], [])
         rows = tx.all("SELECT r.*, u.link_version, a.provider, a.account_ref FROM resources r JOIN plan_owners p ON p.plan_id = r.plan_id "
@@ -135,6 +143,8 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
                 continue
             if SharedResponseStore._holding_permit(tx, number)[1] in (PermitState.CONFIRMED, PermitState.DELETING):
                 continue                                 # 지우는 중이다
+            if not instead and _stood_in_today(tx, number, channel, now):
+                continue                                 # 같은 채널에 하루 두 번 보내지 않는다(D-146 ⑨). 다음 날 보낸다
             seq = row["responsibility_seq"]
             if left < 0 and _answered(tx, number, seq):
                 continue
@@ -196,27 +206,33 @@ def _progress(tx, number: int, kind: str, day: date, seq: int, destination: Dest
     """(알림 키, 진행 상태, 끝난 날짜). 전달했거나 운영자 확인으로 넘겼으면 "finished", 보내는 중이거나 다시 보낼 때가 아니면 "waiting", 보내도 되면 None.
 
     같은 채널을 다른 역할로 쓰며 보낸 기록도 본다. 승인자 채널로 쓰며 알렸으면 팀 채널로서 다시 보내지 않는다. 팀 채널로서 대신 알렸으면
-    승인자 채널로서 다시 보내되, 같은 채널에 하루 두 번 가지 않게 다음 날 보낸다(D-146 ⑨).
+    승인자 채널로서 다시 보낸다.
     """
     key = alert_key(resource_ref(number), kind, day.isoformat(), seq, destination.key)
     other_role = replace(destination, stand_in=not destination.stand_in).key
-    waiting = False
+    waiting, done = False, []
     for sent in tx.all("SELECT alert_key, state, escalated_at, available_at, sent_at FROM bot_deliveries WHERE alert_key = ? "
                        "OR (resource_no = ? AND kind = ? AND expires_on = ? AND creator_seq = ?)", (key, number, kind, day.isoformat(), seq)):
         mine = sent["alert_key"] == key
         if not mine and _place(sent) != other_role:
             continue
         if sent["state"] == DeliveryState.DELIVERED or sent["escalated_at"]:
-            at = sent["sent_at"] or sent["escalated_at"]
-            done_on = None if at is None else expiry_day(datetime.fromisoformat(at))
             if mine or destination.stand_in:
-                return key, "finished", done_on
-            waiting = waiting or done_on == expiry_day(now)
+                done.append(sent["sent_at"] or sent["escalated_at"])
         elif mine:
             waiting = waiting or datetime.fromisoformat(sent["available_at"]) > now
         else:                                            # 보냈는지 모르면 채널에서 찾아 결과를 적을 때까지 기다린다
             waiting = waiting or sent["state"] != DeliveryState.FAILED
+    if done:                                             # 읽는 순서는 DB마다 다르다. 가장 늦게 끝난 날을 쓴다
+        return key, "finished", max((expiry_day(datetime.fromisoformat(at)) for at in done if at), default=None)
     return key, "waiting" if waiting else None, None
+
+
+def _stood_in_today(tx, number: int, channel: str, now: datetime) -> bool:
+    """지금의 승인자 채널이 오늘 팀 채널로서 이 자원의 만료 알림을 대신 받았는가. 종류는 가리지 않고, 보냈는지 모르는 것도 센다."""
+    return any(_place(sent) == f"team:{channel}" and sent["state"] != DeliveryState.FAILED
+               and expiry_day(datetime.fromisoformat(sent["sent_at"] or sent["first_claimed_at"])) == expiry_day(now)
+               for sent in tx.all("SELECT alert_key, state, sent_at, first_claimed_at FROM bot_deliveries WHERE resource_no = ?", (number,)))
 
 
 def _place(sent) -> str:
@@ -329,4 +345,4 @@ def _link(row, public_url: str) -> str:
     return base + "?" + urlencode({"plan": row["plan_id"], "resource": row["resource_id"]})
 
 
-__all__ = ["DueAlert", "due_alerts"]
+__all__ = ["DueAlert", "NoAlertChannel", "due_alerts"]

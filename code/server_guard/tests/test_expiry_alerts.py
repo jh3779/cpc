@@ -7,7 +7,7 @@ from server_guard.discord_delivery_shared import SharedDeliveryStore
 from server_guard.discord_channel import TransportError
 from server_guard.discord_notifications import DeliveryState, Destination, NotificationDelivery
 from server_guard.discord_responses_shared import SharedResponseStore
-from server_guard.expiry_alerts import due_alerts
+from server_guard.expiry_alerts import NoAlertChannel, due_alerts
 from server_guard.expiry_day import KST
 from server_guard.expiry_sweep import record_expiry, sweep_account
 from server_guard.model import Resource
@@ -337,6 +337,28 @@ def test_an_alert_whose_day_is_over_is_looked_up_and_never_sent(seeded, sent, as
     assert [a.look_only for a in later] == [True] * left + [False]
 
 
+def test_an_unsure_alert_can_be_looked_up_when_the_team_has_no_channel_left(seeded):
+    _record(seeded)
+    _unsure(seeded, _due(seeded)[0], NOW)
+    _channels(seeded, None, None)
+    now = NOW + timedelta(hours=1)
+    with pytest.raises(NoAlertChannel):
+        _due(seeded, now=now)
+    try:
+        _due(seeded, now=now)
+    except NoAlertChannel as error:
+        look, = error.unsettled
+    channel = _Channel((BOSS, NOW))
+    channel.deliver(seeded, look, now)
+    assert (_state(seeded, look), channel.posted, channel.asked[0][0]) == (DeliveryState.DELIVERED, 0, CHANNEL)
+    try:
+        _due(seeded, now=now)
+    except NoAlertChannel as error:                        # 확인할 것이 끝나도 채널이 없다는 오류는 남는다
+        assert error.unsettled == ()
+    else:
+        raise AssertionError("채널이 없는데 오류가 나지 않았다")
+
+
 def test_an_unsure_alert_is_looked_up_after_an_extension_or_a_hold(seeded):
     number, _ = _record(seeded)
     _unsure(seeded, _due(seeded)[0], NOW)
@@ -620,6 +642,39 @@ def test_a_channel_that_was_told_as_the_approver_channel_is_not_told_again_as_th
     _finish(seeded, _due(seeded)[0], DeliveryState.DELIVERED)
     _channels(seeded, None, CHANNEL)
     assert _due(seeded, now=NOW + MINUTE) == ()
+
+
+@pytest.mark.parametrize("first,second", [("a", "b"), ("b", "a")])
+def test_the_latest_delivery_counts_when_the_channel_changed_roles_twice(seeded, first, second):
+    """팀 채널 → 승인자 채널 → 다시 팀 채널. 기록을 읽는 순서는 DB마다 달라 두 순서를 모두 본다."""
+    _team_channel(seeded, None)
+    _record(seeded)
+    tomorrow = NOW + timedelta(days=1)
+    for name, approver, team, now in ((first, None, TEAM_CHANNEL, NOW), (second, TEAM_CHANNEL, NEW_CHANNEL, tomorrow)):
+        _channels(seeded, approver, team)
+        alert, = _due(seeded, now=now)
+        assert alert.notice.kind == "expiry_day"
+        _finish(seeded, alert, DeliveryState.DELIVERED, now=now)
+        with seeded.transaction() as tx:                   # MySQL은 알림 ID 순으로 읽는다
+            tx.execute("UPDATE bot_deliveries SET alert_id = ? WHERE alert_id = ?", (name, alert.notice.notice_id))
+    _channels(seeded, None, TEAM_CHANNEL)
+    assert _due(seeded, now=tomorrow + timedelta(hours=1)) == ()
+    assert [a.notice.kind for a in _due(seeded, now=tomorrow + timedelta(days=1))] == ["grace_2"]
+
+
+@pytest.mark.parametrize("unsure", [False, True])
+def test_a_grace_alert_in_the_channel_also_counts_as_the_one_of_that_day(seeded, unsure):
+    _team_channel(seeded, None)
+    _record(seeded)
+    _finish(seeded, _due(seeded)[0], DeliveryState.DELIVERED)
+    tomorrow = NOW + timedelta(days=1)
+    grace, = _due(seeded, now=tomorrow)
+    assert grace.notice.kind == "grace_1"
+    (_unsure if unsure else lambda d, a, n: _finish(d, a, DeliveryState.DELIVERED, now=n))(seeded, grace, tomorrow)
+    _channels(seeded, TEAM_CHANNEL, NEW_CHANNEL)
+    assert [a.look_only for a in _due(seeded, now=tomorrow + timedelta(hours=1))] == [True] * unsure
+    alert = _due(seeded, now=tomorrow + timedelta(days=1))[-1]
+    assert alert.destination == Destination(TEAM_CHANNEL) and alert.notice.kind == "expiry_day" and not alert.look_only
 
 
 @pytest.mark.parametrize("history,hours", [((BOSS, NOW), 24), (None, 2)])
