@@ -433,6 +433,201 @@ def test_a_list_whose_name_has_the_word_key_is_masked(key):
         assert "hunter2" not in masked and key in masked and "80" in masked and masked.count("\n") == text.count("\n")
 
 
+LOOSE = ["stripe_key_v2", "stripeKeyLive", "stripe_key_list", "STRIPE_KEYS", "stripekeylist", "keystore", "keypair", "keyring", "keyfile", "keychain", "keyvault",
+         "DB_PASS_PROD", "db_creds", "cred_value", "session_cookies", "session_id", "signature_v2", "passcodes"]
+
+
+@pytest.mark.parametrize("key", LOOSE)
+@pytest.mark.parametrize("name, text", [
+    ("a.yml", "%s: hunter22abc"), ("a.yml", "%s: [hunter22abc, 'hunter22abc']"), ("a.yml", "%s:\n  - hunter22abc"), ("a.yml", "%s:\n- hunter22abc"),
+    ("a.yml", "%s:\n  prod: hunter22abc"), ("a.yml", "x: ${%s:-hunter22abc}"), (".env.example", "%s=hunter22abc"), ("Dockerfile", "ENV %s hunter22abc"),
+    ("a.json", '{"%s": "hunter22abc"}'), ("a.json", '{\n  "%s": [\n    "hunter22abc"\n  ]\n}'), ("a.xml", "<%s>hunter22abc</%s>"),
+    ("a.py", '%s = "hunter22abc"'), ("a.py", '%s = ["hunter22abc", "hunter22abc"]'), ("a.py", '%s = [\n    "hunter22abc",\n]'),
+    ("a.py", '%s = os.getenv("A_B", "hunter22abc")'), ("a.py", '%s = os.getenv("A_B") or "hunter22abc"'),
+    ("a.ts", 'const %s: string[] = ["hunter22abc"];'), ("a.js", 'const x = { %s: "hunter22abc" };'),
+])
+def test_a_value_of_a_name_with_a_secret_word_inside_is_masked(name, text, key):
+    """비밀 낱말이 이름의 끝이 아니어도(`stripe_key_v2`·`DB_PASS_PROD`) 바로 적은 값과 목록은 가린다."""
+    masked = mask_values(text.replace("%s", key) + "\nport: 8080\n", name)
+    assert "hunter22abc" not in masked and "port: 8080" in masked and key in masked
+
+
+@pytest.mark.parametrize("name, text", [("a.yml", "auth:\n  - hunter22abc"), ("a.json", '{\n  "auth": [\n    "hunter22abc"\n  ]\n}'), ("a.yml", "sessions:\n  - hunter22abc"),
+                                        ("a.json", '{\n  "auth": [\n    "hunter22abc", "hunter22abc",\n    "hunter22abc"\n  ],\n  "port": 8080\n}'),
+                                        ("a.json", '{\n  "auth": ["hunter22abc",\n    "hunter22abc"],\n  "port": 8080\n}'),
+                                        ("a.json", '{\n  "auth": [\n    {\n      "k": "hunter22abc"\n    },\n    "hunter22abc"\n  ],\n  "port": 8080\n}'),
+                                        ("a.yml", "sessions: [\n  hunter22abc, hunter22abc,\n  hunter22abc]\nport: 8080"),
+                                        ("a.yml", "auth: [\n  hunter22abc,\nport: 8080")])
+def test_a_list_under_auth_is_masked(name, text):
+    """한 줄에 여러 개를 적어도 목록이 닫힐 때까지 가리고, 그 뒤의 포트는 남긴다."""
+    masked = mask_values(text, name)
+    assert "hunter22abc" not in masked and ("8080" in masked) == ("8080" in text)
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.py", 'DB_PASS_PROD = r"hunter22abc"'), ("a.py", 'db_creds = b"hunter22abc"'), ("a.py", "db_creds = Rb'hunter22abc'"), ("a.py", 'STRIPE_KEYS = [b"hunter22abc"]'),
+    ("a.py", 'DB_PASS_PROD = """hunter22abc"""'), ("a.py", 'DB_PASS_PROD = """\nhunter22abc\n"""'), ("a.js", "const stripeKeyV2 = `\nhunter22abc\n`;"),
+    ("a.toml", 'stripe_key_v2 = """\nhunter22abc\n"""'), ("a.py", 'STRIPE_KEYS = "hunter22abc", "hunter22abc"'), ("a.py", 'db_creds = "a" + "hunter22abc"'),
+    ("a.yml", '- "STRIPE_KEY_V2=hunter22abc"'), ("a.yml", 'url: "https://host/?session_id=hunter22abc&x=1"'), ("a.py", 'os.environ["DB_PASS_PROD"] = "hunter22abc"'),
+])
+def test_other_ways_to_write_the_value_are_masked(name, text):
+    """문자열 접두어, 여러 줄 문자열, 괄호 없는 나열, 이어 붙인 문자열, 주소의 옵션."""
+    masked = mask_values(text + "\nport = 8080\n", name)
+    assert "hunter22abc" not in masked and "port = 8080" in masked
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.yml", 'auth:\n  image: postgres:16\n  ports:\n    - "5432:5432"'), ("a.yml", "session:\n  store-type: redis"), (".env.example", "SESSION_DRIVER=database"),
+    ("a.yml", "key_value_store: redis"), ("a.yml", 'keycloak:\n  image: keycloak\n  ports:\n    - "8080:8080"'), (".env.example", "FOREIGN_KEY_CHECKS=0"),
+    ("a.yml", "stripe_key_v2: ${STRIPE_KEY_V2}"), ("a.yml", "restore-keys: ${{ runner.os }}-node-"), ("a.yml", "keystore: /etc/ssl/app.jks"), ("a.json", '"gate_pass": true,'),
+    ("a.ini", "[loggers]\nkeys = root,sqlalchemy"), ("a.py", 'stripe_key_v2 = os.getenv("STRIPE_KEY_V2")'), ("a.py", 'STRIPE_KEYS = [os.getenv("STRIPE_KEY_A"), item.get("live")]'),
+    ("a.py", 'STRIPE_KEYS = ["STRIPE_KEY_A", "STRIPE_KEY_B"]'), ("a.py", 'DB_KEY_STORE = "redis://cache:6379/0"'), ("a.py", 'KEYS = ["postgres"]'),
+    ("a.yml", 'url: "mongodb://db/app?tlsCertificateKeyFile=client.pem&replicaSet=rs0&tls=true"'), ("a.yml", "url: mongodb://db/app?tlsCertificateKeyFile=client.pem&tls=true"),
+    ("a.yml", "url: mongodb://db/app?tlsCertificateKeyFile=client.pem;replicaSet=rs0;tls=true"), ("a.js", 'name = isProd ? session_id : "APIKEY";'),
+    ("a.py", 'has_api_key = "APIKEY" in os.environ'), ("a.py", 'has_api_key = "APIKEY" not in os.environ'), ("a.py", 'has_keys = ["APIKEY" in os.environ]'),
+    ("a.py", 'API_KEYS = ["APIKEY", "TOKENB"]'), ("a.py", 'STRIPE_KEYS = "APIKEY", "TOKENB"'), ("a.py", 'run_key = f"run:{run.id}"'),
+    ("a.py", 'KEY_PORT_RANGE = "8000-8080"'), ("a.jsx", 'onKeyDown={e => { if (e.key === "Enter") open() }}'), ("a.vue", "const passkeyLoading = ref(false);"),
+])
+def test_what_is_not_a_secret_under_such_a_name_is_kept(name, text):
+    """이름에 비밀 낱말이 있어도 DB·포트의 근거, 환경변수 이름, 변수, 경로, 참·거짓은 남긴다."""
+    assert mask_values(text, name) == text
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.py", '# DB_PASS_PROD = """'), ("a.py", "x = 1  # db_creds = '''"), ("a.py", '"""예시\nsession_id: `abc\n"""'), ("a.toml", '# stripe_key_v2 = """'),
+    ("a.js", "// stripeKeyV2 = `"), ("a.js", "/* 예시\n * stripeKeyV2 = `\n */"), ("a.js", "/*\n stripeKeyV2 = `\n*/"), ("a.js", "x = 1// stripeKeyV2 = `"),
+    ("a.py", 'x = 1# DB_PASS_PROD = """'), ("a.toml", "x = 1# db_creds = '''"), ("a.js", 'x = "// "; // stripeKeyV2 = `'),
+])
+def test_an_example_in_a_comment_does_not_hide_the_rest(name, text):
+    """주석과 설명에 적은 여는 따옴표는 값을 여는 것이 아니다. 아래에 짝이 있어도 그 뒤의 설정은 남긴다."""
+    for rest in ("\nport = 8080\n", '\nport = 8080\nnote = """x"""\nother = `x`\n'):
+        assert mask_values(text + rest, name) == text + rest
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.yml", "auth: [\n  hunter22abc, # ] 설명\n  hunter22abc\n]"), ("a.toml", 'auth = [\n  "hunter22abc", # ] 설명\n  "hunter22abc"\n]'),
+    ("a.toml", 'auth = [\n  "hunter22abc"# ] 설명\n  ,"hunter22abc"\n]'), ("a.toml", 'auth = [ # ] 설명\n  "hunter22abc",\n  # "hunter22abc"\n]'),
+    ("a.yml", "db_creds:\n  - hunter22abc\n# 설명\n  - hunter22abc"), ("a.yml", "tokens:\n  - hunter22abc\n# 설명\n  - hunter22abc"),
+    ("a.py", 'STRIPE_KEYS = [\n    "hunter22abc",  # `\n    "hunter22abc"]  # """'), ("a.js", 'const stripeKeys = [\n  "hunter22abc",\n  "hunter22abc"]; /* ` */'),
+    ("a.js", 'const stripeKeys = ["hunter22abc",\n  "hunter22abc", `\nhunter22abc\n`];'),
+    ("a.js", 'enabled ? session_id = "hunter22abc" : null;'), ("a.js", 'enabled ?session_id="hunter22abc":null;'), ("a.js", 'load("http://web/?a=1");session_id = "hunter22abc";'),
+])
+def test_a_comment_or_a_condition_beside_the_value_does_not_show_it(name, text):
+    """값 옆의 주석에 괄호나 따옴표가 있어도 값은 가리고, 그 뒤의 포트는 남긴다."""
+    masked = mask_values(text + "\nport = 8080\n", name)
+    assert "hunter22abc" not in masked and "port = 8080" in masked and masked.count("\n") == text.count("\n") + 2
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.js", 'const stripeKeys = ["/*", `*/\nhunter22abc\n`];'), ("a.js", 'const stripeKeys = [\n  "/*", `*/\nhunter22abc\n`];'), ("a.js", 'const stripeKeys = ["//", `\nhunter22abc\n`];'),
+    ("a.js", 'const stripeKeys = [ /* ] */ "hunter22abc", // ] `\n  "hunter22abc"];'), ("a.ts", "class A {\n  #stripeKeyV2 = `\nhunter22abc\n`;\n}"),
+    ("a.ts", 'const session_id: string[] = [ // 설명 (\n  "hunter22abc"\n];'), ("a.js", 'const stripeKeyLive =\n  "hunter22abc" +\n  "hunter22abc";'),
+    ("a.py", "db_creds = [  # ''' 설명 [\n    '''\nhunter22abc\n''',  # '''\n    '''hunter22abc\n''']  # ["), ("a.py", 'signature_v2 = (\n    "hunter22abc"  # )\n    "hunter22abc"\n)'),
+    ("a.toml", "stripe_key_list = [1# ]\n  , '''\nhunter22abc\n''', \"hunter22abc\"]"), ("a.yml", "session_id: [ # ] 설명\n  hunter22abc, 'hunter22abc' ] # ["),
+    ("a.kt", 'val db_creds = """\nhunter22abc\n"""'),
+])
+@pytest.mark.parametrize("end", ["\n", "\r\n"])
+def test_a_value_over_several_lines_ends_where_it_ends(name, text, end):
+    """주석과 문자열에 괄호, 따옴표, 주석 기호가 섞여 있어도 값이 끝나는 데까지만 가린다."""
+    rest = '\nport = 8080\nurl = "postgres://db/app"\nnote = """x"""\nother = `x`\n'
+    masked = mask_values((text + rest).replace("\n", end), name)
+    assert "hunter22abc" not in masked and masked.replace("\r\n", "\n").endswith(rest) and masked.count("\n") == (text + rest).count("\n")
+
+
+@pytest.mark.parametrize("key", ["API_KEYS", "authTokens", "stripeKeys"])
+@pytest.mark.parametrize("name, text", [
+    ("a.js", 'const %s = [\n  "hunter22abc", // `\n  "hunter22abc"\n];'), ("a.js", 'const %s = [ // `\n  "hunter22abc",\n  "hunter22abc"\n];'),
+    ("a.py", '%s = [\n    "hunter22abc",  # `\n    "hunter22abc",\n]'), ("a.py", "%s = [  # '''\n    \"hunter22abc\",\n    \"hunter22abc\",\n]"),
+    ("a.js", "const %s = [\n  'hunter22abc', /* don't ] ` */ 'hunter22abc', // it's\n  'hunter22abc'\n];"), ("a.js", "const %s = [/* db_creds = ''' */ 'hunter22abc'];"),
+    ("a.js", 'const %s = [`hunter22abc\n`, `hunter22abc\n`,\n  "hunter22abc"];'), ("a.js", "const %s = `\nhunter22abc\n` + `hunter22abc\n`;"),
+    ("a.js", 'const %s = [\n  "hunter22abc",\n  "hunter22abc"\n]; const fn = () => true;'), ("a.js", 'const %s = ["hunter22abc"]; const fn = () => true;'),
+    ("a.js", 'const %s = [\n  () => true,\n  "hunter22abc"\n];'), ("a.js", 'const %s = [() => true, "hunter22abc"];'), ("a.js", 'const %s = [ () => true,\n  "hunter22abc"\n];'),
+    ("a.js", 'const %s = [\n  "hunter22abc", function () { return 1; },\n  "hunter22abc"\n];'),
+    ("a.js", 'const re = /[/*]/;\nconst %s = [\n  "hunter22abc",\n  "hunter22abc"\n];\n/* 설명 */'), ("a.js", 'x.replace(/`/g, "");\nconst %s = [\n  "hunter22abc",\n  "hunter22abc"\n]; // `'),
+    ("a.js", 'const res = [\n    /["]/,\n    /[/*]/\n];\nconst %s = [\n  "hunter22abc"\n];\n/* 설명 */'), ("a.jsx", '<p>image/*</p>\nconst %s = [\n  "hunter22abc"\n];\n/* 설명 */'),
+    ("a.js", 'const n = Number/* 설명 `\n 끝 */("1");\nconst %s = [\n  "hunter22abc",\n  "hunter22abc"\n];\nconst q = `a`;'),
+    ("a.jsx", '<p>\n  image/*\n</p>\nconst %s = [`\nhunter22abc\n`, "hunter22abc"];\n/* 설명 ` */'), ("a.js", 'if (a) /`/.test(b);\nconst %s = [\n  "hunter22abc"\n];\nconst q = `a`;'),
+    ("a.js", 'const h = `\n ${on ? `see https://a.b/c` : ""}\n`;\nconst %s = [\n  "hunter22abc"\n];\nconst q = `a`;'),
+    ("a.js", 'const h = `\n ${xs.map((x) => { return `/* ${x}`; })}\n`;\nconst %s = [\n  "hunter22abc"\n];\nconst q = `a`;'),
+    ("a.js", 'if (a) {\n  f();\n} /`/.test(b);\nconst %s = [\n  `hunter22abc`,\n  "hunter22abc"\n];'), ("a.js", 'if (a) f(); else /`/g.exec(b);\nconst %s = [`hunter22abc`,\n  `hunter22abc`];'),
+    ("a.jsx", '<p>{n}/{t} Use the ` key</p>\nconst %s = [\n  `hunter22abc`,\n  "hunter22abc"\n];\nconst q = `a`;'), ("a.js", 'const r = (a) / 2 / f(`b`);\nconst %s = [`hunter22abc`,\n  "hunter22abc"];'),
+    ("a.js", 'const %s = ["' + "가나 다" * 300 + '",\n  "hunter22abc"];'), ("a.py", '%s = ["' + "가나 다" * 300 + '",\n    "hunter22abc"]'),
+    ("a.js", 'const password = [\n  "a",\n  "' + "가나 다" * 300 + '"]; const %s = [\n  "hunter22abc"\n];'), ("a.js", 'const o = { password: [\n  "a"], %s: [\n  "hunter22abc"] };'),
+    ("a.js", 'if (a) /[/*]/.test(b);\nconst %s = `*/\nhunter22abc\n`;'), ("a.js", 'const h = `\n안내\n`; const %s = [`hunter22abc`,\n  "hunter22abc"];'),
+    ("a.js", 'log(`%s = [` + rows.join(sep) + `]`);\nconst token = "hunter22abc";'),
+    ("a.js", 'const r = (a) / [%s = ["hunter22abc", "hunter22abc"]][0] / o.test("x");'), ("a.jsx", '<p>Use the ` key</p>\nconst %s = `hunter22abc`;'),
+    ("a.jsx", "<p>Use the ` key</p>\n" + "const u = `a`;\n" * 40 + 'const %s = [\n  `hunter22abc`,\n  "hunter22abc"\n];'), ("a.js", "if (a) f();\n/`/.exec(b) + /`/.source;\n" + "f(`a`, `b`);\n" * 40 + "const %s = `hunter22abc`;"),
+    ("a.js", '/`/.exec(b);\nconst h = `Bearer ${process.env.API_TOKEN}`;\nconst %s = ["hunter22abc"];'),
+    ("a.js", 'if (a) /[(`]/.test(b);\nconst %s = [`!hunter22abc`, `!hunter22abc`];'), ("a.js", "if (a) f(); else /'[^']*'|`/.exec(b);\nconst %s = [`!hunter22abc`, `!hunter22abc`];"),
+    ("a.js", 'const r = (a) / f("(", [%s = [`!hunter22abc`, "hunter22abc"]]) / o.test("x");'),
+    ("a.js", 'const %s = [\n  "hunter22abc",\n  ' + "1234, " * 200 + "1];"), ("a.js", 'const password = [\n  "a",\n  ' + "1234, " * 200 + '1]; const %s = [\n  "hunter22abc"\n];'),
+    ("a.js", 'const password = [\n  "a",\n  1]; const %s = [' + "1234, " * 200 + '\n  "hunter22abc"\n];'), ("a.js", "const o = { a: [{ %s: [" + "1234, " * 200 + '\n  "hunter22abc"\n] }] };'),
+    ("a.jsx", "<p>Use the ` key</p>\nconst %s = `!hunter22abc`;"), ("a.jsx", "<p>Use the ` key</p>\nconst %s = [\n  `+hunter22abc`,\n  `,hunter22abc`\n];"),
+    ("a.js", 'const o = { a: on ? 1 : 2,\n  %s: `\nhunter22abc\n` };'), ("a.js", 'let a = on ? 1 : 2;\nconst o = {\n  %s:\n    "hunter22abc" };'),
+])
+def test_what_surrounds_a_list_does_not_show_it(name, text, key):
+    """예전 이름과 새 이름 모두, 목록 앞뒤와 안쪽의 주석·함수·정규식 때문에 값이 보이거나 뒤의 설정이 사라지지 않는다."""
+    text, rest = text.replace("%s", key), '\nconst port = "8080";\nconst url = "postgres://db/app";\n' if name != "a.py" else '\nport = "8080"\nurl = "postgres://db/app"\n'
+    masked = mask_values(text + rest, name)
+    assert "hunter22abc" not in masked and masked.endswith(rest) and masked.count("\n") == (text + rest).count("\n")
+
+
+@pytest.mark.parametrize("name", ["a.js", "a.py", "a.yml"])
+@pytest.mark.parametrize("size", [1, 400])
+def test_a_known_token_is_masked_however_long_the_line_is(name, size):
+    """이름에 비밀 낱말이 없어도 아는 모양의 토큰은 1,000자 넘는 줄에서도 가린다."""
+    token = "ghp_" + "aB3dE5gH7j" * 3 + "aB3dE5"
+    assert token not in mask_values(f'data = "{token} {"가나 다" * size}"\nport = 8080\n', name)
+
+
+@pytest.mark.parametrize("key", ["API_KEYS", "stripeKeys"])
+@pytest.mark.parametrize("text", ['const data = "TOKEN", %s = ["LONG",\n  "hunter22abc"];', 'const %s = [`LONG`,\n  "hunter22abc"]; const data = "TOKEN";', 'const text = `\nTOKEN %s = ["LONG",\n  "hunter22abc"]`;'])
+def test_a_known_token_beside_a_long_list_is_masked(text, key):
+    """목록을 가리면 1,000자 넘던 줄이 짧아진다. 그 줄에 남는 토큰도 가린다."""
+    token = "ghp_" + "aB3dE5gH7j" * 3 + "aB3dE5"
+    masked = mask_values(text.replace("%s", key).replace("TOKEN", token).replace("LONG", "가나 다" * 300) + "\nconst port = 8080;\n", "a.js")
+    assert token not in masked and "hunter22abc" not in masked and masked.endswith("\nconst port = 8080;\n")
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.js", "const dbUrl = enabled ?\n  session_id :\n  `\npostgres://db/app\n`;"), ("a.js", "const dbUrl = enabled ?\n  session_id : `\npostgres://db/app\n`;"),
+    ("a.js", 'const label = enabled ? // a ? b :\n  stripeKeyLive : "Hello there";'), ("a.js", 'const label = enabled ?\n  db_creds :\n  "Hello there";'),
+    ("a.js", 'const m = url.match(/session_id=([^&]+)/) + "Hello there";'), ("a.js", "const sessionKeyPatterns = [\n  /^sk_live abc/,\n  /[/*]x/\n];"),
+    ("a.py", 'def f():\n    """설명\n    token 설명"""\n    port = 8080\n    url = "postgres://db/app"'), ("a.ts", "const text = `안내\n${token}`;\nconst port = 8080;"),
+    ("a.js", 'const text = `\n안내\n`;\n/* 예시\ntoken = [\n*/\nconst conf = {\n  port: "8080",\n  host: "db.local",\n};'),
+])
+def test_a_condition_or_a_text_over_several_lines_is_kept(name, text):
+    """여러 줄로 적은 조건식의 다른 선택지와, 비밀 낱말이 있는 줄에서 닫힌 설명 뒤의 코드는 값이 아니다."""
+    assert mask_values(text, name) == text
+
+
+@pytest.mark.parametrize("begin", ["const n = ", "export const n = ", "let n: string = ", "module.exports = ", "const n =\n  ", "const f = async (a, b) => ", "const n = sql", "export default ",
+                                   "const n = 'a' + ", "const n = 'a' +\n  ", "const n = on ? 'a' : ", "function f() {\n  return "])
+@pytest.mark.parametrize("last", ["token = [", "API_KEYS = [", "password: {"])
+@pytest.mark.parametrize("after", ["const s = `a`", "app.use(`a`)", "s = `a`", "// 설명", "if (on) f(`a`)", "await f(`a`)", ""])
+def test_what_follows_a_text_is_kept_without_semicolons(begin, last, after):
+    """줄 끝에 `;`을 쓰지 않는 코드에서도, 비밀 이름의 예시로 끝난 백틱 문자열 뒤의 설정이 남는다."""
+    rest = "\n" + after + "\nconst conf = { port: '3000', host: 'db.local' }\n"
+    assert mask_values(begin + "`예시\n" + last + "`" + rest, "a.js").endswith(rest)
+
+
+@pytest.mark.parametrize("stray", ["<p>Use the ` key</p>", "<p>\n  x = ` key\n</p>", "<b>\n  return ` key\n</b>", "<p>\n  const x = ` key\n</p>", "if (a) /[(`]/.test(b)"])
+@pytest.mark.parametrize("text", ["%s = `.hunter22abc`", "const %s = `\nhunter22abc\n`", "const %s = [`!hunter22abc`, `hunter22abc`]", "const %s = [`\nhunter22abc\n`]"])
+@pytest.mark.parametrize("key", ["API_KEYS", "stripeKeys"])
+def test_a_stray_backtick_does_not_show_a_value_without_semicolons(stray, text, key):
+    """짝 없는 백틱 앞이 대입처럼 보여도, 그 백틱부터 값의 앞까지를 문자열로 믿어 값을 보이지 않는다."""
+    assert "hunter22abc" not in mask_values(stray + "\n" + text.replace("%s", key) + "\nconst port = 8080\n", "a.jsx")
+
+
+@pytest.mark.parametrize("name, text", [("a.py", 'url = "%s"'), ("a.js", "const url = `%s`;"), ("a.yml", "url: %s"), ("a.yml", 'url: "%s"'), (".env.example", "URL=%s")])
+@pytest.mark.parametrize("mark", ["&", ";"])
+@pytest.mark.parametrize("first", ["hunter22abc", "hunter22abc" * 50])
+def test_every_secret_option_of_an_address_is_masked(name, text, mark, first):
+    """비밀값인 옵션이 여럿이고 앞의 값이 길어도 모두 가리고, 뒤의 다른 옵션은 남긴다."""
+    masked = mask_values(text % mark.join(["https://host/?session_id=" + first, "signature_v2=hunter22abc", "region=seoul", "stripe_key_v2=hunter22abc", "zone=a"]), name)
+    assert "hunter22abc" not in masked and "region=seoul" in masked and "zone=a" in masked
+
+
 @pytest.mark.parametrize("name, line", [("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").split(",")[0]) in os.environ'),
                                         ("a.py", 'ok = os.getenv("TOKEN_NAME", "AUTH_TOKEN").rsplit(",", 1)[-1] in os.environ'),
                                         ("a.py", 'ok = (os.getenv("TOKEN_NAME", "AUTH_TOKEN").rpartition(",")[2]) in os.environ'),
@@ -479,7 +674,7 @@ def test_a_database_address_with_broken_options_is_checked_quickly():
     assert time.perf_counter() - start < 1
 
 
-@pytest.mark.parametrize("unit", ["token.", "token-", "token_", 'token"a"', "--token ", '"A_B" token='])
+@pytest.mark.parametrize("unit", ["token.", "token-", "token_", 'token"a"', "--token ", '"A_B" token=', "key_a: [", 'key_a: [x.get("a"),'])
 def test_many_lines_just_under_the_limit_are_masked_quickly(unit: str) -> None:
     text = "\n".join([(unit * 200)[:990] + ' "X"'] * 20)
     started = time.perf_counter()
@@ -495,6 +690,43 @@ def test_nested_parentheses_in_a_short_line_are_masked_quickly(root, opened) -> 
     started = time.perf_counter()
     assert read_file(root, "a.py")["data"]["content"] == "1: " + line
     assert len(search_files(root, "x,", "a.py")["data"]["matches"]) == 1
+    assert time.perf_counter() - started < 1
+
+
+@pytest.mark.parametrize("name", ["a.yml", "a.toml", "a.json"])
+def test_a_long_text_cut_in_the_middle_is_masked_quickly(name) -> None:
+    """읽기 상한에서 잘려 닫히지 않은 긴 문자열. 속의 `\\"`마다 줄 끝까지 다시 읽으면 글자 수의 제곱으로 느려진다."""
+    text = 'stripe_key_v2: "hunter22abc"\nx: "' + '\\"a' * 6600
+    started = time.perf_counter()
+    assert "hunter22abc" not in mask_values(text, name)
+    assert time.perf_counter() - started < 0.3
+
+
+@pytest.mark.parametrize("joined", [" +\n+ 1", "+\n"])
+def test_a_sum_over_several_lines_is_masked_quickly(joined) -> None:
+    """백틱 앞의 계산식이 여러 줄일 때. 줄바꿈 하나를 두 가지로 읽으면 한 줄마다 두 배로 느려진다."""
+    text = "const x = 1" + joined * 22 + " f(`\ntoken = [`.length);\nconst port = 8080;"
+    started = time.perf_counter()
+    mask_values(text, "a.js")
+    assert time.perf_counter() - started < 1
+
+
+def test_a_template_cut_in_the_middle_is_masked_quickly() -> None:
+    """닫히지 않은 백틱 문자열. 안의 백틱마다 끝까지 다시 찾으면 글자 수의 제곱으로 느려진다."""
+    for unit in ("${`a`}", "${f(`a`)} "):
+        text = 'const stripeKeyV2 = "hunter22abc";\nconst q = `' + unit * (19_800 // len(unit))
+        started = time.perf_counter()
+        assert "hunter22abc" not in mask_values(text, "a.js")
+        assert time.perf_counter() - started < 0.5
+
+
+@pytest.mark.parametrize("start", ["stripe_key_list", "db_creds", "sessions"])
+@pytest.mark.parametrize("name, mark", [("a.py", " = ["), ("a.yml", ": [")])
+def test_a_list_as_long_as_the_read_limit_is_masked_quickly(name, mark, start) -> None:
+    """파일 도구가 읽는 20,000바이트에 가까운 한 줄 목록. 항목마다 목록의 앞을 다시 읽으면 항목 수의 제곱으로 느려진다."""
+    text = "\n".join(start + mark + '"item000", ' * 1800 + '"z"]' for _ in range(5))
+    started = time.perf_counter()
+    mask_values(text, name)
     assert time.perf_counter() - started < 1
 
 
