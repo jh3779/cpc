@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from server_guard import api, course_settings_api
+from server_guard import api, course_settings, course_settings_api
 from server_guard.course_budget import KST, CourseBudgets
 from server_guard.course_settings import CourseConflict, CourseNotFound, CourseSettings, InvalidCourse, checked
 from server_guard.db import Duplicate
@@ -188,6 +188,46 @@ def test_of_two_people_at_once_only_one_is_saved(settings):
     assert sorted(isinstance(r, CourseConflict) for r in made) == [False, True] and first in made
     done = at_once(*[lambda n=n: settings.change("org", first.course_id, setting(budget_limit_usd=n), version=first.version) for n in ("1", "2")])
     assert sorted(isinstance(r, CourseConflict) for r in done) == [False, True] and settings.of("org")[0] in done
+
+
+def by_sql(tx, course_id):
+    """SQL로 예산을 직접 고친다. ERD 문서대로 `settings_version`도 새 값으로 바꾼다."""
+    tx.execute("UPDATE courses SET budget_limit_usd = ?, settings_version = 'sql' WHERE course_id = ?", (D(2000), course_id))
+
+
+def test_a_save_that_waited_for_a_direct_sql_change_is_refused(settings, db):  # noqa: F811
+    first = settings.create("org", setting())
+    with ThreadPoolExecutor(1) as pool:
+        with db.transaction() as tx:
+            by_sql(tx, first.course_id)
+            waiting = pool.submit(settings.change, "org", first.course_id, setting(name="x"), version=first.version)
+            with pytest.raises(TimeoutError):
+                waiting.result(timeout=0.5)
+        with pytest.raises(CourseConflict):
+            waiting.result(timeout=10)
+    now, = settings.of("org")
+    assert (now.name, now.budget_limit_usd, now.version) == ("1기", D(2000), "sql")
+
+
+def test_a_direct_sql_change_during_a_save_is_kept(settings, db, monkeypatch):  # noqa: F811
+    """`version`을 확인한 뒤에 시작한 SQL은 저장이 끝날 때까지 기다린다."""
+    first, started = settings.create("org", setting()), []
+
+    def change_by_sql():
+        with db.transaction() as tx:
+            by_sql(tx, first.course_id)
+
+    with ThreadPoolExecutor(1) as pool:
+        def after_the_check(*_):
+            started.append(pool.submit(change_by_sql))
+            with pytest.raises(TimeoutError):
+                started[0].result(timeout=0.5)
+
+        monkeypatch.setattr(course_settings, "_refuse_same_name", after_the_check)
+        settings.change("org", first.course_id, setting(name="x"), version=first.version)
+        started[0].result(timeout=10)
+    now, = settings.of("org")
+    assert (now.name, now.budget_limit_usd, now.version) == ("x", D(2000), "sql")
 
 
 def test_the_saved_budget_and_period_are_what_the_calculation_reads(settings, db):  # noqa: F811
