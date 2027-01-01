@@ -2112,6 +2112,36 @@
         "role": null,
         "db_engine": null
       },
+      "integration_variant": {
+        "title": "실행 분석만 실패한 경우에도 유형 질문 유지",
+        "inherit": "T63.input",
+        "technology_result": {
+          "run_status": "success",
+          "services": [{"service_id": "svc-01", "run_status": "success", "errors": []}]
+        },
+        "execution_result": {
+          "run_status": "failure",
+          "errors": [
+            {
+              "code": "execution_failed",
+              "module": "execution",
+              "target_type": "service",
+              "target_id": "svc-01",
+              "path": null,
+              "retryable": true
+            }
+          ]
+        },
+        "expected": {
+          "validator_input_run_status": "success",
+          "service_run_status": "partial_failure",
+          "overall_run_status": "partial_failure",
+          "preserve_execution_error": true,
+          "technology_retry": false,
+          "question_field": "role",
+          "question_count": 1
+        }
+      },
       "scope": "service"
     },
     {
