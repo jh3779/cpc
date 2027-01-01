@@ -1,0 +1,274 @@
+{
+  "case_id": "T12",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "index.js",
+          "line_start": 126,
+          "line_end": 129
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "javascript",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "index.js",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "20",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 2,
+              "line_end": 2
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 2,
+          "line_end": 2
+        }
+      ],
+      "reason": "docker_tag_only"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "express",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "index.js",
+          "line_start": 4,
+          "line_end": 4
+        },
+        {
+          "path": "index.js",
+          "line_start": 21,
+          "line_end": 21
+        },
+        {
+          "path": "package.json",
+          "line_start": 13,
+          "line_end": 13
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "index.js",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "index.js",
+          "line_start": 126,
+          "line_end": 129
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 3000,
+          "evidence": [
+            {
+              "path": "index.js",
+              "line_start": 22,
+              "line_end": 22
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "index.js",
+          "line_start": 22,
+          "line_end": 22
+        }
+      ],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "DATABASE_URL",
+        "JWT_SECRET",
+        "PORT",
+        "SENDGRID_API_KEY",
+        "SENDGRID_FROM_EMAIL"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "config/db.js",
+          "line_start": 10,
+          "line_end": 10
+        },
+        {
+          "path": "index.js",
+          "line_start": 22,
+          "line_end": 22
+        },
+        {
+          "path": "middleware/auth.js",
+          "line_start": 9,
+          "line_end": 9
+        },
+        {
+          "path": "utils/mailer.js",
+          "line_start": 3,
+          "line_end": 3
+        },
+        {
+          "path": "utils/mailer.js",
+          "line_start": 8,
+          "line_end": 8
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "config/db.js",
+              "line_start": 2,
+              "line_end": 2
+            },
+            {
+              "path": "config/db.js",
+              "line_start": 4,
+              "line_end": 12
+            },
+            {
+              "path": "package.json",
+              "line_start": 23,
+              "line_end": 23
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "config/db.js",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "config/db.js",
+          "line_start": 4,
+          "line_end": 12
+        },
+        {
+          "path": "package.json",
+          "line_start": 23,
+          "line_end": 23
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "npm",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package-lock.json",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 11,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "package.json",
+          "line_start": 65,
+          "line_end": 65
+        }
+      ],
+      "reason": "runs_source_directly"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "node",
+          "index.js"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "package.json",
+          "line_start": 65,
+          "line_end": 65
+        }
+      ],
+      "reason": null
+    }
+  }
+}

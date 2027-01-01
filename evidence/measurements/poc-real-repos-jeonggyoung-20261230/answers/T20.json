@@ -1,0 +1,139 @@
+{
+  "case_id": "T20",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": false,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 7,
+          "line_end": 10
+        },
+        {
+          "path": "index.html",
+          "line_start": 11,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "javascript",
+          "evidence": [
+            {
+              "path": "tsconfig.json",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        },
+        {
+          "value": "typescript",
+          "evidence": [
+            {
+              "path": "tsconfig.json",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "tsconfig.json",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": "tsconfig_present"
+    },
+    "version": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_declared"
+    },
+    "framework": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_server"
+    },
+    "entry": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_server"
+    },
+    "port": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_server"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main.tsx",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_database"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "npm",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package-lock.json",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "confirmed",
+      "value": "npm run build",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 8,
+          "line_end": 8
+        }
+      ],
+      "reason": null
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_run_command"
+    }
+  }
+}

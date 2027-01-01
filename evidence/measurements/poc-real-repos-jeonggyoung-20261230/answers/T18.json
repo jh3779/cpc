@@ -1,0 +1,221 @@
+{
+  "case_id": "T18",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 43,
+          "line_end": 43
+        },
+        {
+          "path": "src/main/java/sample/Application.java",
+          "line_start": 9,
+          "line_end": 13
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "src/main/java/sample/Application.java",
+          "line_start": 10,
+          "line_end": 10
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "21",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 11,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "spring",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 43,
+          "line_end": 43
+        },
+        {
+          "path": "src/main/java/sample/Application.java",
+          "line_start": 9,
+          "line_end": 9
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/main/java/sample/Application.java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/java/sample/Application.java",
+          "line_start": 9,
+          "line_end": 13
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 8080,
+          "evidence": [
+            {
+              "path": "src/main/resources/application.yml",
+              "line_start": 27,
+              "line_end": 27
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 27,
+          "line_end": 27
+        }
+      ],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "DDL_AUTO",
+        "JDBC_DRIVER",
+        "JDBC_PASSWORD",
+        "JDBC_URL",
+        "JDBC_USERNAME",
+        "LOGGING_CONFIG_XML",
+        "MANAGEMENT_BASE_PATH",
+        "MANAGEMENT_INCLUDE",
+        "SERVER_PORT",
+        "SERVER_SESSION_TIMEOUT",
+        "SHOW_SQL"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 13,
+          "line_end": 16
+        },
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 19,
+          "line_end": 20
+        },
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 24,
+          "line_end": 24
+        },
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 27,
+          "line_end": 28
+        },
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 32,
+          "line_end": 33
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "src/main/resources/application.yml",
+              "line_start": 13,
+              "line_end": 14
+            },
+            {
+              "path": "build.gradle",
+              "line_start": 49,
+              "line_end": 49
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 13,
+          "line_end": 14
+        },
+        {
+          "path": "build.gradle",
+          "line_start": 49,
+          "line_end": 49
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "gradle",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "README.md",
+          "line_start": 110,
+          "line_end": 110
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "tasks_not_guessed"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_run_command"
+    }
+  }
+}

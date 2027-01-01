@@ -1,0 +1,356 @@
+{
+  "case_id": "T08",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "railway.toml",
+          "line_start": 8,
+          "line_end": 8
+        },
+        {
+          "path": "docker-compose.yml",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "config/wsgi.py",
+          "line_start": 9,
+          "line_end": 9
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".python-version",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "3.13",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".python-version",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "django",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "config/wsgi.py",
+          "line_start": 3,
+          "line_end": 3
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "config.wsgi:application",
+          "evidence": [
+            {
+              "path": "railway.toml",
+              "line_start": 8,
+              "line_end": 8
+            },
+            {
+              "path": "config/wsgi.py",
+              "line_start": 9,
+              "line_end": 9
+            }
+          ]
+        },
+        {
+          "value": "manage.py",
+          "evidence": [
+            {
+              "path": "docker-compose.yml",
+              "line_start": 6,
+              "line_end": 6
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "railway.toml",
+          "line_start": 8,
+          "line_end": 8
+        },
+        {
+          "path": "config/wsgi.py",
+          "line_start": 9,
+          "line_end": 9
+        },
+        {
+          "path": "docker-compose.yml",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": "conflicting_evidence"
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 8000,
+          "evidence": [
+            {
+              "path": "gunicorn.conf.py",
+              "line_start": 12,
+              "line_end": 12
+            },
+            {
+              "path": "docker-compose.yml",
+              "line_start": 6,
+              "line_end": 6
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "gunicorn.conf.py",
+          "line_start": 12,
+          "line_end": 12
+        },
+        {
+          "path": "docker-compose.yml",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "ALLOWED_HOSTS",
+        "CONN_MAX_AGE",
+        "CSRF_TRUSTED_ORIGINS",
+        "DATABASE_URL",
+        "GUNICORN_LOG_LEVEL",
+        "GUNICORN_MAX_REQUESTS",
+        "GUNICORN_THREADS",
+        "GUNICORN_TIMEOUT",
+        "PORT",
+        "RAILWAY_PUBLIC_DOMAIN",
+        "SECRET_KEY",
+        "SECURE_SSL_REDIRECT",
+        "WEB_CONCURRENCY"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "config/settings/development.py",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "config/settings/development.py",
+          "line_start": 9,
+          "line_end": 9
+        },
+        {
+          "path": "config/settings/development.py",
+          "line_start": 12,
+          "line_end": 12
+        },
+        {
+          "path": "config/settings/production.py",
+          "line_start": 14,
+          "line_end": 14
+        },
+        {
+          "path": "config/settings/production.py",
+          "line_start": 22,
+          "line_end": 22
+        },
+        {
+          "path": "config/settings/production.py",
+          "line_start": 28,
+          "line_end": 28
+        },
+        {
+          "path": "config/settings/production.py",
+          "line_start": 35,
+          "line_end": 35
+        },
+        {
+          "path": "gunicorn.conf.py",
+          "line_start": 12,
+          "line_end": 12
+        },
+        {
+          "path": "gunicorn.conf.py",
+          "line_start": 16,
+          "line_end": 17
+        },
+        {
+          "path": "gunicorn.conf.py",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "gunicorn.conf.py",
+          "line_start": 25,
+          "line_end": 25
+        },
+        {
+          "path": "gunicorn.conf.py",
+          "line_start": 31,
+          "line_end": 31
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "docker-compose.yml",
+              "line_start": 13,
+              "line_end": 13
+            },
+            {
+              "path": "pyproject.toml",
+              "line_start": 8,
+              "line_end": 8
+            }
+          ]
+        },
+        {
+          "value": "sqlite",
+          "evidence": [
+            {
+              "path": "config/settings/production.py",
+              "line_start": 12,
+              "line_end": 12
+            },
+            {
+              "path": "config/settings/development.py",
+              "line_start": 9,
+              "line_end": 9
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "docker-compose.yml",
+          "line_start": 13,
+          "line_end": 13
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 8,
+          "line_end": 8
+        },
+        {
+          "path": "config/settings/production.py",
+          "line_start": 12,
+          "line_end": 12
+        },
+        {
+          "path": "config/settings/development.py",
+          "line_start": 9,
+          "line_end": 9
+        }
+      ],
+      "reason": "env_default"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "uv",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "uv.lock",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile.dev",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "railway.toml",
+          "line_start": 3,
+          "line_end": 3
+        },
+        {
+          "path": "Dockerfile.dev",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": "extra_build_step"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile.dev",
+          "line_start": 1,
+          "line_end": 17
+        }
+      ],
+      "reason": "no_run_command"
+    }
+  }
+}

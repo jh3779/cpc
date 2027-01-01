@@ -1,0 +1,166 @@
+{
+  "case_id": "T19",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle.kts",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "src/main/kotlin/org/ktorm/example/Application.kt",
+          "line_start": 6,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "kotlin",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle.kts",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "src/main/kotlin/org/ktorm/example/Application.kt",
+          "line_start": 9,
+          "line_end": 9
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_declared"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "spring",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle.kts",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "src/main/kotlin/org/ktorm/example/Application.kt",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/main/kotlin/org/ktorm/example/Application.kt",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/kotlin/org/ktorm/example/Application.kt",
+          "line_start": 6,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_declared"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/kotlin/org/ktorm/example/Application.kt",
+          "line_start": 10,
+          "line_end": 10
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "mysql",
+          "evidence": [
+            {
+              "path": "src/main/resources/application.yml",
+              "line_start": 9,
+              "line_end": 9
+            },
+            {
+              "path": "build.gradle.kts",
+              "line_start": 23,
+              "line_end": 23
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 9,
+          "line_end": 9
+        },
+        {
+          "path": "build.gradle.kts",
+          "line_start": 23,
+          "line_end": 23
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "gradle",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle.kts",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "gradle/wrapper/gradle-wrapper.properties",
+          "line_start": 3,
+          "line_end": 3
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "tasks_not_guessed"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_run_command"
+    }
+  }
+}

@@ -1,0 +1,469 @@
+{
+  "case_id": "T10",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "config/docker/Dockerfile.web",
+          "line_start": 127,
+          "line_end": 127
+        },
+        {
+          "path": "config/wsgi.py",
+          "line_start": 16,
+          "line_end": 16
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 5,
+          "line_end": 5
+        },
+        {
+          "path": "config/docker/Dockerfile.web",
+          "line_start": 127,
+          "line_end": 127
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": ">=3.12",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "django",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "config/wsgi.py",
+          "line_start": 12,
+          "line_end": 12
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "config.wsgi:application",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "config/docker/Dockerfile.web",
+          "line_start": 127,
+          "line_end": 127
+        },
+        {
+          "path": "config/wsgi.py",
+          "line_start": 16,
+          "line_end": 16
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 8080,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "config/docker/Dockerfile.web",
+          "line_start": 127,
+          "line_end": 127
+        },
+        {
+          "path": "gunicorn.conf.py",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "ACCOUNT_SIGNUP_OPEN",
+        "ALLOWED_HOSTS",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_S3_REGION",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_STORAGE_BUCKET_NAME",
+        "BILLING_ENABLED",
+        "BILLING_USE_EXAMPLE_PLANS",
+        "CSRF_COOKIE_SECURE",
+        "CSRF_TRUSTED_ORIGINS",
+        "DATABASE_URL",
+        "DB_SSL_REQUIRED",
+        "DEBUG",
+        "DEFAULT_FILE_STORAGE",
+        "DEFAULT_FROM_EMAIL",
+        "DJANGO_SUPERUSER_EMAIL",
+        "DJANGO_SUPERUSER_PASSWORD",
+        "DJANGO_SUPERUSER_USERNAME",
+        "EMAIL_URL",
+        "HOST_PORT_MAILPIT",
+        "HOST_PORT_SILO_CONSOLE",
+        "HOST_PORT_VITE",
+        "INSTANCE",
+        "INTERNAL_IPS",
+        "IS_DEBUG_LOGGING_ON",
+        "MEDIA_S3_ACCESS_KEY",
+        "MEDIA_S3_BUCKET_NAME",
+        "MEDIA_S3_ENDPOINT_URL",
+        "MEDIA_S3_SECRET_KEY",
+        "MEDIA_S3_URL_ENDPOINT_URL",
+        "NOTIFICATIONS_RETENTION_DAYS",
+        "READ_DOT_ENV_FILE",
+        "REDIS_PREFIX",
+        "REDIS_URL",
+        "SECRET_KEY",
+        "SECURE_HSTS_INCLUDE_SUBDOMAINS",
+        "SECURE_HSTS_PRELOAD",
+        "SECURE_HSTS_SECONDS",
+        "SECURE_PROXY_SSL_HEADER",
+        "SECURE_SSL_REDIRECT",
+        "SENTRY_DSN",
+        "SESSION_COOKIE_NAME",
+        "SESSION_COOKIE_SECURE",
+        "SITE_DOMAIN",
+        "SITE_SCHEME",
+        "STATICFILES_STORAGE",
+        "STRIPE_PRICE_BUSINESS_ANNUAL",
+        "STRIPE_PRICE_BUSINESS_MONTHLY",
+        "STRIPE_PRICE_PRO_ANNUAL",
+        "STRIPE_PRICE_PRO_MONTHLY",
+        "STRIPE_PUBLISHABLE_KEY",
+        "STRIPE_SECRET_KEY",
+        "STRIPE_WEBHOOK_SECRET",
+        "USE_DOCKER",
+        "VITE_DEV_MODE",
+        "WSGI_APPLICATION"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 26,
+          "line_end": 26
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 35,
+          "line_end": 35
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 38,
+          "line_end": 38
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 40,
+          "line_end": 40
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 42,
+          "line_end": 42
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 44,
+          "line_end": 45
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 49,
+          "line_end": 49
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 57,
+          "line_end": 57
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 60,
+          "line_end": 61
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 64,
+          "line_end": 66
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 68,
+          "line_end": 68
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 71,
+          "line_end": 71
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 149,
+          "line_end": 150
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 156,
+          "line_end": 156
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 166,
+          "line_end": 168
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 210,
+          "line_end": 210
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 224,
+          "line_end": 228
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 246,
+          "line_end": 247
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 251,
+          "line_end": 252
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 254,
+          "line_end": 254
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 284,
+          "line_end": 285
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 324,
+          "line_end": 324
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 329,
+          "line_end": 330
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 343,
+          "line_end": 343
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 364,
+          "line_end": 367
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 380,
+          "line_end": 380
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 385,
+          "line_end": 388
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 417,
+          "line_end": 417
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 459,
+          "line_end": 459
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 477,
+          "line_end": 477
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 506,
+          "line_end": 506
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 545,
+          "line_end": 545
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 549,
+          "line_end": 550
+        },
+        {
+          "path": "frontend/config/vite.config.mjs",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "config/settings/_base.py",
+              "line_start": 154,
+              "line_end": 158
+            },
+            {
+              "path": "pyproject.toml",
+              "line_start": 20,
+              "line_end": 20
+            }
+          ]
+        },
+        {
+          "value": "redis",
+          "evidence": [
+            {
+              "path": "config/settings/_base.py",
+              "line_start": 284,
+              "line_end": 289
+            },
+            {
+              "path": "config/settings/_base.py",
+              "line_start": 296,
+              "line_end": 296
+            },
+            {
+              "path": "pyproject.toml",
+              "line_start": 22,
+              "line_end": 22
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 154,
+          "line_end": 158
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 284,
+          "line_end": 289
+        },
+        {
+          "path": "config/settings/_base.py",
+          "line_start": 296,
+          "line_end": 296
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 22,
+          "line_end": 22
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "uv",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "uv.lock",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "config/docker/Dockerfile.web",
+          "line_start": 27,
+          "line_end": 27
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "confirmed",
+      "value": "bun run build",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "config/docker/Dockerfile.web",
+          "line_start": 101,
+          "line_end": 101
+        }
+      ],
+      "reason": null
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "gunicorn",
+          "--config=gunicorn.conf.py",
+          "config.wsgi:application"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "config/docker/Dockerfile.web",
+          "line_start": 127,
+          "line_end": 127
+        }
+      ],
+      "reason": null
+    }
+  }
+}

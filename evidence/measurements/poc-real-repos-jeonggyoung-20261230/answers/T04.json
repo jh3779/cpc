@@ -1,0 +1,279 @@
+{
+  "case_id": "T04",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 36,
+          "line_end": 36
+        },
+        {
+          "path": "wsgi.py",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".python-version",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 36,
+          "line_end": 36
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "3.14",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": ".python-version",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "flask",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "spkrepo/app.py",
+          "line_start": 8,
+          "line_end": 8
+        },
+        {
+          "path": "spkrepo/app.py",
+          "line_start": 68,
+          "line_end": 68
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 32,
+          "line_end": 32
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "wsgi:app",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 36,
+          "line_end": 36
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 25,
+          "line_end": 25
+        },
+        {
+          "path": "wsgi.py",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 8000,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 36,
+          "line_end": 36
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "SPKREPO_CONFIG",
+        "SPKREPO_SQLALCHEMY_DATABASE_URI",
+        "TURNSTILE_SECRET_KEY"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "spkrepo/app.py",
+          "line_start": 86,
+          "line_end": 86
+        },
+        {
+          "path": "spkrepo/config.py",
+          "line_start": 48,
+          "line_end": 48
+        },
+        {
+          "path": "spkrepo/config.py",
+          "line_start": 70,
+          "line_end": 70
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "spkrepo/config.py",
+              "line_start": 69,
+              "line_end": 72
+            },
+            {
+              "path": "pyproject.toml",
+              "line_start": 48,
+              "line_end": 48
+            }
+          ]
+        },
+        {
+          "value": "redis",
+          "evidence": [
+            {
+              "path": "spkrepo/config.py",
+              "line_start": 84,
+              "line_end": 85
+            },
+            {
+              "path": "spkrepo/config.py",
+              "line_start": 91,
+              "line_end": 91
+            },
+            {
+              "path": "spkrepo/config.py",
+              "line_start": 96,
+              "line_end": 96
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "spkrepo/config.py",
+          "line_start": 69,
+          "line_end": 72
+        },
+        {
+          "path": "pyproject.toml",
+          "line_start": 48,
+          "line_end": 48
+        },
+        {
+          "path": "spkrepo/config.py",
+          "line_start": 84,
+          "line_end": 85
+        },
+        {
+          "path": "spkrepo/config.py",
+          "line_start": 91,
+          "line_end": 91
+        },
+        {
+          "path": "spkrepo/config.py",
+          "line_start": 96,
+          "line_end": 96
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "uv",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "uv.lock",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 19,
+          "line_end": 19
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 19,
+          "line_end": 19
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 29,
+          "line_end": 29
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 36,
+          "line_end": 36
+        }
+      ],
+      "reason": "install_only"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "gunicorn",
+          "-b",
+          "0.0.0.0:8000",
+          "-w",
+          "5",
+          "wsgi:app"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 36,
+          "line_end": 36
+        }
+      ],
+      "reason": null
+    }
+  }
+}

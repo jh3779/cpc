@@ -1,0 +1,182 @@
+[
+  {
+    "id": "T01",
+    "repo": "kylegallatin/machine-translation-service",
+    "commit": "b53b9a77964dd1191ff1cddd0b68bdc6eea07b09",
+    "license": "MIT",
+    "services": {
+      "T01": "."
+    }
+  },
+  {
+    "id": "T02",
+    "repo": "GIScience/openelevationservice",
+    "commit": "93743b263ec9ddad45ce1f72bccb5d193fe123fe",
+    "license": "Apache-2.0",
+    "services": {
+      "T02": "."
+    }
+  },
+  {
+    "id": "T03",
+    "repo": "pinterest/snappass",
+    "commit": "2fda51b54712abee35043db4c57cad2cec04ba9f",
+    "license": "MIT",
+    "services": {
+      "T03": "."
+    }
+  },
+  {
+    "id": "T04",
+    "repo": "SynoCommunity/spkrepo",
+    "commit": "34b38b401950f8c9758f54b489215d64d74120d2",
+    "license": "MIT",
+    "services": {
+      "T04": "."
+    }
+  },
+  {
+    "id": "T05",
+    "repo": "jianpengzhang/fastapi-common-tmpl",
+    "commit": "dafec73efade81a01e710c260925637a9813ede0",
+    "license": "MIT",
+    "services": {
+      "T05": "."
+    }
+  },
+  {
+    "id": "T06",
+    "repo": "JakubPluta/gymhero",
+    "commit": "890b0db70d58a59d7589af34aff8bd58b5b876a2",
+    "license": "MIT",
+    "services": {
+      "T06": "."
+    }
+  },
+  {
+    "id": "T07",
+    "repo": "JoshuaC215/agent-service-toolkit",
+    "commit": "67431d3191005d06d4eaf2d3be1e352739f76f95",
+    "license": "MIT",
+    "services": {
+      "T07": "."
+    }
+  },
+  {
+    "id": "T08",
+    "repo": "fasouto/django-starter-template",
+    "commit": "08843d54ea14bf664ea3c222402e8e61116a87cd",
+    "license": "MIT",
+    "services": {
+      "T08": "."
+    }
+  },
+  {
+    "id": "T09",
+    "repo": "achingachris/django-starter",
+    "commit": "2d28e70345f013faa03627f392c35c48e14da3f3",
+    "license": "MIT",
+    "services": {
+      "T09": "."
+    }
+  },
+  {
+    "id": "T10",
+    "repo": "epicserve/django-base-site",
+    "commit": "27eca82eaf3d2c33e08163a7cea2b7b42dcb58d7",
+    "license": "MIT",
+    "services": {
+      "T10": "."
+    }
+  },
+  {
+    "id": "T11",
+    "repo": "cyclic-software/express-hello-world",
+    "commit": "f79368fd127d16b4dac904bc8248bb8309805fb1",
+    "license": "MIT",
+    "services": {
+      "T11": "."
+    }
+  },
+  {
+    "id": "T12",
+    "repo": "JawherKl/node-api-postgres",
+    "commit": "6a0bfb08d5919ab26ce00f4090cf5856d4896ea2",
+    "license": "MIT",
+    "services": {
+      "T12": "."
+    }
+  },
+  {
+    "id": "T13",
+    "repo": "edwinhern/express-typescript",
+    "commit": "983fa0413659cd921c5754b00f7817903eb91364",
+    "license": "MIT",
+    "services": {
+      "T13": "."
+    }
+  },
+  {
+    "id": "T14",
+    "repo": "Louis3797/express-ts-auth-service",
+    "commit": "fc6722badf8b43c02adba9de7e11bb342c09a6f1",
+    "license": "MIT",
+    "services": {
+      "T14": "."
+    }
+  },
+  {
+    "id": "T15",
+    "repo": "RishiBakshii/mern-ecommerce",
+    "commit": "82303dc20b9d9ccfd0b45ecb3a6217eafe481491",
+    "license": "MIT",
+    "services": {
+      "T15": "backend"
+    }
+  },
+  {
+    "id": "T16",
+    "repo": "CircleCI-Public/circleci-demo-java-spring",
+    "commit": "6072533ffe13c1808c8447e1b097bd86e5085a41",
+    "license": "MIT",
+    "services": {
+      "T16": "."
+    }
+  },
+  {
+    "id": "T17",
+    "repo": "Genc/spring-boot-boilerplate",
+    "commit": "8c8ffd42498534dd820adf8f6ba664f3e6cd038e",
+    "license": "Apache-2.0",
+    "services": {
+      "T17": "."
+    }
+  },
+  {
+    "id": "T18",
+    "repo": "jkazama/sample-boot-jpa",
+    "commit": "8f663e8a05d781656fff1c01a13ed76392da7b6f",
+    "license": "MIT",
+    "services": {
+      "T18": "."
+    }
+  },
+  {
+    "id": "T19",
+    "repo": "kotlin-orm/ktorm-example-spring-boot",
+    "commit": "79af5561968d1d6b481d8b2f8a2bb2de84128296",
+    "license": "Apache-2.0",
+    "services": {
+      "T19": "."
+    }
+  },
+  {
+    "id": "T20",
+    "repo": "WebDevSimplified/youtube-react-ts-tailwind-home-page",
+    "commit": "2b3c72b0ef52c98114bd3bc557d6c177313b092d",
+    "license": "MIT",
+    "services": {
+      "T20": "."
+    }
+  }
+]

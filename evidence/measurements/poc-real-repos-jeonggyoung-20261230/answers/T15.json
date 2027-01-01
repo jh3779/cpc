@@ -1,0 +1,246 @@
+{
+  "case_id": "T15",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "index.js",
+          "line_start": 50,
+          "line_end": 50
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "javascript",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "index.js",
+          "line_start": 2,
+          "line_end": 2
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "not_declared"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "express",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "index.js",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "index.js",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "package.json",
+          "line_start": 20,
+          "line_end": 20
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "index.js",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 7,
+          "line_end": 7
+        },
+        {
+          "path": "index.js",
+          "line_start": 50,
+          "line_end": 50
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 8000,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "index.js",
+          "line_start": 50,
+          "line_end": 50
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "COOKIE_EXPIRATION_DAYS",
+        "EMAIL",
+        "LOGIN_TOKEN_EXPIRATION",
+        "MONGO_URI",
+        "ORIGIN",
+        "OTP_EXPIRATION_TIME",
+        "PASSWORD",
+        "PASSWORD_RESET_TOKEN_EXPIRATION",
+        "PRODUCTION",
+        "SECRET_KEY"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "controllers/Auth.js",
+          "line_start": 35,
+          "line_end": 36
+        },
+        {
+          "path": "controllers/Auth.js",
+          "line_start": 136,
+          "line_end": 136
+        },
+        {
+          "path": "database/db.js",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "index.js",
+          "line_start": 27,
+          "line_end": 27
+        },
+        {
+          "path": "middleware/VerifyToken.js",
+          "line_start": 16,
+          "line_end": 16
+        },
+        {
+          "path": "utils/Emails.js",
+          "line_start": 6,
+          "line_end": 7
+        },
+        {
+          "path": "utils/GenerateToken.js",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "mongodb",
+          "evidence": [
+            {
+              "path": "database/db.js",
+              "line_start": 2,
+              "line_end": 2
+            },
+            {
+              "path": "database/db.js",
+              "line_start": 6,
+              "line_end": 6
+            },
+            {
+              "path": "package.json",
+              "line_start": 22,
+              "line_end": 22
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "database/db.js",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "database/db.js",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "package.json",
+          "line_start": 22,
+          "line_end": 22
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "npm",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package-lock.json",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": "runs_source_directly"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "node",
+          "index.js"
+        ],
+        "condition": "package_script"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 7,
+          "line_end": 7
+        }
+      ],
+      "reason": null
+    }
+  }
+}

@@ -1,0 +1,291 @@
+{
+  "case_id": "T03",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 27,
+          "line_end": 27
+        },
+        {
+          "path": "setup.py",
+          "line_start": 17,
+          "line_end": 17
+        },
+        {
+          "path": "snappass/main.py",
+          "line_start": 372,
+          "line_end": 374
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "setup.py",
+          "line_start": 21,
+          "line_end": 21
+        },
+        {
+          "path": "snappass/main.py",
+          "line_start": 8,
+          "line_end": 8
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": ">=3.8, <4",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "setup.py",
+          "line_start": 21,
+          "line_end": 21
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "flask",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "snappass/main.py",
+          "line_start": 8,
+          "line_end": 8
+        },
+        {
+          "path": "snappass/main.py",
+          "line_start": 24,
+          "line_end": 24
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 2,
+          "line_end": 2
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "snappass/main.py",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 27,
+          "line_end": 27
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 18,
+          "line_end": 18
+        },
+        {
+          "path": "setup.py",
+          "line_start": 17,
+          "line_end": 17
+        },
+        {
+          "path": "snappass/main.py",
+          "line_start": 372,
+          "line_end": 374
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 5000,
+          "evidence": [
+            {
+              "path": "snappass/main.py",
+              "line_start": 374,
+              "line_end": 374
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "snappass/main.py",
+          "line_start": 374,
+          "line_end": 374
+        }
+      ],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "DEBUG",
+        "HOST_OVERRIDE",
+        "MOCK_REDIS",
+        "NO_SSL",
+        "REDIS_HOST",
+        "REDIS_PORT",
+        "REDIS_PREFIX",
+        "REDIS_URL",
+        "SECRET_KEY",
+        "SNAPPASS_BIND_ADDRESS",
+        "SNAPPASS_PORT",
+        "SNAPPASS_REDIS_DB",
+        "STATIC_URL",
+        "URL_PREFIX"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "snappass/main.py",
+          "line_start": 18,
+          "line_end": 20
+        },
+        {
+          "path": "snappass/main.py",
+          "line_start": 25,
+          "line_end": 25
+        },
+        {
+          "path": "snappass/main.py",
+          "line_start": 27,
+          "line_end": 27
+        },
+        {
+          "path": "snappass/main.py",
+          "line_start": 29,
+          "line_end": 29
+        },
+        {
+          "path": "snappass/main.py",
+          "line_start": 40,
+          "line_end": 40
+        },
+        {
+          "path": "snappass/main.py",
+          "line_start": 44,
+          "line_end": 44
+        },
+        {
+          "path": "snappass/main.py",
+          "line_start": 47,
+          "line_end": 49
+        },
+        {
+          "path": "snappass/main.py",
+          "line_start": 52,
+          "line_end": 52
+        },
+        {
+          "path": "snappass/main.py",
+          "line_start": 373,
+          "line_end": 374
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "redis",
+          "evidence": [
+            {
+              "path": "snappass/main.py",
+              "line_start": 44,
+              "line_end": 51
+            },
+            {
+              "path": "requirements.txt",
+              "line_start": 6,
+              "line_end": 6
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "snappass/main.py",
+          "line_start": 44,
+          "line_end": 51
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "pip",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 14,
+          "line_end": 14
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 14,
+          "line_end": 14
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 16,
+          "line_end": 16
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 18,
+          "line_end": 18
+        }
+      ],
+      "reason": "extra_build_step"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "snappass"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 27,
+          "line_end": 27
+        }
+      ],
+      "reason": null
+    }
+  }
+}
