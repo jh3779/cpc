@@ -1,6 +1,6 @@
 """#417 1차 고도화: 최종 분석 결과를 설계로 넘기는 모양을 만든다(C-08). 팀 합의 전 초안이다. 설계를 부르거나 만들지 않는다.
 
-to_design(result) -> {"analysis_id", "revision", "profile", "analysis", "held", "notices"}
+to_design(result, *, server_only=False) -> {"analysis_id", "revision", "profile", "analysis", "held", "notices"}
 
 약속:
 - 고른 서비스가 하나면 지금 설계가 받는 `ProjectProfile` 모양(`profile`)으로 바꾼다. 여럿이면 `profile`은 `None`이고 `analysis`를 그대로 쓴다.
@@ -20,6 +20,8 @@ to_design(result) -> {"analysis_id", "revision", "profile", "analysis", "held", 
   서버 코드가 하위 폴더에 있어 그 폴더를 다시 분석해야 하는 앱(`server_in_subfolder`)이다. 이런 서비스는 빼고 나머지로 설계를 이어 간다.
 - DB 질문은 두 가지가 다르다. 「모르겠음」이면 보류하지 않고 DB만 뺀다. 답이 없으면 보류 이유를 남기되, 남은 이유가 그것뿐이면 DB를 비운 `profile`도 함께 준다.
   DB를 묻지 않는 실제 배포 모드(`aws-start`)에서 받는 쪽이 그 이유만 건너뛸 수 있게 하기 위해서다.
+- 서버만 만드는 실행 방식(`aws-start`)이면 `server_only=True`로 부른다. DB는 `unknown`으로 넘기고 DB 질문 때문에 보류하지 않는다(D-133).
+  찾은 DB는 `analysis`에 그대로 있다. 사용자에게 DB를 만들지 않는다고 알리는 것은 화면이 한다.
 - `notices`는 결과의 안내(`analysis_result`) 그대로다. 설계를 승인하기 전에 사용자에게 보인다.
 - `profile`의 근거에는 코드의 글을 넣지 않고 줄 번호만 적는다. 사용자의 답이면 출처를 `user`로 적는다(D-133).
   코드에서 확정한 DB라도 「어느 DB를 쓰나요?」의 답으로 골랐으면 그 답을 함께 적는다.
@@ -39,14 +41,15 @@ _FRAMEWORKS = ("flask", "django", "fastapi", "express", "spring")
 _OTHER_SQL = ("oracle", "sqlserver")                                      # SQL이지만 CPC가 만들지 못하는 DB
 
 
-def to_design(result: Item) -> Item:
+def to_design(result: Item, *, server_only: bool = False) -> Item:
     selected = [service for service in result["services"] if service["service_id"] in result["selected_service_ids"]]
-    held = [reason for service in selected for reason in _held(service, result)]
+    held = [reason for service in selected for reason in _held(service, result)
+            if not (server_only and reason["question_id"] in _db_questions(result))]
     left_out = [service["service_id"] for service in selected if _nothing_to_design(service)]
     targets = [service for service in selected if service["service_id"] not in left_out]
     only_db = all(reason["question_id"] in _db_questions(result) for reason in held if reason["service_id"] not in left_out)
     return {"analysis_id": result["analysis_id"], "revision": result["revision"],
-            "profile": _profile(targets[0], result) if len(targets) == 1 and only_db else None,
+            "profile": _profile(targets[0], result, server_only) if len(targets) == 1 and only_db else None,
             "analysis": result, "held": held, "notices": result["notices"]}
 
 
@@ -123,10 +126,10 @@ def _db(service: Item) -> tuple[str, str, list[Item]]:
     return "sql" if name in _OTHER_SQL else "nosql" if name == "mongodb" else _UNKNOWN, _UNKNOWN, []
 
 
-def _profile(service: Item, result: Item) -> Item:
+def _profile(service: Item, result: Item, server_only: bool) -> Item:
     fields = service["fields"]
     language, framework = _found(service, "language"), _found(service, "framework")
-    db, engine, chosen = _db(service)
+    db, engine, chosen = (_UNKNOWN, _UNKNOWN, []) if server_only else _db(service)
     profile = {
         "project": slug(service["name"]), "kind": _kind(service), "runtime": _RUNTIMES.get(language, _UNKNOWN),
         "framework": framework if framework in _FRAMEWORKS else _UNKNOWN, "entry": _entry(service), "port": _port(service),

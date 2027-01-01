@@ -245,3 +245,20 @@ def test_a_large_database_is_handed_over_as_sql_without_an_engine(engine):
     handed = to_design(ready(store(1, engine, "confirmed")))
     assert (handed["profile"]["needs"]["db"], handed["profile"]["needs"]["db_engine"]) == ("sql", "unknown")
     assert [item["code"] for item in handed["notices"]] == ["datastore_provisioning_unsupported"]
+
+
+# --- 서버만 만드는 실행 방식 ---
+
+def test_no_database_is_handed_over_when_only_a_server_is_made():
+    result = ready(store(1, "postgres", "confirmed"))
+    usual, only = to_design(result), to_design(result, server_only=True)
+    assert usual["profile"]["needs"]["db_engine"] == "postgres"
+    assert (only["profile"]["needs"]["db"], only["profile"]["needs"]["db_engine"], only["held"]) == ("unknown", "unknown", [])
+    assert "db_instance" not in resources(only)
+    assert not [item for item in only["profile"]["evidence"] if item["field"].startswith("needs")]
+    assert only["analysis"] == result                                     # 찾은 DB는 분석에 남는다
+
+
+def test_a_database_question_does_not_hold_a_server_only_design():
+    result = analysis(store(1, "mysql"))
+    assert to_design(result)["held"] and to_design(result, server_only=True)["held"] == []

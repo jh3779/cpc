@@ -506,3 +506,13 @@ def test_only_the_errors_of_the_last_check_are_written():
     made = put(unsure(), {"question_id": "svc-01:role", "value": "web_app", "revision": 2},
                {"question_id": "svc-01:needs.db", "value": "none", "revision": 3}, revision=3, validate=once_unsure)
     assert (len(turns), made["errors"], made["services"][0]["errors"], made["run_status"]) == (2, [], [], "success")
+
+
+@pytest.mark.parametrize("answer", ["postgres", "mysql"])
+def test_an_answer_settles_the_database_that_had_two_candidates(answer):
+    proofs = [{"value": name, "evidence_refs": [ref]} for name, ref in (("postgres", "ev-1"), ("mysql", "ev-c141ca7f28d0"))]
+    both = {**store(1, "postgres"), "engine": field("conflict", candidates=proofs, reason="conflicting_configuration")}
+    stores = answered(analysis(both), answer)["services"][0]["datastores"]
+    assert [(item["datastore_id"], item["engine"]["value"]) for item in stores] == [("svc-01/db-01", answer)]   # DB가 늘지 않는다
+    other = {"postgres": "ev-c141ca7f28d0", "mysql": "ev-1"}[answer]
+    assert other not in stores[0]["engine"]["evidence_refs"]             # 다른 DB를 가리키던 근거는 옮기지 않는다

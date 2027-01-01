@@ -202,7 +202,9 @@ def _use(service: Item, store: Item, ref: str) -> None:
 
 def _confirm(store: Item, engine: str, ref: str) -> None:
     """후보이던 DB의 종류를 답으로 확정한다. 코드에서 찾은 근거도 남긴다."""
-    refs = [ref, *refs_of(store["engine"])]
+    found = store["engine"]
+    same = [proof for option in found["candidates"] if option["value"] == engine for proof in option["evidence_refs"]]
+    refs = [ref, *found["evidence_refs"], *same]                          # 다른 DB를 가리키던 근거는 이 DB의 근거가 아니다
     roles = next(iter(values_of(store["roles"])), None) or (["sql"] if engine in CREATED_ENGINES else None)
     store.update(engine=field("confirmed", engine, refs), roles=field("confirmed", roles, refs) if roles else store["roles"])
 
@@ -212,7 +214,8 @@ def _answer_need(service: Item, value: str, ref: str) -> None:
         _no_database(service, ref)
         return
     stores = service["datastores"]
-    store = next((store for store in design_databases(service) if values_of(store["engine"]) == [value]), None) \
+    found = design_databases(service)                                     # 이 질문은 설계 대상 DB가 하나 이하일 때만 나온다
+    store = next((store for store in found if value in values_of(store["engine"])), None) \
         or next((store for store in stores if not values_of(store["engine"])), None)      # 종류를 모르던 DB가 있으면 답이 그 종류다
     if store is None:
         last = max((int(store["datastore_id"].rpartition("-")[2]) for store in stores), default=0)
