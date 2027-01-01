@@ -1,6 +1,6 @@
 # #417 PoC 실제 저장소 답안지 초안 — CPC 지원 스택 20개, 2026-12-29(화)
 
-> **한 줄 요약**: CPC가 지원하는 기술 스택을 쓰는 공개 저장소 20개의 정답을 미리 적은 초안이다. 서비스 20개, 판정 필드 11개씩 모두 220칸이다. S01~S03은 [`jh3779`](https://github.com/jh3779/cpc/pull/623#issuecomment-8189975500)와 [`jeonggyoungkim`](https://github.com/jh3779/cpc/pull/623#pullrequestreview-6552365876)이 검토했다(그 뒤 S02에 더한 `JAVA_OPTS`는 `jeonggyoungkim`이 [확인했고](https://github.com/jh3779/cpc/pull/623#pullrequestreview-6553757752), 함께 제안한 `LOGURU_LEVEL`도 더했다). **S04~S20은 아직 다른 사람이 검토하지 않았고(⬜), 이 답안지로 잰 결과도 없다.**
+> **한 줄 요약**: CPC가 지원하는 기술 스택을 쓰는 공개 저장소 20개의 정답을 미리 적은 초안이다. 서비스 20개, 판정 필드 11개씩 모두 220칸이다. S01~S03은 [`jh3779`](https://github.com/jh3779/cpc/pull/623#issuecomment-8189975500)와 [`jeonggyoungkim`](https://github.com/jh3779/cpc/pull/623#pullrequestreview-6552365876)이 검토했다(그 뒤 S02에 더한 `JAVA_OPTS`는 `jeonggyoungkim`이 [확인했고](https://github.com/jh3779/cpc/pull/623#pullrequestreview-6553757752), 함께 제안한 `LOGURU_LEVEL`도 더했다). 이 세 답안은 [실제 저장소 9개 3회 실행](../poc-real-repos-9-20261230/README.md)의 정답으로 썼다(커밋 `6ea1d88d`, 그 뒤로 고치지 않았다). **S04~S20은 아직 다른 사람이 검토하지 않았고(⬜), 이 17개로 잰 결과도 없다.**
 
 - `answers/<번호>.json` — 서비스마다 정답 하나. 모양은 합성 사례의 정답(`code/server_guard/tests/data/poc/answers`)과 같다.
 - `repos.json` — 저장소 이름, 고정한 커밋, 라이선스, 서비스 폴더. 받은 코드는 이 저장소에 넣지 않는다.
@@ -29,7 +29,7 @@
 - 분석기나 LLM의 결과를 보지 않고 코드만 보고 판단한다.
 - 저장소 코드는 읽기만 한다. 설치하거나 실행하지 않는다.
 - 검토가 끝나면 답을 고정하고 방식을 돌린다. 결과를 본 뒤에는 답을 고치지 않는다.
-- 이 저장소들의 코드를 LLM에 보내려면 팀이 먼저 정해야 한다. 지금 규칙([D-032](../../../docs/01_canonical/결정-기록.md))은 합성 샘플만 허용한다.
+- 이 저장소들의 코드를 LLM에 보내는 것은 실행마다 따로 승인받는다([D-155](../../../docs/01_canonical/결정-기록.md) ④).
 
 ## 저장소 20개
 
