@@ -56,6 +56,7 @@ STACK_FIELDS = ("is_server", "language", "version", "framework")
 _LANGUAGES = ("python", "javascript", "typescript", "java", "kotlin")   # 확정으로 받는 언어. 지시문(`STACK_DUTY`)에도 같은 이름을 적는다
 _CANDIDATE_LANGUAGES = ("c++", "rust")                               # 후보로만 받는 언어. 확정으로 답해도 후보로 낮춘다
 MAX_SENT_FILES = 12
+_CHANGE_FOLDER = re.compile(r"\s*cd\s+(\S+)\s*")
 MAX_SENT_BYTES = 60_000
 MAX_SETTINGS_FILES = 2                                               # 그 가운데 설정 클래스 파일
 MAX_BUILD_CONFIGS = 2                                                # 그 가운데 빌드 명령이 가리키는 설정 파일
@@ -219,12 +220,19 @@ def _build_configs(root: Path) -> list[str]:
         command = data["scripts"]["build"]
     except (ValueError, KeyError, TypeError, RecursionError):
         return []
-    paths = []
-    for found in _PROJECT_OPTION.finditer(command if isinstance(command, str) else ""):
-        path = posixpath.normpath(found[1] or found[2] or found[3])
-        path = path if path.endswith(".json") else posixpath.normpath(f"{path}/tsconfig.json")
-        if not path.startswith(("/", "../")) and "\\" not in path and ":" not in path:
-            paths.append(path)
+    paths, folder = [], "."
+    for part in re.split(r"&&|\|\||;", command if isinstance(command, str) else ""):
+        if moved := _CHANGE_FOLDER.fullmatch(part):                      # `cd backend && tsc`
+            folder = posixpath.join(folder, moved[1].strip("\"'"))
+            continue
+        named = [found[1] or found[2] or found[3] for found in _PROJECT_OPTION.finditer(part)]
+        if not named and folder != "." and part.split()[:1] == ["tsc"]:
+            named = ["tsconfig.json"]
+        for name in named:
+            path = posixpath.normpath(posixpath.join(folder, name))
+            path = path if path.endswith(".json") else posixpath.normpath(f"{path}/tsconfig.json")
+            if not path.startswith(("/", "../")) and "\\" not in path and ":" not in path:
+                paths.append(path)
     return list(dict.fromkeys(paths))[:MAX_BUILD_CONFIGS]
 
 

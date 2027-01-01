@@ -5,6 +5,9 @@ analyze_entry_port(service_root, start_field) -> {"run_status", "fields": {"entr
 
 ④가 판정한 시작 명령을 입력으로 받는다.
 - 진입점: Python ASGI·WSGI는 `모듈:객체`, Node·Python 스크립트·Spring Boot는 파일 경로. 파일이 루트 안에 있어야 확정한다.
+- Node 실행 파일이 `tsconfig`의 `outDir` 안에 있으면 빌드 결과다. `build` 명령이 `tsc`나 `tsc -p <설정>`뿐이고, 그 설정에 `rootDir`과
+  `outDir`이 둘 다 적혀 있고, 그 자리에 원본이 하나만 있으면 원본을 확정한다. 하나라도 아니면 실행 파일과 원본(하나만 있을 때)을 후보로
+  둔다(`compiled_output`). 포트는 실행 파일에서 읽는다.
 - 포트 우선순위: ① 명령 인자 ② 직접 실행하는 파일의 코드(node·python) ③ Spring 설정 파일(java).
   환경변수 기본값은 candidate(`env_default`), `EXPOSE`만 있으면 unknown(`expose_only`). 프레임워크 기본 포트는 추정하지 않는다.
 - 시작 명령이 조건에 따라 갈리면(candidate) 후보마다 판정해 같을 때만 확정한다.
@@ -35,6 +38,12 @@ _MODULE_TARGET = re.compile(r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*):([A-Za-z_]\w*)(
 _PYTHON = re.compile(r"^python(3(\.\d+)?)?$")
 _NODE_VALUE_OPTIONS = frozenset({"-r", "--require", "--import", "--loader", "--env-file", "--title", "--conditions", "-C"})
 _NODE_EVAL = frozenset({"-e", "--eval", "-p", "--print"})
+_TSC_BUILD = re.compile(r"""\s*tsc(?:\s+(?:-p|--project)(?:\s+|=)(["']?)([^\s"';&|]+)\1)?\s*""")       # `build` 명령 전체
+_TSC_PROJECT = re.compile(r"""(?:^|\s)(?:-p|--project)(?:\s+|=)["']?([^\s"';&|]+)""")
+_OTHER_BUILD = re.compile(r"\b(?:tsc|webpack|esbuild|swc|tsup|rollup|vite|nest)\b|\brun\s+build:")        # Dockerfile이 따로 빌드한다
+_JSONC = re.compile(r'("(?:\\.|[^"\\\n])*"?)|//[^\n]*|/\*(?:.*?\*/|.*)|,(?=(?:\s|//[^\n]*\n|/\*.*?\*/)*[}\]])', re.S)   # 주석과 끝 쉼표. 닫히지 않은 것은 한 번에 넘긴다
+_OUT_DIR = re.compile(r'"outDir"\s*:\s*"([^"\\]*)"')
+_TS_SOURCES = {".js": (".ts", ".tsx"), ".mjs": (".mts",), ".cjs": (".cts",)}
 _C_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`', re.S)
 _PROFILE_OPTION = re.compile(r"(?:--|-D)spring\.profiles\.(?:active|include)=(.+)")
 Finding = tuple[str, int | None, list[dict[str, Any]]]           # (literal|default|env|dynamic, 숫자, 근거)
@@ -188,6 +197,61 @@ def _node_target(reader: _Reader, rest: list[str]) -> tuple[str | None, str]:
     return None, "module_not_found"
 
 
+def _json_object(text: str | None) -> dict[str, Any]:
+    """`tsconfig.json`처럼 주석과 끝 쉼표가 있을 수 있는 글. 객체로 읽지 못하면 빈 객체다."""
+    try:
+        data = json.loads(_JSONC.sub(lambda match: match.group(1) or "", text or ""))
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _compiled(reader: _Reader, path: str, proof: list) -> dict[str, Any] | None:
+    """실행 파일이 TypeScript 빌드 결과면 `entry` 필드를, 아니면 None. 약속은 파일 맨 위에 있다."""
+    stem, suffix = posixpath.splitext(path)
+    if suffix not in _TS_SOURCES:
+        return None
+    scripts = _json_object(reader.read("package.json")).get("scripts")
+    scripts = scripts if isinstance(scripts, dict) else {}
+    build = scripts.get("build") if isinstance(scripts.get("build"), str) else ""
+    tsc = _TSC_BUILD.fullmatch(build)
+    named = [name if name.endswith(".json") else posixpath.join(name, "tsconfig.json") for name in _TSC_PROJECT.findall(build)]
+    for config in dict.fromkeys(posixpath.normpath(name) for name in [*named, "tsconfig.json"]):
+        text = reader.read(config)
+        if text is None:
+            continue
+        options = _json_object(text).get("compilerOptions")
+        options = options if isinstance(options, dict) else {}
+        written = options.get("outDir") or next(iter(_OUT_DIR.findall(text)), None)
+        if not isinstance(written, str):
+            continue
+        base = posixpath.dirname(config)
+        out = posixpath.normpath(posixpath.join(base, written))
+        if out != "." and path.startswith(out + "/"):
+            break
+    else:
+        return None
+    inner = stem[len(out) + 1:]
+    line = lambda key: _line_of(text, max(text.find(f'"{key}"'), 0))
+
+    def sources(*folders: str) -> list[str]:
+        names = (posixpath.normpath(posixpath.join(base, folder, inner)) + end for folder in folders for end in _TS_SOURCES[suffix])
+        return [name for name in dict.fromkeys(names) if reader.read(name) is not None]
+
+    root_dir = options.get("rootDir")
+    used = posixpath.normpath(named[0] if named else "tsconfig.json")
+    proven = (tsc is not None and config == used and isinstance(root_dir, str) and isinstance(options.get("outDir"), str)
+              and not {"prebuild", "postbuild"} & scripts.keys() and not any(options.get(key) for key in ("noEmit", "outFile", "emitDeclarationOnly"))
+              and not _OTHER_BUILD.search(reader.read("Dockerfile") or ""))
+    if proven and len(found := sources(root_dir)) == 1:
+        return field("confirmed", found[0], [*proof, evidence(config, line("rootDir")), evidence(config, line("outDir")), evidence(found[0], 1)])
+    found = sources(*([root_dir] if isinstance(root_dir, str) else []), "src", ".")
+    candidates = [{"value": path, "evidence": [*proof, evidence(config, line("outDir"))]}]
+    if len(found) == 1:
+        candidates.append({"value": found[0], "evidence": [evidence(found[0], 1)]})
+    return field("candidate", candidates=candidates, reason="compiled_output")
+
+
 def _spring_entry(reader: _Reader, proof: list) -> dict[str, Any]:
     paths, truncated = reader.walk((".java", ".kt"))
     mains = []
@@ -220,7 +284,8 @@ def _entry(reader: _Reader, argv: list[str], proof: list) -> tuple[dict[str, Any
         path, reason = None, "unsupported_command"
     if path is None:
         return field("unknown", evidence=proof, reason=reason), ""
-    return field("confirmed", path, proof), path
+    compiled = _compiled(reader, path, proof) if kind == "node" else None
+    return compiled or field("confirmed", path, proof), path
 
 
 # ---- 컨테이너 경로 ----

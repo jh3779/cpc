@@ -1691,6 +1691,20 @@ def test_arm1_sends_the_config_that_the_build_command_points_to(tmp_path, comman
     assert "outDir" in found["tsconfig.json"] and not any("hunter2" in given for given in found.values())
 
 
+@pytest.mark.parametrize(("command", "sent"), [
+    ("cd backend && tsc -p tsconfig.build.json", "backend/tsconfig.build.json"), ("cd backend && tsc", "backend/tsconfig.json"),
+    ("cd ./backend; tsc --project=tsconfig.build.json", "backend/tsconfig.build.json"), ("cd .. && tsc -p tsconfig.json", None),
+])
+def test_arm1_sends_the_config_of_the_folder_the_build_moves_into(tmp_path, command, sent):
+    root = tmp_path / "service"
+    (root / "backend").mkdir(parents=True)
+    for path in (root / "backend/tsconfig.build.json", root / "backend/tsconfig.json", tmp_path / "tsconfig.json"):
+        path.write_text("{}\n", encoding="utf-8")
+    (root / "package.json").write_text(json.dumps({"scripts": {"build": command, "start": "node dist/x.js"}}), encoding="utf-8")
+    record = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    assert set(poc_runner._select(record, root)) == {"package.json"} | ({sent} if sent else set())
+
+
 def test_the_build_config_is_not_pushed_out_by_other_files(tmp_path):
     for name in ("tsconfig.json", "tsconfig.build.json", *(f"r{n}.ts" for n in range(20))):
         (tmp_path / name).write_text("{}\n", encoding="utf-8")

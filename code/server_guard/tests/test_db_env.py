@@ -442,6 +442,40 @@ def test_kotlin_build_scripts_tests_and_databases_are_left_as_before(tmp_path):
     assert (_env(response)["status"], _env(response)["reason"], response["fields"]["db_candidates"]["status"]) == ("unknown", "no_signal", "unknown")
 
 
+@pytest.mark.parametrize("code", [
+    'val r = System.getenv() /* c */ ["REGION"]\n', 'val r = System.getenv( /* c */ "REGION")\n', 'val r = System.getenv() // c\n  .get("REGION")\n',
+    'val r = System.getenv() /* c */ .getValue( /* d */ "REGION")\n', 'class A(@Value( /* c */ "\\${REGION}") val r: String)\n',
+])
+def test_a_comment_inside_a_kotlin_call_does_not_hide_the_name(tmp_path, code):
+    field = _env(analyze_env_db(_project(tmp_path, {KOTLIN: code + REAL})))
+    assert (field["status"], field["value"]) == ("confirmed", ["REAL", "REGION"])
+
+
+@pytest.mark.parametrize("files", [
+    {"shared/__init__.py": "from pydantic_settings import BaseSettings as SettingsBase\n", "c.py": "from shared import SettingsBase\nclass Settings(SettingsBase):\n    region: str\n"},
+    {"a.py": "from pydantic_settings import BaseSettings as First\n", "b.py": "from a import First as Second\n",
+     "c.py": "from b import Second\nclass Settings(Second):\n    region: str\n"},
+])
+def test_a_settings_base_exported_under_another_name_is_followed(tmp_path, files):
+    root = _project(tmp_path, {**files, "main.py": 'import os\nLEVEL = os.getenv("LOG_LEVEL")\n'})
+    assert (_env(analyze_env_db(root))["status"], _env(analyze_env_db(root))["reason"]) == ("candidate", "settings_class")
+    assert db_env.settings_files(root) == ["c.py"]
+
+
+def test_another_name_that_no_class_uses_does_not_keep_the_list_open(tmp_path):
+    root = _project(tmp_path, {"a.py": "from pydantic_settings import BaseSettings as Env\n", "main.py": 'import os\nLEVEL = os.getenv("LOG_LEVEL")\n'})
+    assert (_env(analyze_env_db(root))["status"], db_env.settings_files(root)) == ("confirmed", [])
+
+
+def test_many_kotlin_files_do_not_push_out_the_database_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(db_env, "MAX_READ_FILES", 2)
+    root = _project(tmp_path, {"db.py": 'import os, sqlite3\nconn = sqlite3.connect("app.db")\nA = os.getenv("A")\n',
+                               "z/a.kt": "val a = 1\n", "z/b.kt": "val b = 1\n", "z/c.kt": "val c = 1\n", "z/d.py": "x = 1\n"})
+    response = analyze_env_db(root)
+    assert response["errors"] == [{"code": "explore_limit", "path": "z/c.kt"}]
+    assert (_env(response)["status"], _env(response)["reason"], response["fields"]["db_candidates"]["status"]) == ("candidate", "incomplete_scan", "confirmed")
+
+
 def test_a_kotlin_file_that_was_not_read_stops_only_the_names(tmp_path):
     root = _project(tmp_path, {KOTLIN: "// 긴 파일\n" * 4000, "db.py": 'import os, sqlite3\nconn = sqlite3.connect("app.db")\nA = os.getenv("A")\n'})
     response = analyze_env_db(root)
