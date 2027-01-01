@@ -389,7 +389,10 @@ def test_every_change_is_read_back_when_the_connection_is_lost(course, db, log, 
                "block": lambda: _join(course, invite, name="최없음")}
     for after_commit in (False, True):
         restore = _break_first(db, monkeypatch, after_commit=after_commit)
-        if after_commit:
+        if after_commit and work in ("block", "cancel"):   # 적힌 값이 이번 요청의 것인지 가릴 수 없다
+            with pytest.raises(ResultUnknown):
+                changes[work]()
+        elif after_commit:
             changes[work]()
         else:
             with pytest.raises(RuntimeError, match="commit failed"):
@@ -416,7 +419,7 @@ def test_a_block_released_before_it_is_read_back_is_not_recorded_as_cancelled(co
 
 
 @pytest.mark.parametrize("work", ["block", "cancel"])
-def test_the_same_change_by_another_request_is_not_taken_as_mine(course, db, log, clock, monkeypatch, work):  # noqa: F811
+def test_the_same_change_by_another_request_is_not_taken_as_mine(course, db, log, monkeypatch, work):  # noqa: F811
     invite_id, invite, _ = _link(course)
     for _ in range(4):
         _join(course, invite, name="최없음")
@@ -424,9 +427,8 @@ def test_the_same_change_by_another_request_is_not_taken_as_mine(course, db, log
         lambda: course.cancel("org", "c1", invite_id, github_id=BOSS))
     real = course._audit._settle
 
-    def another_request_first(*args):                  # 내 저장이 되돌려진 뒤, 다시 읽기 전에 같은 일이 저장됐다
+    def another_request_first(*args):                  # 내 저장이 되돌려진 뒤, 다시 읽기 전에 같은 시각에 같은 일이 저장됐다
         monkeypatch.setattr(course._audit, "_settle", real)
-        clock.now += timedelta(seconds=1)
         change()
         return real(*args)
     monkeypatch.setattr(course._audit, "_settle", another_request_first)
