@@ -1,0 +1,474 @@
+{
+  "case_id": "S11",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker-compose.yml",
+          "line_start": 19,
+          "line_end": 19
+        },
+        {
+          "path": "pyarweb/wsgi.py",
+          "line_start": 14,
+          "line_end": 14
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker-compose.yml",
+          "line_start": 19,
+          "line_end": 19
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 2,
+          "line_end": 2
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "3.9",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 1,
+              "line_end": 1
+            },
+            {
+              "path": "Dockerfile.prod",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "Dockerfile.prod",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": "docker_base_image"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "django",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "manage.py",
+          "line_start": 8,
+          "line_end": 8
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 2,
+          "line_end": 2
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "manage.py",
+          "evidence": [
+            {
+              "path": "docker-compose.yml",
+              "line_start": 19,
+              "line_end": 19
+            }
+          ]
+        },
+        {
+          "value": "pyarweb.wsgi:application",
+          "evidence": [
+            {
+              "path": "pyarweb/settings/base.py",
+              "line_start": 92,
+              "line_end": 92
+            },
+            {
+              "path": "pyarweb/wsgi.py",
+              "line_start": 14,
+              "line_end": 14
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "docker-compose.yml",
+          "line_start": 19,
+          "line_end": 19
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 92,
+          "line_end": 92
+        },
+        {
+          "path": "pyarweb/wsgi.py",
+          "line_start": 14,
+          "line_end": 14
+        }
+      ],
+      "reason": "conflicting_evidence"
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 8000,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker-compose.yml",
+          "line_start": 19,
+          "line_end": 19
+        },
+        {
+          "path": "pyarweb/gunicorn_cfg.py",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "AZURE_ACCOUNT_KEY",
+        "AZURE_ACCOUNT_NAME",
+        "AZURE_CONTAINER",
+        "AZURE_QUERYSTRING_AUTH",
+        "AZURE_SSL",
+        "BASE_URL",
+        "DB_NAME",
+        "DB_PASS",
+        "DB_PORT",
+        "DB_SERVICE",
+        "DB_USER",
+        "DISCOURSE_API_KEY",
+        "DISCOURSE_BASE_URL",
+        "DISCOURSE_CATEGORY",
+        "DISCOURSE_USERNAME",
+        "EMAIL_FROM",
+        "EMAIL_HOST",
+        "EMAIL_HOST_PASSWORD",
+        "EMAIL_HOST_USER",
+        "EMAIL_PORT",
+        "EMAIL_TIMEOUT",
+        "EMAIL_USE_TLS",
+        "FACEBOOK_PAGE_ACCESS_TOKEN",
+        "FACEBOOK_PAGE_ID",
+        "GOOGLE_TRACKING_ID",
+        "MASTODON_API_BASE_URL",
+        "MASTODON_AUTH_TOKEN",
+        "POSTGRES_DB",
+        "POSTGRES_HOST",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_PORT",
+        "POSTGRES_USER",
+        "SECRET_KEY",
+        "SENTRY_DSN",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_MODERATORS_CHAT_ID",
+        "TELEGRAM_PUBLIC_CHAT_ID",
+        "TWITTER_ACCESS_SECRET",
+        "TWITTER_ACCESS_TOKEN",
+        "TWITTER_CONSUMER_KEY",
+        "TWITTER_CONSUMER_SECRET"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 257,
+          "line_end": 257
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 258,
+          "line_end": 258
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 259,
+          "line_end": 259
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 261,
+          "line_end": 261
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 260,
+          "line_end": 260
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 33,
+          "line_end": 33
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 101,
+          "line_end": 101
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 103,
+          "line_end": 103
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 105,
+          "line_end": 105
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 104,
+          "line_end": 104
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 102,
+          "line_end": 102
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 285,
+          "line_end": 285
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 284,
+          "line_end": 284
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 287,
+          "line_end": 287
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 286,
+          "line_end": 286
+        },
+        {
+          "path": "pyarweb/settings/production/__init__.py",
+          "line_start": 27,
+          "line_end": 27
+        },
+        {
+          "path": "pyarweb/settings/production/__init__.py",
+          "line_start": 21,
+          "line_end": 21
+        },
+        {
+          "path": "pyarweb/settings/production/__init__.py",
+          "line_start": 24,
+          "line_end": 24
+        },
+        {
+          "path": "pyarweb/settings/production/__init__.py",
+          "line_start": 23,
+          "line_end": 23
+        },
+        {
+          "path": "pyarweb/settings/production/__init__.py",
+          "line_start": 22,
+          "line_end": 22
+        },
+        {
+          "path": "pyarweb/settings/production/__init__.py",
+          "line_start": 26,
+          "line_end": 26
+        },
+        {
+          "path": "pyarweb/settings/production/__init__.py",
+          "line_start": 25,
+          "line_end": 25
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 270,
+          "line_end": 270
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 271,
+          "line_end": 271
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 244,
+          "line_end": 244
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 281,
+          "line_end": 281
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 280,
+          "line_end": 280
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 22,
+          "line_end": 22
+        },
+        {
+          "path": "pyarweb/settings/production/__init__.py",
+          "line_start": 50,
+          "line_end": 50
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 265,
+          "line_end": 265
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 266,
+          "line_end": 266
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 267,
+          "line_end": 267
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 275,
+          "line_end": 275
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 274,
+          "line_end": 274
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 276,
+          "line_end": 276
+        },
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 277,
+          "line_end": 277
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "pyarweb/settings/base.py",
+              "line_start": 100,
+              "line_end": 100
+            },
+            {
+              "path": "requirements.txt",
+              "line_start": 24,
+              "line_end": 24
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "pyarweb/settings/base.py",
+          "line_start": 100,
+          "line_end": 100
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 24,
+          "line_end": 24
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "pip",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 10,
+          "line_end": 10
+        },
+        {
+          "path": "Dockerfile.prod",
+          "line_start": 9,
+          "line_end": 9
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 10,
+          "line_end": 10
+        },
+        {
+          "path": "docker-compose.yml",
+          "line_start": 19,
+          "line_end": 19
+        }
+      ],
+      "reason": "install_only"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker-compose.yml",
+          "line_start": 19,
+          "line_end": 19
+        }
+      ],
+      "reason": "no_run_command"
+    }
+  }
+}

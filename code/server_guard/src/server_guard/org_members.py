@@ -81,7 +81,7 @@ class SharedMembers:
         if name is not None:
             name = _clean_name(name)
 
-        def change(tx):
+        def change(tx, _number):
             org = _create_institution(tx, name) if name is not None else _lock_institution(tx, institution_id)
             if tx.all("SELECT member_id FROM members WHERE institution_id = ? AND role = ? AND status = ?" + tx.for_update,
                       (org, MANAGER, ACTIVE)):
