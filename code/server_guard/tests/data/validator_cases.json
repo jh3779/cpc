@@ -505,7 +505,14 @@
         "needs": {"db": "unknown"},
         "datastores": [
           {"id": "p", "engine": "postgres", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-p"]},
-          {"id": "m", "engine": "mysql", "status": "conflict", "scope": "runtime", "evidence_refs": ["ev-m"]}
+          {
+            "id": "m",
+            "engine": null,
+            "status": "conflict",
+            "scope": "runtime",
+            "evidence_refs": ["ev-m", "ev-m-alt"],
+            "candidates": [{"value": "mysql", "evidence_refs": ["ev-m"]}, {"value": "mongodb", "evidence_refs": ["ev-m-alt"]}]
+          }
         ],
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
@@ -514,7 +521,8 @@
         "evidence": [
           {"evidence_id": "ev-p", "type": "dependency", "key": "p"},
           {"evidence_id": "ev-m", "type": "conflicting_configuration", "key": "m"},
-          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"},
+          {"evidence_id": "ev-m-alt", "type": "conflicting_configuration", "key": "m"}
         ]
       },
       "expected": {
@@ -527,7 +535,7 @@
             "options": ["p", "m", "none", "unknown"],
             "target_id": "svc-01",
             "reason": "multiple_datastores",
-            "evidence_refs": ["ev-p", "ev-m"]
+            "evidence_refs": ["ev-p", "ev-m", "ev-m-alt"]
           }
         ],
         "action": "ask",
@@ -615,7 +623,8 @@
         "design_datastore": {"status": "confirmed", "value": "p"},
         "notices": [
           {"code": "embedded_database_also_used", "target_id": "s", "evidence_refs": ["ev-s"]},
-          {"code": "embedded_database_also_used", "target_id": "h", "evidence_refs": ["ev-h"]}
+          {"code": "embedded_database_also_used", "target_id": "h", "evidence_refs": ["ev-h"]},
+          {"code": "datastore_provisioning_unsupported", "target_id": "r", "evidence_refs": ["ev-r"]}
         ]
       }
     },
@@ -1665,7 +1674,14 @@
         "needs": {"db": "unknown"},
         "datastores": [
           {"id": "p", "engine": "postgres", "status": "confirmed", "scope": "runtime", "evidence_refs": ["ev-p"]},
-          {"id": "m", "engine": "mysql", "status": "conflict", "scope": "runtime", "evidence_refs": ["ev-m"]}
+          {
+            "id": "m",
+            "engine": null,
+            "status": "conflict",
+            "scope": "runtime",
+            "evidence_refs": ["ev-m", "ev-m-alt"],
+            "candidates": [{"value": "mysql", "evidence_refs": ["ev-m"]}, {"value": "mongodb", "evidence_refs": ["ev-m-alt"]}]
+          }
         ],
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
@@ -1674,7 +1690,8 @@
         "evidence": [
           {"evidence_id": "ev-p", "type": "connection", "key": "p"},
           {"evidence_id": "ev-m", "type": "conflicting_configuration", "key": "m"},
-          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"},
+          {"evidence_id": "ev-m-alt", "type": "conflicting_configuration", "key": "m"}
         ]
       },
       "expected": {
@@ -1687,7 +1704,7 @@
             "options": ["p", "m", "unknown"],
             "target_id": "svc-01",
             "reason": "multiple_datastores",
-            "evidence_refs": ["ev-p", "ev-m"]
+            "evidence_refs": ["ev-p", "ev-m", "ev-m-alt"]
           }
         ],
         "action": "ask",
@@ -1699,7 +1716,23 @@
         "design_datastore": {"status": "unknown", "reason": "multiple_datastores"},
         "notices": []
       },
-      "scope": "service"
+      "scope": "service",
+      "proposal_steps": [
+        {
+          "answers": {"app_server": "elsewhere", "design_datastore": "m"},
+          "expected": {
+            "selected_id": "m",
+            "engine_status": "conflict",
+            "next_field": "needs.db",
+            "db_engine": null,
+            "datastore_count": 2
+          }
+        },
+        {
+          "answers": {"app_server": "elsewhere", "design_datastore": "m", "db": "mysql"},
+          "expected": {"selected_id": "m", "engine_status": "confirmed", "db_engine": "mysql", "datastore_count": 2}
+        }
+      ]
     },
     {
       "id": "T53",
@@ -1709,18 +1742,50 @@
         "role": "app",
         "role_status": "confirmed",
         "needs": {"db": "unknown"},
-        "datastores": [{"id": "mongo", "engine": "mongodb", "scope": "runtime", "status": "conflict", "evidence_refs": ["ev-mongo"]}],
+        "datastores": [
+          {
+            "id": "mongo",
+            "engine": null,
+            "scope": "runtime",
+            "status": "conflict",
+            "evidence_refs": ["ev-mongo", "ev-mongo-alt"],
+            "candidates": [{"value": "mongodb", "evidence_refs": ["ev-mongo"]}, {"value": "cassandra", "evidence_refs": ["ev-mongo-alt"]}]
+          }
+        ],
         "answers": {"app_server": "elsewhere"},
         "run_status": "success",
         "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
         "runtime_refs": ["ev-start"],
         "evidence": [
           {"evidence_id": "ev-mongo", "type": "conflicting_configuration", "key": "mongo"},
-          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"},
+          {"evidence_id": "ev-mongo-alt", "type": "conflicting_configuration", "key": "mongo"}
         ]
       },
       "expected": {"invariants": ["preserve_conflict", "no_automatic_provision"], "open_question": "ask_or_notice_only"},
-      "scope": "pending"
+      "scope": "pending",
+      "proposal_steps": [
+        {
+          "variant": "all_unsupported",
+          "expected": {"next_field": null, "notice": "datastore_provisioning_unsupported", "automatic_provision": false}
+        },
+        {
+          "variant": "mixed",
+          "replace_candidate": {"index": 1, "value": "postgres", "evidence_refs": ["ev-mongo-alt"]},
+          "expected": {"next_field": "needs.db", "datastore_count": 1}
+        },
+        {
+          "variant": "mixed",
+          "answers": {"app_server": "elsewhere", "db": "postgres"},
+          "expected": {
+            "selected_id": "mongo",
+            "engine_status": "confirmed",
+            "db_engine": "postgres",
+            "eligible_ids": ["mongo"],
+            "datastore_count": 1
+          }
+        }
+      ]
     },
     {
       "id": "T54",
@@ -2138,13 +2203,21 @@
         "source_case": "T29",
         "analysis_id": "sample-01",
         "revision": 2,
-        "schedule": [
-          "pause_archive_right_before_write",
-          "start_primary_until_right_before_write_or_waiting_for_lock",
-          "release_archive_and_wait_for_commit",
-          "release_primary_and_wait_for_rejection",
-          "revalidate"
-        ],
+        "schedule": {
+          "interleavable": [
+            "pause_archive_right_before_write",
+            "start_primary_until_right_before_write_or_waiting_for_lock",
+            "release_archive_and_wait_for_commit",
+            "release_primary_and_wait_for_rejection",
+            "revalidate"
+          ],
+          "serialized": [
+            "queue_both_at_section_entry_archive_first",
+            "run_archive_to_completion_without_pause",
+            "run_primary_to_rejection_without_pause",
+            "revalidate"
+          ]
+        },
         "requests": [
           {
             "analysis_id": "sample-01",
