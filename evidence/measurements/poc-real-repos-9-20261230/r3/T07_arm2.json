@@ -1,0 +1,1618 @@
+{
+  "schema_version": "draft-1",
+  "case_id": "T07",
+  "arm": 2,
+  "commit": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "service_root": ".",
+  "rule_version": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "model_config": "gpt-6-luna",
+  "run_status": "success",
+  "stop_reason": null,
+  "errors": [
+    {
+      "code": "too_large",
+      "path": "scripts/e2e_ui_tests.py"
+    },
+    {
+      "code": "too_large",
+      "path": "src/streamlit_app.py"
+    },
+    {
+      "code": "too_large",
+      "path": "src/service/service.py"
+    },
+    {
+      "code": "too_large"
+    },
+    {
+      "code": "llm_field_rejected",
+      "field": "db_candidates"
+    }
+  ],
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/run_service.py",
+          "line_start": 31,
+          "line_end": 35
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": ">=3.12,<3.15",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pyproject.toml",
+          "line_start": 16,
+          "line_end": 16
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "fastapi",
+          "evidence": [
+            {
+              "path": "src/service/agui.py",
+              "line_start": 20,
+              "line_end": 21
+            }
+          ]
+        },
+        {
+          "value": "streamlit",
+          "evidence": [
+            {
+              "path": "docker/Dockerfile.app",
+              "line_start": 22,
+              "line_end": 22
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/service/agui.py",
+          "line_start": 20,
+          "line_end": 21
+        },
+        {
+          "path": "docker/Dockerfile.app",
+          "line_start": 22,
+          "line_end": 22
+        }
+      ],
+      "reason": "multiple_frameworks"
+    },
+    "entry": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "src/run_service.py",
+          "evidence": [
+            {
+              "path": "docker/Dockerfile.service",
+              "line_start": 18,
+              "line_end": 20
+            }
+          ]
+        },
+        {
+          "value": "src/streamlit_app.py",
+          "evidence": [
+            {
+              "path": "docker/Dockerfile.app",
+              "line_start": 20,
+              "line_end": 22
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "docker/Dockerfile.service",
+          "line_start": 18,
+          "line_end": 20
+        },
+        {
+          "path": "docker/Dockerfile.app",
+          "line_start": 20,
+          "line_end": 22
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 8080,
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 77,
+              "line_end": 78
+            },
+            {
+              "path": "src/run_service.py",
+              "line_start": 31,
+              "line_end": 35
+            }
+          ]
+        },
+        {
+          "value": 8501,
+          "evidence": [
+            {
+              "path": "compose.yaml",
+              "line_start": 58,
+              "line_end": 59
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/core/settings.py",
+          "line_start": 77,
+          "line_end": 78
+        },
+        {
+          "path": "src/run_service.py",
+          "line_start": 31,
+          "line_end": 35
+        },
+        {
+          "path": "compose.yaml",
+          "line_start": 58,
+          "line_end": 59
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "MODE",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 75,
+              "line_end": 75
+            }
+          ]
+        },
+        {
+          "value": "HOST",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 77,
+              "line_end": 77
+            }
+          ]
+        },
+        {
+          "value": "PORT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 78,
+              "line_end": 78
+            }
+          ]
+        },
+        {
+          "value": "GRACEFUL_SHUTDOWN_TIMEOUT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 79,
+              "line_end": 79
+            }
+          ]
+        },
+        {
+          "value": "AGENT_RECURSION_LIMIT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 81,
+              "line_end": 81
+            }
+          ]
+        },
+        {
+          "value": "LOG_LEVEL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 82,
+              "line_end": 82
+            }
+          ]
+        },
+        {
+          "value": "AUTH_SECRET",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 84,
+              "line_end": 84
+            }
+          ]
+        },
+        {
+          "value": "OPENAI_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 86,
+              "line_end": 86
+            }
+          ]
+        },
+        {
+          "value": "DEEPSEEK_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 87,
+              "line_end": 87
+            }
+          ]
+        },
+        {
+          "value": "ANTHROPIC_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 88,
+              "line_end": 88
+            }
+          ]
+        },
+        {
+          "value": "GOOGLE_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 89,
+              "line_end": 89
+            }
+          ]
+        },
+        {
+          "value": "GOOGLE_APPLICATION_CREDENTIALS",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 90,
+              "line_end": 90
+            }
+          ]
+        },
+        {
+          "value": "GROQ_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 91,
+              "line_end": 91
+            }
+          ]
+        },
+        {
+          "value": "USE_AWS_BEDROCK",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 92,
+              "line_end": 92
+            }
+          ]
+        },
+        {
+          "value": "OLLAMA_MODEL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 93,
+              "line_end": 93
+            }
+          ]
+        },
+        {
+          "value": "OLLAMA_BASE_URL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 94,
+              "line_end": 94
+            }
+          ]
+        },
+        {
+          "value": "USE_FAKE_MODEL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 95,
+              "line_end": 95
+            }
+          ]
+        },
+        {
+          "value": "OPENROUTER_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 96,
+              "line_end": 96
+            }
+          ]
+        },
+        {
+          "value": "DEFAULT_MODEL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 99,
+              "line_end": 99
+            }
+          ]
+        },
+        {
+          "value": "AVAILABLE_MODELS",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 100,
+              "line_end": 100
+            }
+          ]
+        },
+        {
+          "value": "COMPATIBLE_MODEL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 103,
+              "line_end": 103
+            }
+          ]
+        },
+        {
+          "value": "COMPATIBLE_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 104,
+              "line_end": 104
+            }
+          ]
+        },
+        {
+          "value": "COMPATIBLE_BASE_URL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 105,
+              "line_end": 105
+            }
+          ]
+        },
+        {
+          "value": "OPENWEATHERMAP_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 107,
+              "line_end": 107
+            }
+          ]
+        },
+        {
+          "value": "GITHUB_PAT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 110,
+              "line_end": 110
+            }
+          ]
+        },
+        {
+          "value": "MCP_GITHUB_SERVER_URL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 111,
+              "line_end": 111
+            }
+          ]
+        },
+        {
+          "value": "LANGCHAIN_TRACING_V2",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 113,
+              "line_end": 113
+            }
+          ]
+        },
+        {
+          "value": "LANGCHAIN_PROJECT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 114,
+              "line_end": 114
+            }
+          ]
+        },
+        {
+          "value": "LANGCHAIN_ENDPOINT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 115,
+              "line_end": 117
+            }
+          ]
+        },
+        {
+          "value": "LANGCHAIN_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 118,
+              "line_end": 118
+            }
+          ]
+        },
+        {
+          "value": "LANGFUSE_TRACING",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 120,
+              "line_end": 120
+            }
+          ]
+        },
+        {
+          "value": "LANGFUSE_HOST",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 121,
+              "line_end": 121
+            }
+          ]
+        },
+        {
+          "value": "LANGFUSE_PUBLIC_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 122,
+              "line_end": 122
+            }
+          ]
+        },
+        {
+          "value": "LANGFUSE_SECRET_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 123,
+              "line_end": 123
+            }
+          ]
+        },
+        {
+          "value": "DATABASE_TYPE",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 126,
+              "line_end": 128
+            }
+          ]
+        },
+        {
+          "value": "SQLITE_DB_PATH",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 129,
+              "line_end": 129
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_USER",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 132,
+              "line_end": 132
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_PASSWORD",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 133,
+              "line_end": 133
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_HOST",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 134,
+              "line_end": 134
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_PORT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 135,
+              "line_end": 135
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_DB",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 136,
+              "line_end": 136
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_APPLICATION_NAME",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 137,
+              "line_end": 137
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_MIN_CONNECTIONS_PER_POOL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 138,
+              "line_end": 138
+            }
+          ]
+        },
+        {
+          "value": "POSTGRES_MAX_CONNECTIONS_PER_POOL",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 139,
+              "line_end": 139
+            }
+          ]
+        },
+        {
+          "value": "MONGO_HOST",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 142,
+              "line_end": 142
+            }
+          ]
+        },
+        {
+          "value": "MONGO_PORT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 143,
+              "line_end": 143
+            }
+          ]
+        },
+        {
+          "value": "MONGO_DB",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 144,
+              "line_end": 144
+            }
+          ]
+        },
+        {
+          "value": "MONGO_USER",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 145,
+              "line_end": 145
+            }
+          ]
+        },
+        {
+          "value": "MONGO_PASSWORD",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 146,
+              "line_end": 146
+            }
+          ]
+        },
+        {
+          "value": "MONGO_AUTH_SOURCE",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 147,
+              "line_end": 147
+            }
+          ]
+        },
+        {
+          "value": "MONGO_TLS",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 148,
+              "line_end": 148
+            }
+          ]
+        },
+        {
+          "value": "AZURE_OPENAI_API_KEY",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 151,
+              "line_end": 151
+            }
+          ]
+        },
+        {
+          "value": "AZURE_OPENAI_ENDPOINT",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 152,
+              "line_end": 152
+            }
+          ]
+        },
+        {
+          "value": "AZURE_OPENAI_API_VERSION",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 153,
+              "line_end": 153
+            }
+          ]
+        },
+        {
+          "value": "AZURE_OPENAI_DEPLOYMENT_MAP",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 154,
+              "line_end": 155
+            }
+          ]
+        },
+        {
+          "value": "IGNORE_DOTENV",
+          "evidence": [
+            {
+              "path": "src/core/settings.py",
+              "line_start": 69,
+              "line_end": 69
+            }
+          ]
+        },
+        {
+          "value": "AGENT_URL",
+          "evidence": [
+            {
+              "path": "compose.yaml",
+              "line_start": 67,
+              "line_end": 68
+            }
+          ]
+        },
+        {
+          "value": "THREAD_ID",
+          "evidence": [
+            {
+              "path": "scripts/agui-client/client.mjs",
+              "line_start": 20,
+              "line_end": 20
+            }
+          ]
+        },
+        {
+          "value": "AWS_KB_ID",
+          "evidence": [
+            {
+              "path": "src/agents/knowledge_base_agent.py",
+              "line_start": 31,
+              "line_end": 31
+            }
+          ]
+        },
+        {
+          "value": "DEEPGRAM_API_KEY",
+          "evidence": [
+            {
+              "path": "src/voice/stt.py",
+              "line_start": 71,
+              "line_end": 71
+            }
+          ]
+        },
+        {
+          "value": "ELEVENLABS_API_KEY",
+          "evidence": [
+            {
+              "path": "src/voice/tts.py",
+              "line_start": 73,
+              "line_end": 73
+            }
+          ]
+        },
+        {
+          "value": "VOICE_STT_PROVIDER",
+          "evidence": [
+            {
+              "path": "src/voice/stt.py",
+              "line_start": 131,
+              "line_end": 131
+            }
+          ]
+        },
+        {
+          "value": "VOICE_TTS_PROVIDER",
+          "evidence": [
+            {
+              "path": "src/voice/tts.py",
+              "line_start": 139,
+              "line_end": 139
+            }
+          ]
+        },
+        {
+          "value": "AGENT_URL",
+          "evidence": [
+            {
+              "path": "scripts/agui-client/client.mjs",
+              "line_start": 19,
+              "line_end": 19
+            }
+          ]
+        },
+        {
+          "value": "ANTHROPIC_API_KEY",
+          "evidence": [
+            {
+              "path": "scripts/check_live_models.py",
+              "line_start": 33,
+              "line_end": 33
+            }
+          ]
+        },
+        {
+          "value": "OPENAI_API_KEY",
+          "evidence": [
+            {
+              "path": "scripts/create_chroma_db.py",
+              "line_start": 21,
+              "line_end": 21
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/core/settings.py",
+          "line_start": 75,
+          "line_end": 75
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 77,
+          "line_end": 77
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 78,
+          "line_end": 78
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 79,
+          "line_end": 79
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 81,
+          "line_end": 81
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 82,
+          "line_end": 82
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 84,
+          "line_end": 84
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 86,
+          "line_end": 86
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 87,
+          "line_end": 87
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 88,
+          "line_end": 88
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 89,
+          "line_end": 89
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 90,
+          "line_end": 90
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 91,
+          "line_end": 91
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 92,
+          "line_end": 92
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 93,
+          "line_end": 93
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 94,
+          "line_end": 94
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 95,
+          "line_end": 95
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 96,
+          "line_end": 96
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 99,
+          "line_end": 99
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 100,
+          "line_end": 100
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 103,
+          "line_end": 103
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 104,
+          "line_end": 104
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 105,
+          "line_end": 105
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 107,
+          "line_end": 107
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 110,
+          "line_end": 110
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 111,
+          "line_end": 111
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 113,
+          "line_end": 113
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 114,
+          "line_end": 114
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 115,
+          "line_end": 117
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 118,
+          "line_end": 118
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 120,
+          "line_end": 120
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 121,
+          "line_end": 121
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 122,
+          "line_end": 122
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 123,
+          "line_end": 123
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 126,
+          "line_end": 128
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 129,
+          "line_end": 129
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 132,
+          "line_end": 132
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 133,
+          "line_end": 133
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 134,
+          "line_end": 134
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 135,
+          "line_end": 135
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 136,
+          "line_end": 136
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 137,
+          "line_end": 137
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 138,
+          "line_end": 138
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 139,
+          "line_end": 139
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 142,
+          "line_end": 142
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 143,
+          "line_end": 143
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 144,
+          "line_end": 144
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 145,
+          "line_end": 145
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 146,
+          "line_end": 146
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 147,
+          "line_end": 147
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 148,
+          "line_end": 148
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 151,
+          "line_end": 151
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 152,
+          "line_end": 152
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 153,
+          "line_end": 153
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 154,
+          "line_end": 155
+        },
+        {
+          "path": "src/core/settings.py",
+          "line_start": 69,
+          "line_end": 69
+        },
+        {
+          "path": "compose.yaml",
+          "line_start": 67,
+          "line_end": 68
+        },
+        {
+          "path": "scripts/agui-client/client.mjs",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "src/agents/knowledge_base_agent.py",
+          "line_start": 31,
+          "line_end": 31
+        },
+        {
+          "path": "src/voice/stt.py",
+          "line_start": 71,
+          "line_end": 71
+        },
+        {
+          "path": "src/voice/tts.py",
+          "line_start": 73,
+          "line_end": 73
+        },
+        {
+          "path": "src/voice/stt.py",
+          "line_start": 131,
+          "line_end": 131
+        },
+        {
+          "path": "src/voice/tts.py",
+          "line_start": 139,
+          "line_end": 139
+        },
+        {
+          "path": "scripts/agui-client/client.mjs",
+          "line_start": 19,
+          "line_end": 19
+        },
+        {
+          "path": "scripts/check_live_models.py",
+          "line_start": 33,
+          "line_end": 33
+        },
+        {
+          "path": "scripts/create_chroma_db.py",
+          "line_start": 21,
+          "line_end": 21
+        }
+      ],
+      "reason": "incomplete_scan"
+    },
+    "db_candidates": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "src/memory/__init__.py",
+              "line_start": 20,
+              "line_end": 21
+            },
+            {
+              "path": "src/memory/postgres.py",
+              "line_start": 64,
+              "line_end": 77
+            }
+          ]
+        },
+        {
+          "value": "mongodb",
+          "evidence": [
+            {
+              "path": "src/memory/__init__.py",
+              "line_start": 22,
+              "line_end": 23
+            },
+            {
+              "path": "src/memory/mongodb.py",
+              "line_start": 71,
+              "line_end": 76
+            }
+          ]
+        },
+        {
+          "value": "sqlite",
+          "evidence": [
+            {
+              "path": "src/memory/__init__.py",
+              "line_start": 24,
+              "line_end": 25
+            },
+            {
+              "path": "src/memory/sqlite.py",
+              "line_start": 9,
+              "line_end": 11
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/memory/__init__.py",
+          "line_start": 20,
+          "line_end": 21
+        },
+        {
+          "path": "src/memory/postgres.py",
+          "line_start": 64,
+          "line_end": 77
+        },
+        {
+          "path": "src/memory/__init__.py",
+          "line_start": 22,
+          "line_end": 23
+        },
+        {
+          "path": "src/memory/mongodb.py",
+          "line_start": 71,
+          "line_end": 76
+        },
+        {
+          "path": "src/memory/__init__.py",
+          "line_start": 24,
+          "line_end": 25
+        },
+        {
+          "path": "src/memory/sqlite.py",
+          "line_start": 9,
+          "line_end": 11
+        }
+      ],
+      "reason": "declared_dependency_only"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "uv",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "uv.lock",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker/Dockerfile.service",
+          "line_start": 18,
+          "line_end": 20
+        },
+        {
+          "path": "docker/Dockerfile.app",
+          "line_start": 20,
+          "line_end": 22
+        }
+      ],
+      "reason": null
+    },
+    "start_command": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "argv": [
+            "python",
+            "run_service.py"
+          ],
+          "condition": "docker",
+          "evidence": [
+            {
+              "path": "docker/Dockerfile.service",
+              "line_start": 18,
+              "line_end": 20
+            }
+          ]
+        },
+        {
+          "argv": [
+            "streamlit",
+            "run",
+            "streamlit_app.py"
+          ],
+          "condition": "docker",
+          "evidence": [
+            {
+              "path": "docker/Dockerfile.app",
+              "line_start": 20,
+              "line_end": 22
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "docker/Dockerfile.service",
+          "line_start": 18,
+          "line_end": 20
+        },
+        {
+          "path": "docker/Dockerfile.app",
+          "line_start": 20,
+          "line_end": 22
+        }
+      ],
+      "reason": null
+    }
+  },
+  "measurements": {
+    "elapsed_ms": 44147,
+    "cpu_ms": 1199,
+    "max_memory_mb": 114.0,
+    "modules": [
+      {
+        "module": "llm",
+        "calls": 7,
+        "elapsed_ms": 43261.9,
+        "cpu_ms": 314.3
+      },
+      {
+        "module": "analyze_stack",
+        "calls": 1,
+        "elapsed_ms": 9.1,
+        "cpu_ms": 9.1
+      },
+      {
+        "module": "analyze_entry_port",
+        "calls": 1,
+        "elapsed_ms": 0.1,
+        "cpu_ms": 0.1
+      },
+      {
+        "module": "analyze_env_db",
+        "calls": 1,
+        "elapsed_ms": 47.6,
+        "cpu_ms": 47.7
+      },
+      {
+        "module": "analyze_build_run",
+        "calls": 1,
+        "elapsed_ms": 0.6,
+        "cpu_ms": 0.6
+      },
+      {
+        "module": "list_files",
+        "calls": 2,
+        "elapsed_ms": 3.3,
+        "cpu_ms": 3.3
+      },
+      {
+        "module": "read_file",
+        "calls": 21,
+        "elapsed_ms": 40.0,
+        "cpu_ms": 40.1
+      },
+      {
+        "module": "search_files",
+        "calls": 9,
+        "elapsed_ms": 775.4,
+        "cpu_ms": 775.4
+      }
+    ],
+    "github_api_calls": 0
+  },
+  "usage": {
+    "calls": 7,
+    "input_tokens": 98288,
+    "output_tokens": 8878,
+    "cost_usd": 0.016724999999999997,
+    "unmeasured_calls": 0,
+    "tool_calls": 32,
+    "tool_calls_rejected": 0
+  },
+  "llm_calls": [
+    {
+      "call_id": "686d8ad64c0b40f7822449574afee6cd",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:11:40.933945+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "efb2456df0e3335ffcda6069b786161e384ff85cda070a17a00aec76360f3474",
+      "usage": {
+        "prompt_tokens": 2900,
+        "completion_tokens": 87,
+        "total_tokens": 2987,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 2897
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 895
+    },
+    {
+      "call_id": "0980cef797c848509294b5c28615cc0f",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:11:42.408505+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "5cf8c16952d4544f44f65f7d37a7a8b7c8c859ae55225e939dee8ba08565d968",
+      "usage": {
+        "prompt_tokens": 4720,
+        "completion_tokens": 265,
+        "total_tokens": 4985,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 4717
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 85
+        }
+      },
+      "elapsed_ms": 1367
+    },
+    {
+      "call_id": "98414fca0a714e418e2bd59c105c2096",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:11:44.375109+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "78b7b3d17e90e3a6c9cadfbd9ed83df32ac27b63364a61a07c20bb67b22347b4",
+      "usage": {
+        "prompt_tokens": 10024,
+        "completion_tokens": 322,
+        "total_tokens": 10346,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 5304,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 5304
+          },
+          "cached_tokens": 4717
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 112
+        }
+      },
+      "elapsed_ms": 1909
+    },
+    {
+      "call_id": "fd5a557496c74b39a3d811ffc5edf6a1",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:11:51.361327+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "10645eab30bd5502f7bec8c090f22dac10adde0b249795644e6c31421bafade0",
+      "usage": {
+        "prompt_tokens": 15646,
+        "completion_tokens": 1246,
+        "total_tokens": 16892,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 5622,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 5622
+          },
+          "cached_tokens": 10021
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 970
+        }
+      },
+      "elapsed_ms": 6920
+    },
+    {
+      "call_id": "c615f1a75ffd401882c3c9e6ed9bc653",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:11:56.541205+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "7ce88b850d9b1a117d2c83011e8e9964f4346f4c7b0258ebb2079d4dd67c3f22",
+      "usage": {
+        "prompt_tokens": 19070,
+        "completion_tokens": 849,
+        "total_tokens": 19919,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 3424,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 3424
+          },
+          "cached_tokens": 15643
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 603
+        }
+      },
+      "elapsed_ms": 4698
+    },
+    {
+      "call_id": "43304ce003f34ed5b560e74765e7cf5b",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:11:58.622780+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "31a07a1faa215e52cfeeb9bbc054089a380a0e7a282c4ab713d99b3b547b51fa",
+      "usage": {
+        "prompt_tokens": 22686,
+        "completion_tokens": 58,
+        "total_tokens": 22744,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 3616,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 3616
+          },
+          "cached_tokens": 19067
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 27
+        }
+      },
+      "elapsed_ms": 1678
+    },
+    {
+      "call_id": "e103a842a1b94db7a5cbf38899a12ee8",
+      "role": null,
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T11:12:24.115306+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "3c8b0f59bdef7b73f3cfb5509d4b4787acf7a539e3f86b36b68f1ccff7ee91da",
+      "usage": {
+        "prompt_tokens": 23242,
+        "completion_tokens": 6051,
+        "total_tokens": 29293,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 556,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 556
+          },
+          "cached_tokens": 22683
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 3343
+        }
+      },
+      "elapsed_ms": 25440
+    }
+  ]
+}

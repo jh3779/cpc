@@ -13,10 +13,13 @@ from fastapi.testclient import TestClient
 from server_guard import api, course_settings_api
 from server_guard.course_budget import KST, CourseBudgets
 from server_guard.course_settings import CourseConflict, CourseNotFound, CourseSettings, InvalidCourse, checked
+from server_guard.db import Duplicate
+from server_guard.org_audit import ResultUnknown
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
+from test_org_members import _break_first, log  # noqa: F401 — fixture
 from test_web_auth import A, B, browser, login, site  # noqa: F401 — fixture
 
-ALICE = A[0]
+ALICE, BOB = A[0], B[0]
 FIRST = {"name": "1기", "starts_on": "2027-01-04", "ends_on": "2027-03-26", "budget_limit_usd": "1000.50"}
 
 
@@ -24,12 +27,29 @@ def setting(**changed):
     return checked(**{**FIRST, **changed})
 
 
+class Settings(CourseSettings):
+    """따로 적지 않으면 alice가 요청한다."""
+
+    def create(self, institution_id, new, *, github_id=ALICE):
+        return super().create(institution_id, new, github_id=github_id)
+
+    def change(self, institution_id, course_id, new, *, version, github_id=ALICE):
+        return super().change(institution_id, course_id, new, version=version, github_id=github_id)
+
+
 @pytest.fixture
-def settings(db):  # noqa: F811
+def settings(db, log):  # noqa: F811
+    """alice는 세 기관의 담당이고, bob은 org의 교육생이다."""
     with db.transaction() as tx:
+        for github_id in (ALICE, BOB):
+            tx.insert("users", github_id=github_id, revoke_epoch=0, link_version=0)
         for org, mode in (("org", "academy"), ("org2", None), ("solo", "personal")):
             tx.insert("institutions", institution_id=org, mode=mode)
-    return CourseSettings(db)
+            tx.insert("members", member_id=f"mem_{org}", institution_id=org, github_id=ALICE, role="institution_manager",
+                      status="active", membership_version=1)
+        tx.insert("members", member_id="mem_bob", institution_id="org", github_id=BOB, role="student", status="active",
+                  membership_version=1)
+    return Settings(db, log)
 
 
 def row(db, course_id):  # noqa: F811
@@ -161,6 +181,240 @@ def test_the_saved_budget_and_period_are_what_the_calculation_reads(settings, db
     assert (course.start, course.end) == (datetime(2027, 1, 4, tzinfo=KST), datetime(2027, 3, 27, tzinfo=KST))
 
 
+# ---- 변경 기록 ----
+WHO = {"actor_id": "mem_org", "actor_role": "institution_manager", "institution_id": "org"}
+
+
+def records(log):  # noqa: F811
+    assert log.verify() == [] and {(e["event"], e["actor"]) for e in log.entries} <= {("org_changed", "human")}
+    return [(e["code"], e["details"]) for e in log.entries]
+
+
+def attempts(log):  # noqa: F811
+    """저장 시도마다 남은 코드들, 시도한 순서로."""
+    assert all(e["request_id"] for e in log.entries)
+    return [[e["code"] for e in log.for_request(number)] for number in dict.fromkeys(e["request_id"] for e in log.entries)]
+
+
+def update(db, statement, *params):  # noqa: F811
+    with db.transaction() as tx:
+        tx.execute(statement, params)
+
+
+def test_a_new_course_leaves_who_and_what_was_set(settings, log):  # noqa: F811
+    made, undecided = settings.create("org", setting()), settings.create("org", setting(name="2기", budget_limit_usd=None))
+    dates = {"starts_on_before": None, "starts_on_after": "2027-01-04", "ends_on_before": None, "ends_on_after": "2027-03-26"}
+    assert records(log) == [
+        ("course_created", {**WHO, "course_id": made.course_id, **dates, "budget_limit_usd_before": None, "budget_limit_usd_after": "1000.5"}),
+        ("course_created", {**WHO, "course_id": undecided.course_id, **dates})]
+
+
+@pytest.mark.parametrize("changed,left", [
+    ({"budget_limit_usd": "2000"}, {"budget_limit_usd_before": "1000.5", "budget_limit_usd_after": "2000"}),
+    ({"starts_on": "2027-01-05"}, {"starts_on_before": "2027-01-04", "starts_on_after": "2027-01-05"}),
+    ({"ends_on": "2027-04-30"}, {"ends_on_before": "2027-03-26", "ends_on_after": "2027-04-30"}),
+    ({"name": "홍길동 과정"}, {"name_changed": True})])
+def test_a_change_leaves_only_what_changed(settings, log, changed, left):  # noqa: F811
+    first = settings.create("org", setting())
+    settings.change("org", first.course_id, setting(**changed), version=first.version)
+    assert records(log)[1:] == [("course_changed", {**WHO, "course_id": first.course_id, **left})]
+    assert "1기" not in log.path.read_text() and "홍길동" not in log.path.read_text()
+
+
+def test_saving_the_same_values_leaves_nothing(settings, log):  # noqa: F811
+    first = settings.create("org", setting())
+    assert settings.change("org", first.course_id, setting(budget_limit_usd="1000.500"), version=first.version) == first
+    assert len(records(log)) == 1
+
+
+def test_a_refused_request_leaves_nothing(settings, log):  # noqa: F811
+    first = settings.create("org", setting())
+    for refused in (lambda: settings.create("org", setting()), lambda: settings.create("solo", setting()),
+                    lambda: settings.change("org", first.course_id, setting(name="x"), version="old"),
+                    lambda: settings.change("org", first.course_id, setting(budget_limit_usd=None), version=first.version)):
+        with pytest.raises(CourseConflict):
+            refused()
+    assert len(records(log)) == 1
+
+
+@pytest.mark.parametrize("left", ["status = 'inactive'", "role = 'student'", "role = 'admin'", "role = NULL", "github_id = NULL"])
+def test_someone_no_longer_in_charge_cannot_save(settings, db, log, left):  # noqa: F811
+    first = settings.create("org", setting())
+    update(db, f"UPDATE members SET {left} WHERE member_id = ?", "mem_org")
+    refuses_and_keeps(settings, log, first, ALICE)
+
+
+def refuses_and_keeps(settings, log, first, github_id, org="org"):  # noqa: F811
+    with pytest.raises(CourseNotFound):
+        settings.create(org, setting(name="x"), github_id=github_id)
+    with pytest.raises(CourseNotFound):
+        settings.change(org, first.course_id, setting(name="x"), version=first.version, github_id=github_id)
+    assert settings.of("org") == [first] and len(records(log)) == 1
+
+
+def test_a_student_a_stranger_and_another_spelling_of_the_institution_cannot_save(settings, log):  # noqa: F811
+    first = settings.create("org", setting())
+    refuses_and_keeps(settings, log, first, BOB)
+    refuses_and_keeps(settings, log, first, 999)
+    refuses_and_keeps(settings, log, first, ALICE, org="org ")       # MySQL은 끝의 빈칸을 무시하고 찾는다
+
+
+def test_a_person_removed_while_the_request_waits_cannot_save(settings, db, log):  # noqa: F811
+    """담당을 빼는 쪽이 기관 행을 잠근 동안 온 요청은 기다렸다가 거부된다."""
+    first = settings.create("org", setting())
+    with ThreadPoolExecutor(1) as pool:
+        with db.transaction() as tx:
+            tx.one("SELECT institution_id FROM institutions WHERE institution_id = ?" + tx.for_update, ("org",))
+            waiting = pool.submit(settings.change, "org", first.course_id, setting(name="x"), version=first.version)
+            with pytest.raises(TimeoutError):
+                waiting.result(timeout=0.5)
+            tx.execute("UPDATE members SET status = 'inactive' WHERE member_id = ?", ("mem_org",))
+        with pytest.raises(CourseNotFound):
+            waiting.result(timeout=10)
+    assert settings.of("org") == [first] and len(records(log)) == 1
+
+
+@pytest.fixture(params=["create", "change"])
+def write(request, settings):
+    """과정을 만들거나 고치는 요청 하나. (요청, 남는 코드, 저장 전 이름들)."""
+    if request.param == "create":
+        return lambda: settings.create("org", setting(name="새 이름")), "course_created", []
+    first = settings.create("org", setting())
+    return lambda: settings.change("org", first.course_id, setting(name="새 이름"), version=first.version), "course_changed", ["1기"]
+
+
+def names(settings):
+    return [course.name for course in settings.of("org")]
+
+
+def test_what_cannot_be_recorded_is_not_saved(write, settings, log, monkeypatch):  # noqa: F811
+    call, _, before = write
+
+    def full(*_, **__):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(log, "append", full)
+    with pytest.raises(OSError):
+        call()
+    assert names(settings) == before
+
+
+def test_without_a_record_book_nothing_is_saved(settings, db):  # noqa: F811
+    first = settings.create("org", setting())
+    with pytest.raises(RuntimeError):
+        Settings(db).create("org", setting(name="x"))
+    with pytest.raises(RuntimeError):
+        Settings(db).change("org", first.course_id, setting(name="x"), version=first.version)
+    assert Settings(db).of("org") == [first]
+
+
+def test_a_record_of_a_course_that_was_not_saved_is_cancelled(write, settings, db, log, monkeypatch):  # noqa: F811
+    call, code, before = write
+    restore = _break_first(db, monkeypatch, after_commit=False)
+    with pytest.raises(RuntimeError, match="commit failed"):
+        call()
+    restore()
+    (wrote, details), (then, cancelled) = records(log)[-2:]
+    assert (wrote, then, cancelled) == (code, "cancelled", {**details, "of_code": code}) and names(settings) == before
+    assert attempts(log)[len(before):] == [[code, "cancelled"]]
+
+
+def test_a_connection_lost_right_after_saving_is_a_success(write, settings, db, log, monkeypatch):  # noqa: F811
+    call, code, before = write
+    restore = _break_first(db, monkeypatch, after_commit=True)
+    saved = call()
+    restore()
+    assert settings.of("org") == [saved] and saved.name == "새 이름"
+    assert [c for c, _ in records(log)][len(before):] == [code]
+
+
+@pytest.mark.parametrize("after_commit", [True, False])
+def test_when_the_database_cannot_be_read_again_the_result_is_unknown(write, settings, db, log, monkeypatch, after_commit):  # noqa: F811
+    call, code, before = write
+    restore = _break_first(db, monkeypatch, after_commit=after_commit, then_down=True)
+    with pytest.raises(ResultUnknown, match="다시 불러와"):
+        call()
+    restore()
+    assert names(settings) == (["새 이름"] if after_commit else before)
+    assert [c for c, _ in records(log)][len(before):] == [code, "result_unknown"]
+    assert attempts(log)[len(before):] == [[code, "result_unknown"]]
+
+
+@pytest.mark.parametrize("error", [lambda text: RuntimeError(1213, text), Duplicate], ids=["deadlock", "duplicate"])
+def test_a_clash_is_cancelled_and_saved_once_again(write, settings, db, log, monkeypatch, error):  # noqa: F811
+    call, code, before = write
+    restore = _break_first(db, monkeypatch, after_commit=False, error=error)
+    saved = call()
+    restore()
+    assert settings.of("org") == [saved] and [c for c, _ in records(log)][len(before):] == [code, "cancelled", code]
+    assert attempts(log)[len(before):] == [[code, "cancelled"], [code]]
+
+
+def test_a_clash_that_does_not_end_is_given_up(write, settings, log, monkeypatch):  # noqa: F811
+    call, code, before = write
+    real = log.append
+
+    def clash(*args, **kwargs):
+        real(*args, **kwargs)
+        if kwargs["code"] == code:
+            raise RuntimeError(1213, "deadlock")
+
+    monkeypatch.setattr(log, "append", clash)
+    with pytest.raises(RuntimeError, match="deadlock"):
+        call()
+    assert names(settings) == before and [c for c, _ in records(log)][len(before):] == [code, "cancelled"] * 5
+    assert attempts(log)[len(before):] == [[code, "cancelled"]] * 5
+
+
+def test_when_even_the_cancel_cannot_be_recorded_the_first_error_is_told(write, settings, db, log, monkeypatch):  # noqa: F811
+    call, code, before = write
+    real, restore = log.append, _break_first(db, monkeypatch, after_commit=False)
+
+    def full(*args, **kwargs):
+        if kwargs["code"] == "cancelled":
+            raise OSError("disk full")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(log, "append", full)
+    with pytest.raises(RuntimeError, match="commit failed"):
+        call()
+    restore()
+    assert names(settings) == before and [c for c, _ in records(log)][len(before):] == [code]
+
+
+def test_a_change_someone_else_changed_again_is_unknown(settings, db, log, monkeypatch):  # noqa: F811
+    first = settings.create("org", setting())
+    restore, look = _break_first(db, monkeypatch, after_commit=True), settings._now
+
+    def changed_again(*args):
+        update(db, "UPDATE courses SET budget_limit_usd = '7' WHERE course_id = ?", first.course_id)
+        return look(*args)
+
+    monkeypatch.setattr(settings, "_now", changed_again)
+    with pytest.raises(ResultUnknown):
+        settings.change("org", first.course_id, setting(budget_limit_usd="5"), version=first.version)
+    restore()
+    assert [c for c, _ in records(log)] == ["course_created", "course_changed", "result_unknown"]
+
+
+def test_an_unknown_result_points_to_its_own_attempt(settings, db, log, monkeypatch):  # noqa: F811
+    """저장하지 못한 요청이 결과를 확인하기 전에 다른 탭이 이름을 바꾸면, 내용이 같은 두 줄을 시도 번호로 가린다."""
+    first = settings.create("org", setting())
+    restore, look = _break_first(db, monkeypatch, after_commit=False), settings._now
+
+    def other_tab_saved(*args):
+        monkeypatch.setattr(settings, "_now", look)
+        settings.change("org", first.course_id, setting(name="둘째 탭"), version=first.version)
+        return look(*args)
+
+    monkeypatch.setattr(settings, "_now", other_tab_saved)
+    with pytest.raises(ResultUnknown):
+        settings.change("org", first.course_id, setting(name="첫 탭"), version=first.version)
+    restore()
+    assert [c for c, _ in records(log)][1:] == ["course_changed", "course_changed", "result_unknown"] and names(settings) == ["둘째 탭"]
+    assert attempts(log)[1:] == [["course_changed", "result_unknown"], ["course_changed"]]
+
+
 # ---- 경로 ----
 PATH = "/api/org/org/courses"
 
@@ -238,6 +492,26 @@ def test_without_a_current_login_nothing_is_saved(settings, user, revoked, statu
     app = FastAPI()
     app.include_router(course_settings_api.router(lambda: settings, lambda: lambda *_: True, lambda _: user, require_current))
     assert TestClient(app).post(PATH, json=FIRST).status_code == status and len(settings.of("org")) == (status == 200)
+
+
+def test_the_record_names_the_person_who_is_logged_in(web, db, log, monkeypatch):  # noqa: F811
+    _, b = web
+    monkeypatch.setattr(api, "MANAGES_ORG", lambda *_: True)
+    assert b.post(PATH, json=FIRST).status_code == 404               # 담당 확인이 그렇다고 해도 저장할 때 다시 본다
+    update(db, "UPDATE members SET role = 'institution_manager' WHERE member_id = ?", "mem_bob")
+    made = b.post(PATH, json=FIRST).json()
+    assert b.post(f"{PATH}/{made['course_id']}", json={**FIRST, "name": "x", "version": made["version"]}).status_code == 200
+    assert [(code, details["actor_id"]) for code, details in records(log)] == [("course_created", "mem_bob"), ("course_changed", "mem_bob")]
+
+
+def test_an_unknown_result_asks_to_look_again(web, settings, monkeypatch, caplog):
+    def unknown(*_, **__):
+        raise ResultUnknown("과정 목록을 다시 불러와 확인해 주세요.") from ConnectionError("secret-host")
+
+    monkeypatch.setattr(settings, "create", unknown)
+    answer = web[0].post(PATH, json=FIRST)
+    assert (answer.status_code, answer.json()["detail"]) == (503, "과정 목록을 다시 불러와 확인해 주세요.")
+    assert "ConnectionError" in caplog.text and "secret-host" not in answer.text + caplog.text
 
 
 def test_a_failure_does_not_show_its_text(web, monkeypatch, caplog):

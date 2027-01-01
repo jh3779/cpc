@@ -89,9 +89,9 @@ def _disabled_natural_language_service() -> NaturalLanguageService:
 
 @asynccontextmanager
 async def _lifespan(application: FastAPI):
-    service = _natural_language_service_from_env() if os.environ.get(
-        "SERVER_GUARD_NATURAL_LANGUAGE_ENABLED"
-    ) == "1" else _disabled_natural_language_service()
+    _close_lost_watches()
+    service = (_natural_language_service_from_env() if os.environ.get("SERVER_GUARD_NATURAL_LANGUAGE_ENABLED") == "1"
+               else _disabled_natural_language_service())
     application.state.natural_language_service = service
     try:
         yield
@@ -1763,7 +1763,7 @@ def _close_lost_watches() -> None:
         OPS_WATCH.close_backend("engine")
 
 
-_close_lost_watches()
+# 위 함수는 서버가 뜰 때 부른다(`_lifespan`). 여기서 부르면 설치 전에 불러와 보기만 해도, 같은 DB를 쓰는 떠 있는 서버의 감시가 멈춘다.
 if BACKEND.deploy is not None:
     BACKEND.deploy.follow_removals(_close_watch)                           # 배포를 되돌리면 그 저장소를 더 확인하지 않는다
 

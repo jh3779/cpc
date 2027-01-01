@@ -10,11 +10,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .ops_connect import ConnectError
 from .ops_watch import Conflict, NotFound, OpsWatchStore
-from .web_history import ENV_WEB_DB
+from .web_history import ENV_WEB_DB, shared_database
 
 
 def store_from_env() -> OpsWatchStore | None:
-    """`SERVER_GUARD_WEB_DB`를 줄 때만 저장한다(`web_history`와 같은 파일)."""
+    """`web_history`와 같은 곳에 저장한다: 공용 DB나 `SERVER_GUARD_WEB_DB` 파일. 둘 다 없으면 저장하지 않는다."""
+    database = shared_database(os.environ)
+    if database is not None:
+        return OpsWatchStore(database=database)
     raw = os.environ.get(ENV_WEB_DB, "").strip()
     return OpsWatchStore(Path(raw)) if raw else None
 

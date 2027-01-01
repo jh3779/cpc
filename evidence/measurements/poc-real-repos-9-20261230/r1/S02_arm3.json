@@ -1,0 +1,1624 @@
+{
+  "schema_version": "draft-1",
+  "case_id": "S02",
+  "arm": 3,
+  "commit": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "service_root": "backend",
+  "rule_version": "fd61870c9b168a5a3f4c4e08de187e1c34022de2",
+  "model_config": "gpt-6-luna",
+  "run_status": "success",
+  "stop_reason": null,
+  "errors": [
+    {
+      "code": "too_large",
+      "path": "main.py",
+      "role": "language"
+    },
+    {
+      "code": "too_large",
+      "path": "main.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "ai_chat.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "benchmark.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "database.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "decompiler.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/analyst_intel.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/android_analyzer.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/canonical_finding.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/cert_analyzer.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/chain_analyzer.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/cicd_intel.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/code_analyzer.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/code_rules.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/common.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/cve_mapper.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/elf_analyzer.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/evidence_scanner.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/finding_model.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/flutter_analyzer.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/ios_analyzer.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/lief_analyzer.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/network_intel.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/posture_analyzer.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/react_native_analyzer.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/secret_intel.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/security_controls.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/string_analyzer.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/taint_analyzer.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/tracker_db.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/workspaces.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "report/compliance_pdf.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "report/pdf_generator.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/attack_chains/engine.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/detection_sources/apkleaks_patterns.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/evidence/engine.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/evidence_selection/engine.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/ownership/engine.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/ownership/fingerprints.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/secret_intelligence/engine.py",
+      "role": "entrypoint"
+    },
+    {
+      "code": "too_large",
+      "path": "ai_chat.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "benchmark.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "database.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "decompiler.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "main.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/analyst_intel.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/android_analyzer.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/canonical_finding.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/cert_analyzer.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/chain_analyzer.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/cicd_intel.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/code_analyzer.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/code_rules.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/common.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/cve_mapper.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/elf_analyzer.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/evidence_scanner.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/finding_model.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/flutter_analyzer.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/ios_analyzer.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/lief_analyzer.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/network_intel.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/posture_analyzer.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/react_native_analyzer.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/secret_intel.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/security_controls.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/string_analyzer.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/taint_analyzer.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/tracker_db.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/workspaces.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "report/compliance_pdf.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "report/pdf_generator.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/attack_chains/engine.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/detection_sources/apkleaks_patterns.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/evidence/engine.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/evidence_selection/engine.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/ownership/engine.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/ownership/fingerprints.py",
+      "role": "db_env"
+    },
+    {
+      "code": "too_large",
+      "path": "analyzers/secret_intelligence/engine.py",
+      "role": "db_env"
+    }
+  ],
+  "roles": {
+    "language": {
+      "run_status": "success",
+      "stop_reason": null,
+      "calls": 4,
+      "input_tokens": 10862,
+      "output_tokens": 499,
+      "elapsed_ms": 6384,
+      "tool_calls": 2,
+      "tool_calls_rejected": 0
+    },
+    "entrypoint": {
+      "run_status": "success",
+      "stop_reason": null,
+      "calls": 4,
+      "input_tokens": 12849,
+      "output_tokens": 1385,
+      "elapsed_ms": 10770,
+      "tool_calls": 5,
+      "tool_calls_rejected": 0
+    },
+    "db_env": {
+      "run_status": "success",
+      "stop_reason": null,
+      "calls": 6,
+      "input_tokens": 89142,
+      "output_tokens": 4266,
+      "elapsed_ms": 27369,
+      "tool_calls": 16,
+      "tool_calls_rejected": 0
+    },
+    "build_run": {
+      "run_status": "success",
+      "stop_reason": null,
+      "calls": 3,
+      "input_tokens": 6027,
+      "output_tokens": 403,
+      "elapsed_ms": 6009,
+      "tool_calls": 1,
+      "tool_calls_rejected": 0
+    }
+  },
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 61,
+          "line_end": 61
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 61,
+          "line_end": 61
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "3.11",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": "docker_base_image"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "fastapi",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "requirements.txt",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "module_not_found"
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 9005,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 61,
+          "line_end": 61
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "ANTHROPIC_API_KEY",
+          "evidence": [
+            {
+              "path": "ai_enrichment.py",
+              "line_start": 39,
+              "line_end": 40
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_ADMIN_PASSWORD",
+          "evidence": [
+            {
+              "path": "auth.py",
+              "line_start": 141,
+              "line_end": 141
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_ADMIN_USERNAME",
+          "evidence": [
+            {
+              "path": "auth.py",
+              "line_start": 140,
+              "line_end": 140
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_AI_MODEL",
+          "evidence": [
+            {
+              "path": "ai_enrichment.py",
+              "line_start": 33,
+              "line_end": 33
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_AI_PROVIDER",
+          "evidence": [
+            {
+              "path": "analyzers/providers/__init__.py",
+              "line_start": 44,
+              "line_end": 44
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_BENCHMARK",
+          "evidence": [
+            {
+              "path": "analyzers/cloud_intel.py",
+              "line_start": 70,
+              "line_end": 72
+            },
+            {
+              "path": "analyzers/secret_validators/__init__.py",
+              "line_start": 66,
+              "line_end": 68
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_CORPUS_TEXT_BUDGET_MB",
+          "evidence": [
+            {
+              "path": "analyzers/source_corpus.py",
+              "line_start": 62,
+              "line_end": 62
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_DATA_DIR",
+          "evidence": [
+            {
+              "path": "ai_actions.py",
+              "line_start": 34,
+              "line_end": 34
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_DISABLE_LIVE_CHECKS",
+          "evidence": [
+            {
+              "path": "analyzers/cloud_correlation.py",
+              "line_start": 65,
+              "line_end": 68
+            },
+            {
+              "path": "analyzers/cloud_intel.py",
+              "line_start": 70,
+              "line_end": 72
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_ENABLE_CLOUD_CORRELATION",
+          "evidence": [
+            {
+              "path": "analyzers/cloud_correlation.py",
+              "line_start": 68,
+              "line_end": 68
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_ENABLE_CLOUD_INTELLIGENCE",
+          "evidence": [
+            {
+              "path": "analyzers/cloud_intel.py",
+              "line_start": 68,
+              "line_end": 72
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_ENABLE_SECRET_VALIDATION",
+          "evidence": [
+            {
+              "path": "analyzers/secret_validators/__init__.py",
+              "line_start": 64,
+              "line_end": 68
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_JWT_EXPIRE_HOURS",
+          "evidence": [
+            {
+              "path": "auth.py",
+              "line_start": 68,
+              "line_end": 68
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_JWT_SECRET",
+          "evidence": [
+            {
+              "path": "auth.py",
+              "line_start": 67,
+              "line_end": 67
+            },
+            {
+              "path": "auth.py",
+              "line_start": 74,
+              "line_end": 76
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_PERSIST_BINARY_READ_BYTES",
+          "evidence": [
+            {
+              "path": "analyzers/scan_storage.py",
+              "line_start": 33,
+              "line_end": 33
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_PERSIST_MAX_BINARY_BYTES",
+          "evidence": [
+            {
+              "path": "analyzers/scan_storage.py",
+              "line_start": 32,
+              "line_end": 32
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_PERSIST_MAX_BYTES",
+          "evidence": [
+            {
+              "path": "analyzers/scan_storage.py",
+              "line_start": 26,
+              "line_end": 26
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_PERSIST_MAX_FILES",
+          "evidence": [
+            {
+              "path": "analyzers/scan_storage.py",
+              "line_start": 25,
+              "line_end": 25
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_SCAN_DIR",
+          "evidence": [
+            {
+              "path": "analyzers/scan_storage.py",
+              "line_start": 21,
+              "line_end": 21
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_SCAN_TTL",
+          "evidence": [
+            {
+              "path": "analyzers/scan_storage.py",
+              "line_start": 34,
+              "line_end": 34
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_SEMGREP_CONFIG_FILE",
+          "evidence": [
+            {
+              "path": "analyzers/sast/config.py",
+              "line_start": 93,
+              "line_end": 93
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_SEMGREP_DISABLE_PACKS",
+          "evidence": [
+            {
+              "path": "analyzers/sast/config.py",
+              "line_start": 107,
+              "line_end": 108
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_SEMGREP_EXTRA_CONFIG",
+          "evidence": [
+            {
+              "path": "analyzers/sast/config.py",
+              "line_start": 144,
+              "line_end": 145
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_SEMGREP_FILE_TIMEOUT",
+          "evidence": [
+            {
+              "path": "analyzers/sast/semgrep_adapter.py",
+              "line_start": 30,
+              "line_end": 30
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_SEMGREP_MAX_FINDINGS",
+          "evidence": [
+            {
+              "path": "analyzers/sast/semgrep_adapter.py",
+              "line_start": 31,
+              "line_end": 31
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_SEMGREP_PACKS",
+          "evidence": [
+            {
+              "path": "analyzers/sast/config.py",
+              "line_start": 107,
+              "line_end": 108
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_SEMGREP_TIMEOUT",
+          "evidence": [
+            {
+              "path": "analyzers/sast/semgrep_adapter.py",
+              "line_start": 29,
+              "line_end": 29
+            }
+          ]
+        },
+        {
+          "value": "CORTEX_WEBHOOKS_ALLOW_INTERNAL",
+          "evidence": [
+            {
+              "path": "webhooks.py",
+              "line_start": 46,
+              "line_end": 46
+            }
+          ]
+        },
+        {
+          "value": "DEEPSEEK_API_KEY",
+          "evidence": [
+            {
+              "path": "analyzers/providers/deepseek.py",
+              "line_start": 23,
+              "line_end": 23
+            },
+            {
+              "path": "analyzers/providers/base.py",
+              "line_start": 133,
+              "line_end": 138
+            }
+          ]
+        },
+        {
+          "value": "GEMINI_API_KEY",
+          "evidence": [
+            {
+              "path": "analyzers/providers/gemini.py",
+              "line_start": 15,
+              "line_end": 15
+            },
+            {
+              "path": "analyzers/providers/base.py",
+              "line_start": 133,
+              "line_end": 138
+            }
+          ]
+        },
+        {
+          "value": "OLLAMA_HOST",
+          "evidence": [
+            {
+              "path": "analyzers/providers/ollama.py",
+              "line_start": 20,
+              "line_end": 20
+            }
+          ]
+        },
+        {
+          "value": "OPENAI_API_KEY",
+          "evidence": [
+            {
+              "path": "analyzers/providers/openai.py",
+              "line_start": 16,
+              "line_end": 16
+            },
+            {
+              "path": "analyzers/providers/base.py",
+              "line_start": 133,
+              "line_end": 138
+            }
+          ]
+        },
+        {
+          "value": "VIRUSTOTAL_API_KEY",
+          "evidence": [
+            {
+              "path": "analyzers/virustotal.py",
+              "line_start": 50,
+              "line_end": 50
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "ai_actions.py",
+          "line_start": 34,
+          "line_end": 34
+        },
+        {
+          "path": "analyzers/cloud_intel.py",
+          "line_start": 64,
+          "line_end": 72
+        },
+        {
+          "path": "analyzers/cloud_correlation.py",
+          "line_start": 63,
+          "line_end": 68
+        },
+        {
+          "path": "analyzers/providers/base.py",
+          "line_start": 133,
+          "line_end": 138
+        },
+        {
+          "path": "analyzers/sast/config.py",
+          "line_start": 83,
+          "line_end": 108
+        },
+        {
+          "path": "auth.py",
+          "line_start": 66,
+          "line_end": 76
+        }
+      ],
+      "reason": "incomplete_scan"
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "sqlite",
+          "evidence": [
+            {
+              "path": "auth.py",
+              "line_start": 93,
+              "line_end": 99
+            },
+            {
+              "path": "ai_actions.py",
+              "line_start": 43,
+              "line_end": 43
+            },
+            {
+              "path": "ai_enrichment.py",
+              "line_start": 51,
+              "line_end": 51
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "auth.py",
+          "line_start": 93,
+          "line_end": 99
+        },
+        {
+          "path": "ai_actions.py",
+          "line_start": 43,
+          "line_end": 43
+        },
+        {
+          "path": "ai_enrichment.py",
+          "line_start": 51,
+          "line_end": 51
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "pip",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 36,
+          "line_end": 36
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_build_command"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "uvicorn",
+          "main:app",
+          "--host",
+          "0.0.0.0",
+          "--port",
+          "9005"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 61,
+          "line_end": 61
+        }
+      ],
+      "reason": null
+    }
+  },
+  "measurements": {
+    "elapsed_ms": 50532,
+    "cpu_ms": 4714,
+    "max_memory_mb": 63.1,
+    "github_api_calls": 0,
+    "modules": [
+      {
+        "role": "language",
+        "module": "llm",
+        "calls": 4,
+        "elapsed_ms": 6372.9,
+        "cpu_ms": 26.6
+      },
+      {
+        "role": "language",
+        "module": "analyze_stack",
+        "calls": 1,
+        "elapsed_ms": 5.0,
+        "cpu_ms": 5.0
+      },
+      {
+        "role": "language",
+        "module": "list_files",
+        "calls": 1,
+        "elapsed_ms": 3.2,
+        "cpu_ms": 3.2
+      },
+      {
+        "role": "language",
+        "module": "read_file",
+        "calls": 1,
+        "elapsed_ms": 1.7,
+        "cpu_ms": 1.7
+      },
+      {
+        "role": "entrypoint",
+        "module": "llm",
+        "calls": 4,
+        "elapsed_ms": 9306.1,
+        "cpu_ms": 32.7
+      },
+      {
+        "role": "entrypoint",
+        "module": "analyze_entry_port",
+        "calls": 1,
+        "elapsed_ms": 0.8,
+        "cpu_ms": 0.8
+      },
+      {
+        "role": "entrypoint",
+        "module": "list_files",
+        "calls": 1,
+        "elapsed_ms": 2.9,
+        "cpu_ms": 2.9
+      },
+      {
+        "role": "entrypoint",
+        "module": "read_file",
+        "calls": 1,
+        "elapsed_ms": 1.2,
+        "cpu_ms": 1.2
+      },
+      {
+        "role": "entrypoint",
+        "module": "search_files",
+        "calls": 3,
+        "elapsed_ms": 1457.8,
+        "cpu_ms": 1457.8
+      },
+      {
+        "role": "db_env",
+        "module": "llm",
+        "calls": 6,
+        "elapsed_ms": 24270.3,
+        "cpu_ms": 53.6
+      },
+      {
+        "role": "db_env",
+        "module": "analyze_env_db",
+        "calls": 1,
+        "elapsed_ms": 204.7,
+        "cpu_ms": 204.7
+      },
+      {
+        "role": "db_env",
+        "module": "search_files",
+        "calls": 6,
+        "elapsed_ms": 2843.2,
+        "cpu_ms": 2836.7
+      },
+      {
+        "role": "db_env",
+        "module": "read_file",
+        "calls": 9,
+        "elapsed_ms": 42.9,
+        "cpu_ms": 43.0
+      },
+      {
+        "role": "db_env",
+        "module": "list_files",
+        "calls": 1,
+        "elapsed_ms": 0.3,
+        "cpu_ms": 0.3
+      },
+      {
+        "role": "build_run",
+        "module": "llm",
+        "calls": 3,
+        "elapsed_ms": 6001.1,
+        "cpu_ms": 26.0
+      },
+      {
+        "role": "build_run",
+        "module": "analyze_build_run",
+        "calls": 1,
+        "elapsed_ms": 4.3,
+        "cpu_ms": 4.3
+      },
+      {
+        "role": "build_run",
+        "module": "read_file",
+        "calls": 1,
+        "elapsed_ms": 3.2,
+        "cpu_ms": 3.2
+      }
+    ],
+    "parallel_estimate_ms": 27369
+  },
+  "usage": {
+    "calls": 17,
+    "input_tokens": 118880,
+    "output_tokens": 6553,
+    "cost_usd": 0.0181365,
+    "unmeasured_calls": 0,
+    "tool_calls": 24,
+    "tool_calls_rejected": 0
+  },
+  "llm_calls": [
+    {
+      "call_id": "1ef1742a69d64cddaff81a89a9ddd706",
+      "role": "language",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:30:52.047118+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "b03f2d135ea92019d85f90a5a68d9d2f2e626531d6548481f1abaf5b769d58cc",
+      "usage": {
+        "prompt_tokens": 1462,
+        "completion_tokens": 20,
+        "total_tokens": 1482,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1459
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 791
+    },
+    {
+      "call_id": "499e7b1de91a42f4a6a34943d8e0aca0",
+      "role": "language",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:30:54.539305+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "90589538d1f5ce26282f5f7f6cbae88a66985eddde36ea2fbba4a85df32b63d8",
+      "usage": {
+        "prompt_tokens": 1776,
+        "completion_tokens": 62,
+        "total_tokens": 1838,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 314,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 314
+          },
+          "cached_tokens": 1459
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 37
+        }
+      },
+      "elapsed_ms": 2479
+    },
+    {
+      "call_id": "108c556753d34241a3e0bc06f1b5f1d5",
+      "role": "language",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:30:55.682607+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "9ab26133aabcfe5dbe4b656c2598f6bb774f479b238ca6d61e5181f0d0f77a7d",
+      "usage": {
+        "prompt_tokens": 3334,
+        "completion_tokens": 83,
+        "total_tokens": 3417,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 1558,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 1558
+          },
+          "cached_tokens": 1773
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 57
+        }
+      },
+      "elapsed_ms": 1131
+    },
+    {
+      "call_id": "56b41c057d6d41a1a723d108b2e4c4a5",
+      "role": "language",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:30:57.629486+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "2e941dca23a3e3c3868152c1a2918d46ced6c9edd8bec36c9949cbe424fd882b",
+      "usage": {
+        "prompt_tokens": 4290,
+        "completion_tokens": 334,
+        "total_tokens": 4624,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 956,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 956
+          },
+          "cached_tokens": 3331
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 154
+        }
+      },
+      "elapsed_ms": 1937
+    },
+    {
+      "call_id": "71e9a118a4a4405293c7e08ee8207bcc",
+      "role": "entrypoint",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:30:58.156056+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "68e9955b6a4bc16ff1936943d93743159d3044f47b6cea987d89243076e723af",
+      "usage": {
+        "prompt_tokens": 1421,
+        "completion_tokens": 21,
+        "total_tokens": 1442,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1418
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 515
+    },
+    {
+      "call_id": "b9c231cecbfd474c94d067695a24cff4",
+      "role": "entrypoint",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:30:59.436839+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "ba988a37aae4b4927bd57c56cb5fc8cda8d1420afea902f95530bf7deeff2509",
+      "usage": {
+        "prompt_tokens": 1587,
+        "completion_tokens": 159,
+        "total_tokens": 1746,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 166,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 166
+          },
+          "cached_tokens": 1418
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 88
+        }
+      },
+      "elapsed_ms": 1272
+    },
+    {
+      "call_id": "93bfd6c54fc946c9ade53a09785b5781",
+      "role": "entrypoint",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:31:03.282647+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "104247a8187b725ddd42a03f935e8707475f5318be209209a457609382a4980b",
+      "usage": {
+        "prompt_tokens": 3436,
+        "completion_tokens": 611,
+        "total_tokens": 4047,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 1849,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 1849
+          },
+          "cached_tokens": 1584
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 516
+        }
+      },
+      "elapsed_ms": 3835
+    },
+    {
+      "call_id": "f14c64677eb0401e85e11fd915e15fae",
+      "role": "entrypoint",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:31:08.399590+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "0fe6c5916c6986b8d1d6ee256d2876833341fd375566d7fb90efd7fbab404d3a",
+      "usage": {
+        "prompt_tokens": 6405,
+        "completion_tokens": 594,
+        "total_tokens": 6999,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 2969,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 2969
+          },
+          "cached_tokens": 3433
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 511
+        }
+      },
+      "elapsed_ms": 3649
+    },
+    {
+      "call_id": "7bb44258ade44c70b7ce636bac4cb222",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:31:08.952445+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "314abc735daccba2a9227bbdc6a0ec05187755927ef0c380d281b63c6700781b",
+      "usage": {
+        "prompt_tokens": 1617,
+        "completion_tokens": 21,
+        "total_tokens": 1638,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1614
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 543
+    },
+    {
+      "call_id": "2dacde73ac894d8a859c849e03f137fc",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:31:10.980053+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "ef4454273e01453ebc4ed2f35c5cdda9765d35a59997a027095103366f3ac958",
+      "usage": {
+        "prompt_tokens": 4325,
+        "completion_tokens": 260,
+        "total_tokens": 4585,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 2708,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 2708
+          },
+          "cached_tokens": 1614
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 157
+        }
+      },
+      "elapsed_ms": 1811
+    },
+    {
+      "call_id": "1bffe880439b4b93859cb189633aae00",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:31:16.315641+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "59cbc07a55fdd8fccb83ced6d2c6754818fbab6185aee26218e7adc110d335b6",
+      "usage": {
+        "prompt_tokens": 9649,
+        "completion_tokens": 577,
+        "total_tokens": 10226,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 5324,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 5324
+          },
+          "cached_tokens": 4322
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 400
+        }
+      },
+      "elapsed_ms": 3431
+    },
+    {
+      "call_id": "cf83ff421e6a498cb193a65f71591054",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:31:18.963722+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "c8cc06dc398153fa5e402c43c531d53c7a951d093d804e7fc431c2c507fe94c4",
+      "usage": {
+        "prompt_tokens": 20248,
+        "completion_tokens": 354,
+        "total_tokens": 20602,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 10599,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 10599
+          },
+          "cached_tokens": 9646
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 211
+        }
+      },
+      "elapsed_ms": 2613
+    },
+    {
+      "call_id": "a5f3d547fde8477b9cea770767e1587c",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:31:24.891844+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "049d0254672a8d9d907ffd9826bdf7849fe22ccaa415e5b3f173acbd59bc3efa",
+      "usage": {
+        "prompt_tokens": 26214,
+        "completion_tokens": 500,
+        "total_tokens": 26714,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 5966,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 5966
+          },
+          "cached_tokens": 20245
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 459
+        }
+      },
+      "elapsed_ms": 4951
+    },
+    {
+      "call_id": "914c646254f546bcb630f8269fe0418e",
+      "role": "db_env",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:31:35.760391+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "4219ecdbf58cbef0cfa96486ec7f0dc01e07ed3ff5be27b08449a30b06bf6042",
+      "usage": {
+        "prompt_tokens": 27089,
+        "completion_tokens": 2554,
+        "total_tokens": 29643,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 875,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 875
+          },
+          "cached_tokens": 26211
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 1015
+        }
+      },
+      "elapsed_ms": 10851
+    },
+    {
+      "call_id": "0003b8bd9c054a23858fb8c719ee0ae8",
+      "role": "build_run",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:31:36.809618+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "11cf3027c93b651e1356230f16460c6b341d12aa6e3762bf120e0b1925c6d991",
+      "usage": {
+        "prompt_tokens": 1703,
+        "completion_tokens": 21,
+        "total_tokens": 1724,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 0
+          },
+          "cached_tokens": 1700
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_ms": 1030
+    },
+    {
+      "call_id": "316eadb1120d40c3ba03cdd6374f00fc",
+      "role": "build_run",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:31:39.657531+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "a4db69ca5ca98b0b0d4e3425d8b373e96c31319fbb33ed41aa9ed7b23f9eff82",
+      "usage": {
+        "prompt_tokens": 1962,
+        "completion_tokens": 103,
+        "total_tokens": 2065,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 259,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 259
+          },
+          "cached_tokens": 1700
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 67
+        }
+      },
+      "elapsed_ms": 2833
+    },
+    {
+      "call_id": "15aa816d1443441f944a33b222af9118",
+      "role": "build_run",
+      "status": "ok",
+      "billed": true,
+      "ts": "2026-12-30T10:31:41.778923+00:00",
+      "model_requested": "gpt-6-luna",
+      "model_actual": "gpt-6-luna",
+      "prompt_sha256": "6cc02d2578d759dde98f5e064b200e60f36818e34c70cb72eeb80d21e7ad1720",
+      "usage": {
+        "prompt_tokens": 2362,
+        "completion_tokens": 279,
+        "total_tokens": 2641,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 400,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 400
+          },
+          "cached_tokens": 1959
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 114
+        }
+      },
+      "elapsed_ms": 2106
+    }
+  ]
+}
