@@ -8,7 +8,7 @@
 2. 후보는 제안일 뿐이다 — 승인 없이는 아무것도 지워지지 않는다(응답이 없으면 보류).
 3. 같은 자원을 규칙 제안과 만료 제안이 모두 올리면 덜 파괴적인 쪽 하나만 남는다(중복 제안·삭제 우선 금지).
 4. 실행 중인 만료 서버는 삭제가 아니라 중지부터 제안한다(D-099).
-5. 만료된 스냅샷(볼륨·DB)은 삭제 후보가 아니라 묻는 항목이다 — 삭제 게이트가 누가 만들었는지와 관계없이 거부한다.
+5. 만료된 스냅샷(볼륨·DB)과 DB 서버는 삭제 후보가 아니라 묻는 항목이다 — 정리 흐름에서는 삭제 게이트가 누가 만들었는지와 관계없이 거부한다.
 """
 from __future__ import annotations
 
@@ -186,6 +186,18 @@ def test_only_keep_true_blocks_the_execution():
     s, cloud, ids = approve_with_keep_added_after_the_proposal(
         lambda f: {"vol": f.add_volume(tags=MADE | {"expires": YESTERDAY}, age=D(days=1), data_manifest=MANIFEST)}, add_keep="false")
     assert s.results[ids["vol"]].outcome == "EXECUTED"
+
+
+def test_an_expired_db_server_is_asked_about_and_never_offered_for_deletion():
+    """삭제 게이트는 DB 백업 검사기를 받아야 DB 서버를 허용하는데 정리 흐름은 그것을 넘기지 않는다. 승인해도 거부될 후보를 올리지 않는다."""
+    ids = {}
+
+    def build(f):
+        ids["db"] = f.add_db_instance("db-a", tags=MADE | {"expires": YESTERDAY})
+        return ids
+    cb, _ = make_world(build)
+    item = items_of(cb)[ids["db"]]
+    assert (item.label, item.action, item.reason) == ("ask_owner", "none", "expired_db_instance_manual")
 
 
 def test_expired_snapshots_are_asked_about_and_never_offered_for_deletion():

@@ -262,6 +262,16 @@ def test_a_db_snapshot_hidden_from_the_default_listing_is_found_and_even_when_co
     assert again[snap].reason == "extra_db_snapshot_manual"                                        # #309 2차 자동 리뷰(선택): 함수와 사유 코드를 구분한다
 
 
+def test_a_db_server_is_asked_manually_even_when_confirmed_for_cleanup(monkeypatch):
+    """정리 흐름은 삭제 게이트에 DB 백업 검사기를 넘기지 않아 DB 서버 삭제가 늘 거부된다. 정리로 확인해도 삭제 후보로 올리지 않는다."""
+    w, db, _ = _db_world(monkeypatch)
+    dec = ExtraDecisions(audit=AuditLog(w.clock.now), approvers=frozenset({"owner"}))
+    dec.confirm(next(e for e in find_extra(w.cloud) if e.resource_id == db), "cleanup", "owner")
+    [item] = [i for i in ExtraResourceProposer(dec).propose(w.cloud, w.clock.now(), set()) if i.resource_id == db]
+    assert (item.label, item.action, item.reason) == ("ask_owner", "none", "extra_db_instance_manual")
+    assert STATUS_BY_REASON[item.reason] == "manual"
+
+
 def test_a_volume_snapshot_is_asked_manually_even_when_confirmed_for_cleanup():
     """삭제 게이트는 볼륨 스냅샷도 다루지 않는다. 정리로 확인해도 승인할 수 있는 삭제 후보로 올리지 않는다."""
     w = World()
