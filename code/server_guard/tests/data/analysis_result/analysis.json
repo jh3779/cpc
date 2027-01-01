@@ -1,0 +1,185 @@
+{
+  "schema_version": "phase1-draft-1",
+  "analysis_id": "analysis-01",
+  "revision": 1,
+  "run_status": "partial_failure",
+  "errors": [],
+  "sources": [{"source_id": "src-01", "repository": "example/shop", "ref": "main", "commit": "0000000000000000000000000000000000000000", "root_path": "."}],
+  "coverage": {"truncated": false, "skipped": []},
+  "selected_service_ids": ["svc-01", "svc-02"],
+  "evidence": [
+    {
+      "evidence_id": "ev-c141ca7f28d0",
+      "source_id": "src-01",
+      "path": "backend/app/main.py",
+      "line_start": 3,
+      "line_end": 3,
+      "type": "server_object",
+      "key": "app"
+    },
+    {"evidence_id": "ev-eb4a5b9c1d41", "source_id": "src-01", "path": "frontend/package.json", "line_start": 6, "line_end": 6, "type": "build_command", "key": "scripts.build"},
+    {"evidence_id": "ev-92db72a210e9", "source_id": "src-01", "path": "package.json", "line_start": 5, "line_end": 5, "type": "delegating_script", "key": null},
+    {
+      "evidence_id": "ev-ad2b2b1ab69c",
+      "source_id": "src-01",
+      "path": "docker-compose.yml",
+      "line_start": 3,
+      "line_end": 3,
+      "type": "service_path_reference",
+      "key": null
+    },
+    {
+      "evidence_id": "ev-ca0fb9c9e104",
+      "source_id": "src-01",
+      "path": "backend/app/main.py",
+      "line_start": 12,
+      "line_end": 12,
+      "type": "environment_reference",
+      "key": "PORT"
+    },
+    {
+      "evidence_id": "ev-bda3d5fa13d8",
+      "source_id": "src-01",
+      "path": "backend/app/db.py",
+      "line_start": 5,
+      "line_end": 5,
+      "type": "environment_reference",
+      "key": "DATABASE_URL"
+    },
+    {
+      "evidence_id": "ev-e4b3f6143e09",
+      "source_id": "src-01",
+      "path": "backend/app/auth.py",
+      "line_start": 9,
+      "line_end": 9,
+      "type": "environment_reference",
+      "key": "JWT_SECRET"
+    },
+    {
+      "evidence_id": "ev-934f68e6b5ca",
+      "source_id": "src-01",
+      "path": "backend/app/db.py",
+      "line_start": 8,
+      "line_end": 8,
+      "type": "connection_code",
+      "key": "DATABASE_URL"
+    },
+    {
+      "evidence_id": "ev-94d54e41e5f1",
+      "source_id": "src-01",
+      "path": "backend/requirements.txt",
+      "line_start": 4,
+      "line_end": 4,
+      "type": "dependency",
+      "key": null
+    },
+    {
+      "evidence_id": "ev-a33b203a3511",
+      "source_id": "src-01",
+      "path": "frontend/src/api.ts",
+      "line_start": 5,
+      "line_end": 5,
+      "type": "environment_reference",
+      "key": "VITE_API_URL"
+    }
+  ],
+  "services": [
+    {
+      "service_id": "svc-01",
+      "source_id": "src-01",
+      "service_path": "backend",
+      "name": "backend",
+      "target": {
+        "status": "candidate",
+        "value": null,
+        "candidates": [{"value": {"kind": "module", "name": "app.main:app"}, "evidence_refs": ["ev-c141ca7f28d0"]}],
+        "evidence_refs": [],
+        "reason": "server_code_only"
+      },
+      "role": {"status": "confirmed", "value": "web_app", "candidates": [], "evidence_refs": ["ev-c141ca7f28d0"], "reason": null},
+      "shared_paths": [{"path": "docker-compose.yml", "evidence_refs": ["ev-ad2b2b1ab69c"]}],
+      "alias_refs": [],
+      "run_status": "success",
+      "errors": [],
+      "fields": {
+        "port": {
+          "status": "candidate",
+          "value": null,
+          "candidates": [{"value": {"default": 8000, "env_name": "PORT", "effective": null}, "evidence_refs": ["ev-ca0fb9c9e104"]}],
+          "evidence_refs": [],
+          "reason": "env_default"
+        },
+        "env_names": {
+          "status": "confirmed",
+          "value": ["DATABASE_URL", "JWT_SECRET", "PORT"],
+          "candidates": [],
+          "evidence_refs": ["ev-bda3d5fa13d8", "ev-e4b3f6143e09", "ev-ca0fb9c9e104"],
+          "reason": null
+        }
+      },
+      "needs": {"db": {"status": "confirmed", "value": "required", "candidates": [], "evidence_refs": ["ev-934f68e6b5ca"], "reason": null}},
+      "datastores": [
+        {
+          "datastore_id": "svc-01/db-01",
+          "engine": {"status": "confirmed", "value": "postgres", "candidates": [], "evidence_refs": ["ev-934f68e6b5ca"], "reason": null},
+          "roles": {"status": "confirmed", "value": ["sql"], "candidates": [], "evidence_refs": ["ev-934f68e6b5ca"], "reason": null},
+          "environments": ["production"],
+          "provisioning_intent": "undecided"
+        },
+        {
+          "datastore_id": "svc-01/db-02",
+          "engine": {
+            "status": "candidate",
+            "value": null,
+            "candidates": [{"value": "redis", "evidence_refs": ["ev-94d54e41e5f1"]}],
+            "evidence_refs": [],
+            "reason": "declared_dependency_only"
+          },
+          "roles": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "usage_unresolved"},
+          "environments": [],
+          "provisioning_intent": "undecided"
+        }
+      ],
+      "design_datastore": {"status": "confirmed", "value": "svc-01/db-01", "candidates": [], "evidence_refs": ["ev-934f68e6b5ca"], "reason": null},
+      "app_server": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "not_asked"},
+      "support": {"detection": "supported", "design": "unknown", "deployment": "unknown", "lifecycle": "unknown"}
+    },
+    {
+      "service_id": "svc-02",
+      "source_id": "src-01",
+      "service_path": "frontend",
+      "name": "frontend",
+      "target": {"status": "confirmed", "value": {"kind": "script", "name": "build"}, "candidates": [], "evidence_refs": ["ev-eb4a5b9c1d41"], "reason": null},
+      "role": {
+        "status": "candidate",
+        "value": null,
+        "candidates": [{"value": "static_web", "evidence_refs": ["ev-eb4a5b9c1d41"]}],
+        "evidence_refs": [],
+        "reason": "needs_runtime_check"
+      },
+      "shared_paths": [],
+      "alias_refs": ["ev-92db72a210e9"],
+      "run_status": "partial_failure",
+      "errors": [{"code": "role_failed", "target_type": "service", "target_id": "svc-02", "module": "technology", "path": null, "retryable": true}],
+      "fields": {
+        "env_names": {
+          "status": "candidate",
+          "value": null,
+          "candidates": [{"value": "VITE_API_URL", "evidence_refs": ["ev-a33b203a3511"]}],
+          "evidence_refs": [],
+          "reason": "dynamic_name"
+        }
+      },
+      "needs": {"db": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "not_found"}},
+      "datastores": [],
+      "design_datastore": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "not_found"},
+      "app_server": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "not_asked"},
+      "support": {"detection": "unknown", "design": "unknown", "deployment": "unknown", "lifecycle": "unknown"}
+    }
+  ],
+  "relations": [],
+  "validation": [],
+  "questions": [],
+  "answers": [],
+  "notices": [{"code": "datastore_provisioning_unsupported", "target_id": "svc-01/db-02", "evidence_refs": ["ev-94d54e41e5f1"]}]
+}

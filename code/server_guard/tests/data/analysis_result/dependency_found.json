@@ -1,0 +1,85 @@
+{
+  "service_id": "svc-01",
+  "run_status": "success",
+  "errors": [],
+  "evidence": [
+    {
+      "evidence_id": "ev-bda3d5fa13d8",
+      "source_id": "src-01",
+      "path": "backend/app/db.py",
+      "line_start": 5,
+      "line_end": 5,
+      "type": "environment_reference",
+      "key": "DATABASE_URL"
+    },
+    {
+      "evidence_id": "ev-e4b3f6143e09",
+      "source_id": "src-01",
+      "path": "backend/app/auth.py",
+      "line_start": 9,
+      "line_end": 9,
+      "type": "environment_reference",
+      "key": "JWT_SECRET"
+    },
+    {
+      "evidence_id": "ev-ca0fb9c9e104",
+      "source_id": "src-01",
+      "path": "backend/app/main.py",
+      "line_start": 12,
+      "line_end": 12,
+      "type": "environment_reference",
+      "key": "PORT"
+    },
+    {
+      "evidence_id": "ev-934f68e6b5ca",
+      "source_id": "src-01",
+      "path": "backend/app/db.py",
+      "line_start": 8,
+      "line_end": 8,
+      "type": "connection_code",
+      "key": "DATABASE_URL"
+    },
+    {
+      "evidence_id": "ev-94d54e41e5f1",
+      "source_id": "src-01",
+      "path": "backend/requirements.txt",
+      "line_start": 4,
+      "line_end": 4,
+      "type": "dependency",
+      "key": null
+    }
+  ],
+  "fields": {
+    "env_names": {
+      "status": "confirmed",
+      "value": ["DATABASE_URL", "JWT_SECRET", "PORT"],
+      "candidates": [],
+      "evidence_refs": ["ev-bda3d5fa13d8", "ev-e4b3f6143e09", "ev-ca0fb9c9e104"],
+      "reason": null
+    }
+  },
+  "needs": {"db": {"status": "confirmed", "value": "required", "candidates": [], "evidence_refs": ["ev-934f68e6b5ca"], "reason": null}},
+  "datastores": [
+    {
+      "datastore_id": "svc-01/db-01",
+      "engine": {"status": "confirmed", "value": "postgres", "candidates": [], "evidence_refs": ["ev-934f68e6b5ca"], "reason": null},
+      "roles": {"status": "confirmed", "value": ["sql"], "candidates": [], "evidence_refs": ["ev-934f68e6b5ca"], "reason": null},
+      "environments": ["production"],
+      "provisioning_intent": "undecided"
+    },
+    {
+      "datastore_id": "svc-01/db-02",
+      "engine": {
+        "status": "candidate",
+        "value": null,
+        "candidates": [{"value": "redis", "evidence_refs": ["ev-94d54e41e5f1"]}],
+        "evidence_refs": [],
+        "reason": "declared_dependency_only"
+      },
+      "roles": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "usage_unresolved"},
+      "environments": [],
+      "provisioning_intent": "undecided"
+    }
+  ],
+  "datastore_scan": "complete"
+}
