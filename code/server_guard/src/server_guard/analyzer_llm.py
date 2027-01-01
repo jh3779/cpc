@@ -108,14 +108,16 @@ def _snapshot(info: os.stat_result) -> tuple[int, ...]:
             info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def read_safe_bytes(entry: Path, root: Path) -> bytes:
-    """Best-effort local read, bounded even if a file grows after stat()."""
+def read_safe_bytes(entry: Path, root: Path, *, head: int | None = None) -> bytes:
+    """Best-effort local read, bounded even if a file grows after stat().
+
+    `head`를 주면 파일이 상한보다 커도 앞에서 그만큼만 읽는다. 크기 말고 다른 검사는 모두 같다."""
     before = _checked_stat(entry, root)
     if not stat.S_ISREG(before.st_mode):
         raise UnsafeFile("not_regular_file")
     if before.st_nlink != 1:
         raise UnsafeFile("hardlink")
-    if before.st_size > MAX_FILE_BYTES:
+    if head is None and before.st_size > MAX_FILE_BYTES:
         raise UnsafeFile("file_too_large")
     # O_NOFOLLOW/O_NONBLOCK where available; compare the opened descriptor
     # before reading. This does not make arbitrary hostile concurrent edits safe.
@@ -129,9 +131,9 @@ def read_safe_bytes(entry: Path, root: Path) -> bytes:
             raise UnsafeFile("file_changed")
         # Unbuffered read: Python does not prefetch beyond the requested limit.
         with os.fdopen(fd, "rb", buffering=0, closefd=False) as f:
-            content = f.read(MAX_FILE_BYTES)
+            content = f.read(MAX_FILE_BYTES if head is None else head)
         after = os.fstat(fd)
-        if (len(content) != opened.st_size or _snapshot(after) != _snapshot(opened)
+        if (len(content) != (opened.st_size if head is None else min(head, opened.st_size)) or _snapshot(after) != _snapshot(opened)
                 or _snapshot(_checked_stat(entry, root)) != _snapshot(opened)):
             raise UnsafeFile("file_changed")
         return content
