@@ -1875,3 +1875,10 @@ from . import org_members, org_members_api  # noqa: E402
 ORG_MEMBERS = org_members.from_env(os.environ) if AUTH.enabled else None          # `SERVER_GUARD_DB`가 있을 때만
 MANAGES_ORG = ORG_MEMBERS.manages if ORG_MEMBERS else None                        # (GitHub 숫자 ID, 기관 ID) → 지금 그 기관의 담당인가
 app.include_router(org_members_api.router(lambda: ORG_MEMBERS, _uid, _require_current))
+
+
+# ---- 기관 AWS 계정 연결의 등록(1.1.2, #316). 로그인·공용 DB·브로커 설정이 모두 있는 서버에만 붙는다(`org_registration_server`) ----
+from . import org_registration_server  # noqa: E402
+
+if (_org_registration := org_registration_server.from_env(os.environ, auth=AUTH, manages=MANAGES_ORG)) is not None:
+    app.include_router(_org_registration)
