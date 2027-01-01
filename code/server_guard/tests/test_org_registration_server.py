@@ -178,16 +178,19 @@ def test_the_manager_registers_an_account_and_it_is_stored(web, values, monkeypa
 
 
 def test_the_deploy_check_sees_a_new_line_only_for_a_newly_opened_connection(web):
-    """배포 점검표 3-5절 4번: 전에 연 연결이 그대로 나오면 새 줄이 없고, 끊고 다시 열면 생긴다."""
+    """배포 점검표 3-5절 4번: 기다리는 연결은 목록에서 보이고, 다시 열면 그대로 나와 새 줄이 없다. 끊고 열면 생긴다."""
     client, path = _signed_in(web[0], A), web[2].path
 
     def opened():
         before = len(path.read_text().splitlines()) if path.exists() else 0
         number = client.post(OURS, json={}).json()["connection_id"]
         return number, [(e["code"], e["details"]["connection_id"]) for e in map(json.loads, path.read_text().splitlines()[before:])]
+    def waiting():
+        return [c["connection_id"] for c in client.get(OURS).json()["connections"] if c["state"] == "pending"]
+    assert waiting() == []
     first, lines = opened()
     assert lines == [("connection_opened", first)]
-    assert opened() == (first, [])
+    assert waiting() == [first] and opened() == (first, [])
     assert client.post(f"{OURS}/{first}/disconnect").status_code == 200
     second, lines = opened()
     assert second != first and lines == [("connection_opened", second)]
