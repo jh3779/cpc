@@ -1,11 +1,12 @@
 """시작 스크립트의 환경변수(`start_scripts`)가 지켜야 할 약속. 예시 파일은 모두 가짜다."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
-from server_guard import start_scripts
+from server_guard import db_env, start_scripts
 from server_guard.db_env import analyze_env_db
 from server_guard.start_scripts import find_start_scripts, shell_env
 
@@ -322,6 +323,23 @@ def test_a_big_file_given_to_another_program_does_not_lower_the_answer(tmp_path,
     assert answer["errors"] == ([] if code is None else [{"code": code, "path": big}])
     expected = "confirmed" if code is None else "candidate"
     assert {name: answer["fields"][name]["status"] for name in ("env_names", "db_candidates")} == {"env_names": expected, "db_candidates": expected}
+
+
+@pytest.mark.parametrize("words", ['"gosu", "app"', '"tini", "-p", "SIGTERM", "--"', '"env", "A=1"', '"setpriv", "--reuid=1"'])
+def test_a_big_script_with_another_suffix_is_not_passed_over(tmp_path, words):
+    """첫 줄은 셸 스크립트인데 너무 커서 이름을 다 읽지 못했다."""
+    root = _project(tmp_path, {"Dockerfile": f'FROM a\nCOPY . /app\nCMD [{words}, "/app/start.v2"]\n', "app.py": "import os\nos.environ['PORT']\n",
+                               "start.v2": "#!/bin/sh\necho $START_SETTING\n" + "# x\n" * 6_000})
+    answer = analyze_env_db(root)
+    assert answer["errors"] == [{"code": "too_large", "path": "start.v2"}]
+    assert (answer["fields"]["env_names"]["status"], answer["fields"]["env_names"]["reason"]) == ("candidate", "incomplete_scan")
+
+
+@pytest.mark.parametrize("opened", [lambda path, root: None, lambda path, root: os.open(root / "none", os.O_RDONLY)])
+def test_a_big_file_whose_first_line_cannot_be_read_is_an_error(tmp_path, monkeypatch, opened):
+    root = _project(tmp_path, {"Dockerfile": 'FROM a\nCOPY . /app\nCMD ["java", "-jar", "/app/app.jar"]\n', "app.jar": "x" * 20_001})
+    monkeypatch.setattr(db_env, "open_checked", opened)
+    assert analyze_env_db(root)["errors"] == [{"code": "too_large", "path": "app.jar"}]
 
 
 def test_a_small_script_with_another_suffix_is_still_found(tmp_path):

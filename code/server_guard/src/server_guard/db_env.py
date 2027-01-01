@@ -53,7 +53,7 @@ from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import (
     C_BLOCK_COMMENT, DB_ENGINE_MARKERS, IGNORED_DIR_NAMES, JAVA_DB_ENGINE_MARKERS, JAVA_DEP_FILES, JAVA_NOSQL_MARKERS,
     MAVEN_NON_PROJECT_BLOCKS, MAX_DIRS, NODE_ONLY_DB_MARKERS, XML_COMMENT, blank_matches,
-    is_secret_file, java_runtime_dependencies, mask_js_noncode, package_name, pep621_dependencies, rel,
+    is_secret_file, java_runtime_dependencies, mask_js_noncode, open_checked, package_name, pep621_dependencies, rel,
 )
 from .poc_db_evidence import connects, without_comments
 from .start_scripts import find_start_scripts, shell_env
@@ -269,10 +269,18 @@ def _script_env(root: Path, errors: list[dict[str, Any]]) -> tuple[list[tuple[st
     seen: set[Path] = set()
 
     def peek(path: Path) -> str:
-        """셸 스크립트가 아닐 파일(`app.jar`)의 첫 줄을 본다. 너무 큰 것은 오류로 남기지 않는다."""
+        """셸 스크립트가 아닐 파일(`app.jar`)의 첫 줄을 본다. 너무 크면 앞부분만 읽고, 그것도 못 읽었을 때만 `too_large`를 남긴다."""
         skipped: list[dict[str, Any]] = []
         text = _read(path, root, skipped)
-        errors.extend(error for error in skipped if error["code"] != "too_large" and error not in errors)
+        if any(error["code"] == "too_large" for error in skipped):       # 링크·하드링크·비밀 파일은 크기를 보기 전에 걸러졌다
+            try:
+                opened = open_checked(path, root)
+                if opened is not None:
+                    with os.fdopen(opened, "rb") as file:
+                        text, skipped = file.read(256).decode("utf-8-sig", errors="replace"), []
+            except OSError:
+                pass
+        errors.extend(error for error in skipped if error not in errors)
         return text
 
     others = sorted(path.name for path in root.glob("Dockerfile.*") if path.is_file() and not is_secret_file(path.name.lower()))
