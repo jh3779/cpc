@@ -728,6 +728,27 @@ def test_sending_again_after_a_look_up_counts_as_that_day(seeded):
     assert [a.look_only for a in _due(seeded, now=NOW + timedelta(days=4, hours=1))] == [True]
 
 
+@pytest.mark.parametrize("state", [DeliveryState.NEEDS_CHECK, DeliveryState.SENDING, DeliveryState.DELIVERED])
+def test_removing_the_approver_channel_does_not_add_a_second_post_that_day(seeded, state):
+    """승인자 채널 이름으로 보낸 결과를 모르는 채 그날 등록이 해제되면, 팀 채널 이름의 다음 알림을 그 채널에 또 올리지 않는다."""
+    _team_channel(seeded, None)
+    _record(seeded)
+    alert, = _due(seeded)
+    _finish(seeded, alert, DeliveryState.DELIVERED)       # 8일, 팀 채널로 당일 알림
+    _channels(seeded, TEAM_CHANNEL, TEAM_CHANNEL)
+    later = NOW + timedelta(days=3)
+    alert, = _due(seeded, now=later)                      # 11일, 같은 채널이 승인자 채널이 되어 다시 보냄
+    if state == DeliveryState.SENDING:
+        SharedDeliveryStore(seeded).claim(alert.notice, alert.destination, later, MINUTE, MINUTE, team_id=alert.team_id,
+                                          resource_no=alert.resource_no, link_version=alert.link_version, response_gen=alert.response_gen)
+    else:
+        _finish(seeded, alert, state, now=later)
+    _channels(seeded, None, TEAM_CHANNEL)
+    assert [a for a in _due(seeded, now=later + timedelta(hours=4)) if not a.look_only] == []
+    next_time = [a for a in _due(seeded, now=later + timedelta(days=7)) if not a.look_only]     # 18일, 10일 뒤 알림
+    assert [(a.notice.kind, a.destination.stand_in) for a in next_time] == [("grace_10", True)]
+
+
 # ---------- 읽지 못한 종류 ----------
 class _Cloud:
     def __init__(self, tags, fails):

@@ -143,7 +143,7 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
                 continue
             if SharedResponseStore._holding_permit(tx, number)[1] in (PermitState.CONFIRMED, PermitState.DELETING):
                 continue                                 # 지우는 중이다
-            if not instead and _stood_in_today(tx, number, channel, now):
+            if _posted_as_other_role_today(tx, number, destination, now):
                 continue                                 # 같은 채널에 하루 두 번 보내지 않는다(D-146 ⑨). 다음 날 보낸다
             seq = row["responsibility_seq"]
             if left < 0 and _answered(tx, number, seq):
@@ -228,9 +228,11 @@ def _progress(tx, number: int, kind: str, day: date, seq: int, destination: Dest
     return key, "waiting" if waiting else None, None
 
 
-def _stood_in_today(tx, number: int, channel: str, now: datetime) -> bool:
-    """지금의 승인자 채널이 오늘 팀 채널로서 이 자원의 만료 알림을 대신 받았는가. 종류는 가리지 않고, 보냈는지 모르는 것은 마지막으로 보내려 한 날로 센다."""
-    return any(_place(sent) == f"team:{channel}" and sent["state"] != DeliveryState.FAILED
+def _posted_as_other_role_today(tx, number: int, destination: Destination, now: datetime) -> bool:
+    """같은 채널이 다른 역할(승인자 채널·대신하는 팀 채널)로서 오늘 이 자원의 만료 알림을 받았는가. 종류는 가리지 않고, 보냈는지 모르는 것은
+    마지막으로 보내려 한 날로 센다. 채널에서 찾아 결과를 적기 전에는 올라갔을 수 있으므로 받은 것으로 본다."""
+    other = replace(destination, stand_in=not destination.stand_in).key
+    return any(_place(sent) == other and sent["state"] != DeliveryState.FAILED
                and expiry_day(datetime.fromisoformat(sent["sent_at"] or sent["claimed_at"])) == expiry_day(now)
                for sent in tx.all("SELECT alert_key, state, sent_at, claimed_at FROM bot_deliveries WHERE resource_no = ?", (number,)))
 
