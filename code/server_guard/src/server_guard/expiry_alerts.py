@@ -16,7 +16,7 @@ import hashlib
 import json
 import re
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from urllib.parse import urlencode
 
@@ -104,8 +104,8 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
 
     `leave_out`과 `keep_tagged`는 마지막 `sweep_account`의 결과다(`Sweep.leave_out`, `Sweep.keep_tagged`). 태그는 DB에 없어 넘겨받는다. 읽지 못한
     자원도 `leave_out`에 있어, 다시 읽힐 때까지 알리지 않는다. 승인자 채널이 등록되지 않았거나, 부르는 쪽이 Discord에서 찾지 못해
-    `approver_channel_found=False`로 부르면 팀 채널로 대신 보낸다(#566의 D-146 ⑨, 병합 전). 승인자 채널이 있는지는 부를 때마다 다시 본다. 대신
-    보낸 알림은 승인자 채널이 생겨도 다시 보내지 않는다. 팀 채널도 없으면 조용히 넘기지 않고 LookupError를 낸다. `server_icon`은 Discord에
+    `approver_channel_found=False`로 부르면 팀 채널로 대신 보낸다(D-146 ⑨). 승인자 채널이 있는지는 부를 때마다 다시 보고, 새로 생겼으면
+    같은 알림을 한 번 다시 보낸다. 팀 채널도 없으면 조용히 넘기지 않고 LookupError를 낸다. `server_icon`은 Discord에
     등록한 서버 그림이고 없으면 글만 보낸다.
     """
     if server_icon is not None and not _ICON.fullmatch(server_icon):
@@ -195,23 +195,26 @@ def _progress(tx, number: int, kind: str, day: date, seq: int, destination: Dest
               now: datetime) -> tuple[str, str | None, date | None]:
     """(알림 키, 진행 상태, 끝난 날짜). 전달했거나 운영자 확인으로 넘겼으면 "finished", 보내는 중이거나 다시 보낼 때가 아니면 "waiting", 보내도 되면 None.
 
-    팀 채널로 대신 보낸 기록도 센다. 승인자 채널로 쓰며 알린 채널이 지금의 팀 채널이면 그 기록도 센다. 보냈는지 모르는 대신 보낸 알림이
-    있으면, 채널에서 찾아 결과를 적을 때까지 기다린다.
+    같은 채널을 다른 역할로 쓰며 보낸 기록도 본다. 승인자 채널로 쓰며 알렸으면 팀 채널로서 다시 보내지 않는다. 팀 채널로서 대신 알렸으면
+    승인자 채널로서 다시 보내되, 같은 채널에 하루 두 번 가지 않게 다음 날 보낸다(D-146 ⑨).
     """
     key = alert_key(resource_ref(number), kind, day.isoformat(), seq, destination.key)
+    other_role = replace(destination, stand_in=not destination.stand_in).key
     waiting = False
     for sent in tx.all("SELECT alert_key, state, escalated_at, available_at, sent_at FROM bot_deliveries WHERE alert_key = ? "
                        "OR (resource_no = ? AND kind = ? AND expires_on = ? AND creator_seq = ?)", (key, number, kind, day.isoformat(), seq)):
-        place = _place(sent)
-        if (sent["alert_key"] != key and not place.startswith("team:")
-                and not (destination.stand_in and place == f"channel:{destination.channel_id}")):
+        mine = sent["alert_key"] == key
+        if not mine and _place(sent) != other_role:
             continue
         if sent["state"] == DeliveryState.DELIVERED or sent["escalated_at"]:
             at = sent["sent_at"] or sent["escalated_at"]
-            return key, "finished", None if at is None else expiry_day(datetime.fromisoformat(at))
-        if sent["alert_key"] == key:
+            done_on = None if at is None else expiry_day(datetime.fromisoformat(at))
+            if mine or destination.stand_in:
+                return key, "finished", done_on
+            waiting = waiting or done_on == expiry_day(now)
+        elif mine:
             waiting = waiting or datetime.fromisoformat(sent["available_at"]) > now
-        else:
+        else:                                            # 보냈는지 모르면 채널에서 찾아 결과를 적을 때까지 기다린다
             waiting = waiting or sent["state"] != DeliveryState.FAILED
     return key, "waiting" if waiting else None, None
 
@@ -268,7 +271,7 @@ def _why_now(tx, number: int, kind: str, day: date, seq: int, destination: Desti
             notes.append("> 만든 사람 기록이 지워져 다시 알립니다.")
         else:
             notes.append("> 만든 사람 기록이 " + ("" if creator.text == _UNKNOWN else f"{creator.text} 님으로 ") + "바뀌어 다시 알립니다.")
-    if not destination.stand_in and _place(sent[0]).startswith("channel:") and _place(sent[0]) != destination.key:
+    if not destination.stand_in and _place(sent[0]) != destination.key:
         notes.append("> 이 채널이 새 승인자 채널로 등록되어 다시 알립니다.")
     return notes
 

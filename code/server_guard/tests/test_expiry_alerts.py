@@ -561,16 +561,30 @@ def _channels(database, approver, team):
         tx.execute("UPDATE teams SET approver_channel_id = ?, team_channel_id = ? WHERE team_id = 't1'", (approver, team))
 
 
-@pytest.mark.parametrize("approver,team", [(CHANNEL, TEAM_CHANNEL), (TEAM_CHANNEL, NEW_CHANNEL)])     # 둘째는 팀 채널이던 채널을 등록한다
-def test_an_alert_the_team_channel_got_is_not_repeated_but_the_next_one_goes_to_the_approver_channel(seeded, approver, team):
+def test_the_approver_channel_gets_the_alert_once_it_is_registered(seeded):
     _team_channel(seeded, None)
     _record(seeded)
     _finish(seeded, _due(seeded)[0], DeliveryState.DELIVERED)
-    _channels(seeded, approver, team)
-    assert _due(seeded, now=NOW + MINUTE) == ()
+    _channels(seeded, CHANNEL, TEAM_CHANNEL)
+    alert, = _due(seeded, now=NOW + MINUTE)
+    assert alert.destination == Destination(CHANNEL) and alert.notice.kind == "expiry_day"
+    assert "\n> 이 채널이 새 승인자 채널로 등록되어 다시 알립니다.\n" in alert.notice.text
+    _finish(seeded, alert, DeliveryState.DELIVERED, now=NOW + MINUTE)
+    assert _due(seeded, now=NOW + timedelta(hours=1)) == ()
+    assert [a.notice.kind for a in _due(seeded, now=NOW + timedelta(days=1))] == ["grace_1"]
+
+
+def test_a_team_channel_made_the_approver_channel_gets_the_alert_again_the_next_day(seeded):
+    _team_channel(seeded, None)
+    _record(seeded)
+    _finish(seeded, _due(seeded)[0], DeliveryState.DELIVERED)
+    _channels(seeded, TEAM_CHANNEL, NEW_CHANNEL)
+    assert _due(seeded, now=NOW + timedelta(hours=12)) == ()    # 같은 채널에 하루 두 번 보내지 않는다
     alert, = _due(seeded, now=NOW + timedelta(days=1))
-    assert (alert.destination, alert.notice.kind) == (Destination(approver), "grace_1")
-    assert "팀 채널로 보냅니다" not in alert.notice.text and "다시 알립니다" not in alert.notice.text
+    assert alert.destination == Destination(TEAM_CHANNEL) and alert.notice.kind == "expiry_day"
+    assert "### ⚠️ 만료일이 1일 지났습니다\n> 이 채널이 새 승인자 채널로 등록되어 다시 알립니다.\n" in alert.notice.text
+    _finish(seeded, alert, DeliveryState.DELIVERED, now=NOW + timedelta(days=1))
+    assert [[a.notice.kind for a in _due(seeded, now=NOW + timedelta(days=d, hours=1))] for d in (1, 2)] == [[], ["grace_2"]]
 
 
 def test_the_approver_channel_is_looked_for_each_time(seeded):
@@ -608,28 +622,17 @@ def test_a_channel_that_was_told_as_the_approver_channel_is_not_told_again_as_th
     assert _due(seeded, now=NOW + MINUTE) == ()
 
 
-@pytest.mark.parametrize("history,then", [((BOSS, NOW), []), (None, [CHANNEL])])
-def test_an_unsure_stand_in_alert_is_looked_up_before_the_approver_channel_is_told(seeded, history, then):
+@pytest.mark.parametrize("history,hours", [((BOSS, NOW), 24), (None, 2)])
+def test_an_unsure_stand_in_alert_is_looked_up_before_the_same_channel_is_told_again(seeded, history, hours):
     _team_channel(seeded, None)
     _record(seeded)
     _unsure(seeded, _due(seeded)[0], NOW)
-    _channels(seeded, CHANNEL, TEAM_CHANNEL)
-    now = NOW + timedelta(hours=1)
-    look, = _due(seeded, now=now)                          # 결과를 알기 전에는 승인자 채널에 보내지 않는다
+    _channels(seeded, TEAM_CHANNEL, NEW_CHANNEL)
+    look, = _due(seeded, now=NOW + timedelta(hours=1))
     assert look.look_only and look.destination == Destination(TEAM_CHANNEL, stand_in=True)
-    _Channel(history).deliver(seeded, look, now)
-    assert [a.destination.channel_id for a in _due(seeded, now=now + timedelta(hours=1))] == then
-
-
-def test_a_new_creator_is_told_in_the_approver_channel_without_a_channel_note(seeded):
-    _team_channel(seeded, None)
-    number, _ = _record(seeded)
-    _finish(seeded, _due(seeded)[0], DeliveryState.DELIVERED)
-    _channels(seeded, CHANNEL, TEAM_CHANNEL)
-    with seeded.transaction() as tx:
-        tx.execute("UPDATE resources SET responsibility_seq = 2 WHERE resource_no = ?", (number,))
-    alert, = _due(seeded, now=NOW + MINUTE)
-    assert "님으로 바뀌어 다시 알립니다." in alert.notice.text and "새 승인자 채널" not in alert.notice.text
+    _Channel(history).deliver(seeded, look, NOW + timedelta(hours=1))
+    assert len(_due(seeded, now=NOW + timedelta(hours=2))) == (hours == 2)      # 찾았으면 다음 날, 없었으면 바로 보낸다
+    assert [a.destination for a in _due(seeded, now=NOW + timedelta(hours=hours))] == [Destination(TEAM_CHANNEL)]
 
 
 # ---------- 읽지 못한 종류 ----------
