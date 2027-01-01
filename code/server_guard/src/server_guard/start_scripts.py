@@ -14,6 +14,8 @@ shell_env(text) -> ShellEnv                          스크립트가 밖에서 �
   `cat info.sh`나 `gosu app start.sh`처럼 다른 명령의 인자로만 나온 것은 실행되는지 알 수 없다. Docker 버전에 따라 다르게 읽히는 `Dockerfile`에서 한쪽에만 나온 것도 같다.
 - 확장자가 없는 파일은 첫 줄로 셸 스크립트인지 가린다. 프로그램 자리가 아니면 실행될 수 있는 것만 연다: 경로를 적은 것(`gosu app /app/start`), 시작 스크립트의 첫 인자,
   셸이나 `tini`에 모르는 옵션을 준 명령의 낱말(`bash -o pipefail start`). `npm start`의 `start`는 파일로 보지 않는다.
+- 다른 프로그램에 준 파일이 셸 스크립트의 확장자가 아니면(`java -jar /app/app.jar`, `nginx -c /app/nginx.conf`) `peek`으로 연다. 너무 커서 열지 못해도 다 보지 못한 것으로 치지 않기 위해서다.
+  프로그램 자리의 파일, 셸이 여는 파일, 확장자가 없는 파일은 `read`로 연다.
 - 스크립트 안에서 만든 변수는 뺀다. 값을 주기 전에 읽은 이름(`PORT=${PORT:-8000}`)은 밖에서 받는 것이다.
 - 어느 길로 가도 값을 준 이름만 스크립트 안의 변수로 본다(`if`와 `else` 양쪽). 한쪽에서만 값을 준 이름을 뒤에서 읽으면 밖에서 받는지 알 수 없다(`unnamed`).
 - 파이프로 이은 명령(`… | read X`, `… | while read X`)이 준 값은 뒤에 남는지 셸마다 달라, 뒤에서 읽으면 알 수 없다(`unnamed`). `&`로 따로 돌린 명령도 같다.
@@ -22,6 +24,7 @@ shell_env(text) -> ShellEnv                          스크립트가 밖에서 �
   기본 이미지의 `PATH`는 보통의 폴더들로 보되 순서는 모르는 것으로 두어, 그 폴더들과 `COPY`로 넣은 자리에 이름이 같은 다른 파일이 남으면 모두 `runs`가 아니다.
 - 한계: 기본 이미지 안의 파일은 저장소에 없어 알 수 없다. 기본 이미지에 이름이 같은 파일이 있고 그 폴더를 먼저 찾으면, 실행되지 않는 저장소의 파일이 `runs`가 된다.
   `COPY`로 넣은 폴더의 하위 폴더에만 이름이 같은 다른 파일이 있고 기본 이미지의 `PATH`가 그 하위 폴더를 먼저 찾을 때도 같다. 폴더 안을 뒤지지 않기 때문이다.
+  다른 프로그램에 준 스크립트의 확장자가 셸의 것이 아니고(`gosu app /app/start.v2`) 읽기 한도보다 크면 놓친다.
   스크립트가 `exec >log node x.js`처럼 출력 설정을 명령 앞에 쓰면 다른 명령을 `exec`하는 것을 놓친다.
 - `COPY`가 아주 많아 정한 횟수(`_MOST_MATCHES`) 안에 다 견주지 못하면 `path`가 None이다.
 - `eval`·`${!이름}`·`envsubst`와, 새 셸에 넘기는 명령(`sh -c '…$X…'`, `sh -c 'printenv X'`, `sh -c "$X"`, `su … -c`, `trap`)은 이름을 읽을 수 없고(`unnamed`), 다른 스크립트를 부르면 다 보지 못한 것이다(`calls_script`).
@@ -124,12 +127,15 @@ def _read_dockerfile(text: str) -> Iterator[tuple[list[_Instruction], _Start | N
 
 # ---- Dockerfile이 가리키는 스크립트 ----
 
-def find_start_scripts(root: Path, read: Callable[[Path], str], dockerfile: str = "Dockerfile") -> list[StartScript]:
-    """`dockerfile`의 마지막 단계가 시작할 때 띄우는 셸 스크립트. `read`는 읽지 못하면 빈 글을 돌려주는 안전 읽기 함수다."""
+def find_start_scripts(root: Path, read: Callable[[Path], str], dockerfile: str = "Dockerfile",
+                       peek: Callable[[Path], str] | None = None) -> list[StartScript]:
+    """`dockerfile`의 마지막 단계가 시작할 때 띄우는 셸 스크립트. `read`는 읽지 못하면 빈 글을 돌려주는 안전 읽기 함수다.
+
+    `peek`은 셸 스크립트가 아닐 파일의 첫 줄을 볼 때 쓴다. 주지 않으면 `read`를 쓴다."""
     if not (root / dockerfile).exists():
         return []
     text = read(root / dockerfile).replace("\r\n", "\n")
-    readings = [_scripts_in(root, read, dockerfile, *reading) for reading in _read_dockerfile(text)]
+    readings = [_scripts_in(root, read, peek or read, dockerfile, *reading) for reading in _read_dockerfile(text)]
     sure = set.intersection(*({script.path for script in scripts if script.runs} for scripts in readings))
     out: dict[Path | None, StartScript] = {}
     for script in (script for scripts in readings for script in scripts):
@@ -137,7 +143,7 @@ def find_start_scripts(root: Path, read: Callable[[Path], str], dockerfile: str 
     return list(out.values())
 
 
-def _scripts_in(root: Path, read: Callable[[Path], str], dockerfile: str, instructions: list[_Instruction],
+def _scripts_in(root: Path, read: Callable[[Path], str], peek: Callable[[Path], str], dockerfile: str, instructions: list[_Instruction],
                 entrypoint: _Start | None, command: _Start | None) -> list[StartScript]:
     files = _ImageFiles(root, instructions)
     out: list[StartScript] = []
@@ -151,7 +157,8 @@ def _scripts_in(root: Path, read: Callable[[Path], str], dockerfile: str, instru
         paths = files.find(args, by_path=runs and not opened)
         certain = len(paths) < 2
         if not named and files.matches_left:                             # 확장자가 없는 프로그램은 첫 줄로 가린다
-            paths = [path for path in paths if _SHELL_SHEBANG.match(read(path))]
+            may_run = runs or opened or doubtful in _SHELLS
+            paths = [path for path in paths if _SHELL_SHEBANG.match((read if may_run or path.suffix[1:] in ("", *_SHELLS) else peek)(path))]
             if not paths:
                 continue
         if program:
@@ -171,21 +178,23 @@ def _runs_arguments(text: str) -> bool:
         return False
 
 
-def _start_words(entrypoint: _Start | None, command: _Start | None) -> Iterator[tuple[str, int, int, bool, bool, bool, bool]]:
-    """(낱말, 시작 줄, 끝 줄, 프로그램 자리인지, 그 프로그램의 첫 인자인지, 셸이 여는 파일인지, 셸이나 `tini`에 모르는 옵션을 준 뒤인지).
+def _start_words(entrypoint: _Start | None, command: _Start | None) -> Iterator[tuple[str, int, int, bool, bool, bool, str]]:
+    """(낱말, 시작 줄, 끝 줄, 프로그램 자리인지, 그 프로그램의 첫 인자인지, 셸이 여는 파일인지, 앞에서 모르는 옵션을 받은 셸이나 `tini`의 이름).
 
     셸 형식 ENTRYPOINT는 CMD를 무시한다."""
     used = [item for item in (entrypoint, command) if item is not None]
     if entrypoint is not None and entrypoint.args and entrypoint.items is None:
         used = [entrypoint]
     wrapper = ""                                                         # 바로 앞의 셸이나 `tini`
-    program_seen = argument_seen = opens_file = doubtful = False         # `opens_file`: `sh start.sh`처럼 셸이 파일을 연다. `PATH`보다 작업 폴더가 먼저다
+    doubtful = ""
+    program_seen = argument_seen = opens_file = False                    # `opens_file`: `sh start.sh`처럼 셸이 파일을 연다. `PATH`보다 작업 폴더가 먼저다
     for one in used:
         own_command = not program_seen                                    # 앞의 ENTRYPOINT가 프로그램을 정했으면 CMD는 모두 그 인자다
         for item in [one.args] if one.items is None else one.items:
             for number, part in enumerate(re.split(r"[;&|()\n]+", item)):    # `sh -c "./a.sh && ./b.sh"`는 명령 둘이다
                 if number and own_command:
-                    program_seen = argument_seen = doubtful = False
+                    program_seen = argument_seen = False
+                    doubtful = ""
                 for word in filter(None, re.split(r"[\s\"']+", part)):
                     base, after_shell = word.rsplit("/", 1)[-1], opens_file
                     wraps = word.startswith("-") or base in _SHELLS or base in _INIT_WRAPPERS or base == "exec" or word in _LEADS or _ASSIGN.match(word) is not None
@@ -193,11 +202,11 @@ def _start_words(entrypoint: _Start | None, command: _Start | None) -> Iterator[
                     if word.startswith("-"):                             # 실행하지 않을 수도 있는 옵션이면 뒤의 파일은 프로그램도 첫 인자도 아니다
                         if wrapper not in _RUNS_ON or not _RUNS_ON[wrapper].fullmatch(word):
                             program_seen = argument_seen = True
-                            doubtful = doubtful or wrapper in _RUNS_ON
+                            doubtful = doubtful or (wrapper if wrapper in _RUNS_ON else "")
                     else:
                         wrapper = base
                     program, first = not wraps and not program_seen, not wraps and program_seen and not argument_seen
-                    yield word, one.start, one.end, program, first, after_shell, doubtful and not wraps
+                    yield word, one.start, one.end, program, first, after_shell, "" if wraps else doubtful
                     program_seen, argument_seen = program_seen or program, argument_seen or first
 
 

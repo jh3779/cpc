@@ -267,9 +267,17 @@ def _script_env(root: Path, errors: list[dict[str, Any]]) -> tuple[list[tuple[st
     variants: list[tuple[str, str, int]] = []
     unread = unnamed = False
     seen: set[Path] = set()
+
+    def peek(path: Path) -> str:
+        """셸 스크립트가 아닐 파일(`app.jar`)의 첫 줄을 본다. 너무 큰 것은 오류로 남기지 않는다."""
+        skipped: list[dict[str, Any]] = []
+        text = _read(path, root, skipped)
+        errors.extend(error for error in skipped if error["code"] != "too_large" and error not in errors)
+        return text
+
     others = sorted(path.name for path in root.glob("Dockerfile.*") if path.is_file() and not is_secret_file(path.name.lower()))
     for dockerfile in ("Dockerfile", *others):
-        for script in sorted(find_start_scripts(root, lambda path: _read(path, root, errors), dockerfile), key=lambda script: not script.runs):
+        for script in sorted(find_start_scripts(root, lambda path: _read(path, root, errors), dockerfile, peek), key=lambda script: not script.runs):
             if script.path is None:
                 unread = True
                 continue

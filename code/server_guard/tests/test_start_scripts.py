@@ -295,6 +295,40 @@ def test_a_script_without_a_suffix_is_not_passed_over(tmp_path, start, expected)
     assert {script.path.name: script.runs for script in found} == expected
 
 
+@pytest.mark.parametrize(("start", "big", "code"), [
+    *((f'CMD [{words}, "/app/app.jar"]', "app.jar", None) for words in (
+        '"java", "-jar"', '"gosu", "app", "java", "-jar"', '"dumb-init", "java", "-jar"', '"tini", "-p", "SIGTERM", "--", "java", "-jar"')),
+    ('CMD java -jar /app/app.jar', "app.jar", None),
+    ('ENTRYPOINT ["/app/passes.sh"]\nCMD ["java", "-jar", "/app/app.jar"]', "app.jar", None),
+    ('CMD ["nginx", "-c", "/app/nginx.conf"]', "nginx.conf", None),
+    ('CMD ["node", "app.js", "--config", "/app/config.json"]', "config.json", None),
+    ('CMD ["/app/server"]', "server", "too_large"),                          # 여기부터는 셸 스크립트일 수 있다
+    ('CMD ["/app/app.jar"]', "app.jar", "too_large"),
+    ('ENTRYPOINT ["/app/passes.sh"]\nCMD ["/app/app.jar"]', "app.jar", "too_large"),
+    ('CMD ["gosu", "app", "/app/server"]', "server", "too_large"),
+    ('CMD ["gosu", "app", "/app/start.ksh"]', "start.ksh", "too_large"),
+    ('CMD ["bash", "/app/start.v2"]', "start.v2", "too_large"),
+    ('CMD ["gosu", "app", "sh", "/app/start.v2"]', "start.v2", "too_large"),
+    ('CMD ["bash", "-o", "pipefail", "/app/start.v2"]', "start.v2", "too_large"),
+    ('CMD ["java", "-jar", "/app/start.sh"]', "start.sh", "too_large"),
+])
+def test_a_big_file_given_to_another_program_does_not_lower_the_answer(tmp_path, start, big, code):
+    root = _project(tmp_path, {
+        "Dockerfile": f"FROM a\nWORKDIR /app\nCOPY . /app\n{start}\n", "passes.sh": 'exec "$@"\n', big: "x" * 20_001,
+        "src/Main.java": 'class Main { String port = System.getenv("PORT"); }\n',
+        "pom.xml": "<project><dependencies><dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency></dependencies></project>",
+        "src/main/resources/application.properties": "spring.datasource.url=jdbc:postgresql://db/app\n"})
+    answer = analyze_env_db(root)
+    assert answer["errors"] == ([] if code is None else [{"code": code, "path": big}])
+    expected = "confirmed" if code is None else "candidate"
+    assert {name: answer["fields"][name]["status"] for name in ("env_names", "db_candidates")} == {"env_names": expected, "db_candidates": expected}
+
+
+def test_a_small_script_with_another_suffix_is_still_found(tmp_path):
+    root = _project(tmp_path, {"Dockerfile": 'FROM a\nCOPY . /app\nCMD ["gosu", "app", "/app/start.v2"]\n', "start.v2": "#!/bin/sh\necho $A\n"})
+    assert (_env(root)["status"], [found["value"] for found in _env(root)["candidates"]]) == ("candidate", ["A"])
+
+
 @pytest.mark.parametrize(("lines", "expected"), [
     ('CMD ["/a.sh"]\nCOPY in<< <<EOF /tmp/\nCMD ["/b.sh"]\nEOF', {"a.sh": False, "b.sh": False}),
     ('CMD ["/a.sh"]\nCOPY in<< <<EOF /tmp/\nCMD ["/a.sh"]\nEOF', {"a.sh": True}),           # 어느 쪽으로 읽어도 같은 스크립트다
