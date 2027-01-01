@@ -93,12 +93,12 @@ class SharedDeliveryStore:
                 return Claim(self._record(row), None)
             if datetime.fromisoformat(row["available_at"]) > now:
                 return Claim(self._record(row), None)
-            search_from = None
-            if row["state"] in (DeliveryState.SENDING, DeliveryState.NEEDS_CHECK):
-                search_from = datetime.fromisoformat(row["first_claimed_at"])
+            search_from, claimed_at = None, timestamp(now)
+            if row["state"] in (DeliveryState.SENDING, DeliveryState.NEEDS_CHECK):       # 먼저 채널에서 찾는다. 다시 보내면 `start_send`가 적는다
+                search_from, claimed_at = datetime.fromisoformat(row["first_claimed_at"]), row["claimed_at"] or row["first_claimed_at"]
             tx.execute("UPDATE bot_deliveries SET state = ?, claim_owner = ?, claimed_at = ?, "
                        "first_claimed_at = COALESCE(first_claimed_at, ?), available_at = ? WHERE alert_key = ?",
-                       (DeliveryState.SENDING, token, timestamp(now), timestamp(now), available_at, key))
+                       (DeliveryState.SENDING, token, claimed_at, timestamp(now), available_at, key))
             return Claim(self._record(self._row(tx, "alert_key", key)), token, search_from)
 
     def start_send(self, token: str, now: datetime, lease: timedelta, confirmation_delay: timedelta, *,
@@ -113,8 +113,8 @@ class SharedDeliveryStore:
             if (not row or row["claim_owner"] != token or row["state"] != DeliveryState.SENDING
                     or datetime.fromisoformat(row["available_at"]) <= now + confirmation_delay):
                 return False
-            tx.execute("UPDATE bot_deliveries SET available_at = ?, link_version = ? WHERE alert_id = ?",
-                       (timestamp(now + lease + confirmation_delay), link_version, row["alert_id"]))
+            tx.execute("UPDATE bot_deliveries SET claimed_at = ?, available_at = ?, link_version = ? WHERE alert_id = ?",
+                       (timestamp(now), timestamp(now + lease + confirmation_delay), link_version, row["alert_id"]))
             return True
 
     def finish(
