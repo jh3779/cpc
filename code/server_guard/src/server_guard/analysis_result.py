@@ -224,6 +224,7 @@ def combine(candidates: Item, modules: Mapping[str, Item | Iterable[Item] | None
     given = {name: [] if result is None else [result] if isinstance(result, Mapping) else list(result) for name, result in modules.items()}
     across = [result for result in (relations, validation) if result is not None]      # 서비스마다가 아니라 전체를 보는 모듈
     results = [*(result for group in given.values() for result in group), *across]
+    _check_runs(given, {"relations": relations, "validation": validation})
     errors = [*candidates["errors"], *(error for result in results for error in result["errors"])]
     services = [_service(service, given, errors) if service["service_id"] in selected else {**_blank(service), "run_status": None}
                 for service in candidates["services"]]
@@ -250,6 +251,23 @@ def combine(candidates: Item, modules: Mapping[str, Item | Iterable[Item] | None
     return checked(result, check_analysis)
 
 
+def _check_runs(given: Mapping[str, list[Item]], across: Mapping[str, Item | None]) -> None:
+    """합치면 안 보이게 되는 실행 상태를 합치기 전에 본다.
+
+    서비스마다의 상태는 하나로 합쳐지고, 관계·검증의 오류는 다른 오류와 섞인다.
+    """
+    check = _Check([])
+    for module, results in given.items():
+        for result in results:
+            for part in result.get("services", [result]):
+                check.one_of(part["run_status"], RUN_STATUSES, f"{module}.run_status")
+    for name, result in across.items():
+        if result is not None:
+            check.run(result["run_status"], result["errors"], f"{name}.")
+    if check.problems:
+        raise ValueError(f"결과의 모양이 형식과 다르다: {check.problems[:5]}")
+
+
 def settle_static_port(service: Item) -> None:
     port, command, role = service["fields"].get("port"), service["fields"].get("start_command"), service["role"]
     if command and (command["status"], command["reason"]) != ("unknown", "no_run_command"):
@@ -258,8 +276,12 @@ def settle_static_port(service: Item) -> None:
         service["fields"]["port"] = field("not_applicable", refs=port["evidence_refs"])
 
 
+_COUNTED = ("confirmed", "candidate", "conflict")                        # 종류를 모르는 DB는 설계 대상으로 세지 않는다 (D-133 보탬)
+
+
 def design_databases(service: Item) -> list[Item]:
-    return [store for store in service["datastores"] if not set(values_of(store["engine"])) <= set(SIDE_ENGINES) and not _only_for_development(store)]
+    return [store for store in service["datastores"] if store["engine"]["status"] in _COUNTED
+            and not set(values_of(store["engine"])) <= set(SIDE_ENGINES) and not _only_for_development(store)]
 
 
 def _only_for_development(store: Item) -> bool:

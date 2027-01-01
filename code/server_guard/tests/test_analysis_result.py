@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from server_guard.analysis_result import (
-    check_analysis, check_candidates, check_dependency, combine, evidence_at, evidence_id, field, merge_evidence, number_services, values_of,
+    check_analysis, check_candidates, check_dependency, combine, design_databases, evidence_at, evidence_id, field, merge_evidence, number_services, values_of,
 )
 
 DATA = Path(__file__).parent / "data" / "analysis_result"
@@ -409,3 +409,28 @@ def test_the_whole_failed_only_when_every_chosen_service_failed():
     result = example("analysis")
     result["run_status"] = "failure"
     assert any(problem.startswith("run_status") for problem in check_analysis(result))
+
+
+@pytest.mark.parametrize("name, result", [("relations", relations), ("validation", validation)])
+def test_another_failed_service_does_not_cover_a_silent_failure(name, result):
+    dependency = [example("dependency_found"), example("dependency_undecided")]
+    dependency[0]["run_status"] = "failure"
+    with pytest.raises(ValueError, match=f"{name}.run_status"):
+        combine(example("candidates_found"), {"dependency": dependency}, analysis_id="a", sources=[],
+                selected=["svc-01", "svc-02"], **{name: result(run_status="failure")})
+
+
+def test_a_misspelled_status_of_one_module_is_refused():
+    dependency = [example("dependency_found"), example("dependency_undecided")]
+    other = [{"run_status": "sucess", "errors": [], "evidence": [], "service_id": number, "fields": {}} for number in ("svc-01", "svc-02")]
+    with pytest.raises(ValueError, match="runtime.run_status"):
+        combine(example("candidates_found"), {"dependency": dependency, "runtime": other}, analysis_id="a", sources=[],
+                selected=["svc-01", "svc-02"])
+
+
+@pytest.mark.parametrize("status, counted", [("unknown", 1), ("candidate", 2), ("conflict", 2), ("confirmed", 2)])
+def test_a_database_of_unknown_type_is_not_counted(status, counted):
+    first, second = (copy.deepcopy(example("dependency_found")["datastores"][0]) for _ in range(2))
+    second["engine"] = {**second["engine"], "status": status, "value": None,
+                        "candidates": [{"value": "mysql", "evidence_refs": second["engine"]["evidence_refs"]}]}
+    assert len(design_databases({"datastores": [first, second]})) == counted
