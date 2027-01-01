@@ -1,0 +1,787 @@
+{
+  "case_id": "S09",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker/prod/Dockerfile.web",
+          "line_start": 31,
+          "line_end": 31
+        },
+        {
+          "path": "docker/dev/Dockerfile.web",
+          "line_start": 35,
+          "line_end": 35
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "runtime.txt",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "docker/prod/Dockerfile.web",
+          "line_start": 31,
+          "line_end": 31
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "3.7.2",
+          "evidence": [
+            {
+              "path": "runtime.txt",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        },
+        {
+          "value": "3.6",
+          "evidence": [
+            {
+              "path": "docker/prod/Dockerfile.web",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        },
+        {
+          "value": "3.7",
+          "evidence": [
+            {
+              "path": "docker/dev/Dockerfile.web",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "runtime.txt",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "docker/prod/Dockerfile.web",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "docker/dev/Dockerfile.web",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": "conflicting_evidence"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "django",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "dalme/wsgi.py",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "dalme.wsgi:application",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker/prod/Dockerfile.web",
+          "line_start": 31,
+          "line_end": 31
+        },
+        {
+          "path": "dalme/wsgi.py",
+          "line_start": 3,
+          "line_end": 3
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker/prod/Dockerfile.web",
+          "line_start": 30,
+          "line_end": 31
+        }
+      ],
+      "reason": "expose_only"
+    },
+    "env_names": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "AWS_ACCESS_KEY_ID",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 15,
+              "line_end": 15
+            }
+          ]
+        },
+        {
+          "value": "AWS_DEFAULT_REGION",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 19,
+              "line_end": 19
+            }
+          ]
+        },
+        {
+          "value": "AWS_ES_ENDPOINT",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 18,
+              "line_end": 18
+            }
+          ]
+        },
+        {
+          "value": "AWS_SECRET_ACCESS_KEY",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 16,
+              "line_end": 16
+            }
+          ]
+        },
+        {
+          "value": "AWS_STORAGE_BUCKET_NAME",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 20,
+              "line_end": 20
+            }
+          ]
+        },
+        {
+          "value": "DAM_API_KEY",
+          "evidence": [
+            {
+              "path": "dalme_app/models/resourcespace.py",
+              "line_start": 15,
+              "line_end": 15
+            }
+          ]
+        },
+        {
+          "value": "DAM_API_USER",
+          "evidence": [
+            {
+              "path": "dalme_app/models/resourcespace.py",
+              "line_start": 14,
+              "line_end": 14
+            }
+          ]
+        },
+        {
+          "value": "DAM_DB_NAME",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 296,
+              "line_end": 296
+            }
+          ]
+        },
+        {
+          "value": "DAM_HOSTNAME",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 299,
+              "line_end": 299
+            }
+          ]
+        },
+        {
+          "value": "DAM_PASSWORD",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 298,
+              "line_end": 298
+            }
+          ]
+        },
+        {
+          "value": "DAM_USERNAME",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 297,
+              "line_end": 297
+            }
+          ]
+        },
+        {
+          "value": "DATABASE_URL",
+          "evidence": [
+            {
+              "path": "dalme/settings.py",
+              "line_start": 254,
+              "line_end": 254
+            }
+          ]
+        },
+        {
+          "value": "DB_DATABASE",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 287,
+              "line_end": 287
+            }
+          ]
+        },
+        {
+          "value": "DB_HOST",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 290,
+              "line_end": 290
+            }
+          ]
+        },
+        {
+          "value": "DB_PASSWORD",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 289,
+              "line_end": 289
+            }
+          ]
+        },
+        {
+          "value": "DB_PORT",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 291,
+              "line_end": 291
+            }
+          ]
+        },
+        {
+          "value": "DB_USER",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 288,
+              "line_end": 288
+            }
+          ]
+        },
+        {
+          "value": "DJANGO_SUPERUSER_EMAIL",
+          "evidence": [
+            {
+              "path": "dalme_app/management/commands/createsu.py",
+              "line_start": 9,
+              "line_end": 9
+            }
+          ]
+        },
+        {
+          "value": "DJANGO_SUPERUSER_NAME",
+          "evidence": [
+            {
+              "path": "dalme_app/management/commands/createsu.py",
+              "line_start": 9,
+              "line_end": 9
+            }
+          ]
+        },
+        {
+          "value": "DJANGO_SUPERUSER_PASSWORD",
+          "evidence": [
+            {
+              "path": "dalme_app/management/commands/createsu.py",
+              "line_start": 9,
+              "line_end": 9
+            }
+          ]
+        },
+        {
+          "value": "EMAIL_HOST",
+          "evidence": [
+            {
+              "path": "dalme/settings.py",
+              "line_start": 50,
+              "line_end": 50
+            }
+          ]
+        },
+        {
+          "value": "EMAIL_PASSWORD",
+          "evidence": [
+            {
+              "path": "dalme/settings.py",
+              "line_start": 55,
+              "line_end": 55
+            }
+          ]
+        },
+        {
+          "value": "EMAIL_USER",
+          "evidence": [
+            {
+              "path": "dalme/settings.py",
+              "line_start": 54,
+              "line_end": 54
+            }
+          ]
+        },
+        {
+          "value": "ENABLE_DJANGO_EXTENSIONS",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 158,
+              "line_end": 158
+            }
+          ]
+        },
+        {
+          "value": "HEROKU_APP_NAME",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 480,
+              "line_end": 480
+            }
+          ]
+        },
+        {
+          "value": "LOG_TO_STDOUT",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 462,
+              "line_end": 462
+            }
+          ]
+        },
+        {
+          "value": "RDS_DB_NAME",
+          "evidence": [
+            {
+              "path": "dalme/settings.py",
+              "line_start": 238,
+              "line_end": 238
+            }
+          ]
+        },
+        {
+          "value": "RDS_HOSTNAME",
+          "evidence": [
+            {
+              "path": "dalme/settings.py",
+              "line_start": 241,
+              "line_end": 241
+            }
+          ]
+        },
+        {
+          "value": "RDS_PASSWORD",
+          "evidence": [
+            {
+              "path": "dalme/settings.py",
+              "line_start": 240,
+              "line_end": 240
+            }
+          ]
+        },
+        {
+          "value": "RDS_PORT",
+          "evidence": [
+            {
+              "path": "dalme/settings.py",
+              "line_start": 242,
+              "line_end": 242
+            }
+          ]
+        },
+        {
+          "value": "RDS_USERNAME",
+          "evidence": [
+            {
+              "path": "dalme/settings.py",
+              "line_start": 239,
+              "line_end": 239
+            }
+          ]
+        },
+        {
+          "value": "RECAPTCHA_PRIVATE_KEY",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 26,
+              "line_end": 26
+            }
+          ]
+        },
+        {
+          "value": "RECAPTCHA_PUBLIC_KEY",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 25,
+              "line_end": 25
+            }
+          ]
+        },
+        {
+          "value": "SECRET_KEY",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 14,
+              "line_end": 14
+            }
+          ]
+        },
+        {
+          "value": "WAIT_FOR_IT",
+          "evidence": [
+            {
+              "path": "docker/prod/entrypoint.prod",
+              "line_start": 5,
+              "line_end": 5
+            }
+          ]
+        },
+        {
+          "value": "ZOTERO_API_KEY",
+          "evidence": [
+            {
+              "path": "dalme/devSettings.py",
+              "line_start": 28,
+              "line_end": 28
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 15,
+          "line_end": 15
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 19,
+          "line_end": 19
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 18,
+          "line_end": 18
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 16,
+          "line_end": 16
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "dalme_app/models/resourcespace.py",
+          "line_start": 15,
+          "line_end": 15
+        },
+        {
+          "path": "dalme_app/models/resourcespace.py",
+          "line_start": 14,
+          "line_end": 14
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 296,
+          "line_end": 296
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 299,
+          "line_end": 299
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 298,
+          "line_end": 298
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 297,
+          "line_end": 297
+        },
+        {
+          "path": "dalme/settings.py",
+          "line_start": 254,
+          "line_end": 254
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 287,
+          "line_end": 287
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 290,
+          "line_end": 290
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 289,
+          "line_end": 289
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 291,
+          "line_end": 291
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 288,
+          "line_end": 288
+        },
+        {
+          "path": "dalme_app/management/commands/createsu.py",
+          "line_start": 9,
+          "line_end": 9
+        },
+        {
+          "path": "dalme_app/management/commands/createsu.py",
+          "line_start": 9,
+          "line_end": 9
+        },
+        {
+          "path": "dalme_app/management/commands/createsu.py",
+          "line_start": 9,
+          "line_end": 9
+        },
+        {
+          "path": "dalme/settings.py",
+          "line_start": 50,
+          "line_end": 50
+        },
+        {
+          "path": "dalme/settings.py",
+          "line_start": 55,
+          "line_end": 55
+        },
+        {
+          "path": "dalme/settings.py",
+          "line_start": 54,
+          "line_end": 54
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 158,
+          "line_end": 158
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 480,
+          "line_end": 480
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 462,
+          "line_end": 462
+        },
+        {
+          "path": "dalme/settings.py",
+          "line_start": 238,
+          "line_end": 238
+        },
+        {
+          "path": "dalme/settings.py",
+          "line_start": 241,
+          "line_end": 241
+        },
+        {
+          "path": "dalme/settings.py",
+          "line_start": 240,
+          "line_end": 240
+        },
+        {
+          "path": "dalme/settings.py",
+          "line_start": 242,
+          "line_end": 242
+        },
+        {
+          "path": "dalme/settings.py",
+          "line_start": 239,
+          "line_end": 239
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 26,
+          "line_end": 26
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 25,
+          "line_end": 25
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 14,
+          "line_end": 14
+        },
+        {
+          "path": "docker/prod/entrypoint.prod",
+          "line_start": 5,
+          "line_end": 5
+        },
+        {
+          "path": "dalme/devSettings.py",
+          "line_start": 28,
+          "line_end": 28
+        }
+      ],
+      "reason": "dynamic_env_name"
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "mysql",
+          "evidence": [
+            {
+              "path": "dalme/settings.py",
+              "line_start": 237,
+              "line_end": 237
+            },
+            {
+              "path": "dalme/settings.py",
+              "line_start": 246,
+              "line_end": 246
+            },
+            {
+              "path": "requirements.txt",
+              "line_start": 29,
+              "line_end": 29
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "dalme/settings.py",
+          "line_start": 237,
+          "line_end": 237
+        },
+        {
+          "path": "dalme/settings.py",
+          "line_start": 246,
+          "line_end": 246
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 29,
+          "line_end": 29
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "pip",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker/prod/Dockerfile.web",
+          "line_start": 12,
+          "line_end": 13
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker/prod/Dockerfile.web",
+          "line_start": 12,
+          "line_end": 13
+        },
+        {
+          "path": "docker/prod/Dockerfile.web",
+          "line_start": 31,
+          "line_end": 31
+        }
+      ],
+      "reason": "install_only"
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "docker/prod/Dockerfile.web",
+          "line_start": 28,
+          "line_end": 28
+        },
+        {
+          "path": "docker/dev/Dockerfile.web",
+          "line_start": 32,
+          "line_end": 32
+        }
+      ],
+      "reason": "shell_script"
+    }
+  }
+}

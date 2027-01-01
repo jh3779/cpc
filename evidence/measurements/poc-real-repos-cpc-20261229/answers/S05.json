@@ -1,0 +1,196 @@
+{
+  "case_id": "S05",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 14,
+          "line_end": 15
+        },
+        {
+          "path": "wsgi.py",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "python",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "requirements.txt",
+          "line_start": 1,
+          "line_end": 9
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": "3.7",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 1,
+              "line_end": 1
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": "docker_base_image"
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "flask",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "app/__init__.py",
+          "line_start": 1,
+          "line_end": 1
+        },
+        {
+          "path": "app/__init__.py",
+          "line_start": 10,
+          "line_end": 10
+        },
+        {
+          "path": "requirements.txt",
+          "line_start": 2,
+          "line_end": 2
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "wsgi:app",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 14,
+          "line_end": 15
+        },
+        {
+          "path": "wsgi.py",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 8080,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "FLASK_CONFIG"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "wsgi.py",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_database"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "pip",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": "install_only"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "uwsgi",
+          "--http",
+          "0.0.0.0:8080",
+          "--wsgi-file",
+          "wsgi.py",
+          "--callable",
+          "app",
+          "--processes",
+          "1",
+          "--threads",
+          "8"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 14,
+          "line_end": 15
+        }
+      ],
+      "reason": null
+    }
+  }
+}
