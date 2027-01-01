@@ -11,6 +11,7 @@ from botocore.exceptions import ClientError
 
 from server_guard.delete_watch import KEEP_DAYS, DeleteWatchLog, Place, review_deletions
 from server_guard.delete_watch_aws import AwsDeleteWatch
+from server_guard.executor import PROVIDER_CLOCK_SKEW
 from server_guard.model import Event, Volume
 from server_guard.port import CloudError, CloudUnavailable, NotPermitted
 from server_guard.restore_budget import DurableRecords
@@ -97,6 +98,28 @@ def test_a_late_attach_record_brings_the_volume_back(world, seen_after):
     assert world.run(8 * DAY) == [] and world.closed() == ["restored"]
     assert len(world.restored_at) == 1 and world.restored_at[0] - seen_after <= DAY + HOUR
     assert world.mail == [("kim", "restored", None)]
+
+
+@pytest.mark.parametrize("skew", [timedelta(seconds=20), PROVIDER_CLOCK_SKEW])
+def test_our_delete_record_from_a_slower_aws_clock_is_still_ours(world, skew):
+    """예약 시각은 CPC 시계, 기록의 시각은 AWS 시계다. CPC 시계가 빠르다고 정상 삭제를 되살리지 않는다."""
+    world.recorded = [Event((DELETED - skew).replace(microsecond=0), "DeleteVolume", VOL, "cpc", None, "req-1")]
+    world.reserve()
+    assert world.run(8 * DAY) == [] and world.closed() == ["unchanged"] and not world.restored_at
+
+
+@pytest.mark.parametrize("skew", [timedelta(seconds=30), PROVIDER_CLOCK_SKEW - timedelta(seconds=1)])
+def test_a_change_after_the_comparison_is_seen_through_a_slower_aws_clock(world, skew):
+    """대조 5초 뒤에 붙이고 25초 뒤에 뗐는데, AWS 시계로는 대조보다 이르게 적혔다."""
+    world.attached = [Event(COMPARED - skew + timedelta(seconds=s), name, VOL, "admin") for s, name in ((5, "AttachVolume"), (25, "DetachVolume"))]
+    world.reserve()
+    assert world.run(8 * DAY) == [] and world.closed() == ["restored"] and world.restored_at == [HOUR]
+
+
+def test_an_attach_from_before_the_clock_margin_is_not_a_change(world):
+    world.attached = [Event(COMPARED - PROVIDER_CLOCK_SKEW - timedelta(seconds=1), "DetachVolume", VOL, "admin")]
+    world.reserve()
+    assert world.run(8 * DAY) == [] and world.closed() == ["unchanged"] and not world.restored_at
 
 
 def test_unreadable_history_at_one_hour_is_retried_not_restored(world):

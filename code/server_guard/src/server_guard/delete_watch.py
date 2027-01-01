@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 
+from .executor import PROVIDER_CLOCK_SKEW
 from .port import CloudUnavailable, NotPermitted
 from .restore_budget import DurableRecords, RestoreCheckBudget
 
@@ -190,7 +191,7 @@ class _Review:
             self._save(closed="restored")
 
     def _delete_calls(self) -> list[Any]:
-        return self._port.delete_calls(self._volume, "volume", _whole_second(self._row["at"]))
+        return self._port.delete_calls(self._volume, "volume", _read_from(self._row["at"]))
 
     def _read_history(self) -> tuple[str | None, bool]:
         """지금까지의 확인 시각 가운데 아직 읽지 않은 것이 있으면 읽는다. (되살릴 이유의 코드, 마지막 확인까지 문제없이 읽었는가)."""
@@ -200,7 +201,7 @@ class _Review:
             return None, False
         own = self._row["delete_request_id"]
         try:
-            attached = self._port.attach_events(self._volume, _whole_second(self._row["since"]))
+            attached = self._port.attach_events(self._volume, _read_from(self._row["since"]))
             deleted = due < _LAST or any(own and e.request_id == own and e.error_code is None for e in self._delete_calls())
         except Exception:                                 # noqa: BLE001 — 읽지 못한 모든 이유가 같은 뜻이다
             late = due in (_DAY, _LAST) or (due > _DAY and (not read or read < due - _DAY))
@@ -261,6 +262,8 @@ class _Review:
         self._row.update(changes if self._log.update(self._row["id"], **changes) else {"closed": "elsewhere"})
 
 
-def _whole_second(at: str) -> datetime:
-    """호출 기록의 시각은 초 단위다. 같은 초에 있었던 일을 놓치지 않게 내린다."""
-    return datetime.fromisoformat(at).replace(microsecond=0)
+def _read_from(at: str) -> datetime:
+    """`at`은 CPC 시계, 기록의 시각은 AWS 시계이고 초 단위다. CPC 시계가 빨라도 그 뒤의 일을 놓치지 않게 앞당겨 읽는다.
+
+    대조 직전의 붙임 기록까지 읽어 필요 없이 되살릴 수 있다. 되살리기는 아무것도 지우지 않으므로 이쪽을 고른다."""
+    return (datetime.fromisoformat(at) - PROVIDER_CLOCK_SKEW).replace(microsecond=0)
