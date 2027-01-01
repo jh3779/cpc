@@ -1,0 +1,255 @@
+{
+  "case_id": "S13",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 6,
+          "line_end": 6
+        },
+        {
+          "path": "app.js",
+          "line_start": 151,
+          "line_end": 151
+        },
+        {
+          "path": "app.js",
+          "line_start": 158,
+          "line_end": 158
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "javascript",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": ">=22.12.0",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 38,
+          "line_end": 38
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "express",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "app.js",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "app.js",
+          "line_start": 18,
+          "line_end": 18
+        },
+        {
+          "path": "package.json",
+          "line_start": 27,
+          "line_end": 27
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "app.js",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "candidate",
+      "value": null,
+      "candidates": [
+        {
+          "value": 3000,
+          "evidence": [
+            {
+              "path": "app.js",
+              "line_start": 158,
+              "line_end": 158
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "app.js",
+          "line_start": 158,
+          "line_end": 158
+        }
+      ],
+      "reason": "env_default"
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "DB_HOST",
+        "DB_NAME",
+        "DB_PASSWORD",
+        "DB_PORT",
+        "DB_USER",
+        "NODE_ENV",
+        "OPENAI_API_KEY",
+        "OPENAI_MODEL",
+        "PORT",
+        "SESSION_SECRET",
+        "TRUST_PROXY",
+        "npm_execpath"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "db.js",
+          "line_start": 4,
+          "line_end": 8
+        },
+        {
+          "path": "app.js",
+          "line_start": 15,
+          "line_end": 15
+        },
+        {
+          "path": "app.js",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "app.js",
+          "line_start": 25,
+          "line_end": 25
+        },
+        {
+          "path": "app.js",
+          "line_start": 152,
+          "line_end": 153
+        },
+        {
+          "path": "app.js",
+          "line_start": 158,
+          "line_end": 158
+        },
+        {
+          "path": "lib/ai.js",
+          "line_start": 13,
+          "line_end": 14
+        },
+        {
+          "path": "scripts/setup.js",
+          "line_start": 52,
+          "line_end": 53
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "mysql",
+          "evidence": [
+            {
+              "path": "db.js",
+              "line_start": 2,
+              "line_end": 11
+            },
+            {
+              "path": "package.json",
+              "line_start": 30,
+              "line_end": 30
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "db.js",
+          "line_start": 2,
+          "line_end": 11
+        },
+        {
+          "path": "package.json",
+          "line_start": 30,
+          "line_end": 30
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "npm",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package-lock.json",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": "runs_source_directly"
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "node",
+          "app.js"
+        ],
+        "condition": "package_script"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    }
+  }
+}
