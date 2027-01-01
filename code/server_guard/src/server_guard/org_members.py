@@ -61,7 +61,8 @@ class SharedMembers:
                           "JOIN institutions i ON i.institution_id = m.institution_id "
                           "WHERE m.github_id = ? AND m.status = ? ORDER BY m.institution_id", (github_id, ACTIVE))
             return [{"institution_id": row["institution_id"], "institution_name": row["name"], "member_id": row["member_id"],
-                     "role": row["role"], "team": _team(tx, row) if row["role"] == STUDENT else None}
+                     "role": row["role"], "course": _course(tx, row["member_id"]) if row["role"] == STUDENT else None,
+                     "team": _team(tx, row) if row["role"] == STUDENT else None}
                     for row in rows if row["role"] in (MANAGER, STUDENT)]
 
     def institution_name(self, institution_id: str) -> str | None:
@@ -103,6 +104,13 @@ class SharedMembers:
         return row is not None and (row["role"], row["status"]) == (MANAGER, ACTIVE)
 
 
+def _course(tx, member_id: str) -> dict | None:
+    """참여 중인 과정. 끝난 과정의 기록도 남아 있으므로 가장 늦게 끝나는 것을 준다."""
+    rows = tx.all("SELECT c.course_id, c.name FROM course_memberships s JOIN courses c ON c.course_id = s.course_id "
+                  "WHERE s.member_id = ? AND s.is_active = 1 ORDER BY c.ends_on DESC, s.joined_at DESC", (member_id,))
+    return rows[0] if rows else None
+
+
 def _team(tx, member) -> dict | None:
     row = tx.one("SELECT e.enrollment_id, e.team_role, t.team_id, t.name, t.course_id, t.admin_enrollment_id, t.institution_id "
                  "FROM enrollments e JOIN teams t ON t.team_id = e.team_id WHERE e.active_member_id = ?", (member["member_id"],))
@@ -142,12 +150,16 @@ def _lock_institution(tx, institution_id: str) -> str:
     return institution_id
 
 
-def _save_manager(tx, institution_id: str, github_id: int, login: str) -> str:
-    now = timestamp(datetime.now(timezone.utc))
+def save_user(tx, github_id: int, login: str) -> None:
     if tx.one("SELECT github_id FROM users WHERE github_id = ?", (github_id,)) is None:
         tx.insert("users", github_id=github_id, login=login, revoke_epoch=0, link_version=0)
     else:
         tx.execute("UPDATE users SET login = ? WHERE github_id = ?", (login, github_id))
+
+
+def _save_manager(tx, institution_id: str, github_id: int, login: str) -> str:
+    now = timestamp(datetime.now(timezone.utc))
+    save_user(tx, github_id, login)
     old = tx.one("SELECT member_id, status FROM members WHERE institution_id = ? AND github_id = ?" + tx.for_update,
                  (institution_id, github_id))
     if old is None:
@@ -223,7 +235,6 @@ def main(argv=None, env=None, *, lookup=github_login, ask=input) -> int:
         print(f"등록하지 못했어요({type(error).__name__}).", file=sys.stderr)
         return 1
     print(json.dumps({"institution_id": org, "member_id": member}, ensure_ascii=False))
-    print("로그인 조건이 바뀌기 전까지는 이 계정을 SERVER_GUARD_ALLOWED_GITHUB_IDS에도 넣어야 로그인할 수 있어요.", file=sys.stderr)
     return 0
 
 
