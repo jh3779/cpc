@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 
 from server_guard.audit import AuditLog
+from server_guard.db import timestamp
 from server_guard.discord_delivery_shared import SharedDeliveryStore
 from server_guard.discord_notifications import NotificationDelivery
 from server_guard.expiry_run import run_expiry
@@ -173,3 +174,68 @@ def test_a_recorded_notice_that_failed_yesterday_is_sent_before_ten(seeded):
     bot.code = 200
     bot.run(NOW + timedelta(days=3, hours=-1), clouds, state)
     assert _titles(bot, A) == ["CPC에 기록된 만료일이 오늘입니다"]
+
+
+TEAM_A, TEAM_B = "323456789012345678", "423456789012345678"
+
+
+def _team_channels(database):
+    _set(database, "UPDATE teams SET team_channel_id = ? WHERE team_id = ?", TEAM_A, "team-conn-a")
+    _set(database, "UPDATE teams SET team_channel_id = ? WHERE team_id = ?", TEAM_B, "team-conn-b")
+
+
+def _watches(bot, channel=TEAM_A):
+    return [text for (where, _), text in zip(bot.posted, bot.texts) if where == channel]
+
+
+def _unread(database):
+    with database.transaction() as tx:
+        return [(row["cloud_account_id"], row["resource_kind"], row["unread_since"])
+                for row in tx.all("SELECT * FROM unread_kinds ORDER BY cloud_account_id, resource_kind")]
+
+
+def test_an_unread_kind_is_told_to_the_team_channel_once_and_again_every_seven_days(seeded):
+    _team_channels(seeded)
+    bot, clouds = Bot(seeded), _clouds(a="2027-03-01", b="2027-03-01")
+    clouds.denied = {UNREAD}
+    state = bot.run(NOW, clouds)
+    first, = _watches(bot)
+    assert _watches(bot, TEAM_B) == [] and len(bot.posted) == 1
+    assert first.startswith("### ❓ 서버 목록을 확인하지 못했습니다\n**사용 범위:** 교육기관 A · 2팀\n")
+    assert "\n**확인한 때:** 1월 8일(금) 오전 10시\n" in first
+    assert "서버가 없다는 뜻이 아닙니다. 다시 읽을 때까지 서버의 만료 알림이" in first and "대신 한 번 알립니다." in first
+    for hours in (1, 2, 24, 24 * 6):
+        state = bot.run(NOW + timedelta(hours=hours), clouds, state)
+    assert len(_watches(bot)) == 1
+    state = bot.run(NOW + timedelta(days=7), clouds, state)
+    again = _watches(bot)[1]
+    assert again.startswith("### ❓ 서버 목록을 7일째 확인하지 못했습니다\n")
+    assert "**처음 확인하지 못한 때:** 1월 8일(금) · **마지막으로 확인한 때:** 1월 15일(금) 오전 10시" in again
+    clouds.denied = set()                                              # 읽히면 지우고 멈춘다
+    state = bot.run(NOW + timedelta(days=14), clouds, state)
+    assert _unread(seeded) == [] and len(_watches(bot)) == 2
+
+
+def test_kinds_that_failed_together_share_one_message(seeded):
+    _team_channels(seeded)
+    bot = Bot(seeded)
+    bot.sts = Sts(refused=("111111111111",))
+    bot.run(NOW, _clouds(b="2027-03-01"))
+    text, = _watches(bot)
+    assert text.startswith("### ❓ 서버·디스크·스냅샷·로그 그룹·IAM 역할·Lambda 함수·DB 목록을 확인하지 못했습니다\n")
+    assert "DB가 없다는 뜻이 아닙니다. 다시 읽을 때까지 만료 알림이" in text
+    assert len(_unread(seeded)) == 7
+
+
+def test_the_first_time_is_kept_and_a_failed_send_is_sent_again(seeded):
+    _team_channels(seeded)
+    bot, clouds = Bot(seeded), _clouds(a="2027-03-01", b="2027-03-01")
+    clouds.denied = {("111111111111", "volume")}
+    bot.code = 400
+    state = bot.run(NOW, clouds)
+    bot.code = 200
+    state = bot.run(NOW + timedelta(days=1, hours=-1), clouds, state)    # 10시 전에도 어제 못 보낸 것은 보낸다
+    text, = _watches(bot)
+    assert "디스크가 없다는 뜻이" in text and "대신 한 번" not in text
+    bot.run(NOW + timedelta(days=1), clouds, state)
+    assert len(_watches(bot)) == 1 and _unread(seeded) == [("conn-a", "volume", timestamp(NOW))]

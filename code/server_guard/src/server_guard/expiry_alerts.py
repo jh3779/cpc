@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from collections.abc import Collection
 from dataclasses import dataclass, replace
@@ -25,12 +26,18 @@ from .discord_delivery_shared import alert_key
 from .discord_channel import MAX_CONTENT
 from .discord_notifications import DeliveryRecord, DeliveryState, Destination, ExpiryNotice, NotificationDelivery, resource_ref
 from .discord_responses_shared import SharedResponseStore, tag_day_of
-from .expiry_day import expiry_day
+from .expiry_day import KST, expiry_day
 from .permit import PermitState
 
 _LINK_PLAN = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}")     # 운영 화면이 받는 계획 ID(`api._OPS_PLAN_ID`)
 _ICON = re.compile(r"<a?:[A-Za-z0-9_]{2,32}:[0-9]{15,20}>")       # Discord에 등록한 그림을 글에 넣는 모양
 _BUTTON = "대시보드에서 정리하기"
+_WATCH_BUTTON = "운영 화면 열기"
+_log = logging.getLogger(__name__)
+# 못 읽었다고 알릴 때의 종류 이름. 적는 차례이기도 하다
+_UNREAD_NAMES = {"instance": "서버", "volume": "디스크", "snapshot": "스냅샷", "log_group": "로그 그룹", "role": "IAM 역할",
+                 "function": "Lambda 함수", "db_instance": "DB"}
+_WITH_FINAL = ("스냅샷", "로그 그룹", "IAM 역할")      # 「이」가 붙는 이름
 _UNKNOWN = "확인하지 못함"
 RECORDED_KIND = "expiry_record"      # AWS를 읽지 못해 DB의 만료일로 보내는 알림. 무응답 삭제의 근거가 아니다(근거는 `expiry_day`뿐)
 _NAME_MAX = 60
@@ -188,6 +195,89 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
                              also_mention=tuple(dict.fromkeys(others)), link_button=_BUTTON),
                 destination, team_id, number, row["response_gen"], row["link_version"]))
         return (*_unsettled(tx, team_id, keys, now), *alerts)
+
+
+@dataclass(frozen=True)
+class WatchAlert:
+    """못 읽은 종류를 팀 채널에 알리는 글 하나."""
+    notice: ExpiryNotice
+    destination: Destination
+    team_id: str
+
+
+def due_watches(database: Database, connections: Collection[str], *, now: datetime, checked: datetime,
+                public_url: str) -> tuple[WatchAlert, ...]:
+    """`connections` 가운데 못 읽은 종류가 있는 계정의 알림. 그 계정에 계획이 있는 팀의 팀 채널로 보내고 멘션은 없다.
+
+    처음 못 읽은 때가 같은 종류는 글 하나에 모은다. 처음 한 번, 그 뒤 7일마다다. 보냈는지는 알림 키로 전달 기록이 가린다.
+    """
+    today = expiry_day(now)
+    alerts = []
+    with database.transaction() as tx:
+        for connection in sorted(connections):
+            groups: dict[str, list[str]] = {}
+            for row in tx.all("SELECT resource_kind, unread_since FROM unread_kinds WHERE cloud_account_id = ?", (connection,)):
+                if row["resource_kind"] in _UNREAD_NAMES:
+                    groups.setdefault(row["unread_since"], []).append(row["resource_kind"])
+            if not groups:
+                continue
+            teams = tx.all("SELECT DISTINCT t.team_id, t.team_channel_id, t.name AS team_name, c.name AS course_name, "
+                           "i.name AS institution_name, i.mode, a.provider, a.account_ref, a.region AS location "
+                           "FROM plan_owners p JOIN teams t ON t.team_id = p.team_id "
+                           "JOIN institutions i ON i.institution_id = t.institution_id LEFT JOIN courses c ON c.course_id = t.course_id "
+                           "JOIN cloud_accounts a ON a.cloud_account_id = p.cloud_account_id "
+                           "WHERE p.cloud_account_id = ? ORDER BY t.team_id", (connection,))
+            for since, kinds in sorted(groups.items()):
+                first = datetime.fromisoformat(since)
+                days = (today - expiry_day(first)).days
+                if days < 0:
+                    continue
+                names = [_UNREAD_NAMES[kind] for kind in _UNREAD_NAMES if kind in kinds]
+                for team in teams:
+                    if not team["team_channel_id"]:
+                        _log.warning("팀 채널이 없어 못 읽은 종류를 알리지 못한 팀이 있다")
+                        continue
+                    destination = Destination(team["team_channel_id"])
+                    # 같은 계정의 같은 때에 시작한 묶음을 7일 구간마다 한 번 알린다. 그사이 일부가 읽혀도 다시 알리지 않는다
+                    resource, kind, day = f"account:{connection}:{since}", f"unread_{days // 7}", expiry_day(first)
+                    key = alert_key(resource, kind, day.isoformat(), 0, destination.key)
+                    text = _watch_text(team, names, "instance" in kinds, first, checked, days)
+                    alerts.append(WatchAlert(
+                        ExpiryNotice("watch-" + hashlib.sha256(key.encode()).hexdigest()[:16], resource, kind, day, 0, text,
+                                     public_url.rstrip("/") + "/ops", link_button=_WATCH_BUTTON),
+                        destination, team["team_id"]))
+    return tuple(alerts)
+
+
+def _watch_text(team, names: list[str], server: bool, first: datetime, checked: datetime, days: int) -> str:
+    listed, particle = "·".join(names), "이" if names[-1] in _WITH_FINAL else "가"
+    title = f"### ❓ {listed} 목록을 " + (f"{days}일째 " if days >= 7 else "") + "확인하지 못했습니다"
+    when = (f"**처음 확인하지 못한 때:** {_short(expiry_day(first))}({_weekday(expiry_day(first))}) · "
+            f"**마지막으로 확인한 때:** {_moment(checked)}") if days >= 7 else f"**확인한 때:** {_moment(first)}"
+    lines = [title, *_scope(team), f"**확인하지 못한 것:** {listed} 전체", f"**이유:** {_CLOUDS['aws'].where}에서 목록을 읽지 못함", when, "",
+             f"{listed}{particle} 없다는 뜻이 아닙니다. 다시 읽을 때까지 "
+             + (f"{listed}의 " if len(names) == 1 else "") + "만료 알림이 오지 않을 수 있습니다."]
+    if server:
+        lines.append("만료 2일 전 알림을 받지 못한 서버는, CPC에 기록된 만료일 하루 전에 대신 한 번 알립니다.")
+    lines += ["운영 화면에서 이유를 보고, AWS 연결과 읽기 권한을 확인해 주세요.",
+              "이 문제 때문에 CPC가 자원을 중지하거나 지우지는 않습니다."]
+    return "\n".join(lines)
+
+
+def _moment(at: datetime) -> str:
+    local = at.astimezone(KST)
+    clock = f"{'오전' if local.hour < 12 else '오후'} {local.hour % 12 or 12}시" + (f" {local.minute}분" if local.minute else "")
+    return f"{_short(local.date())}({_weekday(local.date())}) {clock}"
+
+
+def _scope(team) -> list[str]:
+    """사용 범위·클라우드 두 줄."""
+    cloud = _CLOUDS.get(team["provider"], _ANY_CLOUD)
+    personal = team["mode"] == "personal"
+    names = [team["team_name"]] if personal else [team["institution_name"], " ".join(n for n in (team["course_name"], team["team_name"]) if n)]
+    scope = " · ".join(shown for name in names if name and (shown := _plain(name))) or _UNKNOWN
+    account = f"{cloud.where} {'' if personal else '실습 '}{cloud.account}" + (f"(끝 {team['account_ref'][-4:]})" if team["account_ref"] else "")
+    return [f"**사용 범위:** {scope}", f"**클라우드:** {account} · {_REGIONS.get(team['location'], team['location'])} 리전"]
 
 
 def _kind_for(left: int) -> str:
@@ -372,12 +462,9 @@ def _recorded_text(row, team, day: date, left: int, creator: _Person, notes: lis
 def _where(row, team, icon: str | None) -> list[str]:
     """사용 범위·클라우드·대상 세 줄."""
     cloud, kind = _CLOUDS.get(row["provider"], _ANY_CLOUD), _KINDS[row["resource_type"]]
-    personal = team["mode"] == "personal"
-    names = [team["team_name"]] if personal else [team["institution_name"], " ".join(n for n in (team["course_name"], team["team_name"]) if n)]
-    scope = " · ".join(shown for name in names if name and (shown := _plain(name))) or _UNKNOWN
-    account = f"{cloud.where} {'' if personal else '실습 '}{cloud.account}" + (f"(끝 {row['account_ref'][-4:]})" if row["account_ref"] else "")
-    return [f"**사용 범위:** {scope}",
-            f"**클라우드:** {account} · {_REGIONS.get(row['location'], row['location'])} 리전",
+    of_row = {**{key: team[key] for key in ("mode", "team_name", "institution_name", "course_name")},
+              **{key: row[key] for key in ("provider", "account_ref", "location")}}
+    return [*_scope(of_row),
             f"{icon + ' ' if icon and row['resource_type'] == 'instance' else ''}**대상:** "
             f"{cloud.prefix.get(row['resource_type'], '')}{kind.name} `{row['resource_id']}`"]
 
@@ -403,4 +490,4 @@ def _link(row, public_url: str) -> str:
     return base + "?" + urlencode({"plan": row["plan_id"], "resource": row["resource_id"]})
 
 
-__all__ = ["DueAlert", "NoAlertChannel", "due_alerts"]
+__all__ = ["DueAlert", "NoAlertChannel", "WatchAlert", "due_alerts", "due_watches"]

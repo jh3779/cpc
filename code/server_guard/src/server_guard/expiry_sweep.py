@@ -26,7 +26,7 @@ from .resource_registry import register_resource
 
 # 함수와 DB는 기본 전체 조회에 없어 종류를 적어 읽는다. 하나를 못 읽어도 나머지는 본다
 SWEEP_KINDS = ("instance", "volume", "snapshot", "log_group", "role", "function", "db_instance", "db_snapshot")
-_GLOBAL_KINDS = frozenset({"role"})       # 리전이 없는 자원
+GLOBAL_KINDS = frozenset({"role"})       # 리전이 없는 자원
 _TAGS_UNREAD = frozenset({"log_group", "function"})     # 어댑터가 태그를 읽지 않아(K-52) 비어 있어도 「태그 없음」이 아니다
 _LEASE = timedelta(minutes=30)            # 읽던 프로그램이 꺼지면 이 시간 뒤에 다른 실행이 이어받는다
 
@@ -238,7 +238,7 @@ def _write(tx: Transaction, read: list[tuple[str, list[Resource]]], before: Mapp
     seen: dict[tuple[str, str, str], Mapping[str, str]] = {}
     found: dict[str, list[Resource]] = {location: [], "global": []}
     for kind, resources in read:
-        where = "global" if kind in _GLOBAL_KINDS else location
+        where = "global" if kind in GLOBAL_KINDS else location
         found[where].extend(resources)
         for resource in resources:
             seen[where, kind, resource.id] = resource.tags

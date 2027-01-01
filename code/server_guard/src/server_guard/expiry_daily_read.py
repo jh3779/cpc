@@ -18,8 +18,8 @@ from typing import Any
 from uuid import uuid4
 
 from .audit import AuditLog
-from .db import Database
-from .expiry_sweep import SWEEP_KINDS, Sweep, sweep_account
+from .db import Database, Duplicate, timestamp
+from .expiry_sweep import GLOBAL_KINDS, SWEEP_KINDS, Sweep, sweep_account
 from .org_aws import AwsSession, assume_org_role
 from .org_connection_store import SharedConnectionStore
 
@@ -77,7 +77,7 @@ def read_accounts(database: Database, *, sts: Any, audit: AuditLog, now: Callabl
 
     `previous`에는 같은 날의 결과만 넘긴다. 다음 날에는 태그가 바뀌었을 수 있어 비워 둔다.
     """
-    accounts, failed = {}, {}
+    accounts, failed, at = {}, {}, now()
     for org_ref, connection_id in _connected(database):
         before = previous.accounts.get(connection_id) if previous else None
         if before is not None and before.complete:
@@ -87,6 +87,7 @@ def read_accounts(database: Database, *, sts: Any, audit: AuditLog, now: Callabl
             accounts[connection_id] = _read_account(database, org_ref, connection_id, sts, audit, now, cloud_factory)
         except Exception as error:                       # 한 기관의 실패가 다음 기관을 막지 않게 한다. 오류 문구에는 계정 번호가 있을 수 있다
             failed[connection_id] = type(error).__name__
+    _record_unread(database, accounts, failed, at)
     return DailyRead(accounts, failed, _untouched(database, accounts), _unreadable(database, accounts, failed))
 
 
@@ -102,6 +103,33 @@ def _untouched(database: Database, accounts: Mapping[str, AccountRead]) -> froze
         rows = tx.all("SELECT resource_no, cloud_account_id, location FROM resources WHERE expires_at IS NOT NULL")
     return frozenset(row["resource_no"] for row in rows if (read := accounts.get(row["cloud_account_id"])) is None
                      or row["location"] not in (read.location, "global"))
+
+
+def _record_unread(database: Database, accounts: Mapping[str, AccountRead], failed: Mapping[str, str], at: datetime) -> None:
+    """못 읽은 종류를 처음 못 읽은 때와 함께 `unread_kinds`에 남기고, 읽힌 종류는 지운다. 이미 있는 행의 때는 바꾸지 않는다.
+    다른 실행이 읽는 중이거나(`busy`) 결과를 버린(`discarded`) 계정은 건드리지 않는다."""
+    unread, read = [], []
+    for connection_id, account in accounts.items():
+        if account.sweep.busy or account.sweep.discarded:
+            continue
+        unread += [(connection_id, account.location, kind) for kind, _ in account.sweep.unchecked]
+        read += [(connection_id, account.location, kind) for kind, _ in account.sweep.counts]
+    if failed:
+        with database.transaction() as tx:
+            regions = {row["cloud_account_id"]: row["region"] for row in tx.all("SELECT cloud_account_id, region FROM cloud_accounts")}
+        unread += [(connection_id, regions[connection_id], kind) for connection_id in failed if regions.get(connection_id)
+                   for kind in READ_KINDS]
+    for connection_id, location, kind in read:
+        with database.transaction() as tx:
+            tx.execute("DELETE FROM unread_kinds WHERE cloud_account_id = ? AND location = ? AND resource_kind = ?",
+                       (connection_id, "global" if kind in GLOBAL_KINDS else location, kind))
+    for connection_id, location, kind in unread:
+        try:
+            with database.transaction() as tx:
+                tx.insert("unread_kinds", cloud_account_id=connection_id, location="global" if kind in GLOBAL_KINDS else location,
+                          resource_kind=kind, unread_since=timestamp(at))
+        except Duplicate:
+            pass
 
 
 def _unreadable(database: Database, accounts: Mapping[str, AccountRead], failed: Mapping[str, str]) -> frozenset[int]:

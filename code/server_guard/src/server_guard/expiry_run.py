@@ -18,7 +18,7 @@ from typing import Any
 from .audit import AuditLog
 from .db import Database
 from .discord_notifications import NotificationDelivery, TransportError
-from .expiry_alerts import DueAlert, NoAlertChannel, due_alerts
+from .expiry_alerts import DueAlert, NoAlertChannel, WatchAlert, due_alerts, due_watches
 from .expiry_daily_read import DailyRead, default_cloud, read_accounts
 from .expiry_day import KST, expiry_day
 from .org_aws import AwsSession
@@ -76,7 +76,22 @@ def run_expiry(database: Database, *, sts: Any, audit: AuditLog, delivery: Notif
             continue
         for alert in alerts:
             _send(delivery, alert)
+    try:                    # 10시 전에는 어제까지 알렸어야 할 것만 다시 보낸다
+        watches = due_watches(database, (*state.read.accounts, *state.read.failed), now=carried_from or at, checked=state.read_at,
+                              public_url=public_url)
+    except Exception as error:
+        _log.warning("못 읽은 종류의 알림을 고르지 못했다: %s", type(error).__name__)
+        return state
+    for watch in watches:
+        _send_watch(delivery, watch)
     return state
+
+
+def _send_watch(delivery: NotificationDelivery, watch: WatchAlert) -> None:
+    try:
+        delivery.deliver(watch.notice, watch.destination, team_id=watch.team_id)
+    except Exception as error:
+        _log.warning("못 읽은 종류의 알림 한 건을 보내지 못했다: %s", type(error).__name__)
 
 
 def _teams(database: Database) -> list[tuple[str, str | None]]:
