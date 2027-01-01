@@ -710,6 +710,24 @@ def test_a_retry_the_next_day_counts_as_that_day_in_the_same_channel(seeded, his
     assert sends(later + timedelta(days=1)) == [Destination(TEAM_CHANNEL)]       # 계속 읽지 못해도 다음 날 알림은 막지 않는다
 
 
+def test_sending_again_after_a_look_up_counts_as_that_day(seeded):
+    """어제 보낸 결과를 몰라 오늘 채널에서 찾았지만 없었고, 다시 보내다 또 응답이 끊겼다. 오늘 보내려 한 것으로 센다."""
+    class Cut(_Channel):
+        def request(self, method, path, *, body=None, query=None):
+            super().request(method, path, body=body)
+            raise TransportError("응답이 끊김")
+    _team_channel(seeded, None)
+    _record(seeded)
+    for now in (NOW, NOW + timedelta(days=3), NOW + timedelta(days=4)):
+        alert, = _due(seeded, now=now)
+        channel = _Channel() if now == NOW else Cut()
+        channel.deliver(seeded, alert, now)
+        assert channel.posted == 1
+    assert alert.notice.kind == "grace_3" and _state(seeded, alert) == DeliveryState.NEEDS_CHECK
+    _channels(seeded, TEAM_CHANNEL, NEW_CHANNEL)
+    assert [a.look_only for a in _due(seeded, now=NOW + timedelta(days=4, hours=1))] == [True]
+
+
 # ---------- 읽지 못한 종류 ----------
 class _Cloud:
     def __init__(self, tags, fails):
