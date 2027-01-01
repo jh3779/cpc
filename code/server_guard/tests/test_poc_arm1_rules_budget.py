@@ -40,6 +40,7 @@ def _run(root: Path, reply: dict | None = None, *, errors: list | None = None, *
 def test_the_model_sees_what_the_rules_found(case):
     """확정값·후보·이유·근거를 2안·3안의 분석 도구가 돌려주는 모양 그대로 준다."""
     base = run_arm0(CASES / case, case_id=case, commit="c", **PARTS)
+    base["fields"]["version"] = field("unknown", reason="no_signal")         # 규칙이 모두 정한 사례(02·05)에서도 물을 칸을 하나 남긴다
     chat = FakeChat()
     run_arm1(base, CASES / case, chat, synthetic_case=True)
     assert _shown(chat.prompts[0]) == {**base["fields"], "errors": base["errors"]}
@@ -176,6 +177,20 @@ def test_a_connection_line_can_confirm_a_database(tmp_path, options):
     got, errors = _database(tmp_path, *options)
     assert (got["status"], got["reason"], errors) == ("confirmed", "llm", [])
     assert [option["value"] for option in got["candidates"]] == [value for value, *_ in options]
+
+
+@pytest.mark.parametrize("names, reason, status", [
+    (("postgres", "mysql"), "multiple_datastores", "candidate"), (("postgres", "redis"), "multiple_datastores", "confirmed"),
+    (("postgres",), "env_default", "candidate"), (("postgres",), "execution_condition_not_selected", "candidate"),
+    (("postgres",), "incomplete_scan", "confirmed"), (("postgres",), "declared_dependency_only", "confirmed"),
+])
+def test_a_reason_the_rules_could_not_settle_the_database_also_stops_the_model(tmp_path, names, reason, status):
+    """연결 줄이 진짜여도, 규칙이 DB를 하나로 정할 수 없다고 한 이유가 있으면 모델도 확정하지 못한다."""
+    ruled = {**_declared(*names), "reason": reason}
+    got, errors = _alone(tmp_path, "store.py", "import psycopg\npsycopg.connect(URL)\n", 2, ruled=ruled)
+    assert (got["status"], errors) == (status, REFUSED if status == "candidate" else [])
+    if status == "candidate":
+        assert got["reason"] == reason and {option["value"] for option in got["candidates"]} == set(names)
 
 
 def _alone(tmp_path, name, text, *lines, ruled):
