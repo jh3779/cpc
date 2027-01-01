@@ -60,7 +60,7 @@ _ERROR_KEYS = {"code", "target_type", "target_id", "module", "path", "retryable"
 _EVIDENCE_KEYS = {"evidence_id", "source_id", "path", "line_start", "line_end", "type", "key"}
 _SERVICE_KEYS = {"service_id", "source_id", "service_path", "name", "target", "role", "shared_paths", "alias_refs"}
 _CANDIDATES_KEYS = {"run_status", "errors", "coverage", "evidence", "services", "excluded"}
-_DEPENDENCY_KEYS = {"service_id", "run_status", "errors", "evidence", "fields", "needs", "datastores", "datastore_scan"}
+_DEPENDENCY_KEYS = {"schema_version", "analysis_id", "revision", "service_id", "run_status", "errors", "evidence", "fields", "needs", "datastores", "datastore_scan"}
 _ANALYSIS_KEYS = {"schema_version", "analysis_id", "revision", "run_status", "errors", "sources", "coverage", "selected_service_ids",
                   "evidence", "services", "relations", "validation", "questions", "answers", "notices"}
 _FROM_MODULE = ("role", "needs", "datastores", "support")                 # 필드가 아니지만 분석 모듈이 채우는 칸
@@ -216,6 +216,8 @@ def combine(candidates: Item, modules: Mapping[str, Item | Iterable[Item] | None
     `modules`는 모듈 이름마다의 결과다. 결과 하나에 서비스가 여럿이거나(`services`), 서비스마다 결과가 하나씩이거나 모두 받는다.
     결과가 없으면 `None`을 준다. 고른 서비스의 결과가 없으면 그 모듈의 오류로 적고 나머지는 그대로 남긴다.
     `relations`와 `validation`도 모듈의 결과다. 아직 돌리지 않았으면 주지 않는다. 실패했어도 다른 결과는 남기고 전체를 `partial_failure`로 적는다.
+    이 둘의 오류는 서비스를 가리켜도 전체 결과에만 적는다. 서비스의 `run_status`는 서비스마다 돌린 분석의 상태다.
+    모듈의 결과에 `analysis_id`나 `revision`이 있는데 이번 것과 다르면 합치지 않는다.
     """
     selected = list(selected)
     unknown = set(selected) - {service["service_id"] for service in candidates["services"]}
@@ -224,11 +226,13 @@ def combine(candidates: Item, modules: Mapping[str, Item | Iterable[Item] | None
     given = {name: [] if result is None else [result] if isinstance(result, Mapping) else list(result) for name, result in modules.items()}
     across = [result for result in (relations, validation) if result is not None]      # 서비스마다가 아니라 전체를 보는 모듈
     results = [*(result for group in given.values() for result in group), *across]
-    _check_runs(given, {"relations": relations, "validation": validation})
-    errors = [*candidates["errors"], *(error for result in results for error in result["errors"])]
+    _check_before_merge(given, {"relations": relations, "validation": validation}, {"candidates": candidates},
+                        {"analysis_id": analysis_id, "revision": revision})
+    errors = [*candidates["errors"], *(error for group in given.values() for result in group for error in result["errors"])]
     services = [_service(service, given, errors) if service["service_id"] in selected else {**_blank(service), "run_status": None}
                 for service in candidates["services"]]
     rest = [error for error in errors if error["target_type"] != "service" or error["target_id"] not in selected]
+    rest += [error for result in across for error in result["errors"]]    # 관계·검증의 오류는 서비스의 상태를 바꾸지 않는다
     states = [service["run_status"] for service in services if service["service_id"] in selected]
     if candidates["run_status"] == "failure" or states and set(states) == {"failure"}:
         run_status = "failure"
@@ -251,12 +255,18 @@ def combine(candidates: Item, modules: Mapping[str, Item | Iterable[Item] | None
     return checked(result, check_analysis)
 
 
-def _check_runs(given: Mapping[str, list[Item]], across: Mapping[str, Item | None]) -> None:
-    """합치면 안 보이게 되는 실행 상태를 합치기 전에 본다.
+def _check_before_merge(given: Mapping[str, list[Item]], across: Mapping[str, Item | None], others: Mapping[str, Item],
+                        same: Mapping[str, Any]) -> None:
+    """합치면 안 보이게 되는 것을 합치기 전에 본다.
 
-    서비스마다의 상태는 하나로 합쳐지고, 관계·검증의 오류는 다른 오류와 섞인다.
+    서비스마다의 상태는 하나로 합쳐지고, 관계·검증의 오류는 다른 오류와 섞이고, 분석 번호는 남지 않는다.
     """
     check = _Check([])
+    named = [*others.items(), *((module, result) for module, results in given.items() for result in results),
+             *((name, result) for name, result in across.items() if result is not None)]
+    for name, result in named:
+        for key, value in same.items():
+            check.need(result.get(key, value) == value, f"{name}.{key}", "다른 분석의 결과다")
     for module, results in given.items():
         for result in results:
             for part in result.get("services", [result]):
@@ -545,6 +555,9 @@ def check_candidates(result: Any) -> list[str]:
 def check_dependency(result: Any) -> list[str]:
     check = _Check(result.get("evidence") if isinstance(result, dict) else None)
     if check.keys(result, _DEPENDENCY_KEYS, "result"):
+        check.one_of(result["schema_version"], (SCHEMA_VERSION,), "schema_version")
+        check.text(result["analysis_id"], "analysis_id")
+        check.need(type(result["revision"]) is int and result["revision"] >= 1, "revision", "1 이상의 정수가 아니다")
         check.text(result["service_id"], "service_id")
         check.run(result["run_status"], result["errors"], "")
         check.dependency(result, "")

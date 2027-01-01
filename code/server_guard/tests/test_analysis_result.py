@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from server_guard.analysis_result import (
-    check_analysis, check_candidates, check_dependency, combine, design_databases, evidence_at, evidence_id, field, merge_evidence, number_services, values_of,
+    check_analysis, check_candidates, check_dependency, combine, evidence_at, evidence_id, field, merge_evidence, number_services, values_of,
 )
 
 DATA = Path(__file__).parent / "data" / "analysis_result"
@@ -153,7 +153,7 @@ def test_results_of_the_modules_become_the_agreed_example():
 
 def test_a_module_without_a_result_does_not_remove_the_others():
     candidates = example("candidates_found")
-    made = combine(candidates, {"dependency": [example("dependency_found")], "execution": None}, analysis_id="a", sources=[], selected=["svc-01"])
+    made = combine(candidates, {"dependency": [example("dependency_found")], "execution": None}, analysis_id="analysis-01", sources=[], selected=["svc-01"])
     first = made["services"][0]
     assert (made["run_status"], first["run_status"]) == ("partial_failure", "partial_failure")
     assert [(error["module"], error["code"]) for error in first["errors"]] == [("execution", "no_result")]
@@ -162,7 +162,7 @@ def test_a_module_without_a_result_does_not_remove_the_others():
 
 
 def test_a_service_that_was_not_selected_stays_in_the_list_without_a_run():
-    made = combine(example("candidates_found"), {"dependency": [example("dependency_found")]}, analysis_id="a", sources=[], selected=["svc-01"])
+    made = combine(example("candidates_found"), {"dependency": [example("dependency_found")]}, analysis_id="analysis-01", sources=[], selected=["svc-01"])
     other = made["services"][1]
     assert (made["run_status"], other["service_id"], other["run_status"], other["fields"]) == ("success", "svc-02", None, {})
     assert other["needs"]["db"]["reason"] == "not_analyzed"
@@ -172,8 +172,8 @@ def test_a_service_that_was_not_selected_stays_in_the_list_without_a_run():
 def test_the_whole_run_fails_only_when_every_selected_service_failed():
     failed = example("dependency_failed")
     other = {**example("dependency_undecided")}
-    both = combine(example("candidates_found"), {"dependency": [failed, other]}, analysis_id="a", sources=[], selected=["svc-01", "svc-02"])
-    alone = combine(example("candidates_found"), {"dependency": [failed]}, analysis_id="a", sources=[], selected=["svc-01"])
+    both = combine(example("candidates_found"), {"dependency": [failed, other]}, analysis_id="analysis-01", sources=[], selected=["svc-01", "svc-02"])
+    alone = combine(example("candidates_found"), {"dependency": [failed]}, analysis_id="analysis-01", sources=[], selected=["svc-01"])
     assert [both["run_status"], both["services"][0]["run_status"], both["services"][1]["run_status"]] == ["partial_failure", "failure", "success"]
     assert alone["run_status"] == "failure"
     assert check_analysis(both) == check_analysis(alone) == []
@@ -182,14 +182,14 @@ def test_the_whole_run_fails_only_when_every_selected_service_failed():
 @pytest.mark.parametrize("name, status", [("candidates_truncated", "partial_failure"), ("candidates_failed", "failure")])
 def test_what_went_wrong_in_the_search_is_kept(name, status):
     found = example(name)
-    made = combine(found, {}, analysis_id="a", sources=[], selected=[])
+    made = combine(found, {}, analysis_id="analysis-01", sources=[], selected=[])
     assert (made["run_status"], made["errors"], made["coverage"]) == (status, found["errors"], found["coverage"])
     assert check_analysis(made) == []
 
 
 def test_results_that_cannot_be_put_together_stop():
     candidates, result = example("candidates_found"), example("dependency_found")
-    given = {"analysis_id": "a", "sources": [], "selected": ["svc-01"]}
+    given = {"analysis_id": "analysis-01", "sources": [], "selected": ["svc-01"]}
     with pytest.raises(ValueError, match="같은 필드"):
         combine(candidates, {"dependency": [result], "other": [result]}, **given)
     without_fields = {**copy.deepcopy(result), "fields": {}}
@@ -224,7 +224,7 @@ def validation(**changed):
 
 def whole_result(**given):
     modules = {"dependency": [example("dependency_found"), example("dependency_undecided")]}
-    return combine(example("candidates_found"), modules, analysis_id="a", sources=[], selected=["svc-01", "svc-02"], **given)
+    return combine(example("candidates_found"), modules, analysis_id="analysis-01", sources=[], selected=["svc-01", "svc-02"], **given)
 
 
 @pytest.mark.parametrize("given", [{"relations": relations()}, {"validation": validation()}, {"relations": relations(), "validation": validation()}])
@@ -271,6 +271,9 @@ def put(result, path, value):
 ENV = ("fields", "env_names")
 WRONG = [
     ("dependency_found", ("fields",), []),
+    ("dependency_found", ("schema_version",), "phase0"),
+    ("dependency_found", ("analysis_id",), ""),
+    ("dependency_found", ("revision",), 0),
     ("dependency_found", (*ENV, "status"), "sure"),
     ("dependency_found", (*ENV, "reason"), KeyError),
     ("dependency_found", (*ENV, "note"), "더한 칸"),
@@ -378,7 +381,7 @@ def test_a_module_that_failed_with_only_a_source_error_does_not_lose_the_others(
     error = {"code": "unreadable", "target_type": "source", "target_id": "src-01", "module": "run", "path": None, "retryable": True}
     parts = [{"service_id": number, "run_status": "failure", "errors": errors, "evidence": [], "fields": {}} for number, errors in (("svc-01", [error]), ("svc-02", []))]
     made = combine(example("candidates_found"), {"dependency": [example("dependency_found"), example("dependency_undecided")], "run": parts},
-                   analysis_id="a", sources=[], selected=["svc-01", "svc-02"])
+                   analysis_id="analysis-01", sources=[], selected=["svc-01", "svc-02"])
     assert (made["run_status"], made["errors"], check_analysis(made)) == ("partial_failure", [error], [])
     for found in made["services"][:2]:
         assert (found["run_status"], [item["code"] for item in found["errors"] if item["module"] == "run"]) == ("partial_failure", ["analysis_failed"])
@@ -416,7 +419,7 @@ def test_another_failed_service_does_not_cover_a_silent_failure(name, result):
     dependency = [example("dependency_found"), example("dependency_undecided")]
     dependency[0]["run_status"] = "failure"
     with pytest.raises(ValueError, match=f"{name}.run_status"):
-        combine(example("candidates_found"), {"dependency": dependency}, analysis_id="a", sources=[],
+        combine(example("candidates_found"), {"dependency": dependency}, analysis_id="analysis-01", sources=[],
                 selected=["svc-01", "svc-02"], **{name: result(run_status="failure")})
 
 
@@ -424,13 +427,39 @@ def test_a_misspelled_status_of_one_module_is_refused():
     dependency = [example("dependency_found"), example("dependency_undecided")]
     other = [{"run_status": "sucess", "errors": [], "evidence": [], "service_id": number, "fields": {}} for number in ("svc-01", "svc-02")]
     with pytest.raises(ValueError, match="runtime.run_status"):
-        combine(example("candidates_found"), {"dependency": dependency, "runtime": other}, analysis_id="a", sources=[],
+        combine(example("candidates_found"), {"dependency": dependency, "runtime": other}, analysis_id="analysis-01", sources=[],
                 selected=["svc-01", "svc-02"])
 
 
-@pytest.mark.parametrize("status, counted", [("unknown", 1), ("candidate", 2), ("conflict", 2), ("confirmed", 2)])
-def test_a_database_of_unknown_type_is_not_counted(status, counted):
-    first, second = (copy.deepcopy(example("dependency_found")["datastores"][0]) for _ in range(2))
-    second["engine"] = {**second["engine"], "status": status, "value": None,
-                        "candidates": [{"value": "mysql", "evidence_refs": second["engine"]["evidence_refs"]}]}
-    assert len(design_databases({"datastores": [first, second]})) == counted
+@pytest.mark.parametrize("status, value, options, counted", [
+    ("unknown", None, ["mysql"], False), ("candidate", None, ["mysql"], True), ("conflict", None, ["mysql", "mariadb"], True), ("confirmed", "mysql", [], True)])
+def test_a_database_of_unknown_type_is_not_counted(status, value, options, counted):
+    part = example("dependency_found")
+    first = part["datastores"][0]
+    refs = first["engine"]["evidence_refs"]
+    second = {**copy.deepcopy(first), "datastore_id": "svc-01/db-03"}
+    second["engine"] = {**second["engine"], "status": status, "value": value, "reason": None if status == "confirmed" else "needs_runtime_check",
+                        "candidates": [{"value": option, "evidence_refs": refs} for option in options]}
+    part["datastores"].append(second)
+    assert check_dependency(part) == []
+    made = combine(example("candidates_found"), {"dependency": [part]}, analysis_id="analysis-01", sources=[], selected=["svc-01"])
+    chosen = made["services"][0]["design_datastore"]
+    assert (chosen["value"], chosen["reason"]) == ((None, "multiple_datastores") if counted else (first["datastore_id"], None))
+
+
+@pytest.mark.parametrize("name, result", [("relations", relations), ("validation", validation)])
+def test_an_error_of_relations_or_validation_does_not_change_the_service(name, result):
+    error = {"code": "timeout", "target_type": "service", "target_id": "svc-02", "module": name, "path": None, "retryable": True}
+    before, made = whole_result(), whole_result(**{name: result(run_status="partial_failure", errors=[error])})
+    assert made["services"] == before["services"]
+    assert (made["run_status"], made["errors"], check_analysis(made)) == ("partial_failure", [error], [])
+
+
+@pytest.mark.parametrize("key, other", [("analysis_id", "analysis-02"), ("revision", 2)])
+@pytest.mark.parametrize("module", ["candidates", "dependency", "relations", "validation"])
+def test_a_result_of_another_analysis_is_refused(module, key, other):
+    candidates, part = example("candidates_found"), example("dependency_found")
+    given = {"relations": relations(), "validation": validation()}
+    {"candidates": candidates, "dependency": part, **given}[module][key] = other
+    with pytest.raises(ValueError, match=f"{module}.{key}"):
+        combine(candidates, {"dependency": [part]}, analysis_id="analysis-01", sources=[], selected=["svc-01"], **given)
