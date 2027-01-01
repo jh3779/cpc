@@ -66,13 +66,13 @@ class ConnectionNotUsable(Exception):
     """계정 점검을 다시 통과해야 쓸 수 있는 연결이다."""
 
 
-def _boto3_cloud(session: AwsSession) -> Any:
+def default_cloud(session: AwsSession) -> Any:
     from .boto3_cloud import Boto3Cloud
     return Boto3Cloud(session.region, session=session.session)
 
 
 def read_accounts(database: Database, *, sts: Any, audit: AuditLog, now: Callable[[], datetime], previous: DailyRead | None = None,
-                  cloud_factory: Callable[[AwsSession], Any] = _boto3_cloud) -> DailyRead:
+                  cloud_factory: Callable[[AwsSession], Any] = default_cloud) -> DailyRead:
     """연결된 계정을 차례로 읽는다. `previous`를 주면 그때 모두 읽은 계정은 건너뛰고, 못 읽은 것이 있던 계정만 처음부터 다시 읽는다.
 
     `previous`에는 같은 날의 결과만 넘긴다. 다음 날에는 태그가 바뀌었을 수 있어 비워 둔다.

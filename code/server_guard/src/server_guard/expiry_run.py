@@ -19,7 +19,7 @@ from .audit import AuditLog
 from .db import Database
 from .discord_notifications import NotificationDelivery, TransportError
 from .expiry_alerts import DueAlert, NoAlertChannel, due_alerts
-from .expiry_daily_read import DailyRead, _boto3_cloud, read_accounts
+from .expiry_daily_read import DailyRead, default_cloud, read_accounts
 from .expiry_day import KST, expiry_day
 from .org_aws import AwsSession
 
@@ -38,7 +38,7 @@ class RunState:
 
 def run_expiry(database: Database, *, sts: Any, audit: AuditLog, delivery: NotificationDelivery, now: Callable[[], datetime],
                public_url: str, state: RunState | None = None, channel_found: Callable[[str], bool] = lambda channel: True,
-               server_icon: str | None = None, cloud_factory: Callable[[AwsSession], Any] = _boto3_cloud) -> RunState | None:
+               server_icon: str | None = None, cloud_factory: Callable[[AwsSession], Any] = default_cloud) -> RunState | None:
     at = now()
     today = expiry_day(at)
     carried_from = None
