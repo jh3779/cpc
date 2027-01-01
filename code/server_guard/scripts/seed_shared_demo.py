@@ -230,8 +230,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     print(f"예시 데이터를 넣었다: 기준 시각 {now:%Y-%m-%d %H:%M}, 계획 {', '.join(demo.plans)}")
     print("만료일 미설정:", ", ".join(i for _, i in demo.registered.without_expiry))
     print("계획을 모르는 자원:", ", ".join(i for _, i in demo.registered.without_plan))
-    if args.approver_channel is None:
-        print("승인자 채널이 없어 만료 알림은 만들어지지 않는다(--approver-channel)")
+    if args.approver_channel is None and args.team_channel is None:
+        print("승인자 채널과 팀 채널이 모두 없어 만료 알림은 만들어지지 않는다(--approver-channel, --team-channel)")
     return 0
 
 

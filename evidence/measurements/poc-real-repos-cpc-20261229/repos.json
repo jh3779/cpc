@@ -1,0 +1,182 @@
+[
+  {
+    "id": "S01",
+    "repo": "MarketSquare/robotframework-webservice",
+    "commit": "13e51bf0a343d44afcc85e82b89619e95f3fab12",
+    "license": "Apache-2.0",
+    "services": {
+      "S01": "."
+    }
+  },
+  {
+    "id": "S02",
+    "repo": "f3rb123/beetle",
+    "commit": "1b0f7ae54f1ecfddfff1ff96ffc187461f23879a",
+    "license": "Apache-2.0",
+    "services": {
+      "S02": "backend"
+    }
+  },
+  {
+    "id": "S03",
+    "repo": "blueswen/fastapi-observability",
+    "commit": "2764dba3e8b9f2ad692eb5377db988414201940d",
+    "license": "MIT",
+    "services": {
+      "S03": "fastapi_app"
+    }
+  },
+  {
+    "id": "S04",
+    "repo": "Echoxiawan/Astra",
+    "commit": "eb9ca2b7747a75002153a6bd800a504dd06f64c9",
+    "license": "Apache-2.0",
+    "services": {
+      "S04": "backend"
+    }
+  },
+  {
+    "id": "S05",
+    "repo": "schenkd/nginx-ui",
+    "commit": "8c12f54d381aa6dee6e8bd683036beaaddc96eca",
+    "license": "MIT",
+    "services": {
+      "S05": "."
+    }
+  },
+  {
+    "id": "S06",
+    "repo": "projjal1/Pinterest-Flask",
+    "commit": "952df475a85fbb6509d8d73623c938c7d3bb5e34",
+    "license": "BSD-2-Clause",
+    "services": {
+      "S06": "."
+    }
+  },
+  {
+    "id": "S07",
+    "repo": "caspii/dinkydash",
+    "commit": "84f6c983de551b26d4f63de74d00518afc904534",
+    "license": "MIT",
+    "services": {
+      "S07": "."
+    }
+  },
+  {
+    "id": "S08",
+    "repo": "hexbay/ocean_ctf",
+    "commit": "5a3f2ccd250f8a2a1ed10a3a76fe74237008a63f",
+    "license": "MIT",
+    "services": {
+      "S08": "."
+    }
+  },
+  {
+    "id": "S09",
+    "repo": "DALME/DALME-Online-Database",
+    "commit": "b5416dbac3cd82adb363a548b369cbc96534a931",
+    "license": "BSD-3-Clause",
+    "services": {
+      "S09": "."
+    }
+  },
+  {
+    "id": "S10",
+    "repo": "simovilab/databus",
+    "commit": "1be2da1c8b096cb6cf5f251af0201ca5f525792e",
+    "license": "Apache-2.0",
+    "services": {
+      "S10": "backend"
+    }
+  },
+  {
+    "id": "S11",
+    "repo": "PyAr/pyarweb",
+    "commit": "f87f93cabcf4602efbeaf38f778c3448e40fc849",
+    "license": "Apache-2.0",
+    "services": {
+      "S11": "."
+    }
+  },
+  {
+    "id": "S12",
+    "repo": "Georiviere/Georiviere-admin",
+    "commit": "ba8f6389aa5d18f60998c9d1192b8f8ca1594a05",
+    "license": "BSD-2-Clause",
+    "services": {
+      "S12": "."
+    }
+  },
+  {
+    "id": "S13",
+    "repo": "csadigital/ai-writer",
+    "commit": "e6b2ce2ba6bd9d755491e5fab98d56279140e36c",
+    "license": "ISC",
+    "services": {
+      "S13": "."
+    }
+  },
+  {
+    "id": "S14",
+    "repo": "clintonwoo/hackernews-react-graphql",
+    "commit": "6875c7233c2e0d82a910f8427c8d230f0858d048",
+    "license": "MIT",
+    "services": {
+      "S14": "."
+    }
+  },
+  {
+    "id": "S15",
+    "repo": "alexvcasillas/react-forum-system",
+    "commit": "4ed750736651afe7524f8c331fee0bbe932349be",
+    "license": "BSD-3-Clause",
+    "services": {
+      "S15": "backend"
+    }
+  },
+  {
+    "id": "S16",
+    "repo": "liyupi/yuindex",
+    "commit": "1b74833b8a5edf71f9a832d4660748f2199a5f23",
+    "license": "Apache-2.0",
+    "services": {
+      "S16": "server"
+    }
+  },
+  {
+    "id": "S17",
+    "repo": "ronitgupta138/Apex-Matching-Engine",
+    "commit": "e60935d50b76fd9075383d1cc5f0a307a2bacd4e",
+    "license": "MIT",
+    "services": {
+      "S17": "."
+    }
+  },
+  {
+    "id": "S18",
+    "repo": "jibitters/notifier",
+    "commit": "733e2849303735189e336e96064762221c8c428f",
+    "license": "Apache-2.0",
+    "services": {
+      "S18": "."
+    }
+  },
+  {
+    "id": "S19",
+    "repo": "ronitgupta138/Bharat-Spatial-Engine",
+    "commit": "2fea64f4df6257cb83f8f23dd7278eb84401b72d",
+    "license": "MIT",
+    "services": {
+      "S19": "."
+    }
+  },
+  {
+    "id": "S20",
+    "repo": "openquartz/easy-event",
+    "commit": "cb6ce90d732771e9d63e0508079b5a47aa81c465",
+    "license": "Apache-2.0",
+    "services": {
+      "S20": "easyevent-admin/easyevent-admin-server"
+    }
+  }
+]
