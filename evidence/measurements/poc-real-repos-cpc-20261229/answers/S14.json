@@ -142,30 +142,24 @@
       "reason": "multiple_frameworks"
     },
     "entry": {
-      "status": "candidate",
-      "value": null,
-      "candidates": [
-        {
-          "value": "server/server.ts",
-          "evidence": [
-            {
-              "path": "nodemon.json",
-              "line_start": 3,
-              "line_end": 3
-            },
-            {
-              "path": "package.json",
-              "line_start": 24,
-              "line_end": 24
-            }
-          ]
-        }
-      ],
+      "status": "confirmed",
+      "value": "server/server.ts",
+      "candidates": [],
       "evidence": [
         {
-          "path": "nodemon.json",
-          "line_start": 3,
-          "line_end": 3
+          "path": "server/server.ts",
+          "line_start": 208,
+          "line_end": 208
+        },
+        {
+          "path": "package.json",
+          "line_start": 10,
+          "line_end": 10
+        },
+        {
+          "path": "tsconfig-server.json",
+          "line_start": 6,
+          "line_end": 6
         },
         {
           "path": "package.json",
@@ -173,7 +167,7 @@
           "line_end": 24
         }
       ],
-      "reason": "build_output_entry"
+      "reason": null
     },
     "port": {
       "status": "candidate",
@@ -282,15 +276,36 @@
       "reason": null
     },
     "build_command": {
-      "status": "confirmed",
-      "value": "npm run build",
-      "candidates": [],
-      "evidence": [
+      "status": "candidate",
+      "value": null,
+      "candidates": [
         {
-          "path": "package.json",
-          "line_start": 10,
-          "line_end": 10
+          "value": "npm run build:prod",
+          "evidence": [
+            {
+              "path": "Dockerfile",
+              "line_start": 17,
+              "line_end": 17
+            },
+            {
+              "path": "package.json",
+              "line_start": 12,
+              "line_end": 12
+            }
+          ]
         },
+        {
+          "value": "npm run build",
+          "evidence": [
+            {
+              "path": "package.json",
+              "line_start": 10,
+              "line_end": 10
+            }
+          ]
+        }
+      ],
+      "evidence": [
         {
           "path": "Dockerfile",
           "line_start": 17,
@@ -300,9 +315,14 @@
           "path": "package.json",
           "line_start": 12,
           "line_end": 12
+        },
+        {
+          "path": "package.json",
+          "line_start": 10,
+          "line_end": 10
         }
       ],
-      "reason": null
+      "reason": "conflicting_evidence"
     },
     "start_command": {
       "status": "candidate",

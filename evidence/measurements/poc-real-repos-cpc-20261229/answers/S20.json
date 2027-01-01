@@ -107,11 +107,17 @@
       "reason": null
     },
     "env_names": {
-      "status": "unknown",
-      "value": null,
+      "status": "confirmed",
+      "value": [],
       "candidates": [],
-      "evidence": [],
-      "reason": "no_signal"
+      "evidence": [
+        {
+          "path": "src/main/java/com/openquartz/easyevent/admin/AdminApplication.java",
+          "line_start": 15,
+          "line_end": 15
+        }
+      ],
+      "reason": null
     },
     "db_candidates": {
       "status": "confirmed",

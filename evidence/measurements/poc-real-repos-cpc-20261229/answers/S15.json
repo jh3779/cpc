@@ -69,38 +69,27 @@
       "reason": null
     },
     "entry": {
-      "status": "candidate",
-      "value": null,
-      "candidates": [
-        {
-          "value": "src/app.js",
-          "evidence": [
-            {
-              "path": "package.json",
-              "line_start": 11,
-              "line_end": 11
-            },
-            {
-              "path": "package.json",
-              "line_start": 13,
-              "line_end": 13
-            }
-          ]
-        }
-      ],
+      "status": "confirmed",
+      "value": "src/app.js",
+      "candidates": [],
       "evidence": [
         {
-          "path": "package.json",
-          "line_start": 11,
-          "line_end": 11
+          "path": "src/app.js",
+          "line_start": 81,
+          "line_end": 81
         },
         {
           "path": "package.json",
           "line_start": 13,
           "line_end": 13
+        },
+        {
+          "path": "package.json",
+          "line_start": 11,
+          "line_end": 11
         }
       ],
-      "reason": "build_output_entry"
+      "reason": null
     },
     "port": {
       "status": "candidate",

@@ -16,9 +16,9 @@
 ## 어떻게 적었나
 
 - Claude가 고정한 커밋의 파일을 GitHub에서 읽고 적었다. 저장소 코드는 실행하지 않았고, 분석기나 PoC 방식의 답은 보지 않았다.
-- ✅ **D-032**: Claude에 전달된 것은 위 공개 저장소 20개의 고정한 커밋에 있는 파일 내용이다. 답안지 초안을 만든 이 작업은 소유자(`jh3779`)가 [사후 인정했다](https://github.com/jh3779/cpc/pull/623#issuecomment-8189975500). 0안~3안에 실제 저장소 코드를 보내는 실행은 여기에 들어가지 않으며 따로 승인받아야 한다.
+- ✅ **D-032**: Claude에 전달된 것은 위 공개 저장소 20개의 고정한 커밋에 있는 파일 내용이다. 답안지 초안을 만든 이 작업에 한해 소유자(`jh3779`)가 D-032의 예외로 [사후 인정했다](https://github.com/jh3779/cpc/pull/623#issuecomment-8189975500). 0안~3안에 실제 저장소 코드를 보내는 실행은 여기에 들어가지 않으며 따로 승인받아야 한다.
 - 기준은 `poc_field_rules.py`와 `poc_role_prompts.py`의 필드 기준(`main` `a6c39022`)이다.
-- ✅ 근거 677곳이 고정한 커밋에 실제로 있는지 자동으로 대조했다. ⬜ 값의 판단이 맞는지는 사람이 봐야 한다.
+- ✅ 근거 681곳이 고정한 커밋에 실제로 있는지 자동으로 대조했다. ⬜ 값의 판단이 맞는지는 사람이 봐야 한다.
 - 환경변수 이름은 코드를 따로 검색해 빠진 것이 없는지 대조했다. 이름이 많은 서비스는 이름마다 처음 읽는 줄 하나만 근거로 적었다.
 - `.env`로 시작하는 파일은 근거로 쓰지 않았다.
 
@@ -58,17 +58,38 @@
 
 ## DB가 없을 때의 표기
 
-5개 서비스(S01, S03, S05, S18, S19)는 [#486](https://github.com/jh3779/cpc/issues/486)의 합의대로 `not_applicable`, 이유는 `no_database`로 적었다. 이 칸에 `unknown`으로 답하면 누락, 후보를 내면 사람 확인으로 채점된다. 지금 실행 코드는 이 칸에 `not_applicable`을 받지 않아 0안~3안 모두 정답을 낼 수 없다. 그래서 방식을 비교하는 표에서는 이 5칸을 합계에서 빼고 따로 집계한다.
+5개 서비스(S01, S03, S05, S18, S19)는 [#486](https://github.com/jh3779/cpc/issues/486)의 합의대로 `not_applicable`, 이유는 `no_database`로 적었다. 이 칸에 `unknown`으로 답하면 누락, 후보를 내면 사람 확인으로 채점된다. 지금 실행 코드는 이 칸에 `not_applicable`을 받지 않아 0안~3안 모두 정답을 낼 수 없다.
 
-**집계 방법**: 취합기(`poc_collect.py`)의 표는 버전 칸만 합계에서 빼므로 그 합계를 그대로 쓰지 않는다. 네 방식 모두에서 이 5칸의 `db_candidates` 판정을 합계에서 빼고, 같은 5칸을 표 하나에 따로 적는다. 버전 20칸도 빼므로 기본 합계는 220칸 중 195칸이다.
+## 따로 집계하는 칸
+
+아래 16칸은 네 방식 모두에서 기본 합계에서 빼고, 표 하나에 방식마다 따로 적는다. 새로 정한 기준이 아니라 [#620의 답안지](../poc-real-repos-20261229/README.md)와 #595에서 쓴 기준을 그대로 적용했다. 버전 20칸도 빼므로 기본 합계는 220칸 중 184칸이다.
+
+| 칸 | 서비스 | 정답 | 따로 적는 이유 |
+|---|---|---|---|
+| `db_candidates` 5칸 | S01, S03, S05, S18, S19 | 해당 없음 (`no_database`) | 실행 코드가 이 답을 받지 않는다([#486](https://github.com/jh3779/cpc/issues/486)). |
+| `env_names` 1칸 | S20 | 빈 목록으로 확정 | 0안은 이름을 찾지 못하면 `unknown`을 낸다. 이름을 실제로 놓친 것과 섞이지 않게 한다. |
+| `entry` 2칸 | S14, S15 | 빌드 전 원본 파일로 확정 | 0안의 규칙 분석기는 시작 명령이 띄우는 파일만 찾는다. |
+| `build_command` 6칸 | S01, S06, S07, S09, S10, S11 | 해당 없음 | 셸 스크립트, `Procfile`, compose처럼 시작 명령 칸이 미확인인 자리의 줄을 근거로 적었다. 분석 도구는 이 칸에 `unknown`을 낼 수 있다. |
+| `env_names`, `db_candidates` 2칸 | S02 | 후보 이름 54개, `sqlite` | 네 방식 모두 20KB가 넘는 파일을 읽지 못하는데, 정답의 근거가 그런 파일에 있다(`env_names`는 54개 중 21개, `db_candidates`는 하나뿐인 근거)([#595](https://github.com/jh3779/cpc/issues/595#issuecomment-8209967118)). |
+
+**집계 방법**
+
+1. 취합기(`poc_collect.py`)의 기본 대상은 합성 사례 `01`~`06`이다. `--cases`로 번호를 모두 넘긴다. 넘기지 않으면 한 칸도 채점되지 않는다.
+   ```bash
+   cd code/server_guard
+   PYTHONPATH=src python3 -m server_guard.poc_collect --runs <결과 폴더> --out <새 폴더> \
+     --answers ../../evidence/measurements/poc-real-repos-cpc-20261229/answers --cases S{01..20}
+   ```
+2. 합계를 내기 전에 네 방식 모두 서비스 20개의 채점 행이 있는지 확인한다.
+3. 취합기의 표는 버전 칸만 합계에서 빼므로 그 합계를 그대로 쓰지 않는다. 위 16칸의 판정을 네 방식 모두에서 빼고 따로 센다.
 
 ## 환경변수 이름이 없을 때의 표기
 
-S20은 읽는 환경변수 이름을 찾지 못해 `unknown`(`no_signal`)으로 적었다. 빈 목록으로 확정하지 않았다.
+S20은 빈 목록으로 확정했다. [#417](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166)의 10번에서 합의한 기준이다. 서비스 폴더의 Java 코드와 설정 파일에 환경변수를 읽는 곳이 없고, 설정 클래스도 없다. Kotlin 파일도 없다. 확인한 시작 파일의 줄을 근거로 적었다. `AdminInterceptor.java:23`의 `@Value`는 설정 항목 이름(`easyevent.admin.token`)을 읽는 것이고, `docker-compose.yml`의 `SPRING_DATASOURCE_*`는 값을 넣는 쪽이라 세지 않았다.
 
 ## 팀이 정할 것
 
-지시문만으로 답이 하나로 정해지지 않는 곳이다. 초안은 오른쪽 칸의 방식으로 적었고, 팀이 다르게 정하면 고친다.
+지시문만으로 답이 하나로 정해지지 않는 곳이다. 초안은 오른쪽 칸의 방식으로 적었고, 팀이 다르게 정하면 고친다. 빌드 전 파일을 진입점으로 볼지(S14, S15)는 [#417](https://github.com/jh3779/cpc/issues/417#issuecomment-8203014166)의 5번에서 합의해 표에서 뺐다. 빌드 설정이나 명령으로 원본과의 연결이 보이면 원본을 확정한다.
 
 | 정할 것 | 걸리는 서비스 | 초안에 적은 방식 |
 |---|---|---|
@@ -80,7 +101,6 @@ S20은 읽는 환경변수 이름을 찾지 못해 `unknown`(`no_signal`)으로 
 | 선언한 버전이 둘이고 서로 어긋나지 않을 때(`3.12`와 `>=3.12`) | S03, S10 | `.python-version`의 값으로 확정 |
 | Dockerfile이 서비스 폴더 바로 아래에 없을 때 | S08, S09 | 근거로 씀 |
 | `Procfile`과 compose의 명령을 어디까지 근거로 쓸지 | S06, S07, S08, S11 | 서버 여부·진입점·포트에는 쓰고 `start_command`에는 쓰지 않음 |
-| 빌드 전 파일(`src/app.js`, `server/server.ts`)을 진입점으로 볼지 | S14, S15 | 후보 |
 | `cross-env`, `pm2-runtime`처럼 다른 명령을 감싸는 도구를 시작 명령에 남길지 | S16 | 남김 |
 | 설치 외의 단계(번역 파일 만들기)를 빌드 명령으로 볼지 | S12 | 미확인 |
 
@@ -120,11 +140,11 @@ S20은 읽는 환경변수 이름을 찾지 못해 `unknown`(`no_signal`)으로 
 | S12 | `build_command` | 미확인 (설치 외의 빌드 단계가 있음) | 설치 뒤에 번역 파일을 만드는 `manage.py compilemessages`가 있습니다. 빌드 명령으로 볼지 정해지지 않아 미확인으로 뒀습니다. |
 | S13 | `env_names` | 이름 12개 | 설치를 돕는 `scripts/setup.js`가 읽는 `npm_execpath`를 넣었습니다. `app.js:153`은 `process.env[key]`지만 바로 위 152줄에 이름이 적혀 있어 확정했습니다. |
 | S14 | `framework` | 후보 `express`, `next` (프레임워크가 둘) | 시작 파일이 Express와 Next.js를 함께 띄웁니다. |
-| S14 | `entry` | 후보 `server/server.ts` (실행하는 것은 빌드 결과물) | 운영에서 실행하는 것은 `dist/`의 빌드 결과물이라 빌드 전 파일을 후보로 뒀습니다. |
+| S14 | `entry` | `server/server.ts` | 운영에서 실행하는 것은 `dist/server/server.js`입니다. 빌드 명령이 쓰는 `tsconfig-server.json`의 `outDir`가 `dist`라 원본과 이어져 확정했습니다. |
 | S14 | `db_candidates` | 후보 `firebase` | 이 서비스의 DB가 아니라 Hacker News가 공개한 Firebase DB를 읽습니다. |
-| S14 | `build_command` | `npm run build` | Dockerfile은 `npm run build:prod`를 쓰지만 이 명령이 다시 `npm run build`를 부릅니다. `package.json`의 `build`를 답으로 적었습니다. |
+| S14 | `build_command` | 후보 `npm run build:prod`, `npm run build` (근거끼리 다름) | Dockerfile은 `npm run build:prod`를, `package.json`의 `build`는 `npm run build`를 가리킵니다. 명시된 빌드 명령이 서로 다르면 후보로 적는 [빌드 결과 형식](../../../docs/02_technical-design/CPC-417-B-도구인자-빌드결과-초안-20261224.md)의 기준을 따랐습니다. `build:prod`가 안에서 `build`를 부르지만, 채점기는 둘을 다른 답으로 셉니다. |
 | S14 | `start_command` | 후보 `nodemon` (script) (한쪽에서만 명령을 얻음) | Dockerfile은 `npm run start:prod`로 시작합니다. 지시문이 따라가라고 한 것은 `npm start`뿐이라 Docker 쪽은 넣지 않고 `scripts.start`의 명령만 후보로 뒀습니다. |
-| S15 | `entry` | 후보 `src/app.js` (실행하는 것은 빌드 결과물) | 실행하는 것은 `dist/app.js`라 빌드 전 파일을 후보로 뒀습니다. |
+| S15 | `entry` | `src/app.js` | 실행하는 것은 `dist/app.js`입니다. 빌드 명령 `babel src --out-dir dist`로 원본과 이어져 확정했습니다. |
 | S15 | `build_tool` | 후보 `npm` (잠금 파일이 서비스 폴더 밖에 있음) | `yarn.lock`이 저장소 최상위에만 있습니다. 서비스 폴더 안에는 `npm run build`만 보여 `npm`을 후보로 뒀습니다. |
 | S16 | `build_tool` | 후보 `yarn`, `npm` (근거끼리 다름) | 잠금 파일은 yarn인데 Dockerfile은 npm으로 설치합니다. |
 | S16 | `start_command` | 후보 `pm2-runtime npm start` (docker), `cross-env NODE_ENV=prod node src/index.js` (script) (두 근거가 다름) | `cross-env`와 `pm2-runtime`을 명령에 그대로 뒀습니다. |
@@ -356,12 +376,12 @@ S20은 읽는 환경변수 이름을 찾지 못해 `unknown`(`no_signal`)으로 
 | 언어 `language` | 후보 `javascript`, `typescript` (`tsconfig.json`이 있음) | [package.json:24](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L24), [tsconfig.json:1](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/tsconfig.json#L1), [nodemon.json:3](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/nodemon.json#L3) |
 | 언어 버전 `version` | `>=14.16.0` | [package.json:6](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L6) |
 | 프레임워크 `framework` | 후보 `express`, `next` (프레임워크가 둘) | [server/server.ts:4](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/server/server.ts#L4), [server/server.ts:62](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/server/server.ts#L62), [server/server.ts:8](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/server/server.ts#L8), [server/server.ts:43](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/server/server.ts#L43) |
-| 시작 파일 `entry` | 후보 `server/server.ts` (실행하는 것은 빌드 결과물) | [nodemon.json:3](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/nodemon.json#L3), [package.json:24](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L24) |
+| 시작 파일 `entry` | `server/server.ts` | [server/server.ts:208](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/server/server.ts#L208), [package.json:10](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L10), [tsconfig-server.json:6](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/tsconfig-server.json#L6), [package.json:24](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L24) |
 | 포트 `port` | 후보 `3000` (환경변수 기본값) | [src/config.ts:13](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/src/config.ts#L13), [server/server.ts:208](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/server/server.ts#L208) |
 | 환경변수 이름 `env_names` | `APP_PORT`, `DB_URI`, `HN_API_URL`, `HN_API_VERSION`, `HOST_NAME`, `NODE_ENV` | [src/config.ts:5](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/src/config.ts#L5), [src/config.ts:8-10](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/src/config.ts#L8-L10), [src/config.ts:12-13](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/src/config.ts#L12-L13) |
 | DB `db_candidates` | 후보 `firebase` | [server/server.ts:49-51](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/server/server.ts#L49-L51) |
 | 빌드 도구 `build_tool` | `npm` | [package-lock.json:1](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package-lock.json#L1), [Dockerfile:13](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/Dockerfile#L13) |
-| 빌드 명령 `build_command` | `npm run build` | [package.json:10](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L10), [Dockerfile:17](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/Dockerfile#L17), [package.json:12](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L12) |
+| 빌드 명령 `build_command` | 후보 `npm run build:prod`, `npm run build` (근거끼리 다름) | [Dockerfile:17](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/Dockerfile#L17), [package.json:12](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L12), [package.json:10](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L10) |
 | 시작 명령 `start_command` | 후보 `nodemon` (script) (한쪽에서만 명령을 얻음) | [package.json:23](https://github.com/clintonwoo/hackernews-react-graphql/blob/6875c7233c2e0d82a910f8427c8d230f0858d048/package.json#L23) |
 
 ### [S15 alexvcasillas/react-forum-system](https://github.com/alexvcasillas/react-forum-system/tree/4ed750736651afe7524f8c331fee0bbe932349be/backend)
@@ -372,7 +392,7 @@ S20은 읽는 환경변수 이름을 찾지 못해 `unknown`(`no_signal`)으로 
 | 언어 `language` | `javascript` | [package.json:11](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/package.json#L11), [src/app.js:3](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/src/app.js#L3) |
 | 언어 버전 `version` | 미확인 (선언 없음) | — |
 | 프레임워크 `framework` | `express` | [src/app.js:3](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/src/app.js#L3), [src/app.js:22](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/src/app.js#L22), [package.json:26](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/package.json#L26) |
-| 시작 파일 `entry` | 후보 `src/app.js` (실행하는 것은 빌드 결과물) | [package.json:11](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/package.json#L11), [package.json:13](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/package.json#L13) |
+| 시작 파일 `entry` | `src/app.js` | [src/app.js:81](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/src/app.js#L81), [package.json:13](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/package.json#L13), [package.json:11](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/package.json#L11) |
 | 포트 `port` | 후보 `8080` (환경변수 기본값) | [src/config.js:4](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/src/config.js#L4), [src/app.js:81](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/src/app.js#L81) |
 | 환경변수 이름 `env_names` | `AUTH_SECRET`, `ENV`, `MONGODB`, `PORT` | [src/app.js:20](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/src/app.js#L20), [src/app.js:81](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/src/app.js#L81), [src/db.js:8](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/src/db.js#L8), [src/services/auth.service.js:13](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/src/services/auth.service.js#L13) |
 | DB `db_candidates` | `mongodb` | [src/db.js:6-13](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/src/db.js#L6-L13), [package.json:31](https://github.com/alexvcasillas/react-forum-system/blob/4ed750736651afe7524f8c331fee0bbe932349be/backend/package.json#L31) |
@@ -454,7 +474,7 @@ S20은 읽는 환경변수 이름을 찾지 못해 `unknown`(`no_signal`)으로 
 | 프레임워크 `framework` | `spring` | [pom.xml:23](https://github.com/openquartz/easy-event/blob/cb6ce90d732771e9d63e0508079b5a47aa81c465/easyevent-admin/easyevent-admin-server/pom.xml#L23), [src/main/java/com/openquartz/easyevent/admin/AdminApplication.java:10](https://github.com/openquartz/easy-event/blob/cb6ce90d732771e9d63e0508079b5a47aa81c465/easyevent-admin/easyevent-admin-server/src/main/java/com/openquartz/easyevent/admin/AdminApplication.java#L10) |
 | 시작 파일 `entry` | `src/main/java/com/openquartz/easyevent/admin/AdminApplication.java` | [src/main/java/com/openquartz/easyevent/admin/AdminApplication.java:10-16](https://github.com/openquartz/easy-event/blob/cb6ce90d732771e9d63e0508079b5a47aa81c465/easyevent-admin/easyevent-admin-server/src/main/java/com/openquartz/easyevent/admin/AdminApplication.java#L10-L16) |
 | 포트 `port` | `8088` | [src/main/resources/application.yml:2](https://github.com/openquartz/easy-event/blob/cb6ce90d732771e9d63e0508079b5a47aa81c465/easyevent-admin/easyevent-admin-server/src/main/resources/application.yml#L2) |
-| 환경변수 이름 `env_names` | 미확인 (읽는 이름 없음) | — |
+| 환경변수 이름 `env_names` | 없음 (빈 목록으로 확정) | [src/main/java/com/openquartz/easyevent/admin/AdminApplication.java:15](https://github.com/openquartz/easy-event/blob/cb6ce90d732771e9d63e0508079b5a47aa81c465/easyevent-admin/easyevent-admin-server/src/main/java/com/openquartz/easyevent/admin/AdminApplication.java#L15) |
 | DB `db_candidates` | `mysql` | [src/main/resources/application.yml:7-11](https://github.com/openquartz/easy-event/blob/cb6ce90d732771e9d63e0508079b5a47aa81c465/easyevent-admin/easyevent-admin-server/src/main/resources/application.yml#L7-L11), [pom.xml:34-35](https://github.com/openquartz/easy-event/blob/cb6ce90d732771e9d63e0508079b5a47aa81c465/easyevent-admin/easyevent-admin-server/pom.xml#L34-L35) |
 | 빌드 도구 `build_tool` | `maven` | [pom.xml:2](https://github.com/openquartz/easy-event/blob/cb6ce90d732771e9d63e0508079b5a47aa81c465/easyevent-admin/easyevent-admin-server/pom.xml#L2) |
 | 빌드 명령 `build_command` | 미확인 (빌드 명령 없음) | [Dockerfile:3-4](https://github.com/openquartz/easy-event/blob/cb6ce90d732771e9d63e0508079b5a47aa81c465/easyevent-admin/easyevent-admin-server/Dockerfile#L3-L4) |
