@@ -177,6 +177,22 @@ def test_the_manager_registers_an_account_and_it_is_stored(web, values, monkeypa
             "connection_opened", "connection_check_started", "connection_check_passed", "connection_registered", "connection_disconnected")]
 
 
+def test_the_deploy_check_sees_a_new_line_only_for_a_newly_opened_connection(web):
+    """배포 점검표 3-5절 4번: 전에 연 연결이 그대로 나오면 새 줄이 없고, 끊고 다시 열면 생긴다."""
+    client, path = _signed_in(web[0], A), web[2].path
+
+    def opened():
+        before = len(path.read_text().splitlines()) if path.exists() else 0
+        number = client.post(OURS, json={}).json()["connection_id"]
+        return number, [(e["code"], e["details"]["connection_id"]) for e in map(json.loads, path.read_text().splitlines()[before:])]
+    first, lines = opened()
+    assert lines == [("connection_opened", first)]
+    assert opened() == (first, [])
+    assert client.post(f"{OURS}/{first}/disconnect").status_code == 200
+    second, lines = opened()
+    assert second != first and lines == [("connection_opened", second)]
+
+
 def test_only_a_current_manager_of_that_institution_gets_in(web):
     gh, database, _ = web
     assert browser().get(OURS).status_code == 401
