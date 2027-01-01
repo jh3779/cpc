@@ -229,10 +229,10 @@ def _progress(tx, number: int, kind: str, day: date, seq: int, destination: Dest
 
 
 def _stood_in_today(tx, number: int, channel: str, now: datetime) -> bool:
-    """지금의 승인자 채널이 오늘 팀 채널로서 이 자원의 만료 알림을 대신 받았는가. 종류는 가리지 않고, 보냈는지 모르는 것도 센다."""
+    """지금의 승인자 채널이 오늘 팀 채널로서 이 자원의 만료 알림을 대신 받았는가. 종류는 가리지 않고, 보냈는지 모르는 것은 마지막으로 보내려 한 날로 센다."""
     return any(_place(sent) == f"team:{channel}" and sent["state"] != DeliveryState.FAILED
-               and expiry_day(datetime.fromisoformat(sent["sent_at"] or sent["first_claimed_at"])) == expiry_day(now)
-               for sent in tx.all("SELECT alert_key, state, sent_at, first_claimed_at FROM bot_deliveries WHERE resource_no = ?", (number,)))
+               and expiry_day(datetime.fromisoformat(sent["sent_at"] or sent["claimed_at"])) == expiry_day(now)
+               for sent in tx.all("SELECT alert_key, state, sent_at, claimed_at FROM bot_deliveries WHERE resource_no = ?", (number,)))
 
 
 def _place(sent) -> str:

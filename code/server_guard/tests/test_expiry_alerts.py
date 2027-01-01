@@ -58,7 +58,8 @@ def _finish(database, alert, state, *, now=NOW, available_at=None):
     store = SharedDeliveryStore(database)
     claim = store.claim(alert.notice, alert.destination, now, MINUTE, MINUTE, team_id=alert.team_id,
                         resource_no=alert.resource_no, link_version=alert.link_version, response_gen=alert.response_gen)
-    store.finish(alert.notice, alert.destination, claim.token, state, available_at or now, message_id=SECOND, sent_at=now)
+    store.finish(alert.notice, alert.destination, claim.token, state, available_at or now,
+                 **({"message_id": SECOND, "sent_at": now} if state == DeliveryState.DELIVERED else {}))
 
 
 @pytest.mark.parametrize("expires,kind", [
@@ -688,6 +689,25 @@ def test_an_unsure_stand_in_alert_is_looked_up_before_the_same_channel_is_told_a
     _Channel(history).deliver(seeded, look, NOW + timedelta(hours=1))
     assert len(_due(seeded, now=NOW + timedelta(hours=2))) == (hours == 2)      # 찾았으면 다음 날, 없었으면 바로 보낸다
     assert [a.destination for a in _due(seeded, now=NOW + timedelta(hours=hours))] == [Destination(TEAM_CHANNEL)]
+
+
+@pytest.mark.parametrize("history", [(SECOND, NOW + timedelta(days=4)), None, TransportError("읽지 못함")])
+def test_a_retry_the_next_day_counts_as_that_day_in_the_same_channel(seeded, history):
+    """실패한 알림을 다음 날 다시 보내다 응답이 끊겼다. 처음 시도한 날이 아니라 마지막으로 보내려 한 날로 센다."""
+    _team_channel(seeded, None)
+    _record(seeded)
+    for now, state in ((NOW, DeliveryState.DELIVERED), (NOW + timedelta(days=3), DeliveryState.FAILED), (NOW + timedelta(days=4), DeliveryState.NEEDS_CHECK)):
+        alert, = _due(seeded, now=now)
+        _finish(seeded, alert, state, now=now)
+    assert alert.notice.kind == "grace_3"
+    _channels(seeded, TEAM_CHANNEL, NEW_CHANNEL)
+    later = NOW + timedelta(days=4, hours=1)
+    look, = _due(seeded, now=later)                      # 찾을 알림만 있고, 같은 채널에 새로 보낼 알림은 없다
+    assert look.look_only
+    _Channel(history).deliver(seeded, look, later)
+    sends = lambda now: [a.destination for a in _due(seeded, now=now) if not a.look_only]
+    assert len(sends(later + timedelta(hours=1))) == (history is None)           # 가지 않은 것을 확인했으면 바로 보낸다
+    assert sends(later + timedelta(days=1)) == [Destination(TEAM_CHANNEL)]       # 계속 읽지 못해도 다음 날 알림은 막지 않는다
 
 
 # ---------- 읽지 못한 종류 ----------
