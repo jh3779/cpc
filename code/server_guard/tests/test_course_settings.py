@@ -113,6 +113,17 @@ def test_a_change_made_from_an_old_screen_is_refused(settings, changed):
     assert settings.of("org")[0].name == changed.get("name", "1기")
 
 
+def test_a_value_put_back_does_not_reopen_an_old_screen(settings):
+    first = settings.create("org", setting())
+    raised = settings.change("org", first.course_id, setting(budget_limit_usd="2000"), version=first.version)
+    back = settings.change("org", first.course_id, setting(), version=raised.version)
+    assert back.budget_limit_usd == first.budget_limit_usd and len({first.version, raised.version, back.version}) == 3
+    for old in (first, raised):
+        with pytest.raises(CourseConflict, match="그사이"):
+            settings.change("org", first.course_id, setting(name="늦은 변경"), version=old.version)
+    assert settings.of("org") == [back]
+
+
 def test_a_decided_budget_is_not_emptied(settings):
     first = settings.create("org", setting(budget_limit_usd=None))
     still = settings.change("org", first.course_id, setting(name="이름만", budget_limit_usd=None), version=first.version)
@@ -148,8 +159,13 @@ def test_a_row_without_dates_can_be_read_and_repaired(settings, db):  # noqa: F8
     with db.transaction() as tx:
         tx.insert("courses", course_id="old", institution_id="org")
     old, = settings.of("org")
-    assert (old.name, old.starts_on, old.ends_on, old.budget_limit_usd) == (None, None, None, None)
-    assert settings.change("org", "old", setting(), version=old.version).name == "1기"
+    assert (old.name, old.starts_on, old.ends_on, old.budget_limit_usd, old.version) == (None, None, None, None, "")
+    with pytest.raises(CourseConflict, match="그사이"):
+        settings.change("org", "old", setting(), version="다른 값")
+    saved = settings.change("org", "old", setting(), version=old.version)
+    assert saved.name == "1기" and saved.version
+    with pytest.raises(CourseConflict, match="그사이"):
+        settings.change("org", "old", setting(name="늦은 변경"), version=old.version)
 
 
 def at_once(*calls):
@@ -196,6 +212,11 @@ def attempts(log):  # noqa: F811
     return [[e["code"] for e in log.for_request(number)] for number in dict.fromkeys(e["request_id"] for e in log.entries)]
 
 
+def last_save(log):  # noqa: F811
+    """취소되지 않은 마지막 변경 기록의 시도 번호."""
+    return [e["request_id"] for e in log.entries if len(log.for_request(e["request_id"])) == 1][-1]
+
+
 def update(db, statement, *params):  # noqa: F811
     with db.transaction() as tx:
         tx.execute(statement, params)
@@ -219,6 +240,13 @@ def test_a_change_leaves_only_what_changed(settings, log, changed, left):  # noq
     settings.change("org", first.course_id, setting(**changed), version=first.version)
     assert records(log)[1:] == [("course_changed", {**WHO, "course_id": first.course_id, **left})]
     assert "1기" not in log.path.read_text() and "홍길동" not in log.path.read_text()
+
+
+def test_the_version_is_the_number_of_the_record_that_saved_it(settings, db, log):  # noqa: F811
+    first = settings.create("org", setting())
+    assert first.version == row(db, first.course_id)["settings_version"] == last_save(log)
+    changed = settings.change("org", first.course_id, setting(name="2기"), version=first.version)
+    assert changed.version == row(db, first.course_id)["settings_version"] == last_save(log) != first.version
 
 
 def test_saving_the_same_values_leaves_nothing(settings, log):  # noqa: F811
@@ -347,7 +375,7 @@ def test_a_clash_is_cancelled_and_saved_once_again(write, settings, db, log, mon
     saved = call()
     restore()
     assert settings.of("org") == [saved] and [c for c, _ in records(log)][len(before):] == [code, "cancelled", code]
-    assert attempts(log)[len(before):] == [[code, "cancelled"], [code]]
+    assert attempts(log)[len(before):] == [[code, "cancelled"], [code]] and saved.version == last_save(log)
 
 
 def test_a_clash_that_does_not_end_is_given_up(write, settings, log, monkeypatch):  # noqa: F811
@@ -387,7 +415,7 @@ def test_a_change_someone_else_changed_again_is_unknown(settings, db, log, monke
     restore, look = _break_first(db, monkeypatch, after_commit=True), settings._now
 
     def changed_again(*args):
-        update(db, "UPDATE courses SET budget_limit_usd = '7' WHERE course_id = ?", first.course_id)
+        update(db, "UPDATE courses SET budget_limit_usd = '7', settings_version = 'sql' WHERE course_id = ?", first.course_id)
         return look(*args)
 
     monkeypatch.setattr(settings, "_now", changed_again)
@@ -397,8 +425,25 @@ def test_a_change_someone_else_changed_again_is_unknown(settings, db, log, monke
     assert [c for c, _ in records(log)] == ["course_created", "course_changed", "result_unknown"]
 
 
-def test_an_unknown_result_points_to_its_own_attempt(settings, db, log, monkeypatch):  # noqa: F811
-    """저장하지 못한 요청이 결과를 확인하기 전에 다른 탭이 이름을 바꾸면, 내용이 같은 두 줄을 시도 번호로 가린다."""
+def test_a_saved_change_put_back_by_someone_else_is_not_called_cancelled(settings, db, log, monkeypatch):  # noqa: F811
+    first = settings.create("org", setting())
+    restore, look = _break_first(db, monkeypatch, after_commit=True), settings._now
+
+    def put_back(*args):
+        monkeypatch.setattr(settings, "_now", look)
+        settings.change("org", first.course_id, setting(), version=look(*args).version)
+        return look(*args)
+
+    monkeypatch.setattr(settings, "_now", put_back)
+    with pytest.raises(ResultUnknown):
+        settings.change("org", first.course_id, setting(budget_limit_usd="5"), version=first.version)
+    restore()
+    assert attempts(log)[1:] == [["course_changed", "result_unknown"], ["course_changed"]]
+
+
+@pytest.mark.parametrize("name", ["첫 탭", "둘째 탭"], ids=["other", "same"])
+def test_an_unknown_result_points_to_its_own_attempt(settings, db, log, monkeypatch, name):  # noqa: F811
+    """저장하지 못한 요청이 결과를 확인하기 전에 다른 탭이 이름을 바꾸면, 같은 이름이어도 내 저장으로 보지 않는다."""
     first = settings.create("org", setting())
     restore, look = _break_first(db, monkeypatch, after_commit=False), settings._now
 
@@ -409,10 +454,10 @@ def test_an_unknown_result_points_to_its_own_attempt(settings, db, log, monkeypa
 
     monkeypatch.setattr(settings, "_now", other_tab_saved)
     with pytest.raises(ResultUnknown):
-        settings.change("org", first.course_id, setting(name="첫 탭"), version=first.version)
+        settings.change("org", first.course_id, setting(name=name), version=first.version)
     restore()
     assert [c for c, _ in records(log)][1:] == ["course_changed", "course_changed", "result_unknown"] and names(settings) == ["둘째 탭"]
-    assert attempts(log)[1:] == [["course_changed", "result_unknown"], ["course_changed"]]
+    assert attempts(log)[1:] == [["course_changed", "result_unknown"], ["course_changed"]] and settings.of("org")[0].version == last_save(log)
 
 
 # ---- 경로 ----
