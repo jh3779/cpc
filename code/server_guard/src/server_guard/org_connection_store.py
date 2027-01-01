@@ -186,7 +186,7 @@ class RecordedConnectionStore(SharedConnectionStore):
         return record
 
     def _change(self, new: Connection, work: Callable[[Transaction], tuple[Connection, bool]]) -> Connection:
-        def recorded(tx: Transaction, _number: str = "") -> tuple[Connection, dict[str, Any] | None]:   # 시도 번호를 함께 주는 `change`(#653)에서도 돈다
+        def recorded(tx: Transaction, _number: str) -> tuple[Connection, dict[str, Any] | None]:
             self._lock_institution(tx, new.org_ref)                      # 회원을 바꾸는 쪽도 이 행을 먼저 잠근다
             who = self._manager(tx, new.org_ref)
             result, changed = work(tx)
