@@ -74,9 +74,25 @@ def test_schema_has_every_table_and_refuses_a_used_database(db):
                           "WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'")
         else:
             rows = tx.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'sqlite_sequence'")
-    assert len(rows) == 44
+    assert len(rows) == 45
     with pytest.raises(RuntimeError):
         db.initialize_schema()
+
+
+def test_an_unread_kind_has_one_row_per_account_and_place(db):
+    row = dict(cloud_account_id="cloud", location="ap-northeast-2", resource_kind="instance", unread_since=NOW)
+    with db.transaction() as tx:
+        _institution(tx)
+        tx.insert("cloud_accounts", cloud_account_id="cloud", institution_id="org", connection_version=1)
+        tx.insert("unread_kinds", **row)
+        tx.insert("unread_kinds", **{**row, "location": "global"})
+    with pytest.raises(Duplicate):
+        with db.transaction() as tx:
+            tx.insert("unread_kinds", **row)
+    with pytest.raises(Exception) as missing:
+        with db.transaction() as tx:
+            tx.insert("unread_kinds", **{**row, "cloud_account_id": "no-such-account"})
+    assert type(missing.value).__name__ == "IntegrityError"
 
 
 def test_one_discord_press_is_written_once_but_dashboard_answers_are_not_limited(db):
