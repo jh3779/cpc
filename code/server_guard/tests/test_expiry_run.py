@@ -137,11 +137,11 @@ def test_the_day_before_an_unread_server_is_told_once_from_the_recorded_date(see
     assert "**CPC에 기록된 만료일:** 1월 11일(월) · **자동으로 지우지 않습니다**" in text
     assert "서버를 더 쓸지 미리 확인해 주세요." in text and "할 수 있는 일" not in text and "비용" not in text
     state = bot.run(NOW + timedelta(days=2, hours=1), clouds, state)
-    clouds.denied = set()                                            # 같은 날 다시 읽혀도 「1일 전」을 또 보내지 않는다
+    clouds.denied = set()                                            # 같은 날 다시 읽히면 보통 알림인 「1일 전」을 보낸다
     state = bot.run(NOW + timedelta(days=2, hours=2), clouds, state)
-    assert len(bot.posted) == 1 and state.read.complete
+    assert _titles(bot, A)[1:] == ["만료 1일 전입니다"] and state.read.complete
     bot.run(NOW + timedelta(days=3), clouds, state)
-    assert _titles(bot, A)[-1] == "오늘이 만료일입니다" and len(bot.posted) == 2
+    assert _titles(bot, A)[-1] == "오늘이 만료일입니다" and len(bot.posted) == 3
 
 
 def test_a_server_already_told_is_not_told_again_from_the_recorded_date(seeded):

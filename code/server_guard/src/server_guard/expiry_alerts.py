@@ -153,8 +153,6 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
             seq = row["responsibility_seq"]
             if left < 0 and _answered(tx, number, seq):
                 continue
-            if not recorded and left == 1 and _recorded_today(tx, number, day, now):
-                continue                                 # 오늘 DB의 만료일로 이미 알렸다
             kind = RECORDED_KIND if recorded else _kind_for(left)
             if left < 0 and not recorded:                # 당일 알림이 끝난 자원만 다음 알림으로 넘어간다
                 _, progress, finished_on = _progress(tx, number, "expiry_day", day, seq, destination, now)
@@ -254,13 +252,6 @@ def _told(tx, number: int, day: date) -> bool:
                for sent in tx.all("SELECT kind, state, escalated_at FROM bot_deliveries WHERE resource_no = ? AND expires_on = ?",
                                   (number, day.isoformat()))
                if sent["kind"].startswith(("expiry_2d", "expiry_day", "grace_", RECORDED_KIND)))
-
-
-def _recorded_today(tx, number: int, day: date, now: datetime) -> bool:
-    return any(sent["state"] != DeliveryState.FAILED
-               and expiry_day(datetime.fromisoformat(sent["sent_at"] or sent["claimed_at"])) == expiry_day(now)
-               for sent in tx.all("SELECT state, sent_at, claimed_at FROM bot_deliveries WHERE resource_no = ? AND expires_on = ? "
-                                  "AND kind = ?", (number, day.isoformat(), RECORDED_KIND)))
 
 
 def _place(sent) -> str:
