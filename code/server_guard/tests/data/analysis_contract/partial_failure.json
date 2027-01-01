@@ -1,0 +1,102 @@
+{
+  "schema_version": "phase1-draft-1",
+  "analysis_id": "analysis-02",
+  "revision": 1,
+  "run_status": "partial_failure",
+  "sources": [
+    {"source_id": "src-01", "run_status": "success", "commit": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"},
+    {"source_id": "src-02", "run_status": "failure", "commit": null}
+  ],
+  "evidence": [
+    {
+      "evidence_id": "ev-ef3e322df5c5",
+      "source_id": "src-01",
+      "path": "backend/Dockerfile",
+      "line_start": 6,
+      "line_end": 6,
+      "type": "run_command",
+      "key": "CMD"
+    },
+    {
+      "evidence_id": "ev-c141ca7f28d0",
+      "source_id": "src-01",
+      "path": "backend/app/main.py",
+      "line_start": 3,
+      "line_end": 3,
+      "type": "server_object",
+      "key": "app"
+    },
+    {
+      "evidence_id": "ev-37742067245f",
+      "source_id": "src-01",
+      "path": "backend/Dockerfile",
+      "line_start": 4,
+      "line_end": 4,
+      "type": "install_command",
+      "key": "RUN"
+    },
+    {
+      "evidence_id": "ev-0ba325c8c369",
+      "source_id": "src-01",
+      "path": "node/package.json",
+      "line_start": 4,
+      "line_end": 4,
+      "type": "run_command",
+      "key": "scripts.start"
+    }
+  ],
+  "services": [
+    {
+      "service_id": "svc-01",
+      "source_id": "src-01",
+      "service_path": "backend",
+      "run_status": "success",
+      "fields": {
+        "entry": {"status": "confirmed", "value": "app.main:app", "candidates": [], "evidence_refs": ["ev-ef3e322df5c5", "ev-c141ca7f28d0"], "reason": null},
+        "port": {
+          "status": "confirmed",
+          "value": {"default": null, "env_name": null, "effective": 8000},
+          "candidates": [],
+          "evidence_refs": ["ev-ef3e322df5c5"],
+          "reason": null
+        },
+        "start_command": {
+          "status": "confirmed",
+          "value": {"argv": ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"], "condition": "docker"},
+          "candidates": [],
+          "evidence_refs": ["ev-ef3e322df5c5"],
+          "reason": null
+        },
+        "build_tool": {"status": "confirmed", "value": "pip", "candidates": [], "evidence_refs": ["ev-37742067245f"], "reason": null},
+        "build_command": {"status": "not_applicable", "value": null, "candidates": [], "evidence_refs": ["ev-37742067245f"], "reason": "install_only"},
+        "output_path": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "no_static_build"},
+        "start_script": {"status": "not_applicable", "value": null, "candidates": [], "evidence_refs": [], "reason": "not_a_script"}
+      }
+    },
+    {
+      "service_id": "svc-02",
+      "source_id": "src-01",
+      "service_path": "node",
+      "run_status": "partial_failure",
+      "fields": {
+        "entry": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": ["ev-0ba325c8c369"], "reason": "too_large"},
+        "port": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "too_large"},
+        "start_command": {
+          "status": "confirmed",
+          "value": {"argv": ["node", "server.js"], "condition": "package_script"},
+          "candidates": [],
+          "evidence_refs": ["ev-0ba325c8c369"],
+          "reason": null
+        },
+        "build_tool": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "no_package_manager_evidence"},
+        "build_command": {"status": "not_applicable", "value": null, "candidates": [], "evidence_refs": ["ev-0ba325c8c369"], "reason": "runs_source_directly"},
+        "output_path": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "no_static_build"},
+        "start_script": {"status": "not_applicable", "value": null, "candidates": [], "evidence_refs": [], "reason": "not_a_script"}
+      }
+    }
+  ],
+  "errors": [
+    {"module": "source", "target_type": "source", "target_id": "src-02", "path": null, "code": "source_rate_limited", "retryable": true},
+    {"module": "execution", "target_type": "service", "target_id": "svc-02", "path": "node/server.js", "code": "too_large", "retryable": false}
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "schema_version": "phase1-draft-1",
+  "analysis_id": "analysis-01",
+  "revision": 1,
+  "sources": [
+    {
+      "source_id": "src-01",
+      "kind": "github",
+      "repository": "example-org/shop-api",
+      "ref": "main",
+      "commit": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+      "root_path": ".",
+      "run_status": "success",
+      "file_count": 13,
+      "truncated": false,
+      "skipped_dirs": [{"path": "node/node_modules", "reason": "dependency"}],
+      "files": [
+        {"path": "backend/.env", "size_bytes": null, "access": "blocked_secret"},
+        {"path": "backend/Dockerfile", "size_bytes": 181, "access": "readable"},
+        {"path": "backend/app/__init__.py", "size_bytes": 0, "access": "readable"},
+        {"path": "backend/app/main.py", "size_bytes": 105, "access": "readable"},
+        {"path": "backend/requirements.txt", "size_bytes": 33, "access": "readable"},
+        {"path": "examples/demo.py", "size_bytes": 17, "access": "readable"},
+        {"path": "node/assets/products.json", "size_bytes": 243890, "access": "too_large"},
+        {"path": "node/package.json", "size_bytes": 123, "access": "readable"},
+        {"path": "node/server.js", "size_bytes": 160, "access": "readable"},
+        {"path": "node/shared.txt", "size_bytes": null, "access": "link"},
+        {"path": "worker/Dockerfile", "size_bytes": 78, "access": "readable"},
+        {"path": "worker/entrypoint.sh", "size_bytes": 54, "access": "readable"},
+        {"path": "worker/worker.py", "size_bytes": 27, "access": "readable"}
+      ]
+    },
+    {
+      "source_id": "src-02",
+      "kind": "github",
+      "repository": "example-org/shop-web",
+      "ref": "main",
+      "commit": "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b",
+      "root_path": ".",
+      "run_status": "success",
+      "file_count": 5,
+      "truncated": false,
+      "skipped_dirs": [{"path": "dist", "reason": "build_output"}],
+      "files": [
+        {"path": "index.html", "size_bytes": 132, "access": "readable"},
+        {"path": "package-lock.json", "size_bytes": 54, "access": "readable"},
+        {"path": "package.json", "size_bytes": 272, "access": "readable"},
+        {"path": "src/main.jsx", "size_bytes": 114, "access": "readable"},
+        {"path": "vite.config.js", "size_bytes": 173, "access": "readable"}
+      ]
+    },
+    {
+      "source_id": "src-03",
+      "kind": "github",
+      "repository": "example-org/shop-mono",
+      "ref": "main",
+      "commit": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+      "root_path": "services/pay",
+      "run_status": "success",
+      "file_count": 4,
+      "truncated": false,
+      "skipped_dirs": [],
+      "files": [
+        {"path": "docker-compose.yml", "size_bytes": 43, "access": "readable"},
+        {"path": "services/pay/package.json", "size_bytes": 15, "access": "readable"},
+        {"path": "services/web/package.json", "size_bytes": 15, "access": "outside_root"},
+        {"path": "settings.gradle", "size_bytes": 27, "access": "readable"}
+      ]
+    }
+  ]
+}
