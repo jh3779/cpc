@@ -104,7 +104,7 @@ Table invites {
   created_by text [not null]
   expires_at text [not null]
   used_at text
-  used_by_github_id integer [note: '여러 명이 쓰는 과정 링크는 used_at과 함께 비워 둠. 이 방식은 검토 중(#603, D-154 ⑥)']
+  used_by_github_id integer [note: '여러 명이 쓰는 과정 링크는 used_at과 함께 비워 둠. 이 방식은 #603에서 합의, 구현 전(D-154 ⑥)']
   cancelled_at text [note: '취소한 시각(D-154)']
 
   indexes {
