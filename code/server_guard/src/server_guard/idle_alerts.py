@@ -1,6 +1,6 @@
 """읽어 온 서버 목록에서 지금 보낼 방치 알림과 「쓰고 있는지 확인하지 못함」 알림을 고르고 글을 만든다. 클라우드를 읽지도 바꾸지도 않는다.
 
-방치 판정은 `detectors.find_idle_instances`를 그대로 쓰고 기준은 3일(`discord_watchdog.IDLE_FOR`)이다. 답이 없으면 7일마다 다시 보내고,
+방치는 마지막으로 쓴 때(`idle_activity.last_used`, CPU·통신량·접속 기록)가 3일(`discord_watchdog.IDLE_FOR`) 넘게 지난 켜진 서버다. 답이 없으면 7일마다 다시 보내고,
 만료일이 지난 서버에는 방치 알림을 보내지 않는다. 활동 기록이 없는 켜진 서버는 만든 지 하루가 지났을 때만 확인하지 못했다고 알린다.
 아직 서비스에 연결하지 않았다.
 [알려진 한계] 「○일째 확인하지 못함」으로 바꿔 적는 글은 처음 확인하지 못한 때를 적어 둘 칸이 없어 만들지 않았다. 7일마다 같은 글을
@@ -10,11 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
 
 from .db import Database
-from .detectors import find_idle_instances
 from .discord_delivery_shared import alert_key
 from .discord_notifications import DeliveryState, Destination, ExpiryNotice, resource_ref
 from .discord_responses_shared import tag_day_of
@@ -30,26 +29,15 @@ UNKNOWN_AFTER = timedelta(days=1)                    # 막 만든 서버는 활�
 _OPEN_BUTTON = "운영 화면 열기"
 
 
-class _Listed:
-    """이미 읽은 서버 목록을 판정 함수에 넘긴다. 클라우드를 두 번 읽지 않는다."""
-
-    def __init__(self, servers: Sequence[Instance]) -> None:
-        self.servers = list(servers)
-
-    def list_inventory(self, kinds: list[str]) -> list[Instance]:
-        return self.servers
-
-
-def idle_alerts(database: Database, team_id: str, servers: Sequence[Instance], *, cloud_account_id: str, location: str,
+def idle_alerts(database: Database, team_id: str, servers: Sequence[Instance], used: Mapping[str, datetime], *, cloud_account_id: str, location: str,
                 now: datetime, public_url: str, server_icon: str | None = None) -> tuple[DueAlert, ...]:
-    """이 팀의 팀 채널에 지금 보낼 알림. `servers`는 이 계정·위치에서 방금 읽은 서버 목록이다.
+    """이 팀의 팀 채널에 지금 보낼 알림. `servers`는 이 계정·위치에서 방금 읽은 서버 목록이고 `used`는 `last_used`의 결과다.
 
     등록되지 않은 자원과 다른 팀의 자원은 건너뛴다. 팀 채널이 없으면 `NoAlertChannel`을 낸다. 보냈는지 모르는 앞 알림이 있으면
     새로 보내지 않고 채널에서 찾아보는 알림(`look_only`)만 낸다.
     """
     if server_icon is not None and not _ICON.fullmatch(server_icon):
         raise ValueError("서버 그림은 <:이름:번호> 모양이어야 합니다")
-    idle = {found.resource_id for found in find_idle_instances(_Listed(servers), now, IDLE_FOR)}
     today = expiry_day(now)
     with database.transaction() as tx:
         team = tx.one("SELECT t.team_channel_id, t.name AS team_name, c.name AS course_name, i.name AS institution_name, i.mode "
@@ -62,7 +50,7 @@ def idle_alerts(database: Database, team_id: str, servers: Sequence[Instance], *
         for server in sorted(servers, key=lambda one: one.id):
             if server.state != "running" or server.tags.get("env") != "test":
                 continue
-            if server.id in idle:
+            if server.id in used and now - used[server.id] >= IDLE_FOR and server.tags.get("keep") != "true":
                 kind = IDLE
             elif server.last_activity_at is None and now - server.created_at >= UNKNOWN_AFTER:
                 kind = UNKNOWN_ACTIVITY
@@ -85,7 +73,7 @@ def idle_alerts(database: Database, team_id: str, servers: Sequence[Instance], *
                 continue
             key = alert_key(resource_ref(number), kind, today.isoformat(), seq, destination.key)
             creator = _person(tx, row["responsible_github_id"])
-            text = _text(kind, row, team, server, creator, expires, now, server_icon)
+            text = _text(kind, row, team, server, used.get(server.id), creator, expires, now, server_icon)
             prefix = "idle-" if kind == IDLE else "watch-"
             alerts.append(DueAlert(
                 ExpiryNotice(prefix + hashlib.sha256(key.encode()).hexdigest()[:16], resource_ref(number), kind, today, seq, text,
@@ -115,7 +103,7 @@ def _sent_before(tx, team_id: str, number: int, kind: str, now: datetime) -> tup
     return found, quiet
 
 
-def _text(kind: str, row, team, server: Instance, creator, expires: date | None, now: datetime, icon: str | None) -> str:
+def _text(kind: str, row, team, server: Instance, used: datetime | None, creator, expires: date | None, now: datetime, icon: str | None) -> str:
     cloud = _CLOUDS.get(row["provider"], _ANY_CLOUD)
     personal = team["mode"] == "personal"
     names = [team["team_name"]] if personal else [team["institution_name"], " ".join(n for n in (team["course_name"], team["team_name"]) if n)]
@@ -127,8 +115,8 @@ def _text(kind: str, row, team, server: Instance, creator, expires: date | None,
             f"{icon + ' ' if icon else ''}**대상:** {cloud.prefix.get('instance', '')}서버 `{row['resource_id']}`",
             *([f"**표시 이름:** `{shown_name}`"] if shown_name else [])]
     if kind == IDLE:
-        last = expiry_day(server.last_activity_at)
-        days = (now - server.last_activity_at).days
+        last = expiry_day(used)
+        days = (now - used).days
         return "\n".join([
             f"### 💤 {days}일째 쓰지 않은 서버가 있습니다", *head,
             f"**마지막으로 쓴 날:** {_short(last)}({_weekday(last)}) · **만료일:** {expiry}",

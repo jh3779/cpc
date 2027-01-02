@@ -5,8 +5,9 @@ import pytest
 
 from server_guard.discord_notifications import DeliveryState
 from server_guard.expiry_alerts import NoAlertChannel
+from server_guard.idle_activity import last_used
 from server_guard.idle_alerts import IDLE, UNKNOWN_ACTIVITY, idle_alerts
-from server_guard.model import Instance
+from server_guard.model import Event, Instance
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 from test_expiry_alerts import DISCORD, NOW, TEAM_CHANNEL, URL, _finish, _record, _tags, seeded  # noqa: F401
 
@@ -24,7 +25,8 @@ def _server(idle_days=4, *, server_id="i-1", state="running", age_days=30, **tag
 
 
 def _due(database, *servers, now=NOW, team="t1"):
-    return idle_alerts(database, team, servers, cloud_account_id="acc", location="ap-northeast-2", now=now, public_url=URL)
+    used = {s.id: s.last_activity_at for s in servers if s.last_activity_at is not None}
+    return idle_alerts(database, team, servers, used, cloud_account_id="acc", location="ap-northeast-2", now=now, public_url=URL)
 
 
 def test_the_idle_message_reads_as_decided(team):
@@ -108,3 +110,35 @@ def test_a_failed_message_is_tried_again(team):
     _finish(team, first, DeliveryState.FAILED)
     again, = _due(team, _server(), now=NOW + timedelta(minutes=5))
     assert again.notice.notice_id == first.notice.notice_id and not again.look_only
+
+
+class _Cloud:
+    """통신량(날마다 MB)과 접속 기록을 돌려주는 가짜. `days[0]`이 가장 최근 하루다."""
+
+    def __init__(self, days=(0,) * 14, accessed_ago=None, fail=False):
+        self.days, self.accessed_ago, self.fail = days, accessed_ago, fail
+
+    def get_metric_statistics(self, *, MetricName, **_):
+        if self.fail:
+            raise RuntimeError("AccessDenied")
+        share = 0.5 * 1024 * 1024                        # 받은 것과 보낸 것에 절반씩
+        return {"Datapoints": [{"Timestamp": NOW - timedelta(days=i + 1), "Sum": mb * share} for i, mb in enumerate(self.days)]}
+
+    def access_events(self, resource_id, since):
+        return [] if self.accessed_ago is None else [Event(NOW - timedelta(days=self.accessed_ago), "StartSession", resource_id, "minji")]
+
+
+@pytest.mark.parametrize("days,accessed_ago,used_days_ago", [
+    ((0,) * 14, None, 10),                  # 셋 다 조용하면 CPU가 마지막이다
+    ((4,) * 14, None, 10),                  # 하루 5MB 미만은 쓴 것이 아니다
+    ((0, 40) + (0,) * 12, None, 1),         # 어제의 통신
+    ((0,) * 14, 2, 2),                      # 이틀 전 접속
+])
+def test_the_latest_of_the_three_signals_is_when_it_was_used(days, accessed_ago, used_days_ago):
+    cloud = _Cloud(days, accessed_ago)
+    assert last_used(cloud, cloud, [_server(10)], NOW) == {"i-1": NOW - timedelta(days=used_days_ago)}
+
+
+@pytest.mark.parametrize("cloud", [_Cloud(fail=True), _Cloud(days=()), _Cloud(days=(0, 0))])
+def test_what_cannot_be_read_is_not_called_idle(cloud):
+    assert last_used(cloud, cloud, [_server(10)], NOW) == {}
