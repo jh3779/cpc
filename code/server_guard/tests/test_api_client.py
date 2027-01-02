@@ -46,18 +46,60 @@ def test_the_shared_address_is_put_in_front(text, expected):
     ('axios.post("/orders", { baseURL: "/metadata" }, { baseURL: "/v2" })', "/v2/orders"),
     ('axios.delete("/orders", { baseURL: "/v2" })', "/v2/orders"),
     ('axios("/orders", { baseURL: "/v2" })', "/v2/orders"),
-    ('axios.post("/orders", makePayload<Order, Metadata>(), { baseURL: "/v2" })', "/v2/orders"),      # 형식 목록의 쉼표는 값을 나누지 않는다
-    ('axios.post("/orders", data as Record<string, Map<A, () => B>>, { baseURL: "/v2" })', "/v2/orders"),
-    ('axios.post("/orders", make?.<A, B>(), { baseURL: "/v2" })', "/v2/orders"),
-    ('axios.post("/orders", make<{ a: A, b: [B, C] }, D>(), { baseURL: "/v2" })', "/v2/orders"),
-    ('axios.post("/orders", a<b, { baseURL: "/v2" })', "/v2/orders"),     # 비교식이다
-    ('axios.post("/orders", a<b, { baseURL: "/v2", validateStatus: s => s >= 200 })', "/v2/orders"),
-    ('axios.post("/orders", a<b, { baseURL: "/v2", validateStatus: (s) => s>(1) })', "/v2/orders"),
     ('axios.post("/orders", [a<b, c>d], { baseURL: "/v2" })', "/v2/orders"),
+    ('const settings = { baseURL: "/v2" }; axios.get("/orders", settings)', "/v2/orders"),
+    ('const settings = { timeout: 1 }; axios.get("/orders", settings)', "/orders"),
+    ('axios.get("/orders", undefined)', "/orders"),
     ('axios.request({ url: "/orders", baseURL: "/v2", data: { baseURL: "/metadata" } })', "/v2/orders"),
 ])
 def test_only_the_request_settings_change_the_shared_address(text, value):
     assert _call(AXIOS + text).address == Address(RELATIVE, value, True)
+
+
+@pytest.mark.parametrize("text", [
+    'axios.post("/orders", make<A, B>(), { baseURL: "/v2" })',                # 형식 목록의 쉼표인지 확실하지 않다
+    'axios.post("/orders", make<-1, object>(), { baseURL: "/v2" })',
+    'axios.post("/orders", a<b, { baseURL: "/v2", validateStatus: s => s >= 200 })',
+    'axios.get("/orders", settings)',
+    'axios.get("/orders", { ...settings })',
+    'const settings = { baseURL: "/v2" }; settings.baseURL = "/v3"; axios.get("/orders", settings)',
+])
+def test_settings_that_cannot_be_read_leave_the_address_open(text):
+    assert _call(AXIOS + text).address == Address(UNRESOLVED, "${axios.baseURL}/orders", False)
+
+
+@pytest.mark.parametrize("text, reason", [
+    ('axios.get("/a"); axios.defaults.baseURL = "/v2"', "order"),             # 요청이 먼저다
+    ('function setup() { axios.defaults.baseURL = "/v2" }\naxios.get("/a")', "order"),
+    ('if (ok) axios.defaults.baseURL = "/v2"\naxios.get("/a")', "order"),
+    ('ok && (axios.defaults.baseURL = "/v2"); axios.get("/a")', "order"),
+    ('if (x) {} else axios.defaults.baseURL = "/v2"\naxios.get("/a")', "order"),
+    ('load(); axios.defaults.baseURL = "/v2"; function load() { return axios.get("/a") }', "order"),
+    ('axios.defaults.baseURL = "/x"; axios.defaults.baseURL = "/y"; axios.get("/a")', "reassigned"),
+    ('axios.defaults.baseURL ||= "/v2"; axios.get("/a")', "order"),
+    ('axios.defaults = settings; axios.get("/a")', "order"),
+    ('axios.interceptors.request.use((c) => { c.baseURL = "/v2"; return c }); axios.get("/a")', "order"),
+])
+def test_a_shared_address_that_may_not_apply_is_left_open(text, reason):
+    """어디에서 정했는지는 출처에 남긴다."""
+    call = _call(AXIOS + text)
+    assert call.address == Address(UNRESOLVED, "${axios.baseURL}/a", False)
+    assert [(origin.name, origin.reason) for origin in call.origins] == [("axios.baseURL", reason)] and call.origins[0].line in (2, 3)
+
+
+@pytest.mark.parametrize("text", [
+    'axios.defaults.baseURL = "/v2"\naxios.get("/a")',
+    'setup()\naxios.defaults.baseURL = "/v2"\nexport const load = () => axios.get("/a")',
+    'axios.defaults.baseURL = "/v2"; axios.defaults.timeout = 1; function load() { return axios.get("/a") }',
+    'axios.interceptors.request.use((c) => { c.headers.a = 1; return c }); axios.defaults.baseURL = "/v2"; axios.get("/a")',
+])
+def test_a_shared_address_set_plainly_before_the_call_is_used(text):
+    assert _call(AXIOS + text).address == Address(RELATIVE, "/v2/a", True)
+
+
+def test_each_call_looks_at_what_came_before_it():
+    text = AXIOS + 'axios.get("/a"); axios.defaults.baseURL = "/v2"; axios.get("/b")'
+    assert [call.address.value for call in find_api_calls(text)] == ["${axios.baseURL}/a", "/v2/b"]
 
 
 def test_a_full_address_does_not_get_the_shared_one():

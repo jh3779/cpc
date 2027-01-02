@@ -5,9 +5,9 @@ Project(files, read) — 서비스 폴더에서 읽은 파일들. `find`가 가�
 약속:
 - `files`에 있는 파일만 본다. 서비스 폴더 밖, 시험용 파일, 비밀 파일, 설치한 패키지는 열지 않는다.
 - 줄임 주소(`@/api`)는 서비스 폴더의 `tsconfig.json`·`tsconfig.app.json`·`jsconfig.json`의 `paths`나 Vite가 내보내는 설정의 `resolve.alias`에 적힌 것만 푼다.
-  두 설정이 다르게 적었으면 풀지 않는다.
+  맞는 규칙이 여러 곳을 가리키거나, Vite 설정이 조건에 따라 달라지거나, 별칭을 다 읽지 못했으면 풀지 않는다.
 - `export { a } from "./b"`처럼 다시 내보내는 파일은 이어서 따라간다. 따라가는 파일은 모두 합해 `MAX_HOPS`개까지다.
-- CommonJS의 `module.exports = …`가 있으면 그 앞에서 `exports.이름`에 담은 것은 쓰지 않는다. 조건에 따라 담거나 여러 번 담으면 정하지 않는다.
+- CommonJS의 `module.exports = …`가 있으면 그 앞에서 `exports.이름`에 담은 것은 쓰지 않는다. 조건 없이 혼자 쓴 `exports… = …` 문장만 있을 때 쓴다.
 - `export *`가 여럿이고 같은 이름이 두 곳에서 나오면 어느 것인지 정하지 않는다.
 """
 from __future__ import annotations
@@ -19,9 +19,9 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
 from .api_address import setting, skip_blank, split
-from .api_origin import Source, bare, source_of, value_end
-from .api_vite import ONLY, UNSURE, exported_configs, object_at, spreads
-from .stack_js import js_block, js_pairs
+from .api_origin import Source, bare, object_at, runs_once, source_of, spreads, value_end
+from .api_vite import exported_configs
+from .stack_js import js_pairs
 
 MAX_HOPS = 5
 _ENDS = (".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs")
@@ -34,10 +34,13 @@ _FROM = r"[^\S\x1f]*(?=\x1f)"
 _LIST = re.compile(rf"(?<![\w$.])export\s*\{{([^{{}}]*)\}}(?:\s*(from)\b{_FROM})?")
 _STAR = re.compile(rf"(?<![\w$.])export\s*\*\s*from\b{_FROM}")
 _DEFAULT = re.compile(r"(?<![\w$.])(?:export\s+default\s+|module\s*\.\s*exports\s*=(?![=>]))")
+_EXPORTS = re.compile(r"(?<![\w$.])(?:module\s*\.\s*)?exports(?![\w$])")
+_EXPORTED = re.compile(r"(?:module\s*\.\s*)?exports\s*(?:\.\s*[\w$]+\s*)?=(?![=>])")
 _ITEM = re.compile(r"(?:type\s+)?([\w$]+)(?:\s+as\s+([\w$]+))?$")
 _QUOTED = re.compile(r"""(["'])([^"'\n]+)\1""")
 _WORD = re.compile(r"[\w$]+")
 
+_Rule = tuple[str, str | None, str | None]                       # (`*`의 앞, `*`의 뒤, 대상). `*`가 없는 규칙은 뒤가 None이다
 _Seen = dict[tuple[str, str | None], tuple[int, "Found | None"]]
 
 
@@ -55,7 +58,9 @@ class Project:
         """`files`는 서비스 폴더 기준의 경로들, `vite`는 Vite 설정 파일들이다. `read`는 본문을 돌려주고, 읽지 못하면 None이다."""
         self._files, self._read = frozenset(files), read
         self._sources: dict[str, Source | None] = {}
-        self._aliases = self._read_aliases(vite)
+        self._written = _written_aliases(read)
+        each = [_vite_aliases(self.source(name)) for name in vite]
+        self._vite = None if None in each else [rule for rules in each for rule in rules or ()]      # 읽지 못한 것이 있으면 줄임 주소를 풀지 않는다
         self.memo: dict[str, object] = {}                        # 프로젝트 전체를 한 번만 살피는 결과(`api_client`)
 
     def source(self, path: str) -> Source | None:
@@ -77,12 +82,12 @@ class Project:
         """가져온 주소가 가리키는 파일. 설치한 패키지이거나 모르는 줄임 주소이면 None이다."""
         if module.startswith("."):
             return self._file(posixpath.join(posixpath.dirname(path), module))
-        for start, end, place in self._aliases:
-            if end is None and module == start:
-                return self._file(place)
-            if end is not None and len(module) >= len(start) + len(end) and module.startswith(start) and module.endswith(end):
-                return self._file(place.replace("*", module[len(start):len(module) - len(end)]))      # `*`가 없으면 적힌 파일 하나다
-        return None
+        if self._vite is None:
+            return None
+        # TypeScript는 가장 잘 맞는 규칙 하나를, Vite는 적힌 차례로 쓴다. 맞는 것이 여러 곳을 가리키면 정하지 않는다
+        places = {*_matching(self._written, module)[:1], *_matching(self._vite, module)}
+        place = next(iter(places)) if len(places) == 1 else None
+        return None if place is None else self._file(place)
 
     def _file(self, place: str) -> str | None:
         place = posixpath.normpath(place)
@@ -130,16 +135,16 @@ class Project:
                 target = self.resolve(source.path, module) if module else None
                 return None if target is None else self._exported(target, match.group(1), hops + 1, seen)
         whole = list(_DEFAULT.finditer(code))
+        if not all(_EXPORTED.match(code, place.start()) and runs_once(code, place.start()) for place in _EXPORTS.finditer(code)):
+            return None                                          # 조건에 따라 내보내거나, 내보낸 객체를 다른 방법으로 바꾼다
         if key not in (None, "default") and (places := self._assigned(source, key, whole)):
-            if len(places) != 1 or js_block(code, places[0].start() - 1)[0] != -1:      # 처음에 내보낸 것으로 돌아가면 틀릴 수 있다
+            if len(places) != 1:
                 return None
             return self._expression(source, places[0].start(), places[0].end(), hops)
         if len(whole) != 1:
             return None
         found = self._expression(source, whole[0].start(), whole[0].end(), hops)
         common = whole[0].group().startswith("module")
-        if common and js_block(code, whole[0].start() - 1)[0] != -1:      # 조건에 따라 내보낸다
-            return None
         if key == "default" or key is None and common:
             return found
         return self._member(source, found, key) if common and key is not None else None
@@ -178,63 +183,60 @@ class Project:
         name = _WORD.fullmatch(source.code, start, end)
         return Found(source, whole.at, name.group() if name else None, (start, end), whole.hops)
 
-    def _read_aliases(self, vite: Collection[str]) -> list[tuple[str, str | None, str]]:
-        """(줄임 주소에서 `*`의 앞, `*`의 뒤, 대상). `*`가 없는 규칙은 뒤가 None이고 똑같을 때만 맞는다. 똑같은 것, 앞이 긴 것부터 맞춰 본다."""
-        found: dict[tuple[str, str | None], set[str | None]] = {}
-        for name in ALIAS_FILES:
-            for written, place in _paths(self._read(name) or ""):
-                start, star, end = written.partition("*")
-                found.setdefault((start, end if star else None), set()).add(posixpath.normpath(place))
-        for name in vite:
-            source = self.source(name)
-            for start, place in _vite_aliases(source) if source is not None else ():
-                whole = None if place is None else posixpath.normpath(posixpath.join(posixpath.dirname(name), place))
-                found.setdefault((start.rstrip("/"), None), set()).add(whole)
-                found.setdefault((start.rstrip("/") + "/", ""), set()).add(None if whole is None else whole + "/*")
-        rules = [(start, end, place) for (start, end), places in found.items() if len(places) == 1 and (place := next(iter(places))) is not None]
-        return sorted(rules, key=lambda rule: (rule[1] is not None, -len(rule[0]), rule))
+
+def _written_aliases(read: Callable[[str], str | None]) -> list[_Rule]:
+    """TypeScript 설정의 규칙들. 똑같이 맞는 것, 앞이 긴 것부터 놓는다."""
+    found: dict[tuple[str, str | None], set[str | None]] = {}
+    for name in ALIAS_FILES:
+        for written, place in _paths(read(name) or ""):
+            start, star, end = written.partition("*")
+            found.setdefault((start, end if star else None), set()).add(place and posixpath.normpath(place))
+    rules = [(start, end, next(iter(places)) if len(places) == 1 else None) for (start, end), places in found.items()]
+    return sorted(rules, key=lambda rule: (rule[1] is not None, -len(rule[0]), rule[0]))
 
 
-def _vite_aliases(source: Source) -> list[tuple[str, str | None]]:
-    """Vite가 내보내는 설정의 (줄임 주소, 폴더나 파일). 무엇을 가리키는지 정할 수 없으면 None이다.
-
-    설정이 조건에 따라 달라지면 모든 설정이 똑같이 적은 것만 정한다.
-    """
-    pairs = js_pairs(source.code)
-    configs, answer = exported_configs(source, pairs) or ([], UNSURE)
-    each = [_aliases_in(source, pairs, *config) for config in configs]
-    return [(name, place if answer == ONLY or answer != UNSURE and all((name, place) in other for other in each) else None)
-            for aliases in each for name, place in aliases]
-
-
-def _aliases_in(source: Source, pairs: dict[int, int], opened: int, close: int) -> list[tuple[str, str | None]]:
-    """설정 객체 하나의 별칭들."""
-    text, code = source.text, source.code
-    out: list[tuple[str, str | None]] = []
-    resolve = setting(text, code, opened, close + 1, "resolve")
-    inside = object_at(source, pairs, *resolve) if resolve else None
-    place = setting(text, code, inside[0], inside[1] + 1, "alias") if inside else None
-    if place is None:
-        return out
+def _vite_aliases(source: Source | None) -> list[_Rule] | None:
+    """Vite가 내보내는 설정의 규칙들. 설정이 조건에 따라 달라지거나 별칭을 다 읽지 못하면 None이다."""
+    configs, sure = source is not None and exported_configs(source, js_pairs(source.code)) or ([], False)
+    if source is None or not sure:
+        return None
+    text, code, (opened, close) = source.text, source.code, configs[0]
+    for key in ("resolve", "alias"):
+        place = setting(text, code, opened, close + 1, key)
+        if place is None:                                        # 적지 않았거나, `...rest`에 들었을 수 있다
+            return None if spreads(source, opened, close) else []
+        inside = object_at(source, *place)
+        if inside is None and key == "resolve":
+            return None
+        if inside is not None:
+            opened, close = inside
     start, end = bare(source, *place)
-    if code.startswith("[", start) and pairs.get(start) == end - 1:      # `[{ find: "@", replacement: … }]`
-        for part in split(code, start + 1, end - 1, ","):
-            item = object_at(source, pairs, *part)
-            find, to = (setting(text, code, item[0], item[1] + 1, key) if item else None for key in ("find", "replacement"))
-            name = _ALIAS_NAME.fullmatch(text, *bare(source, *find)) if find else None
-            if name and name.group(2):
-                out.append((name.group(2), _alias_place(source, to)))
-    elif block := object_at(source, pairs, start, end):
-        for first, last in split(code, block[0] + 1, block[1], ","):
-            name = _ALIAS_NAME.match(text, skip_blank(text, first, last), last)
+    found: list[tuple[str | None, str | None]] = []
+    if inside is not None:
+        for first, last in split(code, opened + 1, close, ","):
+            first = skip_blank(text, first, last)
+            name = _ALIAS_NAME.match(text, first, last)
             colon = skip_blank(text, name.end(), last) if name else last
-            if name and text.startswith(":", colon):
-                out.append((name.group(2) or name.group(3), None if spreads(source, *block) else _alias_place(source, (colon + 1, last))))
-    return out
+            if first < last:
+                found.append((name.group(2) or name.group(3), _alias_place(source, colon + 1, last)) if name and text.startswith(":", colon) else (None, None))
+    elif code.startswith("[", start) and js_pairs(code).get(start) == end - 1:      # `[{ find: "@", replacement: … }]`
+        for part in split(code, start + 1, end - 1, ","):
+            if skip_blank(text, *part) < part[1]:
+                item = object_at(source, *part)
+                find, to = (setting(text, code, item[0], item[1] + 1, key) if item else None for key in ("find", "replacement"))
+                name = _ALIAS_NAME.fullmatch(text, *bare(source, *find)) if find else None
+                found.append((name.group(2) if name else None, _alias_place(source, *to) if to else None))
+    else:
+        return None
+    if any(name is None or place is None for name, place in found):
+        return None
+    folder = posixpath.dirname(source.path)
+    return [rule for name, place in found for whole in [posixpath.normpath(posixpath.join(folder, place))]
+            for rule in ((name.rstrip("/"), None, whole), (name.rstrip("/") + "/", "", whole + "/*"))]
 
 
-def _alias_place(source: Source, place: tuple[int, int] | None) -> str | None:
-    found = _ALIAS_PLACE.fullmatch(source.text, *bare(source, *place)) if place else None
+def _alias_place(source: Source, start: int, end: int) -> str | None:
+    found = _ALIAS_PLACE.fullmatch(source.text, *bare(source, start, end))
     return found.group(2) if found else None
 
 
@@ -247,14 +249,20 @@ def is_broken(text: str) -> bool:
     return False
 
 
-def _paths(text: str) -> list[tuple[str, str]]:
-    """`tsconfig.json`의 `paths`. 주석과 끝의 쉼표가 있어도 읽고, 깨졌으면 없는 것으로 본다."""
+def _paths(text: str) -> list[tuple[str, str | None]]:
+    """`tsconfig.json`의 `paths`. 대상이 여럿이면 None이다. 주석과 끝의 쉼표가 있어도 읽고, 깨졌으면 없는 것으로 본다."""
     try:
         options = json.loads(_JSON_NOISE.sub(lambda match: match.group(1) or " ", text))["compilerOptions"]
         base = options.get("baseUrl", ".")
-        return [(start, posixpath.join(base, places[0])) for start, places in options["paths"].items() if len(places) == 1 and isinstance(places[0], str)]
+        return [(start, posixpath.join(base, places[0]) if len(places) == 1 else None) for start, places in options["paths"].items()]
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return []
+
+
+def _matching(rules: list[_Rule], module: str) -> list[str | None]:
+    """`module`에 맞는 규칙들의 대상. `*`에 맞은 글자는 대상의 `*` 자리에만 넣는다. 대상을 정할 수 없는 규칙은 None이다."""
+    return [place and (place if end is None else place.replace("*", module[len(start):len(module) - len(end)])) for start, end, place in rules
+            if (module == start if end is None else len(module) >= len(start) + len(end) and module.startswith(start) and module.endswith(end))]
 
 
 def _module(source: Source, at: int) -> str | None:

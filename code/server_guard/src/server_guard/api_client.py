@@ -8,12 +8,13 @@ joined(base, url) -> 공통 주소를 붙인 조각들
 - `axios.create(…)`로 만든 객체와, `import http from "axios"`처럼 이름을 바꾼 axios를 안다.
 - 다른 파일에서 가져온 객체는 `Source`에 `project`가 있으면 그 파일에서 이어 찾는다.
 - 찾지 못한 객체(`IMPORTED`)는 axios인지 알 수 없다. 공통 주소도 모르므로 주소 앞에 `${api.baseURL}`을 붙여, 같은 출처로 가는 것처럼 보이지 않게 한다.
-- 공통 주소는 `create`의 설정, `api.defaults.baseURL = …`, `axios.defaults.baseURL = …`에서 읽는다. 여러 번 정했거나 읽을 수 없으면 모르는 것으로 둔다.
+- **확실하지 않은 공통 주소는 모르는 것으로 둔다.** `create`의 설정과, 같은 파일에서 요청보다 먼저 조건 없이 한 번 쓴 `api.defaults.baseURL = …`만 쓴다.
+  요청의 설정을 변수로 주었는데 내용을 모르거나, 요청을 가로채 주소를 바꾸는 코드가 있어도 모르는 것이다.
 - 요청 주소가 `https://…`나 `//…`이면 공통 주소를 붙이지 않는다. 요청 주소의 앞부분을 모르면 붙는지 알 수 없어 붙이지 않는다.
 - 놓치는 모양: 매개변수로 받은 객체, `this.api.get(…)`, 다른 함수가 만들어 준 객체(`const api = makeApi()`). 가져온 것을 바로 부르는 `http("/a")`는
   그 파일에서 axios로 만든 것을 확인했을 때만 안다.
-- 다른 파일에서 정한 `axios.defaults.baseURL`은 `project`가 있을 때만 안다. 한 곳에서만 정했으면 그 주소를 쓰고, 여러 곳이면 모르는 것으로 둔다.
-  `create`로 만든 객체가 그것을 물려받는지는 실행 순서에 달려 있어 모르는 것으로 둔다.
+- 다른 파일에서 `axios.defaults.baseURL`을 정하면 언제 실행되는지 몰라 공통 주소를 모르는 것으로 두고, 정한 자리를 출처에 적는다.
+- 가져온 객체의 `defaults`를 또 다른 파일에서 바꾸는 것은 알지 못한다.
 """
 from __future__ import annotations
 
@@ -21,8 +22,8 @@ import re
 from dataclasses import dataclass, replace
 
 from .api_address import Parts, setting, skip_blank, split
-from .api_origin import IMPORT, VALUE, Origin, Source, bare, declaration, follow, line_of, local_origin, value_end, value_of
-from .stack_js import js_shadowed
+from .api_origin import IMPORT, UNKNOWN, VALUE, Origin, Source, bare, declaration, follow, line_of, local_origin, object_at, runs_once, spreads, value_end, value_of
+from .stack_js import js_catches, js_functions, js_shadowed
 
 AXIOS, INSTANCE, IMPORTED, UNSURE, OTHER = "axios", "instance", "imported", "unsure", "other"
 _MAX_DEPTH = 5
@@ -47,7 +48,8 @@ def own_names(source: Source) -> frozenset[str]:
                      + [match.group(1) or match.group(2) for match in _RENAMED.finditer(source.text)]) - {"axios", "fetch"}
 
 
-def client_of(source: Source, name: str, at: int, depth: int = 0) -> Client | None:
+def client_of(source: Source, name: str, at: int, depth: int = 0, done: bool = False) -> Client | None:
+    """`done`은 다른 파일에서 가져다 쓰는 것이라 이 파일이 이미 다 실행되었는지다."""
     known = Client(AXIOS) if name == "axios" else None           # 이 이름은 달리 알 수 없어도 axios로 본다
     if js_shadowed(source.code, name, at):                       # 매개변수로 받은 것은 이름이 axios여도 무엇인지 모른다
         return Client(UNSURE, _unknown(name)) if known else None
@@ -56,22 +58,22 @@ def client_of(source: Source, name: str, at: int, depth: int = 0) -> Client | No
     origin, _, _ = local_origin(source, name, at)
     if origin.kind == IMPORT:
         if origin.module == "axios":
-            return _axios(source, name) if origin.key in (None, "default") else None
-        return _from_file(source, name, origin, depth) or Client(IMPORTED, _unknown(name), (origin,))
+            return _axios(source, name, at, done) if origin.key in (None, "default") else None
+        return _from_file(source, name, origin, at, depth, done) or Client(IMPORTED, _unknown(name), (origin,))
     place, settled = declaration(source.code, name, at)
     if place is None:
-        return _axios(source, name) if known else None
+        return _axios(source, name, at, done) if known else None
     if not settled:
         made = any(match.group(1) == name for match in _MADE.finditer(source.code))
         return Client(UNSURE, _unknown(name), (origin,)) if made or known else None
     opened = re.compile(rf"(?:(?:const|let|var)\s+)?{re.escape(name)}\s*(?::[^=;(){{}}]*)?=(?![=>])").match(source.code, place)
     if opened is None:
         return known
-    return _made_by(source, name, place, *bare(source, opened.end(), value_end(source, opened.end())), depth) or (
+    return _made_by(source, name, place, *bare(source, opened.end(), value_end(source, opened.end())), at, depth, done) or (
         Client(UNSURE, _unknown(name), (origin,)) if known else None)
 
 
-def _made_by(source: Source, name: str, place: int, start: int, end: int, depth: int) -> Client | None:
+def _made_by(source: Source, name: str, place: int, start: int, end: int, at: int, depth: int, done: bool) -> Client | None:
     """식 `start`~`end`가 만드는 객체."""
     if _NOT_CLIENT.match(source.code, start, end):
         return Client(OTHER)
@@ -80,46 +82,37 @@ def _made_by(source: Source, name: str, place: int, start: int, end: int, depth:
     if parent is None or parent.kind == OTHER or source.pairs.get(made.end()) is None:
         return None
     base, origins = _created(source, name, made.end())
-    if changed := _defaults(source, name):
+    if changed := _defaults(source, name, at, done):
         base, origins = changed
     elif base is None and not origins:
         base, origins = parent.base, parent.origins              # 만들 때 정하지 않으면 axios의 기본값을 물려받는다
-        if any(origin.path for origin in origins):               # 다른 파일의 기본값을 만들기 전에 정했는지 알 수 없다
-            base = _unknown(name)
     kind = parent.kind if parent.kind in (IMPORTED, UNSURE) else INSTANCE
     return Client(kind, base, (Origin(name, VALUE, line_of(source, place)), *origins))
 
 
-def _from_file(source: Source, name: str, origin: Origin, depth: int) -> Client | None:
+def _from_file(source: Source, name: str, origin: Origin, at: int, depth: int, done: bool) -> Client | None:
     """가져온 파일에서 찾은 객체. 찾지 못했거나 무엇인지 알 수 없으면 None이다."""
     if source.project is None or origin.module is None or origin.reason is not None:
         return None
     found = source.project.find(source.path, origin.module, origin.key, depth + 1)
     if found is None:
         return None
-    client = (client_of(found.source, found.name, found.at, found.hops) if found.name is not None
-              else _made_by(found.source, name, found.at, *found.span, found.hops))
+    client = (client_of(found.source, found.name, found.at, found.hops, True) if found.name is not None
+              else _made_by(found.source, name, found.at, *found.span, found.at, found.hops, True))
     if client is None or client.kind == OTHER:
         return client
     origins = tuple(replace(item, path=item.path or found.source.path) for item in client.origins)
-    if changed := _defaults(source, name):                       # 가져다 쓰는 파일에서 공통 주소를 바꿨다
+    if changed := _defaults(source, name, at, done):             # 가져다 쓰는 파일에서 공통 주소를 바꿨다
         return replace(client, base=changed[0], origins=(origin, *origins, *changed[1]))
     return replace(client, origins=(origin, *origins))
 
 
-def _axios(source: Source, name: str) -> Client:
-    """axios 자신. 공통 주소는 이 파일에서 정한 것을 먼저 쓰고, 없으면 프로젝트의 다른 파일에서 찾는다."""
-    if own := _defaults(source, name):
-        return Client(AXIOS, *own)
-    places = [item for item in _project_defaults(source) if item[0].path != source.path]
-    if not places:
-        return Client(AXIOS)
-    label = f"{name}.baseURL"
-    if len(places) > 1:
-        return Client(AXIOS, _unknown(name), (Origin(label, "unknown", reason="reassigned", path=places[0][0].path),))
-    other, start = places[0]
-    base, origins = read_value(other, label, start, value_end(other, start))
-    return Client(AXIOS, base, tuple(replace(item, path=item.path or other.path) for item in origins))
+def _axios(source: Source, name: str, at: int, done: bool) -> Client:
+    """axios 자신. 다른 파일에서도 공통 주소를 정하면 언제 실행되는지 모르므로 정하지 않는다."""
+    others = [item for item in _project_defaults(source) if item[0].path != source.path]
+    if not others:
+        return Client(AXIOS, *_defaults(source, name, at, done))
+    return Client(AXIOS, _unknown(name), tuple(Origin(f"{name}.baseURL", UNKNOWN, line_of(other, start), reason="order", path=other.path) for other, start in others[:1]))
 
 
 def _project_defaults(source: Source) -> list[tuple[Source, int]]:
@@ -138,17 +131,19 @@ def _project_defaults(source: Source) -> list[tuple[Source, int]]:
 
 
 def request_base(source: Source, opened: int, method: str | None, label: str) -> tuple[Parts | None, tuple[Origin, ...]]:
-    """요청마다 따로 준 `baseURL`: `axios.get("/a", { baseURL })`. 설정이 들어가는 자리의 객체만 본다.
-
-    `axios.post("/a", { baseURL })`의 둘째 값은 설정이 아니라 보낼 데이터다. 설정을 변수로 준 것(`axios.get("/a", config)`)은 알지 못한다.
-    """
+    """요청마다 따로 준 `baseURL`: `axios.get("/a", { baseURL })`. 설정이 들어가는 자리만 본다. `axios.post`의 둘째 값은 보낼 데이터다."""
     close = source.pairs.get(opened)
-    if close is None or "baseURL" not in source.text[opened:close]:
+    if close is None:
         return None, ()
     given = list(split(source.code, opened + 1, close, ","))
-    objects = [source.code.startswith("{", skip_blank(source.text, *place)) for place in given]
-    place = 0 if method == "request" or method is None and objects[0] else 1 if method in _WITHOUT_BODY else 2
-    return _in_config(source, *given[place], label) if place < len(given) and objects[place] else (None, ())
+    first = skip_blank(source.text, *given[0])
+    place = 0 if method == "request" or method is None and source.code.startswith("{", first) else 1 if method in _WITHOUT_BODY else 2
+    if place >= len(given) or re.fullmatch(r"(?:undefined|null)?", source.text[slice(*bare(source, *given[place]))]):
+        return None, ()
+    config = object_at(source, *given[place])
+    if config is None or len(list(split(source.code, opened + 1, close, "<"))) > 1:      # `make<A, B>()`의 쉼표 때문에 몇 번째 값인지 모른다
+        return [(label, False)], (Origin(label, UNKNOWN, line_of(source, skip_blank(source.text, *given[place])), reason="computed"),)
+    return _in_config(source, config[0], config[1] + 1, label)
 
 
 def joined(base: Parts | None, url: Parts | None) -> Parts | None:
@@ -181,25 +176,38 @@ def _created(source: Source, name: str, opened: int) -> tuple[Parts | None, tupl
 
 
 def _in_config(source: Source, start: int, end: int, label: str) -> tuple[Parts | None, tuple[Origin, ...]]:
-    start = skip_blank(source.text, start, end)
+    """설정 객체 `{…}`의 `baseURL`."""
     place = setting(source.text, source.code, start, end, "baseURL")
     if place is not None:
         return read_value(source, label, *place)
-    close = source.code.rfind("}", start, end)
-    if any(source.code.startswith("...", skip_blank(source.text, first, last)) for first, last in split(source.code, start + 1, close, ",")):
-        return [(label, False)], (Origin(label, "unknown", line_of(source, start), reason="computed"),)
+    if spreads(source, start, end - 1):
+        return [(label, False)], (Origin(label, UNKNOWN, line_of(source, start), reason="computed"),)
     return None, ()
 
 
-def _defaults(source: Source, name: str) -> tuple[Parts | None, tuple[Origin, ...]] | tuple[()]:
-    """`name.defaults.baseURL = …`로 정한 공통 주소. 정한 곳이 없으면 빈 튜플이다."""
-    places = list(re.finditer(rf"(?<![\w$.]){re.escape(name)}\s*\.\s*defaults\s*\.\s*baseURL\s*=(?![=>])", source.code))
+def _defaults(source: Source, name: str, at: int, done: bool) -> tuple[Parts | None, tuple[Origin, ...]] | tuple[()]:
+    """`name.defaults.baseURL = …`로 정한 공통 주소. 바꾸는 코드가 없으면 빈 튜플이고, 확실하지 않으면 모르는 주소다."""
+    code, word, label = source.code, re.escape(name), f"{name}.baseURL"
+    places = [place for place in re.finditer(rf"(?<![\w$.]){word}\s*\.\s*defaults(?![\w$])(?:\s*\.\s*([\w$]+)\s*([-+*/&|?]*=(?![=>]))?)?", code)
+              if place.group(1) is None or place.group(1) == "baseURL" and place.group(2)]
+    for hook in re.finditer(rf"(?<![\w$.]){word}\s*\.\s*interceptors\s*\.\s*request\s*\.\s*use\s*(?=\()", code):
+        if re.search(r"(?<![\w$])(?:baseURL|url)(?![\w$])", code[hook.end():source.pairs.get(hook.end(), len(code))]):
+            places.append(hook)
     if not places:
         return ()
-    label, place = f"{name}.baseURL", places[0]
-    if len(places) > 1:
-        return [(label, False)], (Origin(label, "unknown", line_of(source, place.start()), reason="reassigned"),)
-    return read_value(source, label, place.end(), value_end(source, place.end()))
+    first = places[0]
+    if len(places) == 1 and first.re.groups == 2 and first.group(2) == "=" and runs_once(code, first.start()) and (done or _before(code, first.start(), at)):
+        return read_value(source, label, first.end(), value_end(source, first.end()))
+    return [(label, False)], (Origin(label, UNKNOWN, line_of(source, first.start()), reason="order" if len(places) == 1 else "reassigned"),)
+
+
+def _before(code: str, place: int, at: int) -> bool:
+    """`place`의 문장이 `at`의 요청보다 먼저 실행되는지. 뒤에 적힌 `function load()`라도 앞에서 부르면 먼저 실행된다."""
+    if at < place:
+        return False
+    around = min((item for item in js_functions(code) if item.start <= at <= item.end and not js_catches(code, item)), key=lambda item: item.start, default=None)
+    named = around and re.search(r"(?<![\w$.])function\b\s*\*?\s*([\w$]+)\s*$", code[:around.start])
+    return not named or re.search(rf"(?<![\w$.]){re.escape(named.group(1))}(?![\w$])", code[:place]) is None
 
 
 def read_value(source: Source, label: str, start: int, end: int) -> tuple[Parts, tuple[Origin, ...]]:

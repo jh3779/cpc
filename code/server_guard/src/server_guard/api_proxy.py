@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from .api_address import Address, address_of, setting, skip_blank, split
 from .api_client import read_value
 from .api_modules import Project
-from .api_origin import Origin, Source, bare, line_of, source_of
-from .api_vite import ONLY, exported_configs, object_at, spreads
+from .api_origin import Origin, Source, bare, line_of, object_at, source_of, spreads
+from .api_vite import exported_configs
 from .secret_values import redact_secrets
 from .stack_js import js_pairs
 
@@ -56,19 +56,19 @@ def find_proxies(text: str, path: str = "", project: Project | None = None) -> P
     exported = exported_configs(source, pairs)
     if exported is None:
         return Proxies((), doubt is None and "proxy" not in code)
-    configs, complete = exported[0], exported[1] == ONLY
+    configs, complete = exported
     complete, rules = complete and doubt is None, []
     for opened, close in configs:
         complete = complete and not spreads(source, opened, close)
         for name, used_in in (("server", DEV), ("preview", PREVIEW)):
             section = setting(text, code, opened, close + 1, name)
-            inside = object_at(source, pairs, *section) if section else None
+            inside = object_at(source, *section) if section else None
             if inside is None:
                 complete = complete and section is None
                 continue
             complete = complete and not spreads(source, *inside)
             place = setting(text, code, inside[0], inside[1] + 1, "proxy")
-            block = object_at(source, pairs, *place) if place else None
+            block = object_at(source, *place) if place else None
             if block is None:
                 complete = complete and place is None
                 continue
@@ -98,7 +98,7 @@ def _rules(source: Source, pairs: dict[int, int], opened: int, close: int, used_
 
 def _way(source: Source, pairs: dict[int, int], start: int, end: int) -> tuple[Address, tuple[Origin, ...], tuple[str, str] | None, tuple[str, ...]]:
     """중계 하나의 (넘겨받는 서버, 그 출처, 주소를 고치는 규칙, 덧붙일 말)."""
-    block = object_at(source, pairs, start, end)
+    block = object_at(source, start, end)
     if block is None:                                            # `"/api": "http://localhost:8000"`
         parts, origins = read_value(source, "target", start, end)
         return address_of(parts), origins, None, ()

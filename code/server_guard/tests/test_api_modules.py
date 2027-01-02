@@ -98,6 +98,12 @@ def test_an_alias_vite_does_not_use_is_ignored(tmp_path):
     assert call.address.value == "https://api.shop.com/a"
 
 
+def test_a_path_with_several_targets_does_not_fall_back_to_a_wider_one(tmp_path):
+    call = _call(tmp_path, {"tsconfig.json": '{ "compilerOptions": { "paths": { "@/api": ["./a", "./b"], "@/*": ["./src/*"] } } }',
+                            "src/api.ts": CLIENT, "src/use.ts": 'import { api } from "@/api"\napi.get("/a")'})
+    assert call.reason == "imported_client"
+
+
 @pytest.mark.parametrize("alias", ["{ '@': somewhere() }", "{ '@': path.resolve(__dirname, 'src'), ...shared }"])
 def test_an_alias_that_cannot_be_read_is_not_guessed(tmp_path, alias):
     call = _call(tmp_path, {"vite.config.ts": f"export default {{ resolve: {{ alias: {alias} }} }}", "src/api.ts": CLIENT,
@@ -111,8 +117,12 @@ ALIAS = "{ resolve: { alias: { '@': path.resolve(__dirname, 'src') } } }"
 @pytest.mark.parametrize("config, found", [
     (f"defineConfig(({{ mode }}) => {{ if (mode === 'test') {{ return {ALIAS} }} return {{}} }})", False),      # 시험 모드에서만 쓴다
     (f"defineConfig(({{ mode }}) => {{ if (mode === 'test') {{ return {ALIAS} }} return {ALIAS.replace('src', 'app')} }})", False),
-    (f"defineConfig(({{ mode }}) => {{ if (mode === 'test') {{ return {ALIAS} }} return {ALIAS} }})", True),
-    (f"mergeConfig({{ plugins: [] }}, {ALIAS})", True),
+    (f"defineConfig(({{ mode }}) => {{ if (mode === 'test') {{ return {ALIAS} }} return {ALIAS} }})", False),      # 같아 보여도 정하지 않는다
+    (f"defineConfig(({{ mode }}) => {{ return {ALIAS} }})", True),
+    (f"mergeConfig({{ plugins: [] }}, {ALIAS})", False),
+    ("defineConfig({ ...shared, " + ALIAS[2:] + ")", True),
+    ("defineConfig(" + ALIAS[:-2] + ", ...shared })", False),
+    ("{ resolve: { alias: { '@/api': path.resolve(__dirname, 'app/api'), '@': path.resolve(__dirname, 'src') } } }", False),      # 두 규칙이 다른 곳을 가리킨다
     (f"mergeConfig(shared(), {ALIAS})", False),
 ])
 def test_an_alias_used_only_in_some_modes_is_not_settled(tmp_path, config, found):
@@ -148,6 +158,12 @@ NODE = 'const axios = require("axios")\nconst a = axios.create({ baseURL: "https
     ("module.exports = { api: a }; module.exports.api = a; module.exports.api = b", None),
     ("if (ok) { module.exports = { api: a } }", None),
     ("module.exports = { api: a, ...rest }", None),
+    ("module.exports = { api: a }\nif (ok) module.exports.api = b", None),           # 중괄호가 없는 조건
+    ("module.exports = { api: a }\nif (ok) {} else module.exports.api = b", None),
+    ("module.exports = { api: a }\nok && (module.exports.api = b)", None),
+    ("if (ok) module.exports = { api: a }", None),
+    ("module.exports = { api: a }\nObject.assign(module.exports, rest)", None),
+    ("setup()\nmodule.exports = { api: a }", "https://a.com/x"),
 ])
 def test_commonjs_uses_what_is_exported_at_the_end(tmp_path, exported, value):
     call = _call(tmp_path, {"api.js": NODE + exported, "use.js": 'const { api } = require("./api")\napi.get("/x")'})
@@ -184,9 +200,11 @@ def test_calling_an_imported_function_is_not_a_request(tmp_path):
     assert _calls(tmp_path, {"util.ts": "export function show(x) { return x }", "use.ts": 'import { show } from "./util"\nimport { useState } from "react"\nshow("/a"); useState("/b")'}) == []
 
 
-def test_a_shared_address_set_in_another_file_is_used(tmp_path):
+def test_a_shared_address_set_in_another_file_only_leaves_a_clue(tmp_path):
+    """`main.ts`가 요청보다 먼저 실행되는지 알 수 없다. 같은 출처로 간다고도 하지 않고, 정한 자리를 남긴다."""
     call = _call(tmp_path, {"main.ts": AXIOS + 'axios.defaults.baseURL = "https://api.shop.com"', "use.ts": AXIOS + 'axios.get("/a")'})
-    assert call.address.value == "https://api.shop.com/a" and call.origins[0].path == "main.ts"
+    assert call.address.value == "${axios.baseURL}/a"
+    assert [(origin.path, origin.line, origin.reason) for origin in call.origins] == [("main.ts", 2, "order")]
 
 
 @pytest.mark.parametrize("main, use", [

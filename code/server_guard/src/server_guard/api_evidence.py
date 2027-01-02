@@ -70,7 +70,8 @@ def find_api_calls(text: str, path: str = "", project: Project | None = None) ->
             continue
         client = None
         if name != "fetch":
-            same = name, js_shadowed(code, name, at), declaration(code, name, at)      # 같은 선언을 가리키면 같은 객체다
+            # 같은 선언을 가리키면 같은 객체다. 공통 주소를 나중에 정하는 파일에서는 요청의 자리에 따라 다르다
+            same = name, js_shadowed(code, name, at), declaration(code, name, at), at if "defaults" in code else None
             if same not in clients:
                 clients[same] = client_of(source, name, at)
             client = clients[same]

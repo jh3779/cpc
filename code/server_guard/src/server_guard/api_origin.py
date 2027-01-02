@@ -10,7 +10,7 @@ branches(source, parts, at) -> 변수가 고를 수 있는 값마다 따라간 �
   예비 주소는 그 주소로 연결된다는 근거가 아니다. `.env` 파일은 열지 않는다.
 - `import`: 다른 파일에서 가져온 값인데 그 파일에서 찾지 못했다. 파일(`module`)과 그쪽의 이름(`key`)까지만 적는다.
 - 가져온 값은 `Source`에 `project`가 있으면 그 파일에서 이어 찾고, 찾은 파일을 `path`에 적는다. `project`가 없으면 같은 파일만 본다.
-- `unknown`: 알 수 없다. `reason`은 `parameter`(함수가 받은 값), `reassigned`(값이 바뀔 수 있음), `computed`(계산한 값), `property`(객체의 속성), `not_found`다.
+- `unknown`: 알 수 없다. `reason`은 `parameter`(함수가 받은 값), `reassigned`(값이 바뀔 수 있음), `computed`(계산한 값), `order`(요청보다 먼저 정했는지 알 수 없음), `property`(객체의 속성), `not_found`다.
 - 환경변수를 계산에 쓰면(`(env || "").replace(…)`) `env`로 적고 `reason`에 `computed`를 남긴다. 예비 주소는 적지 않는다.
 - 이름이 같아도 그 자리에서 보이지 않는 변수나 매개변수에 가려진 변수는 쓰지 않는다.
 """
@@ -24,7 +24,7 @@ from typing import Any
 
 from .api_address import Address, Parts, address_of, env_names, parts_in, skip_blank, split
 from .secret_values import redact_secrets
-from .stack_js import js_block, js_catches, js_code, js_declaration_commas, js_functions, js_shadowed, js_stored
+from .stack_js import js_block, js_catches, js_code, js_declaration_commas, js_functions, js_pairs, js_shadowed, js_stored
 
 ENV, VALUE, IMPORT, UNKNOWN = "env", "value", "import", "unknown"
 _MAX_DEPTH = 5                                                   # `const a = b`를 이어서 따라가는 깊이
@@ -327,6 +327,41 @@ def value_end(source: Source, start: int, most: int = _MAX_VALUE) -> int:
         if char == "\x1f" or not char.isspace() or text[at] == "`":
             last = "x" if char.isspace() else char
     return min(len(code), start + most)
+
+
+def object_value(source: Source, name: str, at: int) -> int | None:
+    """`const name = …`의 값이 시작하는 자리. 나중에 바뀔 수 있으면(`name.server = …`) None이다."""
+    place, settled = declaration(source.code, name, at)
+    if place is None or not settled or js_shadowed(source.code, name, at) or re.search(rf"(?<![\w$.]){re.escape(name)}\s*[.\[]", source.code):
+        return None
+    opened = re.compile(rf"(?:(?:const|let|var)\s+)?{re.escape(name)}\s*(?::[^=;(){{}}]*)?=(?![=>])").match(source.code, place)
+    return opened.end() if opened else None
+
+
+def object_at(source: Source, start: int, end: int) -> tuple[int, int] | None:
+    """`{…}`의 (여는 자리, 닫는 자리). 같은 파일의 `const rules = {…}`를 가리키는 이름이면 그것을 쓴다."""
+    start, end = bare(source, start, end)
+    if re.compile(r"[\w$]+").fullmatch(source.code, start, end):
+        value = object_value(source, source.code[start:end], start)
+        if value is None:
+            return None
+        start, end = bare(source, value, value_end(source, value, len(source.code)))
+    return (start, end - 1) if source.code.startswith("{", start) and js_pairs(source.code).get(start) == end - 1 else None
+
+
+def spreads(source: Source, opened: int, close: int) -> bool:
+    return any(source.code.startswith("...", skip_blank(source.text, first, last)) for first, last in split(source.code, opened + 1, close, ","))
+
+
+def runs_once(code: str, at: int) -> bool:
+    """`at`에서 시작하는 문장이 조건 없이 파일을 읽을 때 한 번 실행되는지. 분명한 모양만 그렇다고 한다."""
+    if js_block(code, at - 1)[0] != -1:
+        return False
+    before = code[:at].rstrip()
+    if before.endswith(")"):                                     # `if (ok) a = b`의 `)`인지, 앞 문장의 `)`인지
+        opened = next((opened for opened, close in js_pairs(code).items() if close == len(before) - 1), 0)
+        return re.search(r"(?<![\w$.])(?:if|for|while|with|await)\s*$", code[:opened]) is None
+    return not before or before[-1] in ";}]" or re.search(r"[\w$]$", before) is not None and re.search(r"(?<![\w$.])(?:else|do|return|typeof|void|await)$", before) is None
 
 
 def _unpacked(source: Source, name: str, root: str, rest: str, opened: int) -> Origin:
