@@ -4,7 +4,7 @@
 - 클라우드 비용은 그 과정의 팀이 만든 계획의 자원(`plan_owners.team_id`)이 **과정 기간 안**에 쓴 것이다.
   기간 밖의 비용과 소속 없는 계획의 비용은 과정에서 빼지 않는다(D-121 ③).
 - 기간은 `starts_on` 0시부터 `ends_on`이 끝날 때까지이고 한국 시간으로 본다(시간대는 결정에 없어 임시로 정했다).
-- CPC 사용료는 아직 금액에 넣지 않고 빠졌다고만 알린다. LLM 호출 기록(`llm_usage_records`)은 읽지 않는다.
+- 요금제 값은 과정 예산에 넣지 않는다(D-157). LLM 호출 기록(`llm_usage_records`)은 읽지 않는다. 추가 구매는 아직 기능이 없어 넣지 않는다.
 - 서버가 아직 기록하지 않는 것(`not_recorded`)이 있으면 0원으로 넘기지 않고 「미확정」으로 둔다. 기록하는 코드를 연결할 때 하나씩 뺀다.
 - 80% 만들기 막기와 90% 중지는 여기서 하지 않는다.
 
@@ -27,12 +27,11 @@ from .pricing import estimate
 
 _log = logging.getLogger(__name__)
 KST = timezone(timedelta(hours=9))
-RESOURCES_NOT_LINKED, CPC_FEE_NOT_RECORDED = "resources_not_linked", "cpc_fee_not_recorded"
-NOT_YET = frozenset({RESOURCES_NOT_LINKED, CPC_FEE_NOT_RECORDED})
+RESOURCES_NOT_LINKED = "resources_not_linked"
+NOT_YET = frozenset({RESOURCES_NOT_LINKED})
 REASONS = {
     **COST_REASONS,
     RESOURCES_NOT_LINKED: "만든 자원을 계획에 연결하는 기능이 아직 없어 빠진 비용이 있을 수 있어요.",
-    CPC_FEE_NOT_RECORDED: "CPC 사용료를 아직 기록하지 않아 금액에서 빠졌어요.",
 }
 _VERDICTS = {
     WITHIN: "이 계획을 더해도 한도 이내",

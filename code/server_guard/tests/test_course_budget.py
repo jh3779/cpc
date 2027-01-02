@@ -290,9 +290,9 @@ def test_a_disk_without_a_price_for_its_type_leaves_the_budget_unconfirmed(cours
     assert (found.cloud.total, found.planned, found.unconfirmed) == (0, 0, {reason: 1}) and found.report.actions_held
 
 
-# ---- CPC 사용료 ----
+# ---- LLM 호출 ----
 def test_calls_to_the_llm_are_not_a_part_of_the_budget(course, site, monkeypatch):  # noqa: F811
-    """CPC 사용료는 아직 금액에 없다. 팀의 LLM 호출이 기록돼 있어도 사용액·단계·요청문이 그대로이고 응답에 호출 금액이 나오지 않는다."""
+    """과정 예산에는 요금제 값이 들어가지 않는다(D-157). 팀의 LLM 호출이 기록돼 있어도 사용액·단계·요청문이 그대로이고 응답에 호출 금액이 나오지 않는다."""
     course.running()
     course.set("courses", budget_limit_usd=D(10))
     before, line = course.of(), course.line()
@@ -332,7 +332,7 @@ def test_without_a_budget_there_is_an_amount_but_no_judgement(course):
 # ---- 아직 기록하지 않는 것 ----
 def test_a_server_says_what_it_does_not_record_yet(course):
     found = CourseBudgets(course.db, lambda *_: course.began, lambda *_: NOW, now=lambda: NOW).of("c1")
-    assert found.unconfirmed == {cb.RESOURCES_NOT_LINKED: None, cb.CPC_FEE_NOT_RECORDED: None} and found.report.actions_held
+    assert found.unconfirmed == {cb.RESOURCES_NOT_LINKED: None} and found.report.actions_held
     with pytest.raises(ValueError):
         course.budgets(not_recorded=("typo",))
 
@@ -372,7 +372,7 @@ def test_an_unconfirmed_course_is_never_said_to_fit_or_exceed(course):
     course.running()
     course.set("courses", budget_limit_usd=D("0.01"))                 # 확정이면 초과다
     assert course.line() == f"과정 예산: {cb._VERDICTS[cb.EXCEEDED]}"
-    missing = (cb.CPC_FEE_NOT_RECORDED,)
+    missing = (cb.RESOURCES_NOT_LINKED,)
     assert course.line(not_recorded=missing) == course.line(specs=[ResourceSpec("db_instance", params={})], not_recorded=missing) \
         == f"과정 예산: {cb._VERDICTS[cb.UNCONFIRMED]}"
 
@@ -491,7 +491,7 @@ def test_the_answer_says_what_was_used_and_what_is_missing(course, site, monkeyp
         "calculated_at": "2026-12-27T15:00:00+00:00", "collected_until": "2026-12-27T14:40:00+00:00", "confirmed": False,
         "limit_usd": "0.200000", "used_usd": "0.109200", "cloud_usd": "0.109200", "snapshot_usd": "0.000000", "planned_usd": "0.182000", "rate_percent": "54.60",
         "remaining_usd": "0.090800", "over_by_usd": "0.000000", "stage": "notice", "projected_over_by_usd": "0.091200",
-        "unconfirmed": [{"reason": r, "resources": None, "message": cb.REASONS[r]} for r in ("cpc_fee_not_recorded", "resources_not_linked")],
+        "unconfirmed": [{"reason": r, "resources": None, "message": cb.REASONS[r]} for r in ("resources_not_linked",)],
         "note": course_budget_api.NOTE}
     course.set("courses", budget_limit_usd=None)
     body = a.get(PATH).json()

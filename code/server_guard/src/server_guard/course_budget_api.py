@@ -30,7 +30,7 @@ class CourseBudgetOut(BaseModel):
     collected_until: str | None
     confirmed: bool                                # 거짓이면 화면은 금액과 함께 「미확정」과 이유를 보여 준다
     limit_usd: str | None                          # null이면 기관이 과정 예산을 정하지 않았다. 아래 rate_percent~projected_over_by_usd도 null이다
-    used_usd: str                                  # 지금은 `cloud_usd`와 같다. CPC 사용료는 아직 들어 있지 않다(`unconfirmed`로 알린다)
+    used_usd: str                                  # 지금은 `cloud_usd`와 같다. 요금제 값은 넣지 않고(D-157), 추가 구매는 아직 기능이 없다
     cloud_usd: str
     snapshot_usd: str                              # `cloud_usd`에 이미 들어 있다. 원본 디스크 전체 크기로 계산한 최대 추정
     planned_usd: str                               # 지금 있는 자원이 기한까지 더 쓸 비용. 기한이 되면 지운다고 본다. `used_usd`에 들어 있지 않다
