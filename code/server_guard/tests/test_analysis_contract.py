@@ -19,7 +19,7 @@ HEAD = ["schema_version", "analysis_id", "revision"]
 FIELDS = {"entry", "port", "start_command", "start_script", "build_tool", "build_command", "output_path"}
 COMMON_FILES = {"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", "package.json", "package-lock.json",
                 "pnpm-lock.yaml", "yarn.lock", "pnpm-workspace.yaml", "settings.gradle", "settings.gradle.kts", "pom.xml"}
-ANSWERS = {"role": {"web_app", "static_site", "function", "app", "unknown"}, "app_server": {"subfolder", "elsewhere", "none"},
+ANSWERS = {"role": {"web_app", "static_site", "function", "app", "unknown"}, "app_server": {"subfolder", "elsewhere", "none", "unknown"},
            "needs.db": {"none", "postgres", "mysql", "unknown"}}
 
 
@@ -121,7 +121,7 @@ def test_the_result_reads_only_files_the_list_allows():
 def test_answers_name_their_question_and_keep_the_revision_they_came_in():
     exchange = _load("answer_exchange")
     request, stored = exchange["request"], exchange["stored"]
-    assert request["analysis_id"] == exchange["analysis_id"] and stored["revision"] == request["revision"] + 1
+    assert request["analysis_id"] == exchange["analysis_id"] and stored["revision"] == request["base_revision"] + 1
     assert [{name: answer[name] for name in ("question_id", "value")} for answer in stored["answers"]] == request["answers"]
     for answer in stored["answers"]:
         target, field = answer["question_id"].split(":")

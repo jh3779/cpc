@@ -3,7 +3,7 @@
   "analysis_id": "analysis-03",
   "request": {
     "analysis_id": "analysis-03",
-    "revision": 3,
+    "base_revision": 3,
     "answers": [
       {"question_id": "svc-01:role", "value": "app"},
       {"question_id": "svc-01:app_server", "value": "elsewhere"},
