@@ -40,6 +40,14 @@
 | `stack_python.py` · `stack_node.py` · `stack_java.py` | ①의 언어별 부분: 의존성·가져오기·선언한 버전·서버를 띄우는 코드의 근거를 찾는다. 확정할지는 정하지 않는다 |
 | `stack_runtime.py` | ①의 런타임: 시작 명령과 선언 파일이 가리키는 언어와, 섞였는지를 정한다. 지원하는 언어의 목록(`LANGUAGES`)도 여기에 있다. 언어를 더할 때 `_Language`를 채운 모듈을 여기에 넣는다. 시작 파일의 코드로 서버 여부를 판정하려면 `entry_port.py`도 그 언어의 시작 명령에서 파일 경로를 찾아야 한다 |
 | `stack_js.py` · `stack_js_web.py` | ①이 쓰는 JavaScript·TypeScript 읽기: 앞의 것은 코드의 구조와 실행되는 자리, 뒤의 것은 웹 객체가 어디서 왔고 무엇으로 내보내지는지 |
+| `api_evidence.py` | **화면 코드의 API 호출 근거**(#417 B-05, 작업 중, 팀 합의 ⬜): JavaScript·TypeScript 글에서 `fetch`·`axios` 호출이 있는 줄, 그 주소, 주소에 쓴 변수의 출처를 찾는다. 확실하지 않은 것은 버리지 않고 `suspected`와 이유로 남긴다. 코드를 실행하지 않는다 |
+| `api_address.py` | `api_evidence`가 쓰는 주소 읽기: 호출의 첫 번째 값에서 아는 부분만 남기고 모르는 자리는 `${이름}`으로 적는다. 로그인 정보와 `?` 뒤는 버린다 |
+| `api_origin.py` | `api_evidence`가 쓰는 변수의 출처 찾기: 글자로 적힌 값, 환경변수의 **이름**과 예비 주소, 가져온 파일을 찾는다. `.env`는 열지 않고, 값이 바뀔 수 있으면 `unknown`으로 둔다 |
+| `api_client.py` | `api_evidence`가 쓰는 axios 읽기: `axios.create`의 `baseURL`을 요청 주소 앞에 붙이고, 이름을 바꾼 axios를 알아본다. 다른 파일에서 가져온 객체는 공통 주소를 모르는 것으로 둔다 |
+| `api_modules.py` | 다른 파일에서 가져온 이름을 정한 자리를 찾는다(#417 B-05): 상대 경로와 `tsconfig`·Vite에 적힌 줄임 주소를 풀고, 다시 내보내는 파일을 합해 5개까지 따라간다. 서비스 폴더에서 읽은 파일만 본다 |
+| `api_proxy.py` | Vite 설정의 개발용 중계(#417 B-05, 작업 중): `server.proxy`·`preview.proxy`의 주소 앞부분, 넘겨받는 서버, 주소를 고치는 규칙을 읽는다. 개발할 때만 쓰는 것이라 호출의 주소에 반영하지 않고 따로 돌려준다. 읽지 못한 설정이 있으면 `complete`가 False다 |
+| `api_scan.py` | 서비스 폴더 전체에서 API 호출과 개발용 중계를 모은다(#417 B-05, 작업 중): 시험용 파일은 수만 세고, 읽지 못한 파일은 `errors`에 남기고 나머지를 계속 읽는다. 비밀 파일과 링크는 열지 않는다 |
+| `api_result.py` | `api_scan`의 결과를 #417 분석 결과의 근거 형식으로 바꿔 서비스 사이 관계 추론(B-06)에 넘긴다: 근거에는 위치와 이름만 적고, 주소는 `calls`·`dev_proxies`에 적어 근거 번호로 잇는다. 아직 이 모듈을 부르는 곳은 없다 |
 | `stack_base.py` | ①의 공통 부품: 파일 읽기, 근거 줄, 확정·후보 만들기, 언어가 채우는 자리(`_Language`) |
 | `entry_port_tool.py` | **② 진입점·포트 도구**(#417 PoC, 팀 합의 ⬜): 인자는 서비스 루트 하나이고, 시작 명령은 도구 안에서 `start_command`로 판정해 `entry_port`에 넘긴다. 도구 이름은 `analyze_entry_port`다 |
 | `poc_role_prompts.py` | **3안의 ②·④ 역할 지시문**(#417 PoC, 팀 합의 ⬜): 역할별 담당 필드·도구와 상태 기준을 적은 글이다. 실행 함수(`agent_run`)에 넘겨 쓴다. 실제 모델로 확인한 범위는 [실행 명세 2절](../../docs/02_technical-design/PoC-실행함수-명세-20261225.md)에 있다 |
