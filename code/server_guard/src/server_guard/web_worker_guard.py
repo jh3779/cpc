@@ -135,17 +135,33 @@ class GuardedRequests:
     """#436의 분류·정책을 주입하는 비스트리밍 API용 ASGI 경계. 로그인 자체는 기존 서버가 담당한다.
 
     resolve(scope)는 서버의 인증된 (회원, 발급 당시 회수 세대, 발급 시각)을 돌려준다.
-    client(scope)는 로그인 전 요청의 한도를 셀 접속 주소를 돌려준다. 모든 주소를 합친 동시 처리 상한은 프로세스마다 `web_limits.py`가 지킨다.
-    그 상한을 여기서 세면 강제 종료로 남은 칸이 다른 주소와 콜백까지 막는다.
+    client(scope)는 로그인 전 요청의 한도를 셀 접속 주소를 돌려준다. 모든 주소와 두 분류를 합쳐 함께 처리하는 수는
+    `concurrent`의 `login_total`배까지이고, 세션 저장과 응답이 끝날 때까지 센다. 프로세스 메모리에서만 센다 — 공용 파일에서 세면
+    강제 종료로 남은 칸이 다른 주소와 콜백까지 막는다.
     민감 작업은 호출 직전에 scope["cpc.require_current"]()로 다시 확인한다.
     """
-    def __init__(self, app, *, guard, category, policy, resolve, rotate_after, response_limit, diagnostic, client=lambda scope: ""):
+    def __init__(self, app, *, guard, category, policy, resolve, rotate_after, response_limit, diagnostic,
+                 client=lambda scope: "", login_total=1):
         if any(type(n) is not int or n <= 0 for n in (rotate_after, response_limit)):
             raise ValueError("invalid request policy")
         self.app, self.guard, self.category = app, guard, category
         self.policy, self.resolve, self.diagnostic = policy, resolve, diagnostic
-        self.client = client
+        self.client, self.login_total, self._before_login = client, login_total, 0
         self.rotate_after, self.response_limit = rotate_after, response_limit
+
+    @contextmanager
+    def _room(self, group, limit):
+        """로그인 전 요청의 자리. 공용 파일에 횟수를 적기 전에 잡는다 — 자리가 없어 거절한 요청은 횟수에 남지 않는다."""
+        if group not in BEFORE_LOGIN:
+            yield
+            return
+        if self._before_login >= limit.concurrent * self.login_total:    # 이벤트 루프에서만 부르고 사이에 await가 없어 잠그지 않는다
+            raise RequestLimited(1)
+        self._before_login += 1
+        try:
+            yield
+        finally:
+            self._before_login -= 1
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -193,7 +209,7 @@ class GuardedRequests:
                 raise PermissionError()
             # 한 회원이나 한 접속 주소가 다른 쪽의 한도를 다 쓰지 못한다
             subject = self.client(scope) if session is None else str(session[0])
-            with (nullcontext() if limit is None else self.guard.slot(group, limit, subject)):
+            with self._room(group, limit), (nullcontext() if limit is None else self.guard.slot(group, limit, subject)):
                 if session is not None:
                     member, epoch, issued = session
 

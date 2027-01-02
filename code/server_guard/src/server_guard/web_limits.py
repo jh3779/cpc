@@ -110,9 +110,7 @@ class WebLimits:
             now = self._clock()
             if group in BEFORE_LOGIN:
                 key = (group, client_address(request.scope))
-                if key not in self._recent:
-                    self._make_room(group, now)
-            recent = self._recent.setdefault(key, deque())
+            recent = self._recent.get(key, deque())
             while recent and recent[0] <= now - limit.seconds:
                 recent.popleft()
             if len(recent) >= limit.requests:
@@ -122,6 +120,10 @@ class WebLimits:
             if self._busy(key, limit):
                 return JSONResponse({"detail": "처리 중인 요청이 많아요."}, status_code=429,
                                     headers={"Retry-After": "1"})
+            # 여기부터 받아들인 요청이다. 거절한 요청은 어느 칸도 만들거나 지우지 않는다
+            if group in BEFORE_LOGIN and key not in self._recent:
+                self._make_room(group, now)
+            self._recent[key] = recent
             self._active[key] = self._active.get(key, 0) + 1
             recent.append(now)
         try:

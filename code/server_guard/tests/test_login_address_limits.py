@@ -3,6 +3,7 @@
 주소는 문서용으로 예약된 값(192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32)만 쓴다.
 """
 import asyncio
+import threading
 
 import pytest
 
@@ -12,7 +13,7 @@ from starlette.requests import Request  # noqa: E402
 from starlette.responses import Response  # noqa: E402
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware  # noqa: E402
 
-from server_guard import web_limits as wl  # noqa: E402
+from server_guard import web_limits as wl, web_session_guard as wsg  # noqa: E402
 from server_guard.web_worker_guard import GuardedRequests, RequestLimited, WorkerGuard  # noqa: E402
 from test_web_session_guard import WIDE, guarded as session_guard  # noqa: E402,F401
 from test_web_auth import design, site  # noqa: E402,F401
@@ -235,3 +236,66 @@ def test_the_login_server_counts_each_address_through_the_shared_file(session_gu
     first = one.get(PATHS["login"]).status_code
     assert first != 429
     assert [c.get(PATHS["login"]).status_code for c in (one, other)] == [429, first]
+
+
+def test_a_refused_newcomer_does_not_erase_another_address(monkeypatch):
+    """불변 조건: 받아들이지 않은 요청은 어느 주소의 기록도 바꾸지 않는다."""
+    monkeypatch.setattr(wl, "MAX_ADDRESSES", 4)
+    limit = limits()
+    assert status(limit, ONE) == 200
+
+    async def fill(count):
+        async def inner(_):
+            return await (fill(count + 1) if count < wl.LOGIN_TOTAL else limit.run(request(OTHER), ok))
+        return await limit.run(request(f"203.0.113.{count}"), inner)
+
+    assert asyncio.run(fill(1)).status_code == 429
+    assert ("login", OTHER) not in limit._recent
+    assert status(limit, ONE) == 429
+
+
+def session_guard_over(app, path, **budget):
+    budget = wsg.Budget(**{**dict(requests=1, seconds=60, concurrent=1, body_bytes=128), **budget})
+    return wsg.SessionGuard(app, auth=None, guard=WorkerGuard(path, clock=lambda: 100), bindings=None,
+                            policy={"login": budget, "callback": budget}, max_age=60)
+
+
+async def call(app, address, path):
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+    await app({"type": "http", "method": "GET", "path": path, "headers": [], "client": (address, 0)}, None, send)
+    return sent[0]["status"], dict(sent[0]["headers"]).get(b"retry-after")
+
+
+@pytest.mark.parametrize("path", PATHS.values())
+def test_a_process_that_is_full_does_not_spend_the_budget_of_the_address(tmp_path, monkeypatch, path):
+    """공용 파일을 쓸 때의 동시 처리 상한. 콜백은 세션 저장까지 끝나야 자리를 돌려주고, 거절된 요청은 횟수에 남지 않는다."""
+    async def scenario():
+        gate, waiting = threading.Event(), []
+
+        async def app(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": [(b"set-cookie", b"a=b")]})
+            await send({"type": "http.response.body", "body": b""})
+            if path == PATHS["login"]:
+                waiting.append(1)
+                await asyncio.to_thread(gate.wait, 5)
+
+        def bind(self, header):                                      # 세션 저장이 DB에서 밀린 상황
+            waiting.append(1)
+            gate.wait(5)
+        monkeypatch.setattr(wsg.SessionGuard, "_bind", bind)
+        guard = session_guard_over(app, tmp_path / "guard.db")
+        working = [asyncio.create_task(call(guard, f"203.0.113.{n}", path)) for n in range(wl.LOGIN_TOTAL)]
+        for _ in range(500):
+            if len(waiting) == wl.LOGIN_TOTAL:
+                break
+            await asyncio.sleep(0.01)
+        refused = await call(guard, ONE, PATHS["callback"]), await call(guard, ONE, PATHS["login"])
+        gate.set()
+        return refused, [s for s, _ in await asyncio.gather(*working)], await call(guard, ONE, path), await call(guard, ONE, path)
+
+    refused, working, again, spent = asyncio.run(scenario())
+    assert refused == ((429, b"1"), (429, b"1")) and working == [200] * wl.LOGIN_TOTAL
+    assert again[0] == 200 and spent == (429, b"60")

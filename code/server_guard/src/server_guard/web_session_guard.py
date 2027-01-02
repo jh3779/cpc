@@ -27,7 +27,7 @@ from http.cookies import SimpleCookie
 from starlette.requests import HTTPConnection
 
 from .web_auth import SESSION_COOKIE, SESSION_TTL, AuthConfigError, AuthStoreError, WebAuth
-from .web_limits import Budget, category, client_address
+from .web_limits import LOGIN_TOTAL, Budget, category, client_address
 from .web_worker_guard import GuardedRequests, WorkerGuard
 
 ENV_DB = "SERVER_GUARD_SESSION_GUARD_DB"
@@ -127,7 +127,7 @@ class SessionGuard:
         self.max_age = max_age
         self.guarded = GuardedRequests(self._run, guard=guard, category=self.group, policy=policy, resolve=self.resolve,
                                        rotate_after=max_age, response_limit=RESPONSE_LIMIT, diagnostic=self._diagnostic,
-                                       client=client_address)
+                                       client=client_address, login_total=LOGIN_TOTAL)
 
     @staticmethod
     def group(path):
