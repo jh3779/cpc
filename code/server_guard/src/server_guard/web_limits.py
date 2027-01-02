@@ -26,7 +26,7 @@ class Budget:
 def category(path):
     if path == "/api/auth/callback":
         return "callback"
-    if path == "/api/auth/login":
+    if path in ("/api/auth/login", "/api/invites/preview", "/api/invites/start"):
         return "login"
     if path == "/api/analyze/upload":
         return "upload"
