@@ -661,7 +661,8 @@ def _merge(results: list[dict[str, Any]], settled: bool) -> dict[str, Any]:
     values = list(dict.fromkeys(r["value"] for r in confirmed))
     if settled and len(confirmed) == len(results) and len(values) == 1:
         return field("confirmed", values[0], proof)
-    candidates = [{"value": v, "evidence": [e for r in confirmed if r["value"] == v for e in r["evidence"]]} for v in values]
+    candidates = [{"value": v, "evidence": [e for r in confirmed if r["value"] == v for e in r["evidence"]]
+                   + [e for r in results for c in r["candidates"] if c["value"] == v for e in c["evidence"]]} for v in values]
     candidates += [c for r in results for c in r["candidates"] if c["value"] not in values]
     if candidates:
         return field("candidate", candidates=candidates, reason="execution_condition_not_selected")
@@ -726,24 +727,26 @@ def may_be_left_out(root: Path, path: str, errors: list[dict[str, Any]]) -> bool
     return _left_out(_Reader(root, errors), path)
 
 
-def port_environment(text: str, path: str, line: int, number: int | None = None) -> tuple[str | None, int] | None:
-    """포트의 근거 줄(`line`)이 환경변수로 정하는 포트면 (그 이름, 환경변수를 읽는 줄). 이름을 모르면 None이고, 환경변수가 아니면 통째로 None이다.
+def port_sources(text: str, path: str, line: int, number: int | None = None) -> list[tuple[str | None, int] | None]:
+    """포트의 근거 줄(`line`)에서 포트를 정하는 것들. 환경변수면 (그 이름, 환경변수를 읽는 줄)이고 이름을 모르면 이름이 None이다. 직접 적은 숫자면 통째로 None이다.
 
     한 줄에 포트가 여러 개일 수 있어, `number`를 주면 그 숫자를 낸 식만 본다."""
+    found: list[tuple[str | None, int] | None] = []
     if path.endswith((".properties", ".yml", ".yaml")):
-        found = _PLACEHOLDER.search(text.split("\n")[line - 1])
-        return (found.group(1).strip(), line) if found else None
-    if not path.endswith(".py"):
+        setting = _PLACEHOLDER.search(text.split("\n")[line - 1])
+        found = [(setting.group(1).strip(), line) if setting else None]
+    elif path.endswith(".py"):
+        for value, visible in _python_sites(text):
+            if value.lineno == line and number in (None, _python_value(value, visible, [])[1]):
+                read = _environment_read(value, visible)
+                name = read.args[0] if isinstance(read, ast.Call) else read.slice if read is not None else None
+                found.append(None if read is None else (name.value if isinstance(name, ast.Constant) and isinstance(name.value, str) else None, read.lineno))
+    else:
         for expression, original, at in _js_sites(text):
-            if at == line and "process.env" in expression and number in (None, _js_value(expression, original, [])[1]):
+            if at == line and number in (None, _js_value(expression, original, [])[1]):
                 named = _JS_ENVIRONMENT.search(original)
-                return (named.group(1) or named.group(2) if named else None), line
-        return None
-    for value, visible in _python_sites(text):
-        if value.lineno == line and number in (None, _python_value(value, visible, [])[1]) and (read := _environment_read(value, visible)) is not None:
-            name = read.args[0] if isinstance(read, ast.Call) else read.slice
-            return (name.value if isinstance(name, ast.Constant) and isinstance(name.value, str) else None), read.lineno
-    return None
+                found.append(((named.group(1) or named.group(2)) if named else None, line) if "process.env" in expression else None)
+    return list(dict.fromkeys(found)) or [None]
 
 
 def _environment_read(node: ast.expr, assigned: dict[str, ast.expr], depth: int = 0) -> ast.Call | ast.Subscript | None:

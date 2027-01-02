@@ -11,7 +11,7 @@ import pytest
 from server_guard import analysis_execution as execution
 from server_guard.analysis_evidence import merge_evidence
 from server_guard.analysis_execution import analyze_execution
-from server_guard.entry_port import port_environment
+from server_guard.entry_port import port_sources
 from test_analysis_contract import DATA, FIELDS, _load, _refs, _table
 
 DOCKER_UVICORN = 'FROM python:3.12\nWORKDIR /srv\nCOPY . .\nCMD ["uvicorn", "app.main:app"]\n'
@@ -193,6 +193,38 @@ def test_two_variables_on_one_line_keep_their_own_names(tmp_path):
     assert [(option["value"]["env_name"], option["value"]["default"]) for option in _fields(result)["port"]["candidates"]] == [("ADMIN_PORT", 9000), ("PORT", 3000)]
 
 
+FIXED, ADMIN = ({"default": None, "env_name": None, "effective": 3000}, {"default": 3000, "env_name": "ADMIN_PORT", "effective": None})
+
+
+@pytest.mark.parametrize("name, code, lines", [
+    ("server.js", 'app.listen(3000, "127.0.0.1"); admin.listen(process.env.ADMIN_PORT || 3000, "127.0.0.2");\n', (1, 1)),
+    ("server.js", "app.listen(3000);\nadmin.listen(process.env.ADMIN_PORT || 3000);\n", (1, 2)),
+    ("server.py", 'app.run(port=3000); admin_app.run(port=int(os.environ.get("ADMIN_PORT", 3000)))\n', (1, 1))])
+def test_the_same_number_from_two_sources_keeps_both(tmp_path, name, code, lines):
+    program = "node" if name.endswith(".js") else "python"
+    result = _one(tmp_path, {"package.json": json.dumps({"scripts": {"start": f"{program} {name}"}}), name: code})
+    port = _fields(result)["port"]
+    assert port["status"] == "conflict" and [option["value"] for option in port["candidates"]] == [FIXED, ADMIN]
+    assert _rows(result, port) == [(name, lines[0], "port_setting", "port"), (name, lines[1], "environment_reference", "ADMIN_PORT")]
+
+
+def test_two_variables_with_the_same_default_keep_both_names(tmp_path):
+    result = _one(tmp_path, {"package.json": '{"scripts": {"start": "node server.js"}}',
+                             "server.js": "admin.listen(process.env.ADMIN_PORT || 3000); app.listen(process.env.PORT || 3000);\n"})
+    port = _fields(result)["port"]
+    assert (port["status"], port["reason"]) == ("candidate", "env_default")
+    assert [(option["value"]["env_name"], option["value"]["default"]) for option in port["candidates"]] == [("ADMIN_PORT", 3000), ("PORT", 3000)]
+
+
+def test_the_same_number_from_two_ways_to_start_keeps_both_sources(tmp_path):
+    """한 방법은 포트를 고정하고 다른 방법은 환경변수의 기본값을 쓰면, 숫자가 같아도 둘 다 남긴다."""
+    result = _one(tmp_path, {"Dockerfile": 'FROM node:20\nWORKDIR /srv\nCOPY . .\nCMD ["node", "server.js"]\n', "package.json": '{"scripts": {"start": "node dev.js"}}',
+                             "server.js": "app.listen(3000);\n", "dev.js": "app.listen(process.env.ADMIN_PORT || 3000);\n"})
+    port = _fields(result)["port"]
+    assert (port["status"], port["reason"]) == ("candidate", "execution_condition_not_selected")
+    assert [option["value"] for option in port["candidates"]] == [FIXED, ADMIN]
+
+
 def test_values_that_depend_on_how_it_is_started_stay_candidates(tmp_path):
     result = _one(tmp_path, {"Dockerfile": 'FROM node:20\nWORKDIR /srv\nCOPY . .\nCMD ["node", "server.js"]\n',
                              "package.json": '{"scripts": {"start": "node dev.js"}}', "server.js": "app.listen(3000);\n", "dev.js": "app.listen(4000);\n"})
@@ -318,5 +350,5 @@ def test_the_result_holds_no_source_text(tmp_path):
 
 
 def test_a_line_that_is_not_a_port_names_no_variable():
-    assert port_environment("const x = process.env.X || 1;\napp.listen(3000);\n", "a.js", 1) is None
-    assert port_environment("import os\nx = os.getenv('X', 1)\n", "a.py", 2) is None
+    assert port_sources("const x = process.env.X || 1;\napp.listen(3000);\n", "a.js", 1) == [None]
+    assert port_sources("import os\nx = os.getenv('X', 1)\n", "a.py", 2) == [None]

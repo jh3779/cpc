@@ -24,7 +24,7 @@ from typing import Any
 
 from .analysis_evidence import merge_evidence, with_id
 from .build_rules import detect_build, script_name
-from .entry_port import analyze_entry_port, command_shape, makes_server, port_environment
+from .entry_port import analyze_entry_port, command_shape, makes_server, port_sources
 from .service_root import service_root_in
 from .start_command import analyze_start_command, program_argv, read_service_text
 from .start_script_field import find_start_script
@@ -109,7 +109,7 @@ class _Service:
         command, entry, port = start["field"], entry_port["fields"]["entry"], entry_port["fields"]["port"]
         fields = {
             "entry": self._convert(entry, self._entry_row, reason=_entry_reason(entry, command, entry_port["errors"])),
-            "port": self._convert(port, self._port_row, self._port_value, reason=_port_reason(port, entry, command, entry_port["errors"])),
+            "port": self._convert(self._by_source(port), self._port_row, self._port_value, reason=_port_reason(port, entry, command, entry_port["errors"])),
             "start_command": self._convert(
                 {**command, "candidates": [{"value": {"argv": item["argv"], "condition": item["condition"]}, "evidence": item["evidence"]}
                                            for item in command["candidates"]]}, self._start_row),
@@ -170,11 +170,25 @@ class _Service:
             return {"type": "server_object", "key": "SpringBootApplication"}
         return {"type": "server_object" if named and makes_server(self._text(proof["path"]), named) else "server_evidence", "key": named or None}
 
-    def _port_row(self, proof: Item, value: Any) -> Item:
+    def _by_source(self, port: Item) -> Item:
+        """같은 숫자라도 직접 적은 것과 환경변수마다의 기본값을 다른 후보로 나눈다. 근거에는 무엇이 정했는지(`read`)를 붙인다."""
+        def read(proofs: list[Item], number: int | None) -> list[Item]:
+            return [{**proof, "read": source} for proof in proofs for source in (
+                [None] if proof["path"] in ("Dockerfile", "package.json") else port_sources(self._text(proof["path"]), proof["path"], proof["line_start"], number))]
+
+        candidates = []
+        for option in port["candidates"]:
+            groups: dict[Any, list[Item]] = {}
+            for proof in read(option["evidence"], option["value"]):
+                groups.setdefault(proof["read"] and proof["read"][:1], []).append(proof)
+            candidates += [{"value": option["value"], "evidence": proofs} for proofs in groups.values()]
+        return {**port, "evidence": read(port["evidence"], port["value"]), "candidates": candidates}
+
+    def _port_row(self, proof: Item, _value: Any) -> Item:
         path = proof["path"]
         if path in ("Dockerfile", "package.json"):
             return self._start_row(proof)
-        if (read := port_environment(self._text(path), path, proof["line_start"], value)) is not None:
+        if (read := proof["read"]) is not None:
             return {"type": "environment_reference", "key": read[0], "line_start": read[1], "line_end": read[1]}
         return {"type": "port_setting", "key": "server.port" if path.endswith(_CONFIGS) else "port"}
 

@@ -157,7 +157,8 @@ def test_a_tool_whose_build_was_not_found_is_not_called_no_static_build(tmp_path
     assert _seen(_find(tmp_path, files)["field"]) == ("unknown", [], "dynamic_or_multi_step")
 
 
-@pytest.mark.parametrize("steps", ["RUN ./prepare\nRUN npm run build:web", "RUN npm run build:gone", "RUN npm run build:web -- --outDir /srv/www", "RUN npm run build -- --outDir web"])
+@pytest.mark.parametrize("steps", ["RUN ./prepare\nRUN npm run build:web", "RUN npm run build:gone", "RUN npm run build:web -- --outDir /srv/www", "RUN npm run build -- --outDir web",
+                                   "RUN npm run build -- --outDir build"])
 def test_a_build_that_was_not_settled_leaves_the_folder_a_candidate(tmp_path, steps):
     """Docker가 무엇을 빌드하는지 모르면 `scripts.build`의 폴더를 확정하지 않는다."""
     files = {"package.json": _package("vite build --outDir preview", scripts={"build:web": "vite build --outDir web"}), "Dockerfile": f"FROM node:20\nCOPY . .\n{steps}\n"}
