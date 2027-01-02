@@ -303,7 +303,7 @@ guard_claim(scope VARBINARY(255), resource VARBINARY(255), request_id VARBINARY(
 guard_inflight(scope VARBINARY(255), claim_id VARBINARY(255), resource VARBINARY(255) NOT NULL, state VARCHAR(16) NOT NULL, PRIMARY KEY(scope, claim_id))
 ```
 
-복구 전환 순서: ① `freeze --generation G --tail T` ② 실행 중인 서버를 모두 멈추고 `status`의 처리 중 행마다 종료를 확인해 `confirm-stopped --claim <ID>` ③ DB를 되돌렸다면 원장 머리 파일을 새 세대로 바꾼 뒤 `restore`. **공용 DB 허가 저장소(`permit_db.py`)를 쓰면 그 사이에 `void_restored_permits`를 실행하고, 성공한 것을 확인한 뒤에만 `restore`한다.** 거부하거나 실패하면 `restore`하지 않는다. 건너뛰면 백업 뒤에 취소한 승인으로 삭제가 다시 나갈 수 있고, `restore`는 정리했는지 검사하지 않는다. 동결 전이거나 처리 중 행이 남아 있으면 `restore`가 거부한다. 원장에서 시작·불명·완료인 자원은 다시 열기 **전에** 점유한다. 선점 저장에 실패하면 클라우드를 부르지 않고, 저장 결과를 알 수 없으면 그 서버 프로세스는 다시 켤 때까지 삭제하지 않는다. 결과를 모르는 호출의 점유를 푸는 명령은 없다.
+복구 전환 순서: ① `freeze --generation G --tail T` ② 실행 중인 서버를 모두 멈추고 `status`의 처리 중 행마다 종료를 확인해 `confirm-stopped --claim <ID>` ③ DB를 되돌렸다면 원장 머리 파일을 새 세대로 바꾼 뒤 `restore`. **공용 DB 허가 저장소(`permit_db.py`)를 쓰면 그 사이에 `void_restored_permits`를 실행하고, 성공한 것을 확인한 뒤에만 `restore`한다.** 거부하거나 실패하면 `restore`하지 않는다. 건너뛰면 백업 뒤에 취소한 승인으로 삭제가 다시 나갈 수 있고, `restore`는 정리했는지 검사하지 않는다. 동결 전이거나 처리 중 행이 남아 있으면 `restore`가 거부한다. 원장에서 시작·불명·완료인 자원은 다시 열기 **전에** 점유한다. 선점 저장에 실패하면 클라우드를 부르지 않고, 저장 결과를 알 수 없으면 그 서버 프로세스는 다시 켤 때까지 삭제하지 않는다. 결과를 모르는 호출의 점유를 푸는 명령은 없다. ④ `void_restored_permits`를 실행했으면, 감사 원장과 클라우드의 상태를 확인한 뒤 `SERVER_GUARD_DB`를 설정하고 `python -m server_guard.permit_db resume`을 실행한다. 실행하기 전에는 응답 없는 자원을 자동 삭제하지 않고, 실행한 뒤에도 그 전에 보낸 만료 알림은 삭제 근거로 쓰지 않는다.
 
 **engine 모드의 영속 기록과 복원 검사(선택, 모의)** — 설정하지 않으면 지금처럼 메모리에만 둔다. 실제 AWS는 부르지 않는다.
 

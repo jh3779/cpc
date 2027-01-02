@@ -412,6 +412,7 @@ Table permit_resources {
 
 Table db_restores {
   restored_at text [pk, note: '백업을 복원하고 허가를 정리한 시각. 이 시각까지의 승인으로는 새 허가를 발급하지 않음(D-123 ⑩ ㉡)']
+  resumed_at text [note: '서비스 제공자가 재개를 확인한 시각. 비어 있으면 응답 없는 자원을 자동 삭제하지 않고, 이 시각까지 보낸 만료 알림은 삭제 근거로 쓰지 않음(D-123 ⑨)']
 }
 
 Table bot_deliveries {

@@ -266,11 +266,18 @@ class SharedResponseStore:
         delivered = [(found, sent_at) for found, sent_at in delivered if sent_at <= now]
         # 연결 버전은 담당자를 멘션한 알림에만 있다
         on_time = any(found["link_version"] is not None and sent_at < end_of_day(day) for found, sent_at in delivered)
+        restores = tx.all("SELECT resumed_at FROM db_restores")
+        waiting = any(r["resumed_at"] is None for r in restores)
+        resumed = max((datetime.fromisoformat(r["resumed_at"]) for r in restores if r["resumed_at"]), default=None)
         for found, sent_at in delivered:
             if found["creator_seq"] != creator_seq:
                 continue
             held = None
-            if not on_time:
+            if waiting:                          # 복원한 DB에는 백업 뒤의 연장·응답·연결 변경이 없다(D-123 ⑨)
+                held = "DB를 복원한 뒤 재개를 확인하지 않았습니다."
+            elif resumed is not None and sent_at <= resumed:
+                held = "DB 복원 뒤 재개를 확인하기 전에 보낸 알림입니다."
+            elif not on_time:
                 held = "만료일 안에 담당자에게 전달한 당일 알림이 없습니다."
             elif approval is not None or not self._owner_was_told(tx, row["responsible_github_id"], found["link_version"]):
                 held = "담당자나 Discord 연결, 승인 상태를 확인하지 못했습니다."

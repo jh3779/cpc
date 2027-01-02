@@ -535,7 +535,8 @@ CREATE TABLE permit_resources (
 
 -- 소유자 리뷰 전(D-131 ⑥)
 CREATE TABLE db_restores (
-  restored_at TEXT NOT NULL PRIMARY KEY
+  restored_at TEXT NOT NULL PRIMARY KEY,
+  resumed_at TEXT
 );
 
 CREATE TABLE bot_delivery_reports (
