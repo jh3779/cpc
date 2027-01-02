@@ -298,3 +298,11 @@ def test_the_answer_is_not_written_on_a_database_only_for_development(environmen
     assert (first, new["datastore_id"], new["engine"]["value"]) == (kept, "svc-01/db-02", "postgres")
     assert handed["analysis"]["services"][0]["design_datastore"]["value"] == "svc-01/db-02"
     assert (handed["held"], handed["profile"]["needs"]["db_engine"]) == ([], "postgres")
+
+
+def test_a_needed_database_with_one_candidate_holds_the_design_until_it_is_answered():
+    first = analysis(store(1, "mysql"), needs=field("confirmed", "required", ["ev-1"]))
+    assert [item["reason"] for item in to_design(first)["held"]] == ["question_unanswered"]
+    assert to_design(first, server_only=True)["held"] == []
+    first["questions"], first["validation"] = [], []                      # 검증기가 문제를 주지 않아도 DB를 조용히 빼지 않는다
+    assert [item["reason"] for item in to_design(first)["held"]] == ["db_engine_unresolved"]

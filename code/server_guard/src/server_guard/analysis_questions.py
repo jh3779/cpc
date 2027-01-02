@@ -63,7 +63,11 @@ def make_questions(result: Item) -> list[Item]:
             refs += [ref for ref in issue["evidence_refs"] if ref not in refs]
             continue
         labels = {option["value"]: option["label"] for option in issue["options"]}
-        text, text_of = (_ENGINE_TEXT if name == "needs.db" and _picked_open(service) else (ask.text, ask.text_of))
+        text, text_of = ask.text, ask.text_of
+        if name == "needs.db" and _picked_open(service):
+            text, text_of = _ENGINE_TEXT
+        elif name == "needs.db" and service["needs"]["db"]["status"] == "confirmed":    # 필요한 것은 알고 종류만 묻는다
+            text, text_of = _NEEDED_TEXT
         asked[target, name] = {
             "question_id": f"{target}:{name}", "target_id": target, "field": name, "issue_type": issue["issue_type"], "required": True,
             "text": text if len(services) == 1 else text_of.format(service["name"]),
@@ -83,6 +87,8 @@ def apply_answers(original: Item, answers: Iterable[Mapping[str, Any]], *, revis
             raise AnswerRejected("unknown_question")
         if number in given:
             raise AnswerRejected("duplicate_answer")
+        if "revision" not in answer:
+            raise AnswerRejected("invalid_answer")
         given[number] = {"question_id": number, "value": answer.get("value"), "source": "user", "revision": answer["revision"]}
 
     result = copy.deepcopy(original)
@@ -124,7 +130,7 @@ def _put(result: Item, question: Item, value: Any) -> None:
     service = next(service for service in result["services"] if service["service_id"] == question["target_id"])
     if not isinstance(value, str) or value not in [option["value"] for option in question["options"]]:
         raise AnswerRejected("invalid_answer")
-    if _settled(service, name):
+    if _settled(service, name) or (name == "needs.db" and value == "none" and service["needs"]["db"]["status"] == "confirmed"):
         raise AnswerRejected("already_settled")
     found = design_databases(service)                                     # 답으로 적는 DB는 코드에서 찾은 것이 아니다
     if value != UNKNOWN:
@@ -157,11 +163,11 @@ def _about(issue: Item, target: str, *names: str) -> bool:
 
 
 def open_engine(service: Item) -> Item | None:
-    """종류가 충돌해 아직 정해지지 않은 설계 DB. 고른 것이거나 하나뿐인 것이고, 만들 수 있는 후보가 있을 때만."""
+    """종류가 아직 정해지지 않은 설계 DB(후보·충돌). 고른 것이거나 하나뿐인 것이고, 만들 수 있는 후보가 있을 때만."""
     chosen, found = service["design_datastore"], design_databases(service)
     if chosen["status"] == "confirmed":
         store = next(store for store in service["datastores"] if store["datastore_id"] == chosen["value"])
-    elif chosen["status"] == "unknown" and len(found) == 1 and found[0]["engine"]["status"] == "conflict":
+    elif chosen["status"] == "unknown" and len(found) == 1:
         store = found[0]
     else:
         return None
@@ -173,7 +179,7 @@ def _picked_open(service: Item) -> bool:
 
 
 def _settled(service: Item, name: str) -> bool:
-    if name == "needs.db" and _picked_open(service):                      # DB를 쓰는 것은 정해졌고 종류가 남았다
+    if name == "needs.db" and open_engine(service) is not None:           # DB가 필요해도 종류가 남았으면 묻는다
         return False
     return ASKED[name].now(service)["status"] in ("confirmed", "not_applicable")
 
@@ -187,7 +193,7 @@ def _server_values(service: Item) -> tuple[str, ...]:
 
 
 def _need_values(service: Item) -> tuple[str, ...]:
-    if _picked_open(service):
+    if open_engine(service) is not None and service["needs"]["db"]["status"] == "confirmed":
         return CREATED_ENGINES
     found = design_databases(service)
     return () if len(found) > 1 or any(not can_be_created(store) for store in found) else ("none", *CREATED_ENGINES)
@@ -224,10 +230,11 @@ def _use(service: Item, store: Item, ref: str) -> None:
 
 
 def _confirm(store: Item, engine: str, ref: str) -> None:
-    """후보이던 DB의 종류를 답으로 확정한다. 코드에서 찾은 근거도 남긴다."""
+    """후보이던 DB의 종류를 답으로 확정한다. 코드의 근거는 고른 종류의 것만 남긴다."""
     found = store["engine"]
     same = [proof for option in found["candidates"] if option["value"] == engine for proof in option["evidence_refs"]]
-    refs = [ref, *found["evidence_refs"], *same]                          # 다른 DB를 가리키던 근거는 이 DB의 근거가 아니다
+    other = {proof for option in found["candidates"] if option["value"] != engine for proof in option["evidence_refs"]} - set(same)
+    refs = list(dict.fromkeys([ref, *(proof for proof in found["evidence_refs"] if proof not in other), *same]))   # 다른 DB를 가리키던 근거는 뺀다
     roles = next(iter(values_of(store["roles"])), None) or (["sql"] if engine in CREATED_ENGINES else None)
     store.update(engine=field("confirmed", engine, refs), roles=field("confirmed", roles, refs) if roles else store["roles"])
 
@@ -238,7 +245,8 @@ def _answer_need(service: Item, value: str, ref: str) -> None:
         return
     stores = service["datastores"]
     found = design_databases(service)
-    store = open_engine(service) \
+    unsure = open_engine(service)
+    store = (unsure if unsure is not None and unsure["engine"]["status"] == "conflict" else None) \
         or next((store for store in found if value in values_of(store["engine"])), None) \
         or next((store for store in stores if not values_of(store["engine"]) and not only_for_development(store)), None)      # 종류를 모르던 DB가 있으면 답이 그 종류다
     if store is None:
@@ -272,6 +280,7 @@ class _Ask:
 
 
 _ENGINE_TEXT = ("고른 DB의 종류는 무엇인가요?", "{} 서비스에서 고른 DB의 종류는 무엇인가요?")
+_NEEDED_TEXT = ("이 웹 서비스의 DB 종류는 무엇인가요?", "{} 서비스의 DB 종류는 무엇인가요?")
 ASKED = {
     "role": _Ask(_kind_values, lambda service: service["role"], "이 프로젝트는 무엇인가요?", "{} 서비스는 무엇인가요?", _answer_kind),
     "app_server": _Ask(_server_values, lambda service: service["app_server"], "이 앱이 통신할 서버가 필요한가요?", "{} 앱이 통신할 서버가 필요한가요?", _answer_server),

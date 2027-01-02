@@ -429,12 +429,11 @@ def test_an_answer_to_something_else_is_refused(answers, code):
     assert first == analysis()
 
 
-@pytest.mark.parametrize("value", ["none", "unknown"])
-def test_an_answer_does_not_replace_what_the_rules_confirmed(value):
+def test_an_answer_does_not_replace_what_the_rules_confirmed():
     result = analysis(store(1, "postgres"))
     result["services"][0]["needs"]["db"] = field("confirmed", "required", ["ev-1"])      # 물은 뒤에 정해졌거나 질문이 잘못 붙은 경우
     with pytest.raises(AnswerRejected, match="already_settled"):
-        answered(result, value)
+        answered(result, "none")
 
 
 def test_nothing_can_be_answered_when_nothing_was_asked():
@@ -561,3 +560,29 @@ def test_an_answer_does_not_add_a_database_beside_the_only_clashing_one(value):
 def test_a_clashing_database_without_a_kind_we_can_make_is_not_asked_again():
     first, chosen, after, made = picked("mongodb", "cassandra")
     assert [question["field"] for question in made["questions"]] == ["design_datastore"]
+
+
+def needing(*stores):
+    """DB가 필요한 것은 확정됐고 종류는 확정되지 않았다."""
+    return analysis(*stores, needs=field("confirmed", "required", ["ev-1"]))
+
+
+def test_a_needed_database_with_one_candidate_is_asked():
+    first = needing(store(1, "mysql"))
+    [question] = first["questions"]
+    assert question["text"] == "이 웹 서비스의 DB 종류는 무엇인가요?"
+    assert [option["value"] for option in question["options"]] == ["postgres", "mysql", "unknown"]
+    made = answered(first, "mysql")
+    assert (engines(made), design(made)) == ([(POSTGRES, "mysql", "confirmed")], ("confirmed", POSTGRES, None))
+
+
+def test_only_the_lines_of_the_chosen_kind_are_kept():
+    proofs = [{"value": name, "evidence_refs": [ref]} for name, ref in (("mysql", "ev-1"), ("mongodb", "ev-c141ca7f28d0"))]
+    mixed = {**store(1, "mysql"), "engine": field("conflict", candidates=proofs, refs=["ev-1", "ev-c141ca7f28d0"], reason="x")}
+    [kept] = answered(analysis(mixed), "mysql")["services"][0]["datastores"]
+    assert kept["engine"]["evidence_refs"][1:] == ["ev-1"]
+
+
+def test_an_answer_without_a_revision_is_refused():
+    with pytest.raises(AnswerRejected, match="invalid_answer"):
+        put(analysis(), {"question_id": "svc-01:needs.db", "value": "none"})
