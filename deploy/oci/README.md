@@ -77,18 +77,33 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
 - **인증서의 이름**: 2027-01-02(토)에 만든 무료 DB(26.10.0, 기본 인증서인 Service defined)의 인증서에는 접속 주소의 이름이 없고 `MySQL_Endpoint_Server`라는 이름 하나만 있었다 ✅. 다른 DB도 같은지는 모르므로 아래 1번에서 먼저 확인한다. 접속 주소가 들어 있으면 2번의 이름을 그 주소로 바꿔 확인하고, 3번은 하지 않는다. 이 이름만 있으면 웹 서버에 이름을 적고 `SERVER_GUARD_DB`의 `<호스트>`에도 쓴다. 이름과 CA 확인은 그대로 켜 둔다. 같은 이름만 적힌 시험용 인증서로는 이 이름이 통과하고 다른 CA의 인증서는 거부됐다 ✅. 실제 DB에 로그인하는 것은 아직 해 보지 않았다 ⬜.
 
   ```bash
-  IP='<OCI 콘솔의 DB 상세 화면에 나온 내부 IP>'; W=$(mktemp -d)
-  # 1. 인증서 두 장(서버, CA)을 임시 폴더에 받아 이름, 만료일, CA의 지문을 본다
+  IP='<OCI 콘솔의 DB 상세 화면에 나온 내부 IP>'; W=$(mktemp -d); CA=/etc/cpc/mysql-ca.pem
+  fp() { sudo openssl x509 -in "$1" -noout -fingerprint -sha256 | cut -d= -f2; }
+  # 1. 인증서 두 장(서버, CA)을 임시 폴더에 받아 이름, 날짜, CA의 지문을 본다. 아직 저장하지 않는다
   openssl s_client -starttls mysql -connect "$IP:3306" -showcerts </dev/null 2>/dev/null > "$W/all"
   awk -v w="$W" '/BEGIN CERTIFICATE/{n++; p=1} p{print > (w "/" n)} /END CERTIFICATE/{p=0}' "$W/all"
-  openssl x509 -in "$W/1" -noout -subject -ext subjectAltName -enddate
-  openssl x509 -in "$W/2" -noout -subject -fingerprint -sha256
-  # 2. CA가 맞고 서버 인증서와 이름이 그 CA로 확인될 때만 저장한다. 아니면 있던 파일을 그대로 둔다
-  if openssl x509 -in "$W/2" -noout -ext basicConstraints | grep -q 'CA:TRUE' &&
-     openssl x509 -in "$W/1" -noout -checkhost mysql_endpoint_server | grep -q 'does match' &&
-     openssl verify -CAfile "$W/2" "$W/1"; then
-    sudo install -D -b -o root -g root -m 0644 "$W/2" /etc/cpc/mysql-ca.pem && echo "저장함"
-  else echo "멈춤: CA 파일을 바꾸지 않았다"; fi
+  openssl x509 -in "$W/1" -noout -subject -ext subjectAltName -dates
+  openssl x509 -in "$W/2" -noout -subject -dates
+  echo "받은 CA의 지문: $(fp "$W/2")"
+  if sudo test -e "$CA"; then echo "저장된 CA의 지문: $(fp "$CA")"; fi
+  ```
+
+  **여기서 멈추고 로그인한 OCI 콘솔과 대조한다.** 하나라도 맞지 않으면 저장하지 않고 아래의 직접 만든 인증서를 쓴다.
+
+  - DB 상세 화면의 상태가 Active이고 내부 IP가 위에 넣은 값 그대로다.
+  - CA의 시작 시각(`notBefore`, UTC)이 콘솔에 나온 이 DB의 생성 시각 뒤 한 시간 안이다. 2027-01-02(토)에 만든 DB는 생성 시각이 11:56:46, CA의 만료 시각이 2030-01-01 12:05:41이었다(모두 UTC) ✅. 시작 시각은 아직 보지 않았다 ⬜.
+  - 저장된 CA가 있으면 지문이 같다. 다르면 DB를 다시 만들었거나 OCI가 인증서를 바꾼 것을 콘솔에서 확인한 뒤에만 `REPLACE=예`로 바꾼다.
+
+  ```bash
+  # 2. 대조를 마친 지문을 직접 넣는다. 지문, 이름, CA가 모두 맞을 때만 저장하고, 아니면 있던 파일을 그대로 둔다
+  SEEN='<대조를 마친, 받은 CA의 지문>'; REPLACE=아니오
+  if [ "$(fp "$W/2")" != "$SEEN" ]; then echo "멈춤: 넣은 지문이 받은 CA와 다르다"
+  elif sudo test -e "$CA" && [ "$(fp "$CA")" != "$SEEN" ] && [ "$REPLACE" != 예 ]; then echo "멈춤: 저장된 CA와 다르다"
+  elif openssl x509 -in "$W/2" -noout -ext basicConstraints | grep -q 'CA:TRUE' &&
+       openssl x509 -in "$W/1" -noout -checkhost mysql_endpoint_server | grep -q 'does match' &&
+       openssl verify -CAfile "$W/2" "$W/1"; then
+    sudo install -D -b -o root -g root -m 0644 "$W/2" "$CA" && echo "저장함"
+  else echo "멈춤: 인증서가 맞지 않아 CA 파일을 바꾸지 않았다"; fi
   ```
 
   「저장함」이 나왔을 때만 이어서 한다.
@@ -101,8 +116,9 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
 
   `/etc/hosts`에 더해지는 줄은 `<DB의 내부 IP> mysql_endpoint_server`이다. 환경 파일의 DB 주소에도 IP가 아니라 이 이름을 쓴다.
 
-  - **CA 파일에는 이 DB에서 받은 CA 하나만 넣는다.** 인증서의 이름이 흔해서, 우리 DB가 맞는지는 이름이 아니라 CA로 가려진다. 기본 인증서의 CA는 OCI CLI의 DB 조회 결과에 나오지 않아(✅ 2027-01-02), 접속해서 받는 수밖에 없다. 그래서 **IP는 로그인한 OCI 콘솔에서 확인한 값만 쓰고**, DNS로 찾은 값이나 다른 사람이 알려 준 값은 쓰지 않는다. 비공개 서브넷에서 그 IP는 OCI가 이 DB에 준 것이므로, 이름 찾기가 잘못돼 다른 서버의 CA를 받는 일을 막는다. 접속해서 받은 CA를 따로 대조할 곳은 없다. 이것으로 부족하면 아래의 직접 만든 인증서를 쓴다.
-  - **1번에서 본 CA의 지문을 적어 둔다.** 다시 받았을 때 지문이 다르면, DB를 다시 만들었거나 OCI가 인증서를 바꾼 것이 확인될 때까지 저장하지 않는다. 이 CA가 DB마다 따로 만들어지는지와 나중에 바뀌는지는 OCI 문서에서 확인하지 못했다 ⬜.
+  - **CA 파일에는 이 DB에서 받은 CA 하나만 넣는다.** 인증서의 이름이 흔해서, 우리 DB가 맞는지는 이름이 아니라 CA로 가려진다. 기본 인증서의 CA는 OCI CLI의 DB 조회 결과에 나오지 않아(✅ 2027-01-02) 접속해서 받는다. 그래서 접속과 따로인 콘솔의 값으로 대조하고, **IP도 콘솔에서 확인한 값만 쓴다.** DNS로 찾은 값이나 다른 사람이 알려 준 값은 쓰지 않는다.
+  - **이 대조의 한계**: 주소를 잘못 넣었거나 DB가 바뀌어 다른 서버의 CA를 받는 일을 거르려는 것이다. 비공개 서브넷 안에서 같은 IP로 답하면서 이름과 시각까지 맞춘 가짜 인증서는 가려내지 못한다. 그것까지 막아야 하면 아래의 직접 만든 인증서를 쓴다.
+  - **저장한 CA의 지문을 적어 둔다.** 이 CA가 DB마다 따로 만들어지는지와 나중에 바뀌는지는 OCI 문서에서 확인하지 못했다 ⬜.
   - **전환하기 전에 한 번 재부팅해 그 줄이 남는지 본다** ⬜. 줄이 사라지면 웹이 DB에 접속하지 못해 로그인이 막힌다. 재부팅 뒤 아래에서 첫 명령이 DB의 내부 IP를 보여 주면 된다.
 
     ```bash
@@ -112,8 +128,8 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
 
     둘째 명령에 `manage_etc_hosts: true`가 나오면 [부팅할 때마다 `/etc/hosts`가 새로 만들어진다](https://docs.cloud-init.io/en/latest/reference/modules.html). 그때는 그 파일의 머리말이 알려 주는 틀(`/etc/cloud/templates/` 아래)에도 같은 줄을 적고 다시 재부팅해 본다. 아무것도 나오지 않거나 `false`이면 cloud-init은 이 파일을 건드리지 않는다.
   - **DB를 다시 만들었거나 인증서 오류로 접속이 거부되면** IP와 CA가 바뀌었을 수 있다. 콘솔에서 IP를 다시 확인하고 1번부터 한다. 틀에도 적었으면 틀의 줄도 고친다. `install -b`가 바로 전 CA 파일을 `/etc/cpc/mysql-ca.pem~`로 남긴다.
-  - **OpenSSL을 4로 올리기 전에는 다시 확인한다.** 서버와 같은 Ubuntu 24.04(OpenSSL 3.0.13)에서는 이 이름이 통과하지만, OpenSSL 4.1.1의 `openssl verify`는 같은 인증서의 이름을 거부했다 ✅.
-- **위 방법이 안 되면**: 직접 만든 인증서(User defined)로 바꾼다. OCI Certificates에 인증서를 등록하고 DB가 읽을 권한을 줘야 하며, [바꾸면 DB가 다시 시작된다](https://docs.oracle.com/en-us/iaas/mysql-database/doc/updating-security-certificate.html). 무료 DB에서 바꿀 수 있는지는 확인하지 못했다 ⬜.
+  - **OpenSSL을 4로 올리기 전에는 다시 확인한다.** 서버와 같은 Ubuntu 24.04(OpenSSL 3.0.13)에서는 이 이름이 통과하지만, OpenSSL 4.1.1에서는 같은 이름의 시험용 인증서에 `openssl verify -CAfile <CA> -verify_hostname mysql_endpoint_server <서버 인증서>`를 실행하면 `error 62 at 0 depth lookup: hostname mismatch`로 거부됐다 ✅.
+- **위 방법이 안 되거나 대조가 맞지 않으면**: 직접 만든 인증서(User defined)로 바꾼다. OCI Certificates에 인증서를 등록하고 DB가 읽을 권한을 줘야 하며, [바꾸면 DB가 다시 시작된다](https://docs.oracle.com/en-us/iaas/mysql-database/doc/updating-security-certificate.html). 무료 DB에서 바꿀 수 있는지는 확인하지 못했다 ⬜.
 - **판**: 바꿀 판을 먼저 **SQLite 설정 그대로** 설치하고 2절의 확인을 마친다. 이 기능이 들어가기 전의 판에는 MySQL 접속 패키지가 없다.
 - **확인에 쓸 기록**: 확인할 사람이 로그인해 작업 기록을 한 건 만들어 둔다.
 
