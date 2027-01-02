@@ -139,7 +139,7 @@ def build_router(*, auth: WebAuth, store_for: Callable[[int], ConnectionStore], 
                 checking.discard(org)
 
     def detail(connection: Connection) -> dict[str, Any]:
-        waiting = connection.state == "pending"
+        waiting = connection.state == "pending" and connection.template_version in TEMPLATE_VERSIONS
         return {**_view(connection), "stack_parameters": reg.template_parameters(connection, broker_principal_arn) if waiting else None}
 
     @router.get("")
@@ -164,11 +164,10 @@ def build_router(*, auth: WebAuth, store_for: Callable[[int], ConnectionStore], 
     def template(org: str, connection_id: str, request: Request) -> FileResponse:
         """이 연결이 기대하는 버전의 기관 설정 템플릿."""
         with _answers():
-            version = scope_of(request, org).get(org, connection_id).template_version
-            path = ORG_TEMPLATE_FILES.get(version)
-            if path is None:
-                raise ConnectionStateError("이 연결의 템플릿 버전은 이제 쓰지 않는다 — 연결을 끊고 다시 연다")
-            return FileResponse(path, media_type="application/json", filename=f"{version}.json")
+            found = scope_of(request, org).get(org, connection_id)
+            reg.require_current_template(found)
+            version = found.template_version
+            return FileResponse(ORG_TEMPLATE_FILES[version], media_type="application/json", filename=f"{version}.json")
 
     @router.post("/{connection_id}/register", openapi_extra=_body_schema(RegisterIn))
     def register(org: str, connection_id: str, request: Request, raw: bytes | None = Depends(_raw_body)) -> dict[str, Any]:

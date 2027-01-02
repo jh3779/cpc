@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import pytest
 
 import test_org_aws_check as aws
-from server_guard import org_connect
+from server_guard import org_aws, org_connect
 from server_guard import org_registration as reg
 from server_guard.org_aws import CheckFinding, CloudAccountConflict, ConnectionCheck, OrgAwsError
 from server_guard.org_connect import connect_check
@@ -271,6 +271,22 @@ def test_asking_again_keeps_the_connection_whose_stack_is_being_made(store):
     disconnect(ORG_A, current.connection_id, store=store, now=NOW)
     again = reopen(ORG_A, dropped.connection_id, store=store)           # 기다리는 연결이 없으면 다시 연다(다른 기관의 대기는 상관없다)
     assert again.state == "pending" and issue(ORG_A, "cpc-", store=store) == again
+
+
+def test_a_connection_made_for_a_retired_template_says_to_reopen_it(store, checks, monkeypatch):
+    """서버가 새 템플릿으로 바뀌면 옛 버전의 스택으로는 점검을 통과하지 못한다. 그 연결의 매개변수를 더 내주지 않고 다시 열게 한다."""
+    old = issue(ORG_A, "cpc-", store=store)
+    for module in (reg, org_aws):
+        monkeypatch.setattr(module, "TEMPLATE_VERSIONS", frozenset({"org-setup-v99"}))
+    for work in (lambda: issue(ORG_A, "cpc-", store=store), lambda: template_parameters(old, aws.BROKER), lambda: _register(store, old)):
+        with pytest.raises(reg.ConnectionStateError, match="끊고 다시"):
+            work()
+    assert checks.seen == [] and store.get(ORG_A, old.connection_id) == old
+    disconnect(ORG_A, old.connection_id, store=store, now=NOW)
+    again = reopen(ORG_A, old.connection_id, store=store)
+    assert again.template_version == "org-setup-v99"
+    assert template_parameters(again, aws.BROKER)["ExternalId"] == again.external_id != old.external_id
+    assert _register(store, again).connection.state == "usable"
 
 
 @pytest.mark.parametrize("step", ["register", "check again"])

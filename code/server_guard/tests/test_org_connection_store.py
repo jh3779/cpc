@@ -9,9 +9,10 @@ from dataclasses import replace
 
 import pytest
 
+import test_org_aws_check as aws
 from server_guard.org_aws import TEMPLATE_VERSIONS, CloudAccountConflict, OrgAwsError, new_external_id
 from server_guard.org_connection_store import SharedConnectionStore
-from server_guard.org_registration import ConnectionNotFound, ConnectionStateError, disconnect, issue, reopen
+from server_guard.org_registration import ConnectionNotFound, ConnectionStateError, disconnect, issue, reopen, template_parameters
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 from test_org_registration import *  # noqa: F401,F403 — 같은 시험을 이 저장소로 돌린다
 from test_org_registration import ACCT, ACCT_2, NOW, ORG_A, ORG_B, _register, _usable
@@ -90,6 +91,22 @@ def test_a_row_that_no_longer_fits_is_not_usable_but_can_be_closed_and_reopened(
     disconnect(ORG_A, done.connection_id, store=store, now=NOW)
     again = reopen(ORG_A, done.connection_id, store=store)
     assert again.state == "pending" and again.external_id != done.external_id
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_a_v07_row_left_in_the_database_gives_no_stack_parameters_until_reopened(store, checks, db, registered):
+    """v07 서버에서 연결만 열었거나 등록까지 마친 기관 — v08 서버는 그 External ID로 스택을 만들게 하지 않는다."""
+    old = _usable(store) if registered else issue(ORG_A, "cpc-", store=store)
+    _set(db, "UPDATE cloud_accounts SET template_version = ?", "org-setup-v07")
+    with pytest.raises(ConnectionStateError, match="끊고 다시"):
+        template_parameters(store.get(ORG_A, old.connection_id), aws.BROKER)
+    if not registered:                                   # 등록을 마친 기관은 새 연결을 따로 열 수 있다
+        with pytest.raises(ConnectionStateError, match="끊고 다시"):
+            issue(ORG_A, "cpc-", store=store)
+    disconnect(ORG_A, old.connection_id, store=store, now=NOW)
+    again = reopen(ORG_A, old.connection_id, store=store)
+    assert template_parameters(again, aws.BROKER)["ExternalId"] not in (None, old.external_id)
+    assert _register(store, again).connection.state == "usable"
 
 
 @pytest.mark.parametrize("change", [None, ("UPDATE cloud_accounts SET template_version = ?", "org-setup-v01"),
