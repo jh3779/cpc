@@ -1,0 +1,478 @@
+{
+ "AWSTemplateFormatVersion": "2010-09-09",
+ "Description": "CPC 기관 백업 템플릿(org-backup-v01, 선택) — 백업 역할, 검사 역할, 검사용 닫힌 네트워크. 기관 설정 템플릿을 먼저 만든다.",
+ "Metadata": {
+  "com.aws.cloudformation.Context": {
+   "arch": "역할 2개(서비스 브로커가 External ID와 계획·소유자 세션 태그로 맡음) + 인터넷 연결이 없는 VPC·서브넷·보안 그룹 1개씩. 기관 관리자가 자기 콘솔에서 승인한다(CAPABILITY_NAMED_IAM)",
+   "must": [
+    "입력값은 기관 설정 스택과 같아야 한다",
+    "인터넷 게이트웨이·NAT·VPC 엔드포인트를 붙이지 말 것 — 검사 서버는 내용을 믿을 수 없는 디스크를 연다",
+    "AWS가 받아들이는지 확인하지 않았다 — 실제 배포 전 승인된 시험이 필요하다"
+   ],
+   "ref": [
+    "docs/02_technical-design/백업-잠금-삭제상한-복원검사-설계-20261228.md",
+    "docs/02_technical-design/policies/IAM정책-기관백업-백업-v01.json",
+    "docs/02_technical-design/policies/IAM정책-기관백업-검사-v01.json",
+    "docs/02_technical-design/policies/IAM신뢰정책-기관백업-v01.json",
+    "code/server_guard/scripts/build_cfn_backup_template.py"
+   ]
+  }
+ },
+ "Parameters": {
+  "ExternalId": {
+   "Type": "String",
+   "MinLength": 16,
+   "MaxLength": 128,
+   "AllowedPattern": "^[A-Za-z0-9+=,.@:/_-]{16,128}$",
+   "Description": "기관마다 서비스가 발급한 추측할 수 없는 값(대리인 혼동 방지). 서비스 화면의 값을 그대로 붙여 넣는다.",
+   "ConstraintDescription": "16~128자, 영문·숫자와 + = , . @ : / _ - 만"
+  },
+  "TagPrefix": {
+   "Type": "String",
+   "Default": "cpc-",
+   "AllowedPattern": "^[a-z][a-z0-9-]{1,4}-$",
+   "Description": "태그 키 접두어(기관 등록 때 정해 이후 바꾸지 않는다). 필수 태그는 `<접두어>owner` 하나다.",
+   "ConstraintDescription": "소문자로 시작, 소문자·숫자·하이픈, 하이픈으로 끝남(3~6자)"
+  },
+  "BrokerPrincipalArn": {
+   "Type": "String",
+   "AllowedPattern": "^arn:aws:iam::[0-9]{12}:role/([A-Za-z0-9+=,.@_-]{1,64}/)*[A-Za-z0-9+=,.@_-]{1,64}$",
+   "Description": "서비스 브로커 주체 ARN — 서비스 화면이 알려 주는 값. 모양: arn:aws:iam::<서비스 브로커 계정 번호>:role/<브로커 역할 이름>",
+   "ConstraintDescription": "arn:aws:iam::<12자리 계정 번호>:role/<역할 이름>(경로 가능) 모양의 역할 ARN만 — 계정 root는 받지 않는다"
+  }
+ },
+ "Resources": {
+  "CheckerVpc": {
+   "Type": "AWS::EC2::VPC",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "검사 서버를 기관의 다른 서버와 떼어 놓는다. 인터넷·DNS로 나갈 길이 없다",
+     "must": [
+      "게이트웨이·피어링·엔드포인트를 붙이지 말 것"
+     ]
+    }
+   },
+   "Properties": {
+    "CidrBlock": "10.255.255.0/28",
+    "EnableDnsSupport": false,
+    "EnableDnsHostnames": false,
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": {
+       "Fn::Sub": "${TagPrefix}checker"
+      }
+     },
+     {
+      "Key": {
+       "Fn::Sub": "${TagPrefix}template-version"
+      },
+      "Value": "org-backup-v01"
+     }
+    ]
+   }
+  },
+  "CheckerSubnet": {
+   "Type": "AWS::EC2::Subnet",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "검사 서버를 두는 유일한 서브넷 — 검사 역할은 여기에만 서버를 만들 수 있다"
+    }
+   },
+   "Properties": {
+    "VpcId": {
+     "Ref": "CheckerVpc"
+    },
+    "CidrBlock": "10.255.255.0/28",
+    "MapPublicIpOnLaunch": false,
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": {
+       "Fn::Sub": "${TagPrefix}checker"
+      }
+     },
+     {
+      "Key": {
+       "Fn::Sub": "${TagPrefix}template-version"
+      },
+      "Value": "org-backup-v01"
+     }
+    ]
+   }
+  },
+  "CheckerSecurityGroup": {
+   "Type": "AWS::EC2::SecurityGroup",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "나가는 규칙을 비우면 AWS가 「모두 허용」을 남긴다. 자기 자신으로만 가는 규칙 하나로 그 기본 규칙을 없앤다",
+     "must": [
+      "규칙을 더하지 말 것 — 더하면 검사가 시작되지 않는다"
+     ]
+    }
+   },
+   "Properties": {
+    "GroupDescription": "CPC restore checker (no traffic)",
+    "VpcId": {
+     "Ref": "CheckerVpc"
+    },
+    "SecurityGroupEgress": [
+     {
+      "IpProtocol": "-1",
+      "CidrIp": "127.0.0.1/32"
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": {
+       "Fn::Sub": "${TagPrefix}checker"
+      }
+     },
+     {
+      "Key": {
+       "Fn::Sub": "${TagPrefix}template-version"
+      },
+      "Value": "org-backup-v01"
+     }
+    ]
+   }
+  },
+  "BackupRole": {
+   "Type": "AWS::IAM::Role",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "원본을 지우기 전에 백업을 만들고 잠그는 역할 — 지우기와 잠금 해제는 못 한다(D-149 ①)",
+     "must": [
+      "정책 본문 = IAM정책-기관백업-백업-v01.json — 정책 JSON을 고친 뒤 생성기로 다시 만든다",
+      "다른 정책을 붙이지 말 것"
+     ]
+    }
+   },
+   "Properties": {
+    "RoleName": {
+     "Fn::Sub": "${TagPrefix}backup"
+    },
+    "Description": "CPC backup role (create and lock snapshots only)",
+    "MaxSessionDuration": 3600,
+    "AssumeRolePolicyDocument": {
+     "Fn::Join": [
+      "",
+      [
+       "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"BrokerWithExternalIdAndBothSessionTags\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"",
+       {
+        "Ref": "BrokerPrincipalArn"
+       },
+       "\"},\"Action\":\"sts:AssumeRole\",\"Condition\":{\"StringEquals\":{\"sts:ExternalId\":\"",
+       {
+        "Ref": "ExternalId"
+       },
+       "\"},\"StringLike\":{\"aws:RequestTag/provision-id\":\"?*\",\"aws:RequestTag/",
+       {
+        "Ref": "TagPrefix"
+       },
+       "owner\":\"?*\"}}},{\"Sid\":\"BrokerMayTagSessionWithPlanOwnerAndRunOnly\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"",
+       {
+        "Ref": "BrokerPrincipalArn"
+       },
+       "\"},\"Action\":\"sts:TagSession\",\"Condition\":{\"Null\":{\"aws:TagKeys\":\"false\"},\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"provision-id\",\"",
+       {
+        "Ref": "TagPrefix"
+       },
+       "owner\",\"check-run\"]}}},{\"Sid\":\"BrokerMaySetSourceIdentity\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"",
+       {
+        "Ref": "BrokerPrincipalArn"
+       },
+       "\"},\"Action\":\"sts:SetSourceIdentity\"}]}"
+      ]
+     ]
+    },
+    "Policies": [
+     {
+      "PolicyName": "org-backup-v01",
+      "PolicyDocument": {
+       "Fn::Join": [
+        "",
+        [
+         "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"ReadVolumesAndSnapshots\",\"Effect\":\"Allow\",\"Action\":[\"ec2:DescribeVolumes\",\"ec2:DescribeSnapshots\",\"ec2:DescribeLockedSnapshots\"],\"Resource\":\"*\"},{\"Sid\":\"SnapshotOnlyThisPlansVolumes\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateSnapshot\"],\"Resource\":\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":volume/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner\":\"${aws:PrincipalTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner}\"}}},{\"Sid\":\"CreateSnapshotsWithPlanTags\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateSnapshot\"],\"Resource\":\"arn:aws:ec2:*::snapshot/*\",\"Condition\":{\"StringEquals\":{\"aws:RequestTag/env\":\"test\",\"aws:RequestTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:RequestTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner\":\"${aws:PrincipalTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner}\"},\"StringNotEquals\":{\"aws:RequestTag/purpose\":\"restore-check\"}}},{\"Sid\":\"TagOnlyWhileCreating\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateTags\"],\"Resource\":\"arn:aws:ec2:*::snapshot/*\",\"Condition\":{\"StringEquals\":{\"aws:RequestTag/env\":\"test\",\"aws:RequestTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:RequestTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner\":\"${aws:PrincipalTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner}\",\"ec2:CreateAction\":\"CreateSnapshot\"}}},{\"Sid\":\"LockOnlyThisPlansBackupsForOneToTwoWeeks\",\"Effect\":\"Allow\",\"Action\":[\"ec2:LockSnapshot\"],\"Resource\":\"arn:aws:ec2:*::snapshot/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner\":\"${aws:PrincipalTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner}\"},\"NumericGreaterThanEquals\":{\"ec2:SnapshotLockDuration\":\"7\"},\"NumericLessThanEquals\":{\"ec2:SnapshotLockDuration\":\"14\"}}},{\"Sid\":\"DenyChangesWithoutPlanSessionTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateSnapshot\",\"ec2:CreateTags\",\"ec2:LockSnapshot\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:PrincipalTag/provision-id\":\"true\"}}},{\"Sid\":\"DenyChangesWithoutOwnerSessionTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateSnapshot\",\"ec2:CreateTags\",\"ec2:LockSnapshot\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:PrincipalTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner\":\"true\"}}},{\"Sid\":\"DenyRemovingOrOpeningBackups\",\"Effect\":\"Deny\",\"Action\":[\"ec2:DeleteSnapshot\",\"ec2:UnlockSnapshot\",\"ec2:ModifySnapshotAttribute\",\"ec2:ModifySnapshotTier\",\"ec2:DeleteTags\",\"ec2:DeleteVolume\",\"ec2:TerminateInstances\",\"rds:DeleteDBSnapshot\",\"rbin:DeleteRule\",\"rbin:UpdateRule\",\"rbin:UnlockRule\"],\"Resource\":\"*\"}]}"
+        ]
+       ]
+      }
+     }
+    ],
+    "Tags": [
+     {
+      "Key": {
+       "Fn::Sub": "${TagPrefix}template-version"
+      },
+      "Value": "org-backup-v01"
+     }
+    ]
+   }
+  },
+  "CheckRole": {
+   "Type": "AWS::IAM::Role",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "백업을 임시 서버에서 읽고, 삭제 직전에 원본과 비교하고, 필요하면 휴지통에서 되살리는 역할 — 원본을 붙이거나 지우지 못한다(D-149 ④·⑥)",
+     "must": [
+      "정책 본문 = IAM정책-기관백업-검사-v01.json — 정책 JSON을 고친 뒤 생성기로 다시 만든다",
+      "다른 정책을 붙이지 말 것"
+     ]
+    }
+   },
+   "Properties": {
+    "RoleName": {
+     "Fn::Sub": "${TagPrefix}check"
+    },
+    "Description": "CPC check role (read a backup copy, compare, bring back)",
+    "MaxSessionDuration": 3600,
+    "AssumeRolePolicyDocument": {
+     "Fn::Join": [
+      "",
+      [
+       "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"BrokerWithExternalIdAndBothSessionTags\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"",
+       {
+        "Ref": "BrokerPrincipalArn"
+       },
+       "\"},\"Action\":\"sts:AssumeRole\",\"Condition\":{\"StringEquals\":{\"sts:ExternalId\":\"",
+       {
+        "Ref": "ExternalId"
+       },
+       "\"},\"StringLike\":{\"aws:RequestTag/provision-id\":\"?*\",\"aws:RequestTag/",
+       {
+        "Ref": "TagPrefix"
+       },
+       "owner\":\"?*\"}}},{\"Sid\":\"BrokerMayTagSessionWithPlanOwnerAndRunOnly\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"",
+       {
+        "Ref": "BrokerPrincipalArn"
+       },
+       "\"},\"Action\":\"sts:TagSession\",\"Condition\":{\"Null\":{\"aws:TagKeys\":\"false\"},\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"provision-id\",\"",
+       {
+        "Ref": "TagPrefix"
+       },
+       "owner\",\"check-run\"]}}},{\"Sid\":\"BrokerMaySetSourceIdentity\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"",
+       {
+        "Ref": "BrokerPrincipalArn"
+       },
+       "\"},\"Action\":\"sts:SetSourceIdentity\"}]}"
+      ]
+     ]
+    },
+    "Policies": [
+     {
+      "PolicyName": "org-check-v01",
+      "PolicyDocument": {
+       "Fn::Join": [
+        "",
+        [
+         "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"ReadForCheckAndWatch\",\"Effect\":\"Allow\",\"Action\":[\"ec2:DescribeVolumes\",\"ec2:DescribeSnapshots\",\"ec2:DescribeInstances\",\"ec2:DescribeSubnets\",\"ec2:DescribeSecurityGroups\",\"ec2:DescribeLockedSnapshots\",\"ec2:ListVolumesInRecycleBin\",\"cloudtrail:LookupEvents\",\"rbin:ListRules\",\"rbin:GetRule\"],\"Resource\":\"*\"},{\"Sid\":\"ReadPublicImageParameter\",\"Effect\":\"Allow\",\"Action\":[\"ssm:GetParameter\"],\"Resource\":\"arn:aws:ssm:*::parameter/aws/service/ami-amazon-linux-latest/*\"},{\"Sid\":\"RestoreOnlyThisPlansBackups\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateVolume\"],\"Resource\":\"arn:aws:ec2:*::snapshot/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner\":\"${aws:PrincipalTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner}\"}}},{\"Sid\":\"CreateSmallTemporaryVolumes\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateVolume\"],\"Resource\":\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":volume/*\",\"Condition\":{\"StringEquals\":{\"aws:RequestTag/env\":\"test\",\"aws:RequestTag/purpose\":\"restore-check\",\"ec2:VolumeType\":\"gp3\",\"aws:RequestTag/provision-id\":\"check-of-${aws:PrincipalTag/provision-id}\"},\"NumericLessThanEquals\":{\"ec2:VolumeSize\":\"20\"},\"Null\":{\"aws:TagKeys\":\"false\"},\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"env\",\"purpose\",\"provision-id\",\"cleanup-request-id\",\"content-check\",\"isolated\",\"creation-token\"]}}},{\"Sid\":\"RunOneSmallServerWithoutRole\",\"Effect\":\"Allow\",\"Action\":[\"ec2:RunInstances\"],\"Resource\":\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":instance/*\",\"Condition\":{\"StringEquals\":{\"aws:RequestTag/env\":\"test\",\"aws:RequestTag/purpose\":\"restore-check\",\"ec2:InstanceType\":\"t3.micro\",\"ec2:MetadataHttpTokens\":\"required\",\"aws:RequestTag/provision-id\":\"check-of-${aws:PrincipalTag/provision-id}\"},\"StringNotEquals\":{\"ec2:InstanceMarketType\":\"spot\"},\"Null\":{\"aws:TagKeys\":\"false\",\"ec2:InstanceProfile\":\"true\"},\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"env\",\"purpose\",\"provision-id\",\"cleanup-request-id\",\"content-check\",\"isolated\",\"creation-token\"]}}},{\"Sid\":\"RunWithSmallRootDisk\",\"Effect\":\"Allow\",\"Action\":[\"ec2:RunInstances\"],\"Resource\":\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":volume/*\",\"Condition\":{\"StringEquals\":{\"aws:RequestTag/env\":\"test\",\"aws:RequestTag/purpose\":\"restore-check\",\"aws:RequestTag/provision-id\":\"check-of-${aws:PrincipalTag/provision-id}\"},\"NumericLessThanEquals\":{\"ec2:VolumeSize\":\"20\"},\"Null\":{\"aws:TagKeys\":\"false\"},\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"env\",\"purpose\",\"provision-id\",\"cleanup-request-id\",\"content-check\",\"isolated\",\"creation-token\"]}}},{\"Sid\":\"RunOnlyInTheClosedNetwork\",\"Effect\":\"Allow\",\"Action\":[\"ec2:RunInstances\"],\"Resource\":[\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":subnet/",
+         {
+          "Ref": "CheckerSubnet"
+         },
+         "\",\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":security-group/",
+         {
+          "Ref": "CheckerSecurityGroup"
+         },
+         "\"]},{\"Sid\":\"RunWithoutPublicAddress\",\"Effect\":\"Allow\",\"Action\":[\"ec2:RunInstances\"],\"Resource\":\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":network-interface/*\",\"Condition\":{\"Bool\":{\"ec2:AssociatePublicIpAddress\":\"false\"}}},{\"Sid\":\"RunAmazonImages\",\"Effect\":\"Allow\",\"Action\":[\"ec2:RunInstances\"],\"Resource\":\"arn:aws:ec2:*::image/*\",\"Condition\":{\"StringEquals\":{\"ec2:Owner\":\"amazon\"}}},{\"Sid\":\"SnapshotOnlyThisPlansVolumes\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateSnapshot\"],\"Resource\":\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":volume/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner\":\"${aws:PrincipalTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner}\"}}},{\"Sid\":\"CreateTemporarySnapshots\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateSnapshot\"],\"Resource\":\"arn:aws:ec2:*::snapshot/*\",\"Condition\":{\"StringEquals\":{\"aws:RequestTag/env\":\"test\",\"aws:RequestTag/purpose\":\"restore-check\",\"aws:RequestTag/provision-id\":\"check-of-${aws:PrincipalTag/provision-id}\"},\"Null\":{\"aws:TagKeys\":\"false\"},\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"env\",\"purpose\",\"provision-id\",\"cleanup-request-id\",\"content-check\",\"isolated\",\"creation-token\"]}}},{\"Sid\":\"TagOnlyWhileCreating\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateTags\"],\"Resource\":[\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":instance/*\",\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":volume/*\",\"arn:aws:ec2:*::snapshot/*\"],\"Condition\":{\"StringEquals\":{\"aws:RequestTag/env\":\"test\",\"aws:RequestTag/purpose\":\"restore-check\",\"ec2:CreateAction\":[\"CreateVolume\",\"RunInstances\",\"CreateSnapshot\"],\"aws:RequestTag/provision-id\":\"check-of-${aws:PrincipalTag/provision-id}\"},\"Null\":{\"aws:TagKeys\":\"false\"},\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"env\",\"purpose\",\"provision-id\",\"cleanup-request-id\",\"content-check\",\"isolated\",\"creation-token\"]}}},{\"Sid\":\"FenceOnlyThisPlansVolumes\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateTags\"],\"Resource\":\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":volume/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner\":\"${aws:PrincipalTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner}\",\"aws:RequestTag/delete-lock\":\"compare-${aws:PrincipalTag/check-run}\"},\"Null\":{\"aws:TagKeys\":\"false\",\"aws:ResourceTag/delete-lock\":\"true\"},\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"delete-lock\"]}}},{\"Sid\":\"UnfenceOnlyThisPlansVolumes\",\"Effect\":\"Allow\",\"Action\":[\"ec2:DeleteTags\"],\"Resource\":\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":volume/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner\":\"${aws:PrincipalTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner}\",\"aws:ResourceTag/delete-lock\":\"compare-${aws:PrincipalTag/check-run}\"},\"Null\":{\"aws:TagKeys\":\"false\"},\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"delete-lock\"]}}},{\"Sid\":\"CompareThisPlansBackups\",\"Effect\":\"Allow\",\"Action\":[\"ebs:ListChangedBlocks\"],\"Resource\":\"arn:aws:ec2:*::snapshot/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner\":\"${aws:PrincipalTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner}\"}}},{\"Sid\":\"CompareTemporarySnapshots\",\"Effect\":\"Allow\",\"Action\":[\"ebs:ListChangedBlocks\"],\"Resource\":\"arn:aws:ec2:*::snapshot/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/purpose\":\"restore-check\",\"aws:ResourceTag/provision-id\":\"check-of-${aws:PrincipalTag/provision-id}\"}}},{\"Sid\":\"UseAndRemoveOnlyTemporaryResources\",\"Effect\":\"Allow\",\"Action\":[\"ec2:AttachVolume\",\"ec2:GetConsoleOutput\",\"ec2:TerminateInstances\",\"ec2:DeleteVolume\",\"ec2:DeleteSnapshot\"],\"Resource\":[\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":instance/*\",\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":volume/*\",\"arn:aws:ec2:*::snapshot/*\"],\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/purpose\":\"restore-check\",\"aws:ResourceTag/provision-id\":\"check-of-${aws:PrincipalTag/provision-id}\"}}},{\"Sid\":\"BringBackOnlyThisPlansVolumes\",\"Effect\":\"Allow\",\"Action\":[\"ec2:RestoreVolumeFromRecycleBin\"],\"Resource\":\"arn:aws:ec2:*:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":volume/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner\":\"${aws:PrincipalTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner}\"}}},{\"Sid\":\"DenyUseWithoutPlanSessionTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateVolume\",\"ec2:CreateSnapshot\",\"ec2:RunInstances\",\"ec2:CreateTags\",\"ec2:DeleteTags\",\"ec2:AttachVolume\",\"ec2:TerminateInstances\",\"ec2:DeleteVolume\",\"ec2:DeleteSnapshot\",\"ec2:RestoreVolumeFromRecycleBin\",\"ec2:GetConsoleOutput\",\"ebs:ListChangedBlocks\",\"cloudtrail:LookupEvents\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:PrincipalTag/provision-id\":\"true\"}}},{\"Sid\":\"DenyUseWithoutOwnerSessionTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateVolume\",\"ec2:CreateSnapshot\",\"ec2:RunInstances\",\"ec2:CreateTags\",\"ec2:DeleteTags\",\"ec2:AttachVolume\",\"ec2:TerminateInstances\",\"ec2:DeleteVolume\",\"ec2:DeleteSnapshot\",\"ec2:RestoreVolumeFromRecycleBin\",\"ec2:GetConsoleOutput\",\"ebs:ListChangedBlocks\",\"cloudtrail:LookupEvents\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:PrincipalTag/",
+         {
+          "Ref": "TagPrefix"
+         },
+         "owner\":\"true\"}}},{\"Sid\":\"DenyTouchingAnythingNotTemporary\",\"Effect\":\"Deny\",\"Action\":[\"ec2:AttachVolume\",\"ec2:GetConsoleOutput\",\"ec2:TerminateInstances\",\"ec2:DeleteVolume\",\"ec2:DeleteSnapshot\"],\"Resource\":\"*\",\"Condition\":{\"StringNotEquals\":{\"aws:ResourceTag/provision-id\":\"check-of-${aws:PrincipalTag/provision-id}\"}}},{\"Sid\":\"DenyReadingBlocksAndWeakening\",\"Effect\":\"Deny\",\"Action\":[\"ebs:GetSnapshotBlock\",\"ebs:PutSnapshotBlock\",\"ec2:LockSnapshot\",\"ec2:UnlockSnapshot\",\"ec2:ModifySnapshotAttribute\",\"ec2:ModifyVolume\",\"ec2:ModifyInstanceAttribute\",\"ec2:AssociateIamInstanceProfile\",\"rbin:DeleteRule\",\"rbin:UpdateRule\",\"rbin:UnlockRule\",\"iam:PassRole\"],\"Resource\":\"*\"}]}"
+        ]
+       ]
+      }
+     }
+    ],
+    "Tags": [
+     {
+      "Key": {
+       "Fn::Sub": "${TagPrefix}template-version"
+      },
+      "Value": "org-backup-v01"
+     }
+    ]
+   }
+  }
+ },
+ "Outputs": {
+  "BackupRoleArn": {
+   "Description": "백업 역할 ARN",
+   "Value": {
+    "Fn::GetAtt": [
+     "BackupRole",
+     "Arn"
+    ]
+   }
+  },
+  "CheckRoleArn": {
+   "Description": "검사 역할 ARN",
+   "Value": {
+    "Fn::GetAtt": [
+     "CheckRole",
+     "Arn"
+    ]
+   }
+  },
+  "CheckerSubnetId": {
+   "Description": "검사 서버를 둘 서브넷",
+   "Value": {
+    "Ref": "CheckerSubnet"
+   }
+  },
+  "CheckerSecurityGroupId": {
+   "Description": "검사 서버의 보안 그룹",
+   "Value": {
+    "Ref": "CheckerSecurityGroup"
+   }
+  },
+  "TemplateVersion": {
+   "Description": "이 템플릿의 버전",
+   "Value": "org-backup-v01"
+  }
+ }
+}
