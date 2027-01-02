@@ -98,14 +98,30 @@ def test_an_argument_that_the_program_does_not_use_is_not_a_port(tmp_path, progr
     assert port["status"] == status and (port["value"] or [c["value"] for c in port["candidates"]]) in (value, [value])
 
 
-@pytest.mark.parametrize("program, name, code, status", [
-    ("node", "server.js", "const args = minimist(process.argv.slice(2));\napp.listen(args.port);\n", "confirmed"),
-    ("python", "app.py", "args = argparse.ArgumentParser().parse_args()\napp.run(port=args.port)\n", "confirmed"),
-    ("node", "server.js", "button.on('click', run);\napp.listen(config.port);\n", "candidate"), ("node", "server.js", "require('./boot');\n", "candidate")])
-def test_an_argument_is_the_port_only_when_the_code_reads_arguments(tmp_path, program, name, code, status):
+@pytest.mark.parametrize("program, name, code, values", [
+    ("node", "server.js", "const args = minimist(process.argv.slice(2));\napp.listen(args.port);\n", [9000]),
+    ("python", "app.py", "args = argparse.ArgumentParser().parse_args()\napp.run(port=args.port)\n", [9000]),
+    ("node", "server.js", "if (process.argv.includes('--verbose')) log();\napp.listen(config.port);\n", [9000]),
+    ("node", "server.js", "require('./boot');\n", [9000]),
+    ("node", "server.js", "app.listen(Number(process.argv[3] || process.env.PORT || 4000));\n", [9000, 4000]),
+    ("node", "server.js", "app.listen(process.env.PORT || process.argv[3] || 4000);\n", [9000]),
+    ("python", "app.py", 'app.run(port=int(os.environ.get("PORT", args.port)))\n', [9000]),
+    ("python", "app.py", 'app.run(port=int(os.environ.get("PORT") or args.port or 4000))\n', [9000, 4000]),
+    ("node", "server.js", "app.listen(3000);\nadmin.listen(args.port);\n", [9000, 3000])])
+def test_an_argument_that_the_program_may_use_stays_a_candidate(tmp_path, program, name, code, values):
+    """인자가 포트까지 이어지는지는 확인하지 않으므로 확정하지 않는다. 쓰일 수 있으면 버리지도 않는다."""
     _, port = _run(_repo(tmp_path, {name: code}), _start(program, name, "--port", "9000"))
-    assert port["status"] == status and port["reason"] == (None if status == "confirmed" else "dynamic_value")
-    assert port["value"] == 9000 or [c["value"] for c in port["candidates"]] == [9000]
+    assert (port["status"], port["reason"], [c["value"] for c in port["candidates"]]) == ("candidate", "dynamic_value", values)
+
+
+@pytest.mark.parametrize("name, code, reason", [
+    ("server.js", "const PORT = parseInt(process.env.PORT, 10);\napp.listen(PORT);\n", "env_dynamic"), ("server.js", "app.listen(+process.env['PORT'] || 4000);\n", "env_default"),
+    ("server.js", 'app.listen(Number(process.env.PORT ?? "4000"));\n', "env_default"), ("server.js", "app.listen(parseInt(process.env.PORT || '4000', 10));\n", "env_default"),
+    ("app.py", 'PORT = int(os.getenv("PORT", "4000"))\napp.run(port=PORT)\n', "env_default"), ("app.py", 'app.run(port=int(os.environ.get("PORT") or 4000))\n', "env_default"),
+    ("app.py", 'app.run(port=os.environ["PORT"])\n', "env_dynamic")])
+def test_an_argument_is_dropped_when_the_environment_alone_sets_the_port(tmp_path, name, code, reason):
+    _, port = _run(_repo(tmp_path, {name: code}), _start("node" if name.endswith(".js") else "python", name, "--port", "9000"))
+    assert port["reason"] == reason and [c["value"] for c in port["candidates"]] == ([4000] if reason == "env_default" else [])
 
 
 def test_port_variable_with_environment_default_stays_candidate(tmp_path):

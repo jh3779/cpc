@@ -6,7 +6,7 @@ analyze_entry_port(service_root, start_field) -> {"run_status", "fields": {"entr
 ④가 판정한 시작 명령을 입력으로 받는다.
 - 진입점: Python ASGI·WSGI는 `모듈:객체`, Node·Python 스크립트·Spring Boot는 파일 경로. 파일이 루트 안에 있어야 확정한다.
 - 포트 우선순위: ① 명령 인자 ② 직접 실행하는 파일의 코드(node·python) ③ Spring 설정 파일(java).
-  `node server.js --port 4000`처럼 프로그램에 넘긴 인자는 코드가 인자를 읽는 것이 보일 때만 확정하고, 코드가 다른 것으로 포트를 정하면 쓰지 않는다.
+  `node server.js --port 4000`처럼 프로그램에 넘긴 인자는 포트까지 이어지는지 확인하지 않으므로 후보로만 두고, 코드가 숫자나 환경변수만으로 포트를 정하면 쓰지 않는다.
   환경변수 기본값은 candidate(`env_default`), `EXPOSE`만 있으면 unknown(`expose_only`). 프레임워크 기본 포트는 추정하지 않는다.
 - 시작 명령이 조건에 따라 갈리면(candidate) 후보마다 판정해 같을 때만 확정한다.
 - 확정하지 않는 것: 파일 안에서 두 번 이상 묶일 수 있는 이름의 포트, 다른 설정이 덮을 수 있는 Spring 파일 포트
@@ -38,7 +38,7 @@ _NODE_VALUE_OPTIONS = frozenset({"-r", "--require", "--import", "--loader", "--e
 _NODE_EVAL = frozenset({"-e", "--eval", "-p", "--print"})
 _C_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`', re.S)
 _PROFILE_OPTION = re.compile(r"(?:--|-D)spring\.profiles\.(?:active|include)=(.+)")
-_READS_ARGUMENTS = re.compile(r"\b(?:process\.argv|parseArgs|yargs|minimist|commander|sys\.argv|argparse)\b|^\s*(?:import|from)\s+(?:click|typer|fire)\b", re.M)
+_ONLY_ENVIRONMENT = re.compile(r"""(?:(?:Number|parseInt)\(\s*|\+)?process\.env(?:\.\w+|\[\s*["'`]\w+["'`]\s*\])\s*\)?(?:\s*(?:\|\||\?\?)\s*(?:\d+|"\d+"|'\d+'))?\s*(?:,\s*10\s*)?\)?""")
 Finding = tuple[str, int | None, list[dict[str, Any]]]           # (literal|default|env|dynamic, 숫자, 근거)
 
 
@@ -616,6 +616,24 @@ def _spring_ports(reader: _Reader, argv: list[str]) -> list[Finding]:
     return []
 
 
+def _ignores_arguments(text: str, source: str) -> bool:
+    """포트를 정하는 식이 모두 숫자이거나 환경변수(와 그 기본값)뿐인지. 다른 것이 섞인 식은 명령의 인자를 쓸 수 있다."""
+    if source.endswith(".py"):
+        return all(_only_environment(value, visible) for value, visible in _python_sites(text))
+    return all(expression.isdigit() or _ONLY_ENVIRONMENT.fullmatch(original.strip()) is not None for expression, original, _ in _js_sites(text))
+
+
+def _only_environment(node: ast.expr, assigned: dict[str, ast.expr], depth: int = 0) -> bool:
+    if isinstance(node, ast.Call) and ast.unparse(node.func) == "int" and node.args:
+        return _only_environment(node.args[0], assigned, depth)
+    if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+        return len(node.values) == 2 and _is_environment(node.values[0])[0] and isinstance(node.values[1], ast.Constant)
+    if isinstance(node, ast.Name) and depth == 0 and node.id in assigned:
+        return _only_environment(assigned[node.id], assigned, 1)
+    environment, default = _is_environment(node)
+    return isinstance(node, ast.Constant) or environment and (default is None or isinstance(default, ast.Constant))
+
+
 def _port(reader: _Reader, argv: list[str], proof: list, source: str, remapped: bool) -> dict[str, Any]:
     arguments = _argument_ports(argv, proof)
     overridable = False
@@ -623,15 +641,11 @@ def _port(reader: _Reader, argv: list[str], proof: list, source: str, remapped: 
     if source:
         text = reader.read(source) or ""
         code = _python_ports(text, source) if source.endswith(".py") else _js_ports(text, source)
-    if source and arguments and code and all(kind != "dynamic" for kind, _, _ in code):
+    if source and arguments and code and _ignores_arguments(text, source):
         arguments = []                                      # 프로그램에 넘긴 인자인데, 코드는 다른 것으로 포트를 정한다
-    if arguments:
-        overridable = bool(source) and not (code and _READS_ARGUMENTS.search(text))      # 그 인자를 읽는지 알 수 없다
-        given = {value for _, value, _ in arguments}
-        found = arguments + [item for item in code if item[0] == "literal" and item[1] not in given]   # 코드 숫자가 다르면 확정하지 않는다
-    elif code:
-        found = code
-    else:
+    passed = bool(source and arguments)                     # 프로그램이 그 인자를 포트로 쓰는지는 확인하지 않는다
+    found = arguments + code
+    if not found:
         found = _spring_ports(reader, argv) if _command_shape(argv)[0] == "java" else []
         overridable = bool(found) and _spring_override(reader, argv)
     if not found:
@@ -645,10 +659,10 @@ def _port(reader: _Reader, argv: list[str], proof: list, source: str, remapped: 
         kinds = {kind for kind, _, _ in found}
         return field("unknown", evidence=all_evidence, reason="env_dynamic" if "env" in kinds else "dynamic_value")
     literal = len(values) == 1 and all(kind == "literal" for kind, _, _ in found)
-    if literal and not overridable:
+    if literal and not overridable and not passed:
         result = field("confirmed", values[0], all_evidence)
         return _unverified(result) if remapped and not arguments else result      # 명령 인자의 포트는 경로와 무관하다
-    reason = ("dynamic_value" if literal and arguments else "override_possible" if literal else
+    reason = ("dynamic_value" if passed else "override_possible" if literal else
               "env_default" if len(values) == 1 and {kind for kind, _, _ in found} == {"default"} else "conflicting_values")
     return field("candidate", candidates=[{"value": v, "evidence": [e for _, value, items in found if value == v for e in items]}
                                           for v in values], reason=reason)
