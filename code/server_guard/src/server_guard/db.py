@@ -29,7 +29,7 @@ class DatabaseConfigError(Exception):
     """DB 주소가 올바르지 않거나 드라이버가 없다. 문구에 주소를 싣지 않는다."""
 
 
-def connector(url, timeout):
+def connector(url, timeout, *, read_only=False):
     """`mysql://사용자:암호@호스트:포트/DB?ssl_ca=/경로 (같은 컴퓨터의 DB만 ?ssl=disabled)` 또는 `sqlite:////절대/경로`. 오류 문구에 주소를 싣지 않는다."""
     try:
         parts = urlsplit(url)
@@ -38,7 +38,8 @@ def connector(url, timeout):
         raise DatabaseConfigError("DB 주소의 호스트나 포트를 읽을 수 없다") from None
     if parts.scheme == "sqlite" and parts.path.startswith("/") and not parts.netloc:
         path = unquote(parts.path[1:]) if parts.path.startswith("//") else unquote(parts.path)
-        return (lambda: sqlite3.connect(path, timeout=timeout, isolation_level=None)), "sqlite"
+        target = Path(path).resolve().as_uri() + "?mode=ro" if read_only else path    # 읽기만 할 때는 없는 파일을 만들지 않는다
+        return (lambda: sqlite3.connect(target, timeout=timeout, isolation_level=None, uri=read_only)), "sqlite"
     if parts.scheme == "mysql" and parts.hostname and parts.username and len(parts.path) > 1:
         try:
             import pymysql
@@ -133,8 +134,10 @@ def _is_duplicate(error):
 class Database:
     """연결은 트랜잭션마다 새로 연다(지금 저장 모듈들과 같다)."""
 
-    def __init__(self, url, *, timeout=5):
-        self._connect, self.dialect = connector(url, timeout)
+    def __init__(self, url, *, timeout=5, read_only=False):
+        """`read_only`: 읽기만 하는 확인용. SQLite는 파일을 만들거나 쓰기 잠금을 잡지 않는다."""
+        self._connect, self.dialect = connector(url, timeout, read_only=read_only)
+        self._read_only = read_only
         self.mysql = self.dialect == "mysql"
 
     @contextmanager
@@ -149,7 +152,7 @@ class Database:
                 cur.execute("START TRANSACTION")
             else:
                 cur.execute("PRAGMA foreign_keys = ON")    # 연결마다 꺼진 채로 시작한다
-                cur.execute("BEGIN IMMEDIATE")
+                cur.execute("BEGIN" if self._read_only else "BEGIN IMMEDIATE")
             try:
                 yield Transaction(cur, self.mysql)
                 db.commit()
