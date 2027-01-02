@@ -113,14 +113,20 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
 
 **되돌리는 연습을 했으면** 실제로 바꿀 때는 빈 DB를 새로 준비해 「바꾸는 순서」를 처음부터 한다.
 
-이미 쓰던 MySQL로 돌아갈 때는 `sudo systemctl disable --now cpc-web`으로 멈춘 채 `SERVER_GUARD_DB` 줄을 다시 넣고 아래를 실행한 뒤 `sudo systemctl enable --now cpc-web`으로 켠다. 되돌린 동안 생긴 계획이 없어도 실행한다(그사이 차단한 사람의 옛 세션을 지운다).
+이미 쓰던 MySQL로 돌아갈 때는 아래 순서대로 한다. 2번이 끝나기 전에는 `cpc-web`을 켜지 않는다. 되돌린 동안 생긴 계획이 없어도 2번을 실행한다(그사이 차단한 사람의 옛 세션을 지운다).
 
-MySQL로 돌아가면 위에서 지운 웹의 해시 줄과 봇의 두 값도 다시 넣고 `cpc-web`, `cpc-bot`을 차례로 다시 켠다. 값을 남겨 두지 않았으면 [봇 서버](bot.md)의 2번에서 새로 만든다.
+1. `sudo systemctl disable --now cpc-web`으로 멈춘 채 `SERVER_GUARD_DB` 줄을 다시 넣는다. [봇 서버](bot.md)의 보고를 쓰면 `SERVER_GUARD_BOT_TOKEN_SHA256` 줄도 넣는다.
+   지운 자격을 남겨 두지 않았으면 봇 서버에서 [bot.md](bot.md) 2번의 **명령만** 실행해 새 해시를 넣는다(그 절의 「`cpc-web`을 다시 켠다」는 아래 3번에서 한다).
+2. 아래를 실행한다.
 
-```bash
-sudo bash /opt/cpc/current/deploy/db.sh add-plans      # "sessions_cleared": true 가 나와야 한다
-sudo bash /opt/cpc/current/deploy/db.sh check
-```
+   ```bash
+   sudo bash /opt/cpc/current/deploy/db.sh add-plans      # "sessions_cleared": true 가 나와야 한다
+   sudo bash /opt/cpc/current/deploy/db.sh check
+   ```
+
+3. `sudo systemctl enable --now cpc-web`으로 켠다.
+4. 봇 보고를 쓰면 봇 서버의 `/etc/cpc/bot.env`에 `CPC_BOT_API_TOKEN`과 `CPC_BOT_SERVICE_URL=https://<도메인>/api`를 **둘 다** 채운다(새 자격은 명령이 `CPC_BOT_API_TOKEN`을 이미 적었다).
+5. 봇 서버에서 `sudo systemctl restart cpc-bot`을 하고 `journalctl -u cpc-bot -n 20 --no-pager`에 「웹 서버에 살아 있음을 보고합니다」가 새로 남는지 본다.
 
 `check`에 작업 기록이 남았다고 나오면 SQLite로 켠 동안 생긴 기록이다. MySQL로 켜면 화면에 보이지 않고 `web.db`에는 그대로 있다.
 
