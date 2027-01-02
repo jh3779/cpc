@@ -796,6 +796,7 @@ def _js_declaration_commas(code: str) -> frozenset[int]:
 
 
 # ---- `stack` 밖의 모듈(`api_*`)이 같은 판독기를 쓰기 위한 공개 이름. 동작은 위와 같다. ----
+js_around = _js_around
 js_block = _js_block
 js_code = _js_code
 js_functions = _js_functions

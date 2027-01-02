@@ -24,7 +24,7 @@ from typing import Any
 
 from .api_address import Address, Parts, address_of, env_names, parts_in, skip_blank, split
 from .secret_values import redact_secrets
-from .stack_js import js_block, js_catches, js_code, js_declaration_commas, js_functions, js_pairs, js_shadowed, js_stored
+from .stack_js import js_around, js_block, js_catches, js_code, js_declaration_commas, js_functions, js_pairs, js_shadowed, js_stored
 
 ENV, VALUE, IMPORT, UNKNOWN = "env", "value", "import", "unknown"
 _MAX_DEPTH = 5                                                   # `const a = b`를 이어서 따라가는 깊이
@@ -329,30 +329,44 @@ def value_end(source: Source, start: int, most: int = _MAX_VALUE) -> int:
     return min(len(code), start + most)
 
 
-def object_value(source: Source, name: str, at: int) -> int | None:
+def object_value(source: Source, name: str, at: int, senders: frozenset[str] = frozenset()) -> int | None:
     """`const name = …`의 값이 시작하는 자리. 바뀌지 않는 것이 분명할 때만 답한다.
 
-    `at`에서 쓰는 것 말고는 다른 객체의 값(`proxy: rules`)으로만 쓰여야 한다. `name.server = …`나 `Object.assign(name, …)`이 있으면 None이다.
+    `at`에서 쓰는 것 말고는, Vite 설정의 값(`proxy: rules`)이나 `senders`의 요청에 넘기는 것(`axios.get("/a", name)`)으로만 쓰여야 한다.
     """
     code = source.code
     place, settled = declaration(code, name, at)
     opened = re.compile(rf"(?:(?:const|let|var)\s+)?{re.escape(name)}\s*(?::[^=;(){{}}]*)?=(?![=>])").match(code, place) if settled else None
     if opened is None or js_shadowed(code, name, at):
         return None
+    risky = [used for used in _risky_uses(code, name, senders) if used != at and not opened.start() <= used < opened.end()]
+    return None if risky else opened.end()
+
+
+@lru_cache(maxsize=256)
+def _risky_uses(code: str, name: str, senders: frozenset[str]) -> tuple[int, ...]:
+    """`name`의 객체를 바꿀 수 있는 자리들. 선언한 자리도 들어 있다."""
+    out = []
     for used in re.finditer(rf"(?<![\w$.]){re.escape(name)}(?![\w$])", code):
-        if used.start() == at or opened.start() <= used.start() < opened.end():
+        before, after = code[max(0, used.start() - 200):used.start()].rstrip(), code[used.end():used.end() + 50].lstrip()[:1]
+        if before[-1:] in ("{", ",") and after == ":":           # 같은 이름의 키다
             continue
-        before, after = code[:used.start()].rstrip()[-1:], code[used.end():used.end() + 50].lstrip()[:1]
-        if not (before == ":" and after in (",", "}", "") or before in ("{", ",") and after == ":"):      # 뒤의 것은 같은 이름의 키다
-            return None
-    return opened.end()
+        if after in (",", "}", ")") and re.search(r"(?<![\w$.])(?:proxy|server|preview|alias)\s*:$", before):
+            continue
+        if before.endswith(",") and after in (",", ")"):
+            call = max((opened for opened, _ in js_around(code, used.start())), default=0)
+            sent = re.search(r"(?<![\w$.])([\w$]+)\s*\.\s*(?:get|post|put|patch|delete|head|options)\s*(?:<[^()]*>\s*)?$", code[max(0, call - 200):call])
+            if code[call] == "(" and sent and sent.group(1) in senders:
+                continue
+        out.append(used.start())
+    return tuple(out)
 
 
-def object_at(source: Source, start: int, end: int) -> tuple[int, int] | None:
+def object_at(source: Source, start: int, end: int, senders: frozenset[str] = frozenset()) -> tuple[int, int] | None:
     """`{…}`의 (여는 자리, 닫는 자리). 같은 파일의 `const rules = {…}`를 가리키는 이름이면 그것을 쓴다."""
     start, end = bare(source, start, end)
     if re.compile(r"[\w$]+").fullmatch(source.code, start, end):
-        value = object_value(source, source.code[start:end], start)
+        value = object_value(source, source.code[start:end], start, senders)
         if value is None:
             return None
         start, end = bare(source, value, value_end(source, value, len(source.code)))

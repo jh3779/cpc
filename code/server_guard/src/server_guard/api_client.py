@@ -49,8 +49,13 @@ class Client:
 
 
 def own_names(source: Source) -> frozenset[str]:
-    return frozenset([match.group(1) for match in _MADE.finditer(source.code)]
-                     + [match.group(1) or match.group(2) for match in _RENAMED.finditer(source.text)]) - {"axios", "fetch"}
+    return _own_names(source.code, source.text)
+
+
+@lru_cache(maxsize=64)
+def _own_names(code: str, text: str) -> frozenset[str]:
+    return frozenset([match.group(1) for match in _MADE.finditer(code)]
+                     + [match.group(1) or match.group(2) for match in _RENAMED.finditer(text)]) - {"axios", "fetch"}
 
 
 def client_of(source: Source, name: str, at: int, depth: int = 0, done: bool = False) -> Client | None:
@@ -167,7 +172,7 @@ def request_base(source: Source, opened: int, method: str | None, label: str) ->
     unclear = len(list(split(source.code, opened + 1, close, "<"))) > 1      # `make<A, B>()`의 쉼표 때문에 몇 번째 값인지 모른다
     if not unclear and re.fullmatch(r"(?:undefined|null)?", source.text[slice(*bare(source, *given[place]))]):
         return None, ()
-    config = None if unclear else object_at(source, *given[place])
+    config = None if unclear else object_at(source, *given[place], own_names(source) | {"axios", label.partition(".")[0]})
     if config is None:
         return [(label, False)], (Origin(label, UNKNOWN, line_of(source, skip_blank(source.text, *given[place])), reason="computed"),)
     return _in_config(source, config[0], config[1] + 1, label)

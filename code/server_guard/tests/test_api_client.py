@@ -63,6 +63,8 @@ def test_only_the_request_settings_change_the_shared_address(text, value):
     'axios.post("/orders", make<string, undefined, object>(), { baseURL: "/v2" })',
     'axios.get("/orders", settings)',
     'const settings = { baseURL: "/v2" }; Object.assign(settings, { baseURL: "/v3" }); axios.get("/orders", settings)',
+    'const settings = { baseURL: "/v2" }; const box = { request: settings }; box.request.baseURL = "/v3"; axios.get("/orders", settings)',
+    'const settings = { baseURL: "/v2" }; cache.get("/orders", settings); axios.get("/orders", settings)',
     'const settings = { timeout: 1 }; change(settings); axios.get("/orders", settings)',
     'const settings = { timeout: 1 }; const same = settings; same.baseURL = "/v3"; axios.get("/orders", settings)',
     'axios.get("/orders", { ...settings })',
@@ -120,6 +122,12 @@ def test_an_address_rewritten_before_sending_is_never_settled(text, value):
 def test_a_hook_on_axios_does_not_reach_a_client_made_from_it():
     call = _call(AXIOS + HOOK.replace("NAME", "axios") + 'const api = axios.create({ baseURL: "/v1" }); api.get("/a")')
     assert call.address == Address(RELATIVE, "/v1/a", True)
+
+
+def test_settings_shared_by_several_calls_are_still_read():
+    text = (AXIOS + 'const settings = { baseURL: "/v2" }\nconst api = axios.create({ baseURL: "/v1" })\n'
+            'axios.get("/orders", settings); axios.post("/items", data, settings); api.get<Item>("/more", settings)')
+    assert [call.address.value for call in find_api_calls(text)] == ["/v2/orders", "/v2/items", "/v2/more"]
 
 
 def test_each_call_looks_at_what_came_before_it():
