@@ -443,6 +443,8 @@ def _copied_in_place(reader: _Reader, instructions: list[tuple[str, str, int, in
 
 
 def _unverified(item: dict[str, Any]) -> dict[str, Any]:
+    if item["reason"] == "compiled_output":                              # 후보는 두고, 실행하는 파일도 확인하지 못했음을 알린다
+        return {**item, "reason": "container_path_unverified"}
     if item["status"] != "confirmed":
         return item
     return field("candidate", candidates=[{"value": item["value"], "evidence": item["evidence"]}], reason="container_path_unverified")
