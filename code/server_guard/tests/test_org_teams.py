@@ -1,5 +1,5 @@
 """팀, 팀장 교체, 과정에서 제외, 상한 명령(3.3, 이슈 #603, D-120 ①). SQLite는 늘, MySQL은 `SERVER_GUARD_TEST_MYSQL_URL`이 있으면 돈다."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -391,11 +391,12 @@ def test_someone_removed_from_the_course_does_not_take_over_its_team(teams, db):
     assert store.roster(team).admins == {str(KIM)}
 
 
-def test_readmitting_one_account_leaves_the_lock_made_by_another_removal(teams, db):  # noqa: F811
+def test_readmitting_one_account_leaves_the_lock_made_by_another_removal(teams, db, clock):  # noqa: F811
     store, course_store, invite, who = teams
     store.remove_student("org", "c1", who["lee"], reuse_name=True, github_id=BOSS)
     assert _join(course_store, invite, 99, "이둘") is None
     second = _rows(db, "members", "github_id = 99")[0]["member_id"]
+    clock.now += timedelta(minutes=1)                                          # 두 제외의 시각은 실제로 다르다
     store.remove_student("org", "c1", second, github_id=BOSS)
     store.readmit("org", "c1", who["lee"], github_id=BOSS)                     # 기본값은 남이 건 막힘을 풀지 않는다
     assert _join(course_store, invite, LEE, "이둘") == "invite_name"
