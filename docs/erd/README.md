@@ -1,6 +1,6 @@
 # CPC DB ERD
 
-Source: `cpc-db-erd.dbml`. Base: the 27-table ERD adopted in D-128, plus the D-139, D-141, D-144 and D-145 changes. Design only; not implemented yet.
+Source: `cpc-db-erd.dbml`. Base: the 27-table ERD adopted in D-128, plus the D-139, D-141, D-144, D-145 and D-154 changes. Design only; not implemented yet.
 
 ## Open and edit in a browser
 
@@ -8,6 +8,8 @@ Source: `cpc-db-erd.dbml`. Base: the 27-table ERD adopted in D-128, plus the D-1
 - Or open [dbdiagram.io ERD Generator](https://dbdiagram.io/erd-generator) and paste `cpc-db-erd.dbml` into its editor.
 
 The generator renders edits immediately and supports dragging and zooming tables. The preview link is stateless: it carries the DBML in the URL. To retain edits and version history, open it in the full dbdiagram editor and save a diagram in your account.
+
+Updated 2026-12-31 (D-154, agreed by the team): added `course_roster`, `course_memberships` and `course_join_attempts`, plus `institutions.course_cap`, `courses.member_cap`, `courses.student_cap`, `courses.settings_version`, `enrollments.left_at`, `invites.cancelled_at`, `consents.course_id` and `cloud_accounts.course_id`; 44 tables, 69 foreign keys. The preview link above still shows the previous version; paste the DBML file to see the new tables.
 
 Updated 2026-12-26 (D-144 and D-145, team agreement not confirmed): aligned the ERD with the tables the code already uses; 41 tables, 62 foreign keys. `resource_responsibilities` became `resources` (one number per cloud resource); `late_responses` merged into `responses`; `bot_delivery_resources` removed (one notice covers one resource). Added `cleanup_requests`, `cleanup_request_resources`, `permit_resources`, `access_revocations`, `web_slots`, four `guard_*` tables, three `ops_*` tables and `bot_delivery_reports`. Added `bot_buttons.request_version`, `llm_usage_records.slot_released_at` `ops_watches.is_public`, `ops_watches.head_observed_at`, `ops_watches.deployed_sha`, `ops_watches.backend`, `ops_notices.superseded_at` and `resources.kept_at`. Added `db_restores` (approvals made before a restore cannot issue new permits). Removed `course_id` from `plan_owners` and `llm_usage_records` (read it from `teams`) and the unused or redundant `bot_deliveries.requester_github_id`, `enrollments.status`, `cleanup_requests.action`, `bot_lease.renewed_at` and `teams.group_tag`; key columns of permits, sessions, invites, notices, buttons and responses are now NOT NULL. The approval, permit and deletion-request tables still need the owner's review. Reasons: sections 9 and 10 of the [ERD document](../02_technical-design/ERD-데이터모델-20261205.md).
 

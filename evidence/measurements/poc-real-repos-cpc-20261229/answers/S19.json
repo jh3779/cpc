@@ -1,0 +1,165 @@
+{
+  "case_id": "S19",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pom.xml",
+          "line_start": 31,
+          "line_end": 31
+        },
+        {
+          "path": "src/main/java/com/bharatspatial/BharatSpatialApplication.java",
+          "line_start": 6,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pom.xml",
+          "line_start": 21,
+          "line_end": 21
+        },
+        {
+          "path": "src/main/java/com/bharatspatial/BharatSpatialApplication.java",
+          "line_start": 9,
+          "line_end": 9
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "21",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pom.xml",
+          "line_start": 21,
+          "line_end": 21
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "spring",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pom.xml",
+          "line_start": 31,
+          "line_end": 31
+        },
+        {
+          "path": "src/main/java/com/bharatspatial/BharatSpatialApplication.java",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/main/java/com/bharatspatial/BharatSpatialApplication.java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/java/com/bharatspatial/BharatSpatialApplication.java",
+          "line_start": 6,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 8080,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.yml",
+          "line_start": 2,
+          "line_end": 2
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "JAVA_OPTS"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 29,
+          "line_end": 29
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "not_applicable",
+      "value": null,
+      "candidates": [],
+      "evidence": [],
+      "reason": "no_database"
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "maven",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "pom.xml",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 11,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "confirmed",
+      "value": "./mvnw clean package -DskipTests -B",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 11,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "start_command": {
+      "status": "unknown",
+      "value": null,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 29,
+          "line_end": 29
+        }
+      ],
+      "reason": "env_substitution"
+    }
+  }
+}
