@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useLocation } from 'react-router'
+import cloudArt from '../../assets/cloud-art.svg'
 import LoginButton from '../../components/LoginButton/LoginButton'
 import Logo from '../../components/Logo/Logo'
 import { usePageTitle } from '../../hooks/usePageTitle'
 import { loginNotice } from '../../lib/loginNotice'
-import { CloudArt, DesignGraph } from './LandingArt'
+import { DesignGraph } from './LandingArt'
 
 type Stage = {
   label: string
@@ -119,7 +120,7 @@ function LandingPage() {
       >
         <section className={`${SLIDE} bg-[radial-gradient(ellipse_50%_39%_at_50%_36%,#e9eefb,transparent)] text-center`}>
           <div>
-            <CloudArt />
+            <img src={cloudArt} alt="" className="mx-auto block max-h-[32dvh] w-[min(490px,85vw)] object-contain" />
             <h1 className="mt-1 mb-3.5 text-[clamp(36px,4.6vw,72px)] font-[750] tracking-[-0.062em] text-[#1f2c44] max-desktop:text-[clamp(28px,6.6vw,42px)]">코드에서 클라우드까지.</h1>
             <p className={LEAD}>
               저장소 분석부터 배포 비용 예측, 자원 정리까지
