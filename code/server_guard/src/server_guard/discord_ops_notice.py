@@ -27,12 +27,43 @@ CLOCK_MARGIN = timedelta(minutes=5)          # 서버와 Discord의 시계 차�
 PAGE = 100
 _EPOCH_MS = 1420070400000
 _URL = re.compile(r"https?://[^\s<>]+")
-KIND_LABELS = {
-    "review_design": "서버 구성 검토",
-    "check_config": "설정 확인",
-    "unverified": "확인하지 못함",
-    "unwatchable": "저장소를 볼 수 없음",
-    "cleared": "변화가 사라짐",
+# 종류마다 (제목, 본문, 링크 이름). 문구는 견본 17~21번(2026-12-29 확정).
+_BROKEN = "배포한 뒤 코드가 바뀌었습니다"
+_LOOK = "운영 화면에서 확인하기"
+KIND_TEXTS = {
+    "review_design": (
+        f"🔧 {_BROKEN}: 서버 구성 확인 필요",
+        "서버나 DB가 필요한지 분석한 결과가 앞서 확인한 코드와 달라졌습니다.\n"
+        "무엇이 달라졌는지 운영 화면에서 보고, 서버 구성을 바꿀지 정해 주세요.\n"
+        "이 알림 때문에 CPC가 서버를 바꾸지는 않습니다.",
+        _LOOK,
+    ),
+    "check_config": (
+        f"⚙️ {_BROKEN}: 설정 확인 필요",
+        "환경변수, 포트, 시작 명령처럼 앱을 실행하는 데 필요한 설정이 앞서 확인한 코드와 달라졌습니다.\n"
+        "새 코드를 배포하기 전에 무엇이 달라졌는지 운영 화면에서 확인해 주세요.\n"
+        "이 알림 때문에 CPC가 서버나 설정을 바꾸지는 않습니다.",
+        _LOOK,
+    ),
+    "unverified": (
+        "❓ 바뀐 코드에서 확인하지 못한 항목이 있습니다",
+        "배포한 뒤 코드가 바뀌었지만, CPC가 일부 또는 전체 항목을 분석하지 못했습니다.\n"
+        "달라진 것이 없다는 뜻이 아닙니다.\n"
+        "운영 화면에서 확인하지 못한 항목을 보고, 새 코드를 배포하기 전에 직접 확인해 주세요.",
+        _LOOK,
+    ),
+    "unwatchable": (
+        "🔒 저장소를 볼 수 없어 새 코드 확인을 멈췄습니다",
+        "저장소가 비공개로 바뀌었거나 삭제됐을 수 있습니다.\n"
+        "다시 확인할 때까지 코드가 바뀌어도 알림이 오지 않습니다. 배포한 서버는 그대로입니다.\n"
+        "저장소를 확인한 뒤 운영 화면에서 「새 커밋 확인」을 눌러 주세요.",
+        _LOOK,
+    ),
+    "cleared": (
+        "✅ 서버 구성과 설정을 바꾸지 않아도 됩니다",
+        "앞서 확인을 요청한 코드 변경이 원래대로 돌아왔습니다.\n따로 하실 일은 없습니다.",
+        "운영 화면에서 보기",
+    ),
 }
 
 
@@ -63,7 +94,9 @@ class OpsNotice:
     created_at: datetime
 
     def text(self) -> str:
-        return f"**[운영 변경] {KIND_LABELS[self.kind]}**\n저장소: {self.repo}\n<{self.url}>"
+        title, body, label = KIND_TEXTS[self.kind]
+        # 링크를 <>로 감싼다: 미리보기를 끄고, 중복을 찾을 때 닫는 괄호가 주소에 붙지 않게 한다.
+        return f"### {title}\n📦 **저장소:** `{self.repo}`\n\n{body}\n[{label}](<{self.url}>)"
 
     @classmethod
     def parse(cls, item: Any) -> OpsNotice | None:
@@ -74,7 +107,7 @@ class OpsNotice:
         if not all(isinstance(value, str) and value for value in values):
             return None
         notice_id, kind, repo, url, created = values
-        if (kind not in KIND_LABELS or not valid_full_name(repo) or len(notice_id) > 100
+        if (kind not in KIND_TEXTS or not valid_full_name(repo) or len(notice_id) > 100
                 or not _URL.fullmatch(url) or _notice_values(url) != {notice_id}):
             return None
         try:
