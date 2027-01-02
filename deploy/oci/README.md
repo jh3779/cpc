@@ -74,7 +74,7 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
 
 - **빈 DB와 전용 계정**: 그 DB 하나에만 권한이 있는 계정을 쓴다. 관리자 계정을 쓰지 않는다.
 - **인증서**: MySQL의 CA 인증서를 `/etc/cpc/mysql-ca.pem`에 소유자 root, 권한 0644로 둔다. 서버 이름까지 확인하므로, 주소의 `<호스트>`는 인증서에 적힌 이름이어야 한다. 맞지 않으면 접속을 거부하며, 이 확인은 끄지 않는다.
-- **인증서의 이름**: 2027-01-02(토)에 만든 무료 DB(26.10.0, 기본 인증서인 Service defined)의 인증서에는 접속 주소의 이름이 없고 `MySQL_Endpoint_Server`라는 이름 하나만 있었다 ✅. 다른 DB도 같은지는 모르므로 아래 1번에서 먼저 확인한다. 접속 주소가 들어 있으면 그 주소를 그대로 쓰고 3번은 하지 않는다. 이 이름만 있으면 웹 서버에 이름을 적고 `SERVER_GUARD_DB`의 `<호스트>`에도 쓴다. 이름과 CA 확인은 그대로 켜 둔다. 같은 이름만 적힌 시험용 인증서로는 이 이름이 통과하고 다른 CA의 인증서는 거부됐다 ✅. 실제 DB에 로그인하는 것은 아직 해 보지 않았다 ⬜.
+- **인증서의 이름**: 2027-01-02(토)에 만든 무료 DB(26.10.0, 기본 인증서인 Service defined)의 인증서에는 접속 주소의 이름이 없고 `MySQL_Endpoint_Server`라는 이름 하나만 있었다 ✅. 다른 DB도 같은지는 모르므로 아래 1번에서 먼저 확인한다. 접속 주소가 들어 있으면 2번의 이름을 그 주소로 바꿔 확인하고, 3번은 하지 않는다. 이 이름만 있으면 웹 서버에 이름을 적고 `SERVER_GUARD_DB`의 `<호스트>`에도 쓴다. 이름과 CA 확인은 그대로 켜 둔다. 같은 이름만 적힌 시험용 인증서로는 이 이름이 통과하고 다른 CA의 인증서는 거부됐다 ✅. 실제 DB에 로그인하는 것은 아직 해 보지 않았다 ⬜.
 
   ```bash
   IP='<OCI 콘솔의 DB 상세 화면에 나온 내부 IP>'; W=$(mktemp -d)
@@ -89,7 +89,12 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
      openssl verify -CAfile "$W/2" "$W/1"; then
     sudo install -D -b -o root -g root -m 0644 "$W/2" /etc/cpc/mysql-ca.pem && echo "저장함"
   else echo "멈춤: CA 파일을 바꾸지 않았다"; fi
-  # 3. 「저장함」이 나왔을 때만 한다. 인증서의 이름이 DB를 가리키게 한다
+  ```
+
+  「저장함」이 나왔을 때만 이어서 한다.
+
+  ```bash
+  # 3. 인증서의 이름이 DB를 가리키게 한다
   sudo sed -i '/ mysql_endpoint_server$/d' /etc/hosts
   echo "$IP mysql_endpoint_server" | sudo tee -a /etc/hosts
   ```
