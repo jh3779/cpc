@@ -383,7 +383,8 @@ def _settings(classes: list[_Class]) -> list[_Class]:
 def settings_files(root: Path) -> tuple[list[str], list[str]]:
     """설정 클래스가 있는 파일과, 부모를 다른 이름으로 내보낸 파일. 앞의 것은 필드가 있는 파일과 그 부모 클래스의 파일(접두사가 적혀 있을 수 있다)이 먼저다.
 
-    뒤의 것에도 접두사가 적혀 있을 수 있다. 설정 클래스 파일의 자리를 빼앗지 않도록 따로 돌려준다."""
+    뒤의 것에도 접두사가 적혀 있을 수 있다. 설정 클래스 파일의 자리를 빼앗지 않도록 따로 돌려준다.
+    다른 설정 클래스가 함께 있는 파일은 두 목록에 다 들어간다. 앞에서 뽑히지 않을 수 있어 부르는 쪽이 겹친 것을 거른다."""
     classes: list[_Class] = []
     for path in _collect(root)[0]:
         if path.name.lower().endswith(".py"):
@@ -403,7 +404,7 @@ def settings_files(root: Path) -> tuple[list[str], list[str]]:
         order += [c for c in line if not c.alias]
         renamed += [c for c in line if c.alias]
     files = list(dict.fromkeys(item.path for item in order))
-    return files, [path for path in dict.fromkeys(item.path for item in renamed) if path not in files]
+    return files, list(dict.fromkeys(item.path for item in renamed))
 
 
 def _names_from_os(tree: ast.AST) -> dict[str, str]:

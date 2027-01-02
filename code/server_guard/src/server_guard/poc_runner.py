@@ -228,7 +228,8 @@ def _select(record: dict[str, Any], root: Path) -> dict[str, str]:
     classes, renamed = settings_files(root) if fields["env_names"]["status"] != "confirmed" else ([], [])
     paths = classes[:MAX_SETTINGS_FILES]
     paths += ["tsconfig.json", *_build_configs(root)] if fields["entry"]["status"] != "confirmed" else []
-    paths += renamed[:MAX_SETTINGS_FILES]                  # 부모를 다른 이름으로 내보낸 파일. 설정 클래스 파일의 자리는 쓰지 않는다
+    # 부모를 다른 이름으로 내보낸 파일. 설정 클래스 파일의 자리는 쓰지 않고, 거기에 이미 뽑힌 파일은 다시 세지 않는다.
+    paths += [path for path in renamed if path not in classes[:MAX_SETTINGS_FILES]][:MAX_SETTINGS_FILES]
     paths += [e["path"] for item in record["fields"].values() for e in item["evidence"]]
     paths += [e["path"] for item in record["fields"].values() for option in item["candidates"] for e in option["evidence"]]
     paths += list(_CONFIG_NAMES)

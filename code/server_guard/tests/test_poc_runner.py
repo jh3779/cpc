@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from server_guard import poc_measure, poc_runner
+from server_guard import db_env, poc_measure, poc_runner
 from server_guard.poc_fields import FIELD_NAMES, SKIPPED_DIRS, field
 from server_guard.stack import analyze_stack
 
@@ -1671,6 +1671,16 @@ def test_the_file_with_another_name_does_not_take_the_place_of_a_second_settings
         (tmp_path / name).write_text(text, encoding="utf-8")
     sent = poc_runner._select(poc_runner.run_arm0(tmp_path, case_id="01", commit="0000000"), tmp_path)
     assert {"a_settings.py", "b_settings.py", "shared/__init__.py"} <= set(sent)
+
+
+def test_the_file_with_another_name_is_sent_even_when_its_own_settings_class_misses_the_cut(tmp_path):
+    shared = "from pydantic_settings import BaseSettings\nfrom pydantic_settings import BaseSettings as SettingsBase\nPREFIX = 'APP_'\nclass Empty(BaseSettings):\n    pass\n"
+    for name, text in {"z_shared.py": shared, "a_settings.py": "from z_shared import PREFIX, SettingsBase\nclass Api(SettingsBase):\n    region: str\n",
+                       "b_settings.py": "from pydantic_settings import BaseSettings\nclass Queue(BaseSettings):\n    queue_region: str\n"}.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert db_env.settings_files(tmp_path)[0][:2] == ["a_settings.py", "b_settings.py"]        # 공용 파일의 클래스는 두 자리에 들지 못한다
+    sent = poc_runner._select(poc_runner.run_arm0(tmp_path, case_id="01", commit="0000000"), tmp_path)
+    assert {"a_settings.py", "b_settings.py", "z_shared.py"} <= set(sent)
 
 
 def test_files_over_the_byte_limit_are_left_out_while_places_remain(tmp_path):
