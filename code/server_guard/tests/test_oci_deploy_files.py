@@ -171,6 +171,13 @@ def test_the_preflight_stops_on_a_broker_file_the_server_cannot_read(tmp_path, s
     assert _preflight(tmp_path, SERVER_GUARD_BROKER_IDENTITY="", **settings).returncode == 0
 
 
+def test_the_preflight_cannot_read_home_just_like_the_service():
+    """서비스만 `/home`이 막혀 있으면, 거기 둔 설정 파일은 확인을 통과한 뒤 서비스를 멈추고 나서야 실패한다."""
+    script = (DEPLOY / "install.sh").read_text(encoding="utf-8")
+    assert "ProtectHome=yes" in (DEPLOY / "cpc-web.service").read_text(encoding="utf-8")
+    assert "-p ProtectHome=yes" in script[script.index("systemd-run --quiet"):script.index("import os, sys, tempfile")]
+
+
 def test_the_preflight_loads_the_app_without_the_shared_db(tmp_path, switched):
     """앱을 불러오는 것만으로 공용 DB를 고치는 코드가 있다(끝난 과정의 가입 시도 지우기). 확인 단계에서는 주소를 주지 않는다."""
     script = (DEPLOY / "install.sh").read_text(encoding="utf-8")

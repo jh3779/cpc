@@ -125,7 +125,7 @@ fi
 # 서비스가 받을 환경 그대로(systemd가 파일을 읽는다) 새 판을 불러와 본다 — 빠진 패키지와 틀린 설정을 서비스를 멈추기 전에 찾는다.
 # 위의 확인은 글자로만 본 것이라, 서비스가 실제로 받는 값도 여기서 다시 본다. 그다음 DB만 임시 파일로 바꿔 운영 DB는 건드리지 않는다.
 # 공용 DB(SERVER_GUARD_DB)는 내용을 바꾸지 않는다: 로그인과 기록의 쓰기 권한이 있는지 행을 바꾸지 않고 보고, 웹 DB에 옮기지 않은 것이 남았는지 읽는다.
-systemd-run --quiet --wait --collect --pipe -p User=cpc -p PrivateTmp=yes -p EnvironmentFile="$env_file" \
+systemd-run --quiet --wait --collect --pipe -p User=cpc -p PrivateTmp=yes -p ProtectHome=yes -p EnvironmentFile="$env_file" \
   -p WorkingDirectory="$release/code/server_guard" -p Environment="PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1" \
   "$release/venv/bin/python" -c 'import os, sys, tempfile
 if os.environ.get("SERVER_GUARD_WEB_DB") != sys.argv[1]:
