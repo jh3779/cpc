@@ -2,6 +2,7 @@
 import asyncio
 from collections import deque
 from dataclasses import dataclass
+from ipaddress import IPv6Address, ip_address
 import math
 from threading import Lock
 from time import monotonic
@@ -9,6 +10,12 @@ from time import monotonic
 from fastapi.responses import JSONResponse
 
 from .web_auth import AuthStoreError
+
+BEFORE_LOGIN = frozenset({"login", "callback"})                     # 사용자를 아직 모르는 분류. 접속 주소로 나눠 센다
+# 로그인 전 요청은 모든 주소와 두 분류를 합쳐 `concurrent`의 이 배수까지만 함께 처리한다.
+# 한 주소가 쓸 수 있는 것은 분류마다 한 배씩 두 배까지라, 한 주소가 다 써도 다른 주소의 몫이 남는다
+LOGIN_TOTAL = 3
+MAX_ADDRESSES = 1000                                                # 분류마다 따로 세는 주소의 수. 넘으면 새 주소들은 한 칸을 함께 쓴다
 
 
 @dataclass(frozen=True)
@@ -46,6 +53,21 @@ def session_subject(auth, token):
     return "" if member is None else str(member)
 
 
+def client_address(scope):
+    """로그인 전 요청의 한도를 셀 접속 주소. 알 수 없으면 빈 문자열(한 칸을 함께 쓴다).
+
+    `client`는 연결한 상대의 주소다. 같은 컴퓨터의 프록시(127.0.0.1)가 붙었을 때만 uvicorn이 `X-Forwarded-For`의 값으로 바꾼다.
+    IPv6은 한 사람이 받는 묶음(/64)을 하나로 본다.
+    """
+    try:
+        address = ip_address((scope.get("client") or ("",))[0])
+    except ValueError:
+        return ""
+    if address.version == 6:
+        address = address.ipv4_mapped or IPv6Address(int(address) >> 64 << 64)
+    return str(address)
+
+
 class WebLimits:
     def __init__(self, policy, clock=monotonic):
         self._policy = {key: Budget(**policy[key]) for key in ("login", "upload", "github", "approval")}
@@ -53,20 +75,39 @@ class WebLimits:
         self._policy["callback"] = self._policy["login"]
         self._clock = clock
         self._lock = Lock()
-        # (분류, 주체)마다 센다. 주체는 서버가 확인한 사용자만 따로 갖고 나머지는 빈 문자열 한 칸을 함께 쓴다.
-        # 그래서 칸 수는 로그인이 허용된 사용자 수로 묶인다(요청이 보낸 값으로는 늘지 않는다).
+        # (분류, 주체)마다 센다. 로그인 전 경로의 주체는 접속 주소이고, 나머지는 서버가 확인한 사용자다. 모르면 빈 문자열 한 칸을 함께 쓴다.
+        # 칸 수는 로그인이 허용된 사용자 수와 `MAX_ADDRESSES`로 묶인다(쿠키나 머리글 값으로는 늘지 않는다).
         self._recent: dict[tuple[str, str], deque] = {}
         self._active: dict[tuple[str, str], int] = {}
+
+    def _address_cell(self, group, address, now):
+        """이 주소의 칸. 처음 보는 주소면 다 지난 칸을 먼저 지운다. 처리 중인 요청이 있는 칸은 지우지 않는다."""
+        if (group, address) in self._recent:
+            return group, address
+        cells = [key for key in self._recent if key[0] == group]
+        for key in cells:
+            recent = self._recent[key]
+            if not self._active.get(key) and (not recent or recent[-1] <= now - self._policy[group].seconds):
+                del self._recent[key]
+                self._active.pop(key, None)
+        return group, address if sum(key in self._recent for key in cells) < MAX_ADDRESSES else ""
+
+    def _busy(self, key, limit):
+        if self._active.get(key, 0) >= limit.concurrent:
+            return True
+        return key[0] in BEFORE_LOGIN and sum(n for (group, _), n in self._active.items() if group in BEFORE_LOGIN) >= limit.concurrent * LOGIN_TOTAL
 
     async def run(self, request, call_next, subject=None):
         group = category(request.url.path.rstrip("/"))
         if not group:
             return await call_next(request)
         limit = self._policy[group]
-        # 로그인 전 경로는 한 칸. 세션을 DB에서 찾는 동안 다른 요청을 막지 않는다
-        key = (group, await asyncio.to_thread(subject) if subject and group not in ("login", "callback") else "")
+        # 세션을 DB에서 찾는 동안 다른 요청을 막지 않는다
+        key = (group, await asyncio.to_thread(subject) if subject and group not in BEFORE_LOGIN else "")
         with self._lock:
             now = self._clock()
+            if group in BEFORE_LOGIN:
+                key = self._address_cell(group, client_address(request.scope), now)
             recent = self._recent.setdefault(key, deque())
             while recent and recent[0] <= now - limit.seconds:
                 recent.popleft()
@@ -74,7 +115,7 @@ class WebLimits:
                 delay = max(1, math.ceil(recent[0] + limit.seconds - now))
                 return JSONResponse({"detail": "잠시 뒤 다시 시도해 주세요."}, status_code=429,
                                     headers={"Retry-After": str(delay)})
-            if self._active.get(key, 0) >= limit.concurrent:
+            if self._busy(key, limit):
                 return JSONResponse({"detail": "처리 중인 요청이 많아요."}, status_code=429,
                                     headers={"Retry-After": "1"})
             self._active[key] = self._active.get(key, 0) + 1
