@@ -1,5 +1,6 @@
 """과정의 이름 명단, 초대 링크, 교육생의 가입(3.1, 이슈 #603). SQLite는 늘, MySQL은 `SERVER_GUARD_TEST_MYSQL_URL`이 있으면 돈다."""
 import json
+import threading
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
@@ -9,11 +10,28 @@ from server_guard import course_invites as ci, org_members as om
 from server_guard.course_settings import CourseNotFound
 from server_guard.org_audit import ResultUnknown
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
-from test_login_store import _at_once
 from test_org_members import _break_first, log  # noqa: F401 — fixture
 
 BOSS, KIM, LEE = 1, 11, 12
 LAST = "2027-03-31"
+
+
+def _at_once(count, work):
+    """`work(0..count-1)`을 한꺼번에 시작한다. test_login_store에서 가져오면 FastAPI가 없을 때 이 파일까지 건너뛴다."""
+    gate, results = threading.Barrier(count), []
+
+    def run(number):
+        gate.wait()
+        try:
+            results.append(work(number))
+        except Exception as error:
+            results.append(type(error))
+    threads = [threading.Thread(target=run, args=(number,)) for number in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return results
 
 
 class Clock:
@@ -389,16 +407,22 @@ def test_every_change_is_read_back_when_the_connection_is_lost(course, db, log, 
                "block": lambda: _join(course, invite, name="최없음")}
     for after_commit in (False, True):
         restore = _break_first(db, monkeypatch, after_commit=after_commit)
-        if after_commit and work in ("block", "cancel"):   # 적힌 값이 이번 요청의 것인지 가릴 수 없다
+        # 확실한 때만 성공이나 취소로 남긴다. 새로 만든 행이 있어야 성공이고, 고치기 전 값이 남아 있어야 취소다
+        if after_commit:
+            expected = None if work in ("add", "create") else "result_unknown"
+        else:
+            expected = "result_unknown" if work == "add" else "cancelled"
+        if expected == "result_unknown":
             with pytest.raises(ResultUnknown):
                 changes[work]()
-        elif after_commit:
-            changes[work]()
-        else:
+        elif expected == "cancelled":
             with pytest.raises(RuntimeError, match="commit failed"):
                 changes[work]()
+        else:
+            changes[work]()
         restore()
-        assert (log.entries[-1]["code"] == "cancelled") is not after_commit
+        last = log.entries[-1]["code"]
+        assert last == expected if expected else last not in ("cancelled", "result_unknown")
 
 
 def test_a_block_released_before_it_is_read_back_is_not_recorded_as_cancelled(course, db, log, monkeypatch):  # noqa: F811
@@ -418,13 +442,18 @@ def test_a_block_released_before_it_is_read_back_is_not_recorded_as_cancelled(co
     assert log.entries[-1]["code"] == "result_unknown"
 
 
-@pytest.mark.parametrize("work", ["block", "cancel"])
+@pytest.mark.parametrize("work", ["add", "remove", "unblock", "block", "cancel"])
 def test_the_same_change_by_another_request_is_not_taken_as_mine(course, db, log, monkeypatch, work):  # noqa: F811
     invite_id, invite, _ = _link(course)
-    for _ in range(4):
+    entry = _names(course)["이둘"]["roster_entry_id"]
+    for _ in range(4 if work == "block" else 5):
         _join(course, invite, name="최없음")
-    change = (lambda: _join(course, invite, name="최없음")) if work == "block" else (
-        lambda: course.cancel("org", "c1", invite_id, github_id=BOSS))
+    attempt = _rows(db, "course_join_attempts")[0]["course_join_attempt_id"]
+    change = {"add": lambda: course.add_names("org", "c1", ["박셋"], github_id=BOSS),
+              "remove": lambda: course.remove_name("org", "c1", entry, github_id=BOSS),
+              "unblock": lambda: course.unblock("org", "c1", attempt, github_id=BOSS),
+              "block": lambda: _join(course, invite, name="최없음"),
+              "cancel": lambda: course.cancel("org", "c1", invite_id, github_id=BOSS)}[work]
     real = course._audit._settle
 
     def another_request_first(*args):                  # 내 저장이 되돌려진 뒤, 다시 읽기 전에 같은 시각에 같은 일이 저장됐다
@@ -437,6 +466,29 @@ def test_the_same_change_by_another_request_is_not_taken_as_mine(course, db, log
         change()
     restore()
     assert log.entries[-1]["code"] == "result_unknown"
+
+
+@pytest.mark.parametrize("gone", ["first", "all"])
+def test_names_removed_before_they_are_read_back(course, db, log, monkeypatch, gone):  # noqa: F811
+    real = course._audit._settle
+
+    def removed_first(*args):                          # 저장은 됐고, 다시 읽기 전에 담당 기관이 이름을 뺐다
+        monkeypatch.setattr(course._audit, "_settle", real)
+        names = _names(course)
+        for name in ["박셋", "최넷"][:1 if gone == "first" else 2]:
+            course.remove_name("org", "c1", names[name]["roster_entry_id"], github_id=BOSS)
+        return real(*args)
+    monkeypatch.setattr(course._audit, "_settle", removed_first)
+    restore = _break_first(db, monkeypatch, after_commit=True)
+    if gone == "first":                                # 하나라도 남아 있으면 등록은 저장된 것이다
+        assert len(course.add_names("org", "c1", ["박셋", "최넷"], github_id=BOSS)["added"]) == 2
+    else:
+        with pytest.raises(ResultUnknown):
+            course.add_names("org", "c1", ["박셋", "최넷"], github_id=BOSS)
+    restore()
+    codes = [entry["code"] for entry in log.entries]
+    assert "cancelled" not in codes
+    assert ("result_unknown" in codes) is (gone == "all")
 
 
 def test_an_unreadable_database_leaves_the_result_unknown(course, db, log, monkeypatch):  # noqa: F811

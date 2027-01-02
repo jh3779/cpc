@@ -8,8 +8,8 @@
 - 바꾸는 일은 모두 기관 행을 먼저 잠근 한 트랜잭션에서 하고 감사 기록을 남긴다(`org_audit`). 기록에는 이름과 계정 이름을 넣지 않는다.
   다만 이름을 틀린 횟수는 기록 없이 세고, 막을 때만 기록한다.
 - 링크의 비밀값은 만든 직후 한 번만 주고 해시만 둔다. 날짜는 한국 시간이고 마지막 날도 든다.
-- 저장이 끊겼을 때, 이름 빼기와 막힘 풀기는 행이 지워졌는지만 본다. 그사이 다른 담당이 같은 일을 하면 둘 다 성공으로 남을 수 있다.
-  차단과 링크 취소는 값이 적혀 있어도 누가 적었는지 가릴 수 없어 「결과를 알 수 없음」으로 남긴다(거짓 성공을 남기지 않는다).
+- 저장이 끊겨 다시 읽을 때는 이번 요청이 저장한 것이 확실할 때만 성공으로 남긴다. 확실한 것은 이번 요청이 새 번호로 만든 행이 있을 때뿐이다.
+  이름 빼기, 막힘 풀기, 차단, 링크 취소는 다른 요청도 똑같이 바꿀 수 있어, 바뀌어 있으면 「결과를 알 수 없음」이다.
 - 과정이 끝나면 그 과정의 가입 시도 기록을 지운다(서버를 켤 때, 명단이나 링크를 열 때).
 
 아직 하지 않는 것: 과정에서 제외하기와 다시 허용하기, 팀 만들기. 명단의 이름을 언제 지울지는 정하지 않았다.
@@ -108,8 +108,10 @@ class CourseInvites:
             return ({"added": added, "already": [wanted[key] for key in new if key in known]},
                     {"roster_entry_ids": [entry["roster_entry_id"] for entry in added]} if added else None)
 
-        def saved(result: dict[str, Any]) -> bool:
-            return self._exists(institution_id, "course_roster WHERE roster_entry_id = ?", result["added"][0]["roster_entry_id"])
+        def saved(result: dict[str, Any]) -> bool | None:
+            ids = [entry["roster_entry_id"] for entry in result["added"]]   # 하나라도 남아 있으면 저장된 것이다. 그사이 일부를 뺐을 수 있다
+            marks = ", ".join("?" * len(ids))
+            return True if self._exists(institution_id, f"course_roster WHERE roster_entry_id IN ({marks})", *ids) else None
         return self._change("roster_added", institution_id, course_id, github_id, insert, saved)
 
     def remove_name(self, institution_id: str, course_id: str, roster_entry_id: str, *, github_id: int) -> None:
@@ -125,8 +127,9 @@ class CourseInvites:
                        "DELETE FROM course_roster WHERE roster_entry_id = ?", (roster_entry_id,))
             return None, {"roster_entry_id": roster_entry_id}
 
-        def saved(_: None) -> bool:
-            return not self._exists(institution_id, "course_roster WHERE name IS NOT NULL AND roster_entry_id = ?", roster_entry_id)
+        def saved(_: None) -> bool | None:                                   # 이름이 남아 있으면 저장되지 않았다. 없으면 누가 뺐는지 모른다
+            kept = self._exists(institution_id, "course_roster WHERE name IS NOT NULL AND roster_entry_id = ?", roster_entry_id)
+            return False if kept else None
         self._change("roster_removed", institution_id, course_id, github_id, remove, saved)
 
     def unblock(self, institution_id: str, course_id: str, attempt_id: str, *, github_id: int) -> None:
@@ -137,8 +140,9 @@ class CourseInvites:
                 raise Refused(404, "막힌 기록을 찾을 수 없어요.")
             return None, {"course_join_attempt_id": attempt_id}
 
-        def saved(_: None) -> bool:
-            return not self._exists(institution_id, "course_join_attempts WHERE course_join_attempt_id = ?", attempt_id)
+        def saved(_: None) -> bool | None:                                   # 기록이 남아 있으면 저장되지 않았다. 없으면 누가 풀었는지 모른다
+            kept = self._exists(institution_id, "course_join_attempts WHERE course_join_attempt_id = ?", attempt_id)
+            return False if kept else None
         self._change("join_unblocked", institution_id, course_id, github_id, forget, saved)
 
     # ---- 링크 ----
@@ -301,7 +305,7 @@ class CourseInvites:
                 "expires_on": (ends.astimezone(KST) - timedelta(days=1)).date().isoformat()}
 
     def _change(self, code: str, institution_id: str, course_id: str, github_id: int, fn: Callable[..., Any],
-                saved: Callable[[Any], bool]) -> Any:
+                saved: Callable[[Any], bool | None]) -> Any:
         """담당 기관이 바꾸는 일. `fn(tx, 과정)`은 (돌려줄 값, 기록할 내용)을 준다."""
         def work(tx: Transaction, _number: str) -> tuple[Any, dict[str, Any] | None]:
             _lock_institution(tx, institution_id)
@@ -318,10 +322,10 @@ class CourseInvites:
             row = tx.one(f"SELECT {column} AS at FROM {table} WHERE {key} = ?", (value,))
         return False if row is not None and row["at"] is None else None
 
-    def _exists(self, institution_id: str, where: str, value: str) -> bool:
+    def _exists(self, institution_id: str, where: str, *values: str) -> bool:
         with self._database.transaction() as tx:
             _lock_institution(tx, institution_id)                            # 끊긴 연결의 저장이 아직 끝나지 않았으면 여기서 기다린다
-            return bool(tx.all(f"SELECT 1 AS found FROM {where}", (value,)))
+            return bool(tx.all(f"SELECT 1 AS found FROM {where}", values))
 
 
 def _lock_institution(tx: Transaction, institution_id: str) -> None:
