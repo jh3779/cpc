@@ -1,0 +1,185 @@
+{
+  "schema_version": "phase1-draft-1",
+  "analysis_id": "analysis-01",
+  "revision": 1,
+  "run_status": "success",
+  "evidence": [
+    {
+      "evidence_id": "ev-ef3e322df5c5",
+      "source_id": "src-01",
+      "path": "backend/Dockerfile",
+      "line_start": 6,
+      "line_end": 6,
+      "type": "run_command",
+      "key": "CMD"
+    },
+    {
+      "evidence_id": "ev-c141ca7f28d0",
+      "source_id": "src-01",
+      "path": "backend/app/main.py",
+      "line_start": 3,
+      "line_end": 3,
+      "type": "server_object",
+      "key": "app"
+    },
+    {
+      "evidence_id": "ev-37742067245f",
+      "source_id": "src-01",
+      "path": "backend/Dockerfile",
+      "line_start": 4,
+      "line_end": 4,
+      "type": "install_command",
+      "key": "RUN"
+    },
+    {
+      "evidence_id": "ev-0ba325c8c369",
+      "source_id": "src-01",
+      "path": "node/package.json",
+      "line_start": 4,
+      "line_end": 4,
+      "type": "run_command",
+      "key": "scripts.start"
+    },
+    {
+      "evidence_id": "ev-9962982634cc",
+      "source_id": "src-01",
+      "path": "node/server.js",
+      "line_start": 3,
+      "line_end": 3,
+      "type": "environment_reference",
+      "key": "PORT"
+    },
+    {
+      "evidence_id": "ev-3048d48c1aba",
+      "source_id": "src-02",
+      "path": "package-lock.json",
+      "line_start": 1,
+      "line_end": 1,
+      "type": "lock_file",
+      "key": null
+    },
+    {
+      "evidence_id": "ev-9075b425cdb4",
+      "source_id": "src-02",
+      "path": "package.json",
+      "line_start": 6,
+      "line_end": 6,
+      "type": "build_command",
+      "key": "scripts.build"
+    },
+    {
+      "evidence_id": "ev-98753eec891e",
+      "source_id": "src-02",
+      "path": "vite.config.js",
+      "line_start": 6,
+      "line_end": 6,
+      "type": "build_setting",
+      "key": "build.outDir"
+    },
+    {
+      "evidence_id": "ev-f8ed29d3d4f7",
+      "source_id": "src-01",
+      "path": "worker/Dockerfile",
+      "line_start": 4,
+      "line_end": 4,
+      "type": "run_command",
+      "key": "ENTRYPOINT"
+    },
+    {
+      "evidence_id": "ev-34befea3e8e0",
+      "source_id": "src-01",
+      "path": "worker/Dockerfile",
+      "line_start": 3,
+      "line_end": 3,
+      "type": "file_copy",
+      "key": "COPY"
+    }
+  ],
+  "services": [
+    {
+      "service_id": "svc-01",
+      "source_id": "src-01",
+      "service_path": "backend",
+      "run_status": "success",
+      "fields": {
+        "entry": {"status": "confirmed", "value": "app.main:app", "candidates": [], "evidence_refs": ["ev-ef3e322df5c5", "ev-c141ca7f28d0"], "reason": null},
+        "port": {
+          "status": "confirmed",
+          "value": {"default": null, "env_name": null, "effective": 8000},
+          "candidates": [],
+          "evidence_refs": ["ev-ef3e322df5c5"],
+          "reason": null
+        },
+        "start_command": {
+          "status": "confirmed",
+          "value": {"argv": ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"], "condition": "docker"},
+          "candidates": [],
+          "evidence_refs": ["ev-ef3e322df5c5"],
+          "reason": null
+        },
+        "build_tool": {"status": "confirmed", "value": "pip", "candidates": [], "evidence_refs": ["ev-37742067245f"], "reason": null},
+        "build_command": {"status": "not_applicable", "value": null, "candidates": [], "evidence_refs": ["ev-37742067245f"], "reason": "install_only"},
+        "output_path": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "no_static_build"},
+        "start_script": {"status": "not_applicable", "value": null, "candidates": [], "evidence_refs": [], "reason": "not_a_script"}
+      }
+    },
+    {
+      "service_id": "svc-02",
+      "source_id": "src-01",
+      "service_path": "node",
+      "run_status": "success",
+      "fields": {
+        "entry": {"status": "confirmed", "value": "server.js", "candidates": [], "evidence_refs": ["ev-0ba325c8c369"], "reason": null},
+        "port": {
+          "status": "candidate",
+          "value": null,
+          "candidates": [{"value": {"default": 3000, "env_name": "PORT", "effective": null}, "evidence_refs": ["ev-9962982634cc"]}],
+          "evidence_refs": [],
+          "reason": "env_default"
+        },
+        "start_command": {
+          "status": "confirmed",
+          "value": {"argv": ["node", "server.js"], "condition": "package_script"},
+          "candidates": [],
+          "evidence_refs": ["ev-0ba325c8c369"],
+          "reason": null
+        },
+        "build_tool": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "no_package_manager_evidence"},
+        "build_command": {"status": "not_applicable", "value": null, "candidates": [], "evidence_refs": ["ev-0ba325c8c369"], "reason": "runs_source_directly"},
+        "output_path": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "no_static_build"},
+        "start_script": {"status": "not_applicable", "value": null, "candidates": [], "evidence_refs": [], "reason": "not_a_script"}
+      }
+    },
+    {
+      "service_id": "svc-03",
+      "source_id": "src-02",
+      "service_path": ".",
+      "run_status": "success",
+      "fields": {
+        "entry": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "no_start_command"},
+        "port": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "no_start_command"},
+        "start_command": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "no_run_command"},
+        "build_tool": {"status": "confirmed", "value": "npm", "candidates": [], "evidence_refs": ["ev-3048d48c1aba"], "reason": null},
+        "build_command": {"status": "confirmed", "value": "npm run build", "candidates": [], "evidence_refs": ["ev-9075b425cdb4"], "reason": null},
+        "start_script": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "no_run_command"},
+        "output_path": {"status": "confirmed", "value": "build-output", "candidates": [], "evidence_refs": ["ev-98753eec891e"], "reason": null}
+      }
+    },
+    {
+      "service_id": "svc-04",
+      "source_id": "src-01",
+      "service_path": "worker",
+      "run_status": "success",
+      "fields": {
+        "entry": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "start_command_unresolved"},
+        "port": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "start_command_unresolved"},
+        "start_command": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": ["ev-f8ed29d3d4f7"], "reason": "dynamic_or_multi_step"},
+        "build_tool": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "no_package_manager_evidence"},
+        "build_command": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "no_build_command"},
+        "output_path": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "no_static_build"},
+        "start_script": {"status": "confirmed", "value": "entrypoint.sh", "candidates": [], "evidence_refs": ["ev-34befea3e8e0", "ev-f8ed29d3d4f7"], "reason": null}
+      }
+    }
+  ],
+  "errors": []
+}
