@@ -8,17 +8,19 @@
 저장할 수 없는 것은 예외를 내고, 호출자는 클라우드를 부르지 않는다: 게이트 통과 표가 아닌 것(지금 발급하는 곳이 없다),
 `github:<번호>`가 아닌 요청자·승인자(로그인을 끈 `owner` 포함), `resources`에 등록되지 않은 자원. `decision_id`는 아직 비운다.
 """
+import argparse
 import json
 import os
 import re
 import sqlite3
+import sys
 import tempfile
 import uuid
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
-from .db import Database, Duplicate, is_deadlock, timestamp
+from .db import ENV_DB, Database, Duplicate, is_deadlock, timestamp
 from .permit import (
     HOLDING_STATES, Permit, PermitCode, PermitKind, PermitRecord, PermitState, StoreResult, _MapStore,
 )
@@ -230,3 +232,41 @@ def void_restored_permits(database: Database, *, now: datetime) -> dict:
         unknown = tx.execute("UPDATE permits SET state = ? WHERE state = ?",
                              (PermitState.UNKNOWN.value, PermitState.CONFIRMED.value))
     return {"expired": expired, "unknown": unknown}
+
+
+def resume_after_restore(database: Database, *, now: datetime) -> int:
+    """복원 정리 뒤, 서비스 제공자가 상태를 확인하고 재개한다(D-123 ⑨). 확인한 복원의 수를 돌려준다.
+
+    확인 전에는 응답 없는 자원을 자동 삭제하지 않는다. 확인한 뒤에도 `now`까지 보낸 만료 알림은 삭제 근거로 쓰지 않는다.
+    복원한 DB에는 백업 뒤의 연장·응답·Discord 연결 변경이 없어서, 그 알림에 답이 없었는지 알 수 없다
+    (`discord_responses_shared`). 재개는 되돌리지 못한다.
+    """
+    if now.tzinfo is None:
+        raise ValueError("시각에는 시간대가 있어야 한다")
+    with database.transaction() as tx:
+        waiting = tx.all("SELECT restored_at FROM db_restores WHERE resumed_at IS NULL" + tx.for_update)
+        if any(now <= datetime.fromisoformat(row["restored_at"]) for row in waiting):
+            raise ValueError("재개 시각은 복원 시각보다 뒤여야 한다")
+        return tx.execute("UPDATE db_restores SET resumed_at = ? WHERE resumed_at IS NULL", (timestamp(now),))
+
+
+def main(argv=None, env=None):
+    env = os.environ if env is None else env
+    parser = argparse.ArgumentParser(prog="python -m server_guard.permit_db")
+    parser.add_argument("command", choices=["resume"], help="DB를 복원한 뒤 상태를 확인하고 자동 삭제를 다시 허용한다")
+    parser.parse_args(argv)
+    url = env.get(ENV_DB, "").strip()
+    if not url:
+        print(f"{ENV_DB}를 설정한다", file=sys.stderr)
+        return 2
+    try:
+        count = resume_after_restore(Database(url), now=datetime.now(timezone.utc))
+    except Exception as error:                                       # 오류 문구에는 DB 주소가 들어갈 수 있어 종류만 남긴다
+        print(f"재개하지 못했다({type(error).__name__})", file=sys.stderr)
+        return 1
+    print(f"재개를 확인한 복원 {count}건")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

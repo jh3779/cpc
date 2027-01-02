@@ -533,7 +533,8 @@ CREATE TABLE permit_resources (
 
 -- 소유자 리뷰 전(D-131 ⑥)
 CREATE TABLE db_restores (
-  restored_at VARCHAR(40) NOT NULL PRIMARY KEY
+  restored_at VARCHAR(40) NOT NULL PRIMARY KEY,
+  resumed_at VARCHAR(40)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE bot_delivery_reports (
