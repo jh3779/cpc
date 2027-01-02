@@ -38,6 +38,7 @@ READS = frozenset({
 })
 _REFUSED_WRITES = frozenset(METHODS) - READS - {"delete", "create_snapshot", "lock_snapshot"}
 _NO_TAGS: Mapping[str, str] = {}
+_REQUEST_TAG = "cleanup-request-id"                       # `ensure_snapshot`이 스냅샷에 붙이는 요청 ID
 _RENEW_BEFORE = timedelta(minutes=1)                      # 읽기 역할은 만료 1분 전부터 새로 맡는다
 
 
@@ -45,8 +46,14 @@ _log = logging.getLogger(__name__)
 
 
 def _boto3_cloud(session: AwsSession) -> Any:
+    """바꾸는 역할의 요청은 SDK가 다시 보내지 않는다. 응답을 잃은 삭제·스냅샷을 다시 보내면 결과를 잘못 읽거나 유료 백업이 둘 생긴다."""
+    from botocore.config import Config
+
     from .boto3_cloud import Boto3Cloud
-    return Boto3Cloud(session.region, session=session.session)
+    cloud = Boto3Cloud(session.region, session=session.session)
+    if not str(session.role_arn).endswith("read"):
+        cloud.ec2 = session.session.client("ec2", config=Config(retries={"total_max_attempts": 1, "mode": "standard"}))
+    return cloud
 
 
 @contextmanager
@@ -105,6 +112,7 @@ class OrgCloud(ClaimingDeletePort):
         self._sts, self._session_name, self._cloud_factory = sts, session_name, cloud_factory
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._backup, self._check_backup, self._backup_checked = backup, check_backup, False
+        self._unsettled: dict[str, str | None] = {}        # 백업을 요청했지만 만들어졌는지 모르는 볼륨 → 그 요청 ID
         self._reader: tuple[AwsSession, Any] | None = None
 
     def __getattr__(self, name: str) -> Any:
@@ -171,7 +179,24 @@ class OrgCloud(ClaimingDeletePort):
 
     # ---- 백업 ----
     def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str:
-        return self._with_backup_role("create_snapshot", volume_id, "volume", lambda cloud, plan_tags: cloud.create_snapshot(volume_id, plan_tags), tags or {})
+        """만들어졌는지 모르는 요청은 이 연결에서 다시 보내지 않는다. 막 만든 스냅샷은 목록에 바로 보이지 않을 수 있어, 「안 보인다」는 만들어지지 않았다는 뜻이 아니다.
+        그 요청의 스냅샷이 목록에 나타나면 결과를 안 것이므로 새 백업을 받는다."""
+        if volume_id in self._unsettled:
+            lost = self._unsettled[volume_id]
+            if lost is None or all(s.tags.get(_REQUEST_TAG) != lost for s in self.list_snapshots(volume_id)):
+                raise CloudTimeout("backup_result_unknown")
+            del self._unsettled[volume_id]
+
+        def create(cloud: Any, plan_tags: dict[str, str]) -> str:
+            self._unsettled[volume_id] = plan_tags.get(_REQUEST_TAG)
+            try:
+                snapshot_id = cloud.create_snapshot(volume_id, plan_tags)
+            except (AccessDenied, NotPermitted, ResourceInUse):                 # 확실히 거절됐다
+                del self._unsettled[volume_id]
+                raise
+            del self._unsettled[volume_id]
+            return snapshot_id
+        return self._with_backup_role("create_snapshot", volume_id, "volume", create, tags or {})
 
     def lock_snapshot(self, snapshot_id: str, days: int) -> None:
         self._with_backup_role("lock_snapshot", snapshot_id, "snapshot", lambda cloud, _tags: cloud.lock_snapshot(snapshot_id, days))

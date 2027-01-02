@@ -174,7 +174,7 @@ def test_a_temporary_comparison_snapshot_in_progress_is_not_waited_for():
     w = World()
     vid = _volume(w)
     w.fake.seed_snapshot(vid, age=timedelta(hours=26))
-    temporary = _in_progress(w, vid, age=timedelta(minutes=1), tags={"env": "test", "purpose": "restore-check"})
+    temporary = _in_progress(w, vid, age=timedelta(minutes=1), tags={"env": "test", "purpose": "restore-check", "provision-id": "check-of-plan-web-1"})
     pipeline, _ = _pipeline(w, vid)
     pipeline.run()
     assert len([s for s in w.fake.list_snapshots(vid) if s.id != temporary]) == 2

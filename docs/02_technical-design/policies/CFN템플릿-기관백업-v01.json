@@ -306,7 +306,7 @@
        "Fn::Join": [
         "",
         [
-         "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"ReadForCheckAndWatch\",\"Effect\":\"Allow\",\"Action\":[\"ec2:DescribeVolumes\",\"ec2:DescribeSnapshots\",\"ec2:DescribeInstances\",\"ec2:DescribeSubnets\",\"ec2:DescribeSecurityGroups\",\"ec2:DescribeLockedSnapshots\",\"ec2:ListVolumesInRecycleBin\",\"cloudtrail:LookupEvents\",\"rbin:ListRules\",\"rbin:GetRule\"],\"Resource\":\"*\"},{\"Sid\":\"ReadThisStacksRolesForConnectionCheck\",\"Effect\":\"Allow\",\"Action\":[\"iam:GetRole\",\"iam:ListRolePolicies\",\"iam:GetRolePolicy\",\"iam:ListAttachedRolePolicies\"],\"Resource\":[\"arn:aws:iam::",
+         "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"ReadForCheckAndWatch\",\"Effect\":\"Allow\",\"Action\":[\"ec2:DescribeVolumes\",\"ec2:DescribeSnapshots\",\"ec2:DescribeInstances\",\"ec2:DescribeSubnets\",\"ec2:DescribeSecurityGroups\",\"ec2:DescribeVpcAttribute\",\"ec2:DescribeLockedSnapshots\",\"ec2:ListVolumesInRecycleBin\",\"cloudtrail:LookupEvents\",\"rbin:ListRules\",\"rbin:GetRule\"],\"Resource\":\"*\"},{\"Sid\":\"ReadThisStacksRolesForConnectionCheck\",\"Effect\":\"Allow\",\"Action\":[\"iam:GetRole\",\"iam:ListRolePolicies\",\"iam:GetRolePolicy\",\"iam:ListAttachedRolePolicies\"],\"Resource\":[\"arn:aws:iam::",
          {
           "Ref": "AWS::AccountId"
          },

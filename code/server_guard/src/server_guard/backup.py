@@ -15,9 +15,13 @@ class BackupStatus:
     check: RestoreCheck | None  # None = 검사를 아직 요청하지 않음
 
 
+TEMP_MARK = "check-of-"      # 검사 역할이 잠깐 만드는 자원의 `provision-id` 값은 이것으로 시작한다(`aws_temps.temp_mark`)
+
+
 def backups_of(cloud: Any, volume_id: str) -> list[Any]:
-    """볼륨의 스냅샷에서 마지막 대조가 잠깐 만드는 것(`source_compare`)을 뺀다. 곧 지워질 스냅샷을 백업으로 고르면 확인한 백업이 바뀐 것처럼 보인다."""
-    return [s for s in cloud.list_snapshots(volume_id) if s.tags.get("purpose") != "restore-check"]
+    """볼륨의 스냅샷에서 마지막 대조가 잠깐 만드는 것(`source_compare`)을 뺀다. 곧 지워질 스냅샷을 백업으로 고르면 확인한 백업이 바뀐 것처럼 보인다.
+    학생이 쓸 수 없는 `provision-id`로만 알아본다. `purpose`로 알아보면 학생이 자기 백업에 그 태그를 붙여 최신 백업을 숨길 수 있다."""
+    return [s for s in cloud.list_snapshots(volume_id) if not s.tags.get("provision-id", "").startswith(TEMP_MARK)]
 
 
 class BackupVerifier:

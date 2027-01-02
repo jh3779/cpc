@@ -9,19 +9,25 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import boto3
 import pytest
+from botocore.awsrequest import AWSResponse
+from botocore.exceptions import ClientError
+from moto import mock_aws
 from test_org_backup import _deployed as deployed_roles
 from test_org_backup import _params as stack_params
 from test_org_deploy_role import allowed
 from test_org_session import ACCT, MINE, OWNER, PLAN, TAGS, THEIRS, Org
 
 from server_guard.backup import BackupVerifier
+from server_guard.aws_session import AwsSession
 from server_guard.backup_lock import LOCK_DAYS, ensure_locked
 from server_guard.executor import ensure_snapshot
 from server_guard.model import ResourceSpec
 from server_guard.org_aws import CheckFinding, OrgAwsError
 from server_guard.org_backup import BackupStackCheck, OrgBackupStack
-from server_guard.port import CloudTimeout, NotPermitted
+from server_guard.org_session import _boto3_cloud
+from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotPermitted
 
 STACK = OrgBackupStack(MINE.account, "subnet-0a1b2c3d", "sg-0a1b2c3d")
 PASSED = BackupStackCheck((), ("backup", "check", "network"))
@@ -210,3 +216,83 @@ def test_a_temporary_comparison_snapshot_is_never_taken_for_the_backup():
     verifier = BackupVerifier(o.w.fake, o.w.clock.now)
     assert verifier.status(o.vid).snapshot_id == sid
     assert verifier.request(o.vid, snapshot_id=temporary) is None
+
+
+def test_a_backup_a_student_marked_as_temporary_is_still_the_backup():
+    """`purpose`는 학생이 자기 스냅샷에 붙일 수 있다. 그 표시로 최신 백업을 숨기면 옛 백업으로 판단한다."""
+    o = Backed()
+    ensure_snapshot(o.cloud, o.vid, "bk-1")
+    o.w.clock.advance(o.w.fake.snapshot_delay)
+    newest = ensure_snapshot(o.cloud, o.vid, "bk-2")
+    o.w.clock.advance(o.w.fake.snapshot_delay)
+    o.w.fake.set_tag(newest, "purpose", "restore-check")
+    assert BackupVerifier(o.w.fake, o.w.clock.now).status(o.vid).snapshot_id == newest
+
+
+@pytest.mark.parametrize("error", [ConnectionResetError("x"), CloudTimeout("x"), CloudUnavailable("InternalError")])
+def test_a_backup_that_may_exist_is_not_asked_for_again(error):
+    """만들었지만 답을 잃었고 목록에도 아직 보이지 않는다. 다시 요청하면 유료 백업이 둘 생긴다."""
+    o = Backed()
+    sent = []
+
+    def lost(*args):
+        sent.append(args)
+        raise error
+    o.w.fake.create_snapshot = lost
+    for _ in range(2):
+        with pytest.raises(CloudTimeout):
+            ensure_snapshot(o.cloud, o.vid, "bk-1")
+    assert len(sent) == 1
+
+
+def test_a_backup_that_shows_up_later_is_used_and_ends_the_wait():
+    o, sent = Backed(), []
+    make, see = o.w.fake.create_snapshot, o.w.fake.list_snapshots
+
+    def lost(*args):
+        sent.append(make(*args))
+        raise ConnectionResetError("x")
+    o.w.fake.create_snapshot, o.w.fake.list_snapshots = lost, lambda _vid: []          # 만들어졌지만 답도 없고 목록에도 아직 없다
+    with pytest.raises(CloudTimeout):
+        ensure_snapshot(o.cloud, o.vid, "bk-1")
+    with pytest.raises(CloudTimeout):
+        ensure_snapshot(o.cloud, o.vid, "bk-2")                                        # 요청 번호가 바뀌어도 같은 볼륨이면 기다린다
+    assert len(sent) == 1
+    o.w.fake.create_snapshot, o.w.fake.list_snapshots = make, see
+    assert ensure_snapshot(o.cloud, o.vid, "bk-1") == sent[0]
+    assert ensure_snapshot(o.cloud, o.vid, "bk-2") != sent[0]
+
+
+@pytest.mark.parametrize("refused", [AccessDenied("x"), NotPermitted("x")])
+def test_a_refused_backup_can_be_asked_for_again(refused):
+    o = Backed()
+    make = o.w.fake.create_snapshot
+
+    def deny(*_args):
+        raise refused
+    o.w.fake.create_snapshot = deny
+    with pytest.raises(type(refused)):
+        o.cloud.create_snapshot(o.vid, {"env": "test"})
+    o.w.fake.create_snapshot = make
+    first = o.cloud.create_snapshot(o.vid, {"env": "test"})
+    assert o.cloud.create_snapshot(o.vid, {"env": "test"}) != first                # 성공한 뒤의 새 백업도 막지 않는다
+
+
+@pytest.mark.parametrize("purpose, retried", [("backup", False), ("delete", False), ("read", True)])
+def test_the_sdk_sends_a_change_only_once(purpose, retried):
+    sent = []
+
+    class Raw:
+        def stream(self, *_a, **_k):
+            yield b"<Response><Errors><Error><Code>InternalError</Code><Message>x</Message></Error></Errors></Response>"
+
+    def fails(request, **_kw):
+        sent.append(1)
+        return AWSResponse(request.url, 500, {}, Raw())
+    with mock_aws():
+        session = boto3.Session(region_name="ap-northeast-2")
+        ec2 = _boto3_cloud(AwsSession(session, "ap-northeast-2", role_arn=f"arn:aws:iam::{ACCT}:role/cpc-{purpose}")).ec2
+        ec2.meta.events.register_first("before-send.ec2.CreateSnapshot", fails)
+        with pytest.raises(ClientError):
+            ec2.create_snapshot(VolumeId="vol-0a1b2c3d")
+    assert (len(sent) > 1) is retried

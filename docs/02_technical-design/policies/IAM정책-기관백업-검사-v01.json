@@ -10,6 +10,7 @@
         "ec2:DescribeInstances",
         "ec2:DescribeSubnets",
         "ec2:DescribeSecurityGroups",
+        "ec2:DescribeVpcAttribute",
         "ec2:DescribeLockedSnapshots",
         "ec2:ListVolumesInRecycleBin",
         "cloudtrail:LookupEvents",

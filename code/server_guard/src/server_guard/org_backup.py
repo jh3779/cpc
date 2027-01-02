@@ -148,14 +148,18 @@ def _role(iam: Any, stack: OrgBackupStack, purpose: str, expected: dict[str, Any
 
 
 def _network(ec2: Any, stack: OrgBackupStack) -> tuple[list[CheckFinding], bool]:
-    """서브넷과 보안 그룹이 같은 VPC에 있고 닫혀 있는가. 임시 서버를 만들기 직전에도 포트가 보안 그룹을 다시 본다."""
+    """서브넷과 보안 그룹이 같은 VPC에 있고 닫혀 있는가. AWS의 기본 DNS로 가는 질의는 보안 그룹이 막지 못하므로 VPC의 DNS도 꺼져 있어야 한다.
+    임시 서버를 만들기 직전에도 포트가 보안 그룹을 다시 본다."""
     from .restore_port_aws import closed_group                          # 포트는 복원 검사를 쓸 때만 필요하다
     try:
         (subnet,) = ec2.describe_subnets(SubnetIds=[stack.subnet_id])["Subnets"]
         (group,) = ec2.describe_security_groups(GroupIds=[stack.security_group_id])["SecurityGroups"]
+        dns = [ec2.describe_vpc_attribute(VpcId=subnet["VpcId"], Attribute=name)[answer]["Value"]
+               for name, answer in (("enableDnsSupport", "EnableDnsSupport"), ("enableDnsHostnames", "EnableDnsHostnames"))]
         problems = [text for bad, text in (
             (subnet["VpcId"] != group["VpcId"], "서브넷과 보안 그룹이 다른 VPC에 있다"),
             (subnet["MapPublicIpOnLaunch"] is not False, "서브넷이 공인 IP를 자동으로 붙인다"),
+            (dns != [False, False], "검사용 VPC의 DNS가 켜져 있다"),
             (not closed_group(group), "검사 서버의 보안 그룹이 열려 있다")) if bad]
     except ClientError as exc:
         code = str(exc.response.get("Error", {}).get("Code", "unknown"))

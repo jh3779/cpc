@@ -49,12 +49,18 @@ class World:
     def __init__(self) -> None:
         self.ec2 = boto3.client("ec2", region_name="ap-northeast-2")
         vpc = self.ec2.create_vpc(CidrBlock="10.255.255.0/28")["Vpc"]["VpcId"]
+        self.vpc = vpc
+        self.dns(support=False, hostnames=False)
         self.subnet = self.ec2.create_subnet(VpcId=vpc, CidrBlock="10.255.255.0/28")["Subnet"]["SubnetId"]
         self.group = self.ec2.create_security_group(GroupName="checker", Description="x", VpcId=vpc)["GroupId"]
         self.ec2.revoke_security_group_egress(GroupId=self.group, IpPermissions=[{"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}])
         self.ec2.authorize_security_group_egress(GroupId=self.group, IpPermissions=[{"IpProtocol": "-1", "IpRanges": [{"CidrIp": "127.0.0.1/32"}]}])
         self.roles, self.inline = _deployed(_params(self.subnet, self.group))
         self.sts, self.iam_options = FakeSts(), {}
+
+    def dns(self, **values):
+        for name, on in values.items():
+            self.ec2.modify_vpc_attribute(VpcId=self.vpc, **{f"EnableDns{name.title()}": {"Value": on}})
 
     def check(self, **over):
         self.iam = FakeIam(self.roles, inline=self.inline, **self.iam_options)
@@ -136,7 +142,7 @@ def test_the_check_role_may_make_every_call_the_check_makes(world):
     assert len(calls) == 8
     assert all(allowed(policy, action, f"arn:aws:iam::{ACCT}:role/{role}", ctx) for action, role in calls)
     assert not any(allowed(policy, action, f"arn:aws:iam::{ACCT}:role/{other}", ctx) for action, _ in calls for other in ("cpc-read", "cpc-delete", "admin"))
-    assert all(allowed(policy, a, "*", ctx) for a in ("ec2:DescribeSubnets", "ec2:DescribeSecurityGroups"))
+    assert all(allowed(policy, a, "*", ctx) for a in ("ec2:DescribeSubnets", "ec2:DescribeSecurityGroups", "ec2:DescribeVpcAttribute"))
 
 
 def test_the_check_session_cannot_change_what_another_plan_owns(world):
@@ -207,6 +213,23 @@ def test_a_subnet_that_gives_public_addresses_or_sits_elsewhere_is_found(world):
     assert world.codes(subnet_id=other) == {("network_open", None)}
 
 
+@pytest.mark.parametrize("name", ["support", "hostnames"])
+def test_a_network_with_dns_turned_on_is_found(world, name):
+    """AWS의 기본 DNS로 가는 질의는 보안 그룹이 막지 못한다."""
+    world.dns(**{name: True})
+    assert world.codes() == {("network_open", None)}
+
+
+@pytest.mark.parametrize("answer", [{}, {"EnableDnsSupport": {}}, ClientError({"Error": {"Code": "UnauthorizedOperation", "Message": EXT}}, "op")])
+def test_dns_settings_that_cannot_be_read_are_not_a_pass(world, answer):
+    def unread(**_kw):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    world.ec2.describe_vpc_attribute = unread
+    assert world.codes() == {("network_unreadable", None)}
+
+
 def test_an_unreadable_network_is_not_a_pass(world):
     world.ec2 = type("Ec2", (), {"describe_subnets": lambda self, **kw: {}})()
     assert world.codes(subnet_id=world.subnet) == {("network_unreadable", None)}
@@ -253,6 +276,7 @@ def test_the_broker_policy_and_the_trust_accept_what_the_product_sends(world):
         tags = {t["Key"]: t["Value"] for t in call["Tags"]}
         ctx = {**{f"aws:RequestTag/{k}": v for k, v in tags.items()}, "aws:TagKeys": list(tags), "sts:ExternalId": call["ExternalId"]}
         trust = world.roles[call["RoleArn"].rsplit("/")[-1]]["AssumeRolePolicyDocument"]
+        assert all(st["Principal"] == {"AWS": BROKER} for st in trust["Statement"])     # `allowed`는 누가 맡는지를 보지 않는다
         for action in ("sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"):
             assert allowed(_broker(), action, call["RoleArn"], ctx), action
             assert allowed({"Statement": [{**st, "Resource": "*"} for st in trust["Statement"]]}, action, "*", ctx), action
