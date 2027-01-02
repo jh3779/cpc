@@ -1,4 +1,4 @@
-"""웹 GitHub 로그인(GitHub App의 사용자 인증) — 허용 목록에 든 사람만, 자기 계획만.
+"""웹 GitHub 로그인(GitHub App의 사용자 인증) — 허용 목록에 든 사람과 기관 회원만, 자기 계획만.
 
 `SERVER_GUARD_WEB_AUTH=github`일 때만 켠다(기본 꺼짐 = 로컬 단일 사용자 동작 그대로). 켜면 아래가 모두 있어야 하고, 하나라도
 없거나 형식이 틀리면 **서버를 시작하지 않는다**: 앱의 Client ID·Client secret, 허용할 GitHub 숫자 ID 목록, 공개 주소, 기록 DB(파일이나 공용 DB).
@@ -12,6 +12,8 @@
 - `SERVER_GUARD_DB`(공용 DB 주소)가 있으면 사용자·로그인 시도·세션·계획 주인을 **공용 DB에만** 적고 읽는다. 공용 DB에 닿지 못해도
   파일로 넘어가지 않고 거부한다. 파일의 세션은 옮기지 않으므로 모두 다시 로그인한다(D-131 ⑤). 이때 `SERVER_GUARD_WEB_DB`는 없어도 된다.
   파일 설정도 함께 주면 켤 때 옮기지 않은 계획이 있는지, 파일로 되돌렸던 적이 있는지 본다. 파일 설정이 없으면 둘 다 알 수 없다.
+- 공용 DB가 있으면 활성 기관 회원도 로그인한다(#603). 회원인지는 요청마다 세션을 확인한 **뒤에** 한 번 읽는다(허용 목록에 든 사람은 읽지
+  않는다). 회원이 쓸 수 있는 범위(`User.reach`)는 `member_reach`가 정하고 `api`가 경로마다 막는다.
 """
 from __future__ import annotations
 
@@ -30,10 +32,11 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
 from .db import ENV_DB, Database
 from .login_store import SharedLogins
+from .member_reach import ALL, MemberReach
 from .plan_owner_store import PlanOwnerRefused, SharedPlanOwners
 from .web_history import ENV_AUTH, ENV_WEB_DB
 
@@ -100,19 +103,24 @@ class GitHubError(RuntimeError):
 
 
 class LoginFailed(RuntimeError):
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, token: str | None = None):
         super().__init__(reason)
-        self.reason = reason                                          # 화면에 그대로 보내는 짧은 코드(failed | denied)
+        self.reason = reason                                          # 화면에 그대로 보내는 짧은 코드(failed | denied | 초대로 가입하지 못한 이유)
+        self.token = token                                            # 가입은 못 했지만 이미 쓰던 사람이라 로그인은 됐다 — 새 세션 값
 
 
 @dataclass(frozen=True)
 class User:
     github_id: int
     login: str
+    reach: str = ALL                                                  # 쓸 수 있는 범위(`member_reach`)
 
     @property
     def approver(self) -> str:
         return f"github:{self.github_id}"
+
+
+Join = Callable[[int, str], "str | None"]                             # (GitHub 숫자 ID, 계정 이름)으로 가입시킨다. 못 했으면 이유 코드
 
 
 class GitHubClient(Protocol):
@@ -215,14 +223,14 @@ class _FileLogins:
 class WebAuth:
     def __init__(self, *, enabled: bool, db_path: Path | None = None, client_id: str = "", allowed: frozenset[int] = frozenset(),
                  public_url: str = "", github: GitHubClient | None = None, plans: SharedPlanOwners | None = None,
-                 logins: SharedLogins | None = None):
+                 logins: SharedLogins | None = None, reach: Callable[[int], str | None] | None = None):
         self.enabled, self.path, self.client_id, self.allowed, self.public_url, self.github = enabled, db_path, client_id, allowed, public_url, github
         self._gh_tokens: dict[str, tuple[str, int, datetime]] = {}   # 세션 해시 → (GitHub 토큰, 숫자 ID, 세션 만료 시각) — 메모리에만(D-092 초안)
         self._gh_lock = threading.Lock()
-        self._plans = plans
+        self._plans, self._member_reach = plans, reach
         self._shared_logins, self._file_logins = logins, _FileLogins(self._run)
         self._settling, self._settled = threading.Lock(), False
-        self._pkce: dict[str, tuple[str, datetime]] = {}
+        self._pkce: dict[str, tuple[str, datetime, Join | None]] = {}   # state 해시 → (검증값, 만료 시각, 초대로 시작했으면 가입시키는 함수)
         self.idle_timeout = timedelta(minutes=30)
         if not enabled:
             return
@@ -292,18 +300,18 @@ class WebAuth:
         shared = env.get(ENV_DB, "").strip()
         if not db and not shared:
             raise AuthConfigError(f"로그인을 켜면 {ENV_WEB_DB}(세션·계획 주인을 둘 파일)나 {ENV_DB}(공용 DB 주소)가 필요하다")
-        plans = logins = None
+        plans = logins = reach = None
         if shared:
             try:
                 database = Database(shared)
             except Exception as exc:
                 raise AuthConfigError(f"{ENV_DB}가 올바르지 않다({type(exc).__name__})") from None
-            plans, logins = SharedPlanOwners(database), SharedLogins(database)
+            plans, logins, reach = SharedPlanOwners(database), SharedLogins(database), MemberReach(database)
         idle = env.get("SERVER_GUARD_IDLE_SECONDS")                   # 옛 세션은 로그인 정보를 처음 쓰기 직전에 지운다. 틀린 설정은 그 전에 여기서 거른다
         if idle and (not idle.isascii() or not idle.isdecimal() or not 0 < int(idle) <= SESSION_TTL.total_seconds()):
             raise AuthConfigError("invalid idle timeout")
         auth = cls(enabled=True, db_path=Path(db).expanduser() if db else None, client_id=client_id, allowed=frozenset(int(p) for p in parts), public_url=public,
-                   github=github or UrllibGitHub(client_id, secret), plans=plans, logins=logins)
+                   github=github or UrllibGitHub(client_id, secret), plans=plans, logins=logins, reach=reach)
         if idle:
             auth.idle_timeout = timedelta(seconds=int(idle))
         return auth
@@ -349,8 +357,9 @@ class WebAuth:
             raise AuthStoreError(type(exc).__name__) from None
 
     # ---- 로그인 ----
-    def start_login(self) -> tuple[str, str]:
-        """state와 승인 주소를 만든다. PKCE 검증값은 같은 프로세스에서 한 번만 교환한다."""
+    def start_login(self, join: Join | None = None) -> tuple[str, str]:
+        """state와 승인 주소를 만든다. PKCE 검증값은 같은 프로세스에서 한 번만 교환한다.
+        `join`은 GitHub 확인이 끝난 뒤 한 번 부른다. 적은 이름과 동의도 검증값처럼 이 프로세스의 메모리에만 있다."""
         state = secrets.token_urlsafe(32)
         expires = _now() + STATE_TTL
         self._logins(lambda logins: logins.add_state(_hash(state), expires, _now()))
@@ -358,13 +367,14 @@ class WebAuth:
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         with self._gh_lock:
             self._pkce = {k: v for k, v in self._pkce.items() if v[1] > _now()}
-            self._pkce[_hash(state)] = (verifier, expires)
+            self._pkce[_hash(state)] = (verifier, expires, join)
         query = urllib.parse.urlencode({"code_challenge": challenge, "code_challenge_method": "S256",
                                         "client_id": self.client_id, "redirect_uri": self.callback_url, "state": state, "allow_signup": "false"})
         return state, f"{AUTHORIZE_URL}?{query}"
 
     def finish_login(self, code: str, state: str, cookie_state: str, *, previous: str | None = None) -> tuple[User, str]:
-        """콜백 처리. 성공하면 (사용자, 새 세션 값). 실패는 `LoginFailed`(세션을 만들지 않는다)."""
+        """콜백 처리. 성공하면 (사용자, 새 세션 값). 실패는 `LoginFailed`다. 세션은 만들지 않는다. 다만 초대로 가입하지 못한 사람이 이미
+        회원이거나 허용 목록에 있으면 로그인은 시키고 `LoginFailed.token`에 세션 값을 싣는다."""
         if not code or not state or not cookie_state or not secrets.compare_digest(state.encode(), cookie_state.encode()):
             raise LoginFailed("failed")
         expires_at = self._logins(lambda logins: logins.take_state(_hash(state)))
@@ -380,8 +390,13 @@ class WebAuth:
             uid, login = self.github.user(gh_token)
         except GitHubError:
             raise LoginFailed("failed") from None
-        if uid not in self.allowed:
-            raise LoginFailed("denied")
+        try:
+            notice = proof[2](uid, login) if proof[2] else None
+        except Exception as exc:                                     # 드라이버 문구에는 접속 정보가 들어 있을 수 있다
+            raise AuthStoreError(type(exc).__name__) from None
+        reach = self._reach(uid)
+        if reach is None:
+            raise LoginFailed(notice or "denied")
         token = secrets.token_urlsafe(32)
         now = _now()
         self._logins(lambda logins: logins.save(_hash(token), _hash(previous or ""), uid, login, now, now + SESSION_TTL))
@@ -390,24 +405,42 @@ class WebAuth:
                 self._gh_tokens.pop(_hash(previous), None)
             self._gh_tokens[_hash(token)] = (gh_token, uid, now + SESSION_TTL)   # 메모리에만 — DB에는 세션 해시만 있다
         self._purge_tokens()
-        return User(uid, login), token
+        if notice:
+            raise LoginFailed(notice, token)
+        return User(uid, login, reach), token
+
+    def _reach(self, uid: int) -> str | None:
+        """이 사람이 쓸 수 있는 범위. 허용 목록에도 없고 활성 회원도 아니면 None."""
+        if uid in self.allowed:
+            return ALL
+        if self._member_reach is None:
+            return None
+        try:
+            return self._member_reach(uid)
+        except Exception as exc:                                     # 드라이버 문구에는 접속 정보가 들어 있을 수 있다
+            raise AuthStoreError(type(exc).__name__) from None
 
     def _purge_tokens(self) -> None:
         """만료된 세션·허용 목록에서 빠진 사람의 GitHub 토큰을 **모두** 지운다 — 그 세션으로 다시 요청하지 않아도 남지 않게(#227 리뷰).
-        로그인·세션 확인·토큰 조회·로그아웃 때마다 부른다(메모리 사전 한 번 훑기)."""
-        now = _now()
+        로그인·세션 확인·토큰 조회·로그아웃 때마다 부른다(메모리 사전 한 번 훑기).
+        기관 회원도 로그인하는 서버에서는 만료만 본다 — 회원인지는 DB에 물어야 해서, 회원이 아니게 된 사람의 토큰은 `revoke_user`나 그 사람의
+        다음 요청 때 지운다. 그 전에도 그 사람의 요청은 막혀 토큰을 쓸 수 없다."""
+        now, only_allowed = _now(), self._member_reach is None
         with self._gh_lock:
-            for key in [k for k, (_, uid, expires) in self._gh_tokens.items() if expires <= now or uid not in self.allowed]:
+            for key in [k for k, (_, uid, expires) in self._gh_tokens.items() if expires <= now or (only_allowed and uid not in self.allowed)]:
                 del self._gh_tokens[key]
 
     def user_for(self, token: str | None) -> User | None:
-        """세션 값의 사용자. 없거나 만료됐거나 허용 목록에서 빠졌으면 None. DB를 못 읽으면 `AuthStoreError`."""
+        """세션 값의 사용자. 없거나 만료됐거나, 허용 목록에도 없고 활성 회원도 아니면 None. DB를 못 읽으면 `AuthStoreError`."""
         self._purge_tokens()
         if not token:
             return None
         key = _hash(token)
         found = self._logins(lambda logins: logins.use(key, self._valid, _now))
-        user = User(*found) if found else None
+        reach = self._reach(found[0]) if found else None              # 세션 행을 잠근 트랜잭션 안에서 다른 연결로 읽지 않는다
+        user = User(*found, reach) if found and reach else None
+        if found and user is None:
+            self._logins(lambda logins: logins.remove(key))
         if user is None:
             with self._gh_lock:
                 self._gh_tokens.pop(key, None)
@@ -420,7 +453,7 @@ class WebAuth:
             self._gh_tokens = {k: v for k, v in self._gh_tokens.items() if v[1] != uid}
 
     def github_token_for(self, token: str | None) -> str | None:
-        """세션의 GitHub 토큰(메모리). 세션이 없거나 만료됐거나 허용 목록에서 빠졌으면 지우고 None. 로그인을 끈 서버는 늘 None."""
+        """세션의 GitHub 토큰(메모리). `user_for`가 None인 세션이면 지우고 None. 로그인을 끈 서버는 늘 None."""
         if not self.enabled or not token:
             return None
         key = _hash(token)
@@ -468,7 +501,7 @@ class WebAuth:
             raise AuthStoreError(type(exc).__name__) from None
 
     def _valid(self, uid: int, expires_at: str, seen_at: str | None, now: datetime) -> bool:
-        return (uid in self.allowed and datetime.fromisoformat(expires_at) > now
+        return (datetime.fromisoformat(expires_at) > now
                 and bool(seen_at) and datetime.fromisoformat(seen_at) + self.idle_timeout > now)
 
     def session_member(self, token: str | None) -> int | None:
@@ -476,7 +509,7 @@ class WebAuth:
         if not token:
             return None
         row = self._logins(lambda logins: logins.peek(_hash(token)))
-        return row[0] if row and self._valid(*row, _now()) else None
+        return row[0] if row and self._valid(*row, _now()) and self._reach(row[0]) else None
 
 
 def require_login_for_public_address(env: Mapping[str, str]) -> None:
