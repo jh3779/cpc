@@ -107,6 +107,12 @@ def test_an_argument_that_the_program_does_not_use_is_not_a_port(tmp_path, progr
     ("node", "server.js", "app.listen(process.env.PORT || process.argv[3] || 4000);\n", [9000]),
     ("python", "app.py", 'app.run(port=int(os.environ.get("PORT", args.port)))\n', [9000]),
     ("python", "app.py", 'app.run(port=int(os.environ.get("PORT") or args.port or 4000))\n', [9000, 4000]),
+    ("python", "app.py", 'app.run(port=int(os.getenv("PORT", args.port) or 4000))\n', [9000, 4000]),
+    ("python", "app.py", 'app.run(port=int(os.environ.get("PORT", default=args.port)))\n', [9000]),
+    ("python", "app.py", 'PORT = os.getenv("PORT", args.port)\napp.run(port=int(PORT or 4000))\n', [9000]),
+    ("node", "server.js", "const PORT = process.env.PORT\n  || args.port;\napp.listen(PORT);\n", [9000]),
+    ("node", "server.js", "const PORT = Number(process.env.PORT // 배포할 때\n  || args.port);\napp.listen(PORT);\n", [9000]),
+    ("node", "server.js", "app.listen(process.env.PORT /* 배포 */ || args.port);\n", [9000]),
     ("node", "server.js", "app.listen(3000);\nadmin.listen(args.port);\n", [9000, 3000])])
 def test_an_argument_that_the_program_may_use_stays_a_candidate(tmp_path, program, name, code, values):
     """인자가 포트까지 이어지는지는 확인하지 않으므로 확정하지 않는다. 쓰일 수 있으면 버리지도 않는다."""
@@ -118,6 +124,11 @@ def test_an_argument_that_the_program_may_use_stays_a_candidate(tmp_path, progra
     ("server.js", "const PORT = parseInt(process.env.PORT, 10);\napp.listen(PORT);\n", "env_dynamic"), ("server.js", "app.listen(+process.env['PORT'] || 4000);\n", "env_default"),
     ("server.js", 'app.listen(Number(process.env.PORT ?? "4000"));\n', "env_default"), ("server.js", "app.listen(parseInt(process.env.PORT || '4000', 10));\n", "env_default"),
     ("app.py", 'PORT = int(os.getenv("PORT", "4000"))\napp.run(port=PORT)\n', "env_default"), ("app.py", 'app.run(port=int(os.environ.get("PORT") or 4000))\n', "env_default"),
+    ("server.js", "app.listen(Number(process.env.PORT || 4000 /* fallback */));\n", "env_default"), ("server.js", "app.listen(process.env.PORT || /* 기본 */ 4000);\n", "env_default"),
+    ("server.js", "app.listen(\n  process.env.PORT || // 기본\n  4000,\n);\n", "env_default"), ("server.js", "const PORT = process.env.PORT\n  || 4000;\napp.listen(PORT);\n", "env_default"),
+    ("server.js", "const PORT = process.env.PORT || 4000, HOST = '0.0.0.0';\napp.listen(PORT, HOST);\n", "env_default"),
+    ("server.js", "const PORT = process.env.PORT // 기본 없음\napp.listen(PORT);\n", "env_dynamic"),
+    ("app.py", 'app.run(port=int(os.getenv("PORT", "4000") or 4000))\n', "env_default"), ("app.py", 'app.run(port=int(os.environ.get("PORT", default=4000)))\n', "env_default"),
     ("app.py", 'app.run(port=os.environ["PORT"])\n', "env_dynamic")])
 def test_an_argument_is_dropped_when_the_environment_alone_sets_the_port(tmp_path, name, code, reason):
     _, port = _run(_repo(tmp_path, {name: code}), _start("node" if name.endswith(".js") else "python", name, "--port", "9000"))

@@ -39,6 +39,7 @@ _NODE_EVAL = frozenset({"-e", "--eval", "-p", "--print"})
 _C_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`', re.S)
 _PROFILE_OPTION = re.compile(r"(?:--|-D)spring\.profiles\.(?:active|include)=(.+)")
 _ONLY_ENVIRONMENT = re.compile(r"""(?:(?:Number|parseInt)\(\s*|\+)?process\.env(?:\.\w+|\[\s*["'`]\w+["'`]\s*\])\s*\)?(?:\s*(?:\|\||\?\?)\s*(?:\d+|"\d+"|'\d+'))?\s*(?:,\s*10\s*)?\)?""")
+_JS_CONTINUES = tuple("|&?:.+-*/%<>=!(")
 Finding = tuple[str, int | None, list[dict[str, Any]]]           # (literal|default|env|dynamic, 숫자, 근거)
 
 
@@ -85,6 +86,11 @@ class _Reader:
 def _mask_noise(text: str) -> str:
     """C 계열 주석·문자열을 같은 길이의 공백으로 바꾼다(줄 번호와 위치는 그대로)."""
     return _C_NOISE.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)), text)
+
+
+def _without_comments(text: str) -> str:
+    """C 계열 주석만 같은 길이의 공백으로 바꾼다. 문자열은 그대로 둔다."""
+    return _C_NOISE.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)) if match.group(0).startswith("/") else match.group(0), text)
 
 
 def _line_of(text: str, offset: int) -> int:
@@ -434,13 +440,26 @@ def _js_declaration(code: str, name: str, used_at: int) -> re.Match | None:
     return declared
 
 
+def _js_value_end(code: str, start: int) -> int:
+    """선언한 값의 식이 끝나는 자리. 괄호 안이거나 앞뒤에 연산자가 있으면 다음 줄까지 이어진다."""
+    depth = 0
+    for at in range(start, len(code)):
+        character = code[at]
+        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(character, 0)
+        if depth < 0 or depth == 0 and character in ";,":
+            return at
+        if character == "\n" and depth == 0 and code[start:at].rstrip()[-1:] not in _JS_CONTINUES and code[at:].lstrip()[:1] not in _JS_CONTINUES:
+            return at
+    return len(code)
+
+
 def _js_ports(text: str, path: str) -> list[Finding]:
     return [_js_value(expression, original, [evidence(path, line)]) for expression, original, line in _js_sites(text)]
 
 
 def _js_sites(text: str) -> list[tuple[str, str, int]]:
-    """`.listen(…)`에 준 포트 식의 (주석·문자열을 가린 식, 원문, 줄)."""
-    code, found = _mask_noise(text), []
+    """`.listen(…)`에 준 포트 식의 (주석·문자열을 가린 식, 주석만 가린 식, 줄)."""
+    code, plain, found = _mask_noise(text), _without_comments(text), []
     for call in re.finditer(r"\.listen\s*\(", code):
         depth, end = 0, call.end()
         while end < len(code) and not (depth == 0 and code[end] in ",)"):
@@ -461,8 +480,8 @@ def _js_sites(text: str) -> list[tuple[str, str, int]]:
             declared = _js_declaration(code, expression, call.start())
             if declared:
                 start, line = declared.start(1), _line_of(text, declared.start(1))
-                expression = declared.group(1).strip()
-        found.append((expression, text[start:start + len(expression)], line))
+                expression = code[start:_js_value_end(code, start)].strip()
+        found.append((expression, plain[start:start + len(expression)], line))
     return found
 
 
@@ -471,7 +490,7 @@ def _is_environment(node: ast.expr) -> tuple[bool, ast.expr | None]:
     if isinstance(node, ast.Subscript):
         return ast.unparse(node.value) in ("os.environ", "environ"), None
     if isinstance(node, ast.Call) and ast.unparse(node.func) in ("os.getenv", "getenv", "os.environ.get", "environ.get"):
-        return True, node.args[1] if len(node.args) > 1 else None
+        return True, next(iter([*node.args[1:], *(given.value for given in node.keywords if given.arg == "default")]), None)
     return False, None
 
 
@@ -624,14 +643,18 @@ def _ignores_arguments(text: str, source: str) -> bool:
 
 
 def _only_environment(node: ast.expr, assigned: dict[str, ast.expr], depth: int = 0) -> bool:
-    if isinstance(node, ast.Call) and ast.unparse(node.func) == "int" and node.args:
-        return _only_environment(node.args[0], assigned, depth)
-    if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
-        return len(node.values) == 2 and _is_environment(node.values[0])[0] and isinstance(node.values[1], ast.Constant)
-    if isinstance(node, ast.Name) and depth == 0 and node.id in assigned:
-        return _only_environment(assigned[node.id], assigned, 1)
-    environment, default = _is_environment(node)
-    return isinstance(node, ast.Constant) or environment and (default is None or isinstance(default, ast.Constant))
+    """숫자·문자열, 환경변수 읽기와 그것들을 잇는 `or`·`int()`만으로 된 식인지. 모르는 것이 하나라도 있으면 거짓이다."""
+    if isinstance(node, ast.Name):
+        return depth == 0 and node.id in assigned and _only_environment(assigned[node.id], assigned, 1)
+    if isinstance(node, ast.BoolOp):
+        parts = node.values
+    elif isinstance(node, ast.Call) and (ast.unparse(node.func) == "int" or _is_environment(node)[0]):
+        parts = [*node.args, *(given.value for given in node.keywords)]
+    elif isinstance(node, ast.Subscript) and _is_environment(node)[0]:
+        parts = [node.slice]
+    else:
+        return isinstance(node, ast.Constant)
+    return all(_only_environment(part, assigned, depth) for part in parts)
 
 
 def _port(reader: _Reader, argv: list[str], proof: list, source: str, remapped: bool) -> dict[str, Any]:
