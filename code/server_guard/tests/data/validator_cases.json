@@ -2142,6 +2142,40 @@
           "question_count": 1
         }
       },
+      "other_service_variant": {
+        "title": "다른 서비스의 기술 분석만 실패한 경우에도 유형 질문 유지",
+        "inherit": "T63.input",
+        "technology_result": {
+          "run_status": "partial_failure",
+          "services": [
+            {"service_id": "svc-01", "run_status": "success", "errors": []},
+            {
+              "service_id": "svc-02",
+              "run_status": "partial_failure",
+              "errors": [
+                {
+                  "code": "role_failed",
+                  "module": "technology",
+                  "target_type": "service",
+                  "target_id": "svc-02",
+                  "path": null,
+                  "retryable": true
+                }
+              ]
+            }
+          ]
+        },
+        "expected": {
+          "validator_input_run_status": "success",
+          "service_run_status": "success",
+          "overall_run_status": "partial_failure",
+          "technology_retry": false,
+          "retry_service_ids": ["svc-02"],
+          "question_ids": ["svc-01:role"],
+          "question_field": "role",
+          "question_count": 1
+        }
+      },
       "scope": "service"
     },
     {
