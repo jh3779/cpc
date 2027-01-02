@@ -1,7 +1,7 @@
 import { Link } from 'react-router'
-import { useAuth } from '../../hooks/useAuth'
-import { apiUrl } from '../../lib/apiClient'
-import { GITHUB_PATH } from '../../lib/githubPath'
+import { useAuth } from './useAuth'
+import { apiUrl } from '../lib/apiClient'
+import { GITHUB_PATH } from '../lib/githubPath'
 
 function GitHubMark() {
   return (
