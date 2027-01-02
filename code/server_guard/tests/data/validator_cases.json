@@ -804,7 +804,7 @@
         "runtime_refs": ["ev-start"],
         "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
-      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "expected": {"error": "unknown_question", "question_id": "svc-01:needs.db", "revision_delta": 0},
       "scope": "answer"
     },
     {
@@ -822,7 +822,7 @@
         "runtime_refs": ["ev-start"],
         "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
-      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "expected": {"error": "unknown_question", "question_id": "svc-01:needs.db", "revision_delta": 0},
       "scope": "answer"
     },
     {
@@ -847,7 +847,7 @@
           {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
         ]
       },
-      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "expected": {"error": "unknown_question", "question_id": "svc-01:design_datastore", "revision_delta": 0},
       "scope": "answer"
     },
     {
@@ -1088,7 +1088,7 @@
           {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
         ]
       },
-      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "expected": {"error": "unknown_question", "question_id": "svc-01:design_datastore", "revision_delta": 0},
       "scope": "answer"
     },
     {
@@ -1388,7 +1388,7 @@
         "runtime_refs": ["ev-start"],
         "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
-      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "expected": {"error": "unknown_question", "question_id": "svc-01:needs.db", "revision_delta": 0},
       "scope": "answer"
     },
     {
@@ -1449,7 +1449,7 @@
           {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
         ]
       },
-      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "expected": {"error": "unknown_question", "question_id": "svc-01:design_datastore", "revision_delta": 0},
       "scope": "answer"
     },
     {
