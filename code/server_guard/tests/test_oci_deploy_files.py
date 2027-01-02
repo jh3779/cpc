@@ -142,6 +142,33 @@ def test_the_preflight_stops_when_the_shared_db_cannot_be_written(tmp_path, swit
     assert done.returncode != 0 and "공용 DB에 쓰지 못했다" in done.stderr
 
 
+@pytest.mark.parametrize("table", ["users", "sessions"])
+def test_the_preflight_stops_when_a_login_row_cannot_be_written(tmp_path, switched, table):
+    web, shared, settings = switched
+    migrate(shared, web)
+    with closing(sqlite3.connect(tmp_path / "cpc.db")) as source, source:
+        source.execute(f"CREATE TRIGGER refused BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'refused'); END")
+    before = (tmp_path / "cpc.db").read_bytes()
+    done = _preflight(tmp_path, **settings)
+    assert done.returncode != 0 and "공용 DB에 쓰지 못했다" in done.stderr
+    assert (tmp_path / "cpc.db").read_bytes() == before
+
+
+def test_the_preflight_loads_the_app_without_the_shared_db(tmp_path, switched):
+    """앱을 불러오는 것만으로 공용 DB를 고치는 코드가 있다(끝난 과정의 가입 시도 지우기). 확인 단계에서는 주소를 주지 않는다."""
+    script = (DEPLOY / "install.sh").read_text(encoding="utf-8")
+    assert script.index('os.environ.pop("SERVER_GUARD_DB"') < script.index("from server_guard import api")
+    web, shared, settings = switched
+    migrate(shared, web)
+    with shared.transaction() as tx:
+        tx.insert("institutions", institution_id="org")
+        tx.insert("courses", course_id="ended", institution_id="org", starts_on="2026-01-01", ends_on="2026-01-31")
+        tx.insert("course_join_attempts", course_join_attempt_id="attempt", course_id="ended", github_id=7, login="someone", failed_count=1)
+    before = (tmp_path / "cpc.db").read_bytes()
+    assert _preflight(tmp_path, **settings).returncode == 0
+    assert (tmp_path / "cpc.db").read_bytes() == before
+
+
 @pytest.mark.parametrize("url", ["sqlite:///{tmp}/no-tables.db", "mysql://cpc:neutral-value@127.0.0.1:1/cpc?ssl=disabled", "mysql://cpc:neutral-value@db/cpc"])
 def test_a_shared_db_that_cannot_be_used_stops_the_preflight(tmp_path, url):
     done = _preflight(tmp_path, db=_web(tmp_path, []), SERVER_GUARD_DB=url.format(tmp=tmp_path))

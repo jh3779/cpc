@@ -133,10 +133,11 @@ if os.environ.get("SERVER_GUARD_WEB_DB") != sys.argv[1]:
 if any(name.startswith("AWS_") for name in os.environ):
     sys.exit("서비스가 AWS_ 로 시작하는 값을 받는다")
 os.environ["SERVER_GUARD_WEB_DB"] = tempfile.mkdtemp() + "/check.db"
+# 앱은 불러오는 것만으로 공용 DB의 행을 지울 수 있어(끝난 과정의 가입 시도 등) 주소를 빼고 불러온다. 공용 DB는 아래에서 따로 본다
+shared = os.environ.pop("SERVER_GUARD_DB", "").strip()
 from server_guard import api
 if not api.AUTH.enabled or api.AUTH.public_origin != sys.argv[2]:
     sys.exit("로그인이 꺼져 있거나 공개 주소가 도메인과 다르다")
-shared = os.environ.get("SERVER_GUARD_DB", "").strip()
 if shared:
     from server_guard.db import Database
     class Undo(Exception):
@@ -149,6 +150,10 @@ if shared:
                 tx.execute(f"INSERT INTO {table} SELECT * FROM {table} WHERE 1 = 0")
                 tx.execute(f"UPDATE {table} SET {column} = {column} WHERE 1 = 0")
                 tx.execute(f"DELETE FROM {table} WHERE 1 = 0")
+            # 로그인이 남기는 사용자와 세션은 실제로 써 본다(GitHub 번호는 양수라 -1은 겹치지 않는다)
+            past = "1970-01-01T00:00:00+00:00"
+            tx.insert("users", github_id=-1, login="install-preflight", revoke_epoch=0, link_version=0)
+            tx.insert("sessions", token_hash="install-preflight", github_id=-1, expires_at=past, issued_at=past)
             raise Undo      # 항상 되돌린다
     except Undo:
         pass
