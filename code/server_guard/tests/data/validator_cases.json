@@ -749,7 +749,7 @@
         "app_server": "elsewhere",
         "design_kind": "web_app",
         "eligible_ids": [],
-        "design_datastore": {"status": "unknown", "reason": "no_db_evidence"},
+        "design_datastore": {"status": "unknown", "reason": "not_found"},
         "notices": []
       }
     },
@@ -1810,7 +1810,7 @@
           {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
         ]
       },
-      "expected": {"error": "invalid_choice", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
+      "expected": {"error": "invalid_answer", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
       "scope": "answer"
     },
     {
@@ -1837,7 +1837,7 @@
           {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
         ]
       },
-      "expected": {"error": "invalid_choice", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
+      "expected": {"error": "invalid_answer", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
       "scope": "answer"
     },
     {
@@ -1862,7 +1862,7 @@
           {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
         ]
       },
-      "expected": {"error": "invalid_choice", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
+      "expected": {"error": "invalid_answer", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
       "scope": "answer"
     },
     {
@@ -1887,7 +1887,7 @@
           {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
         ]
       },
-      "expected": {"error": "invalid_choice", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
+      "expected": {"error": "invalid_answer", "http_status": 422, "revision_delta": 0, "eligible_ids": ["p", "m"]},
       "scope": "answer"
     },
     {
@@ -2265,7 +2265,7 @@
         "accepted_count": 1,
         "rejected_count": 1,
         "accepted": {"revision": 3, "selected_id": "archive"},
-        "late": {"error": "stale_revision", "revision_delta": 0},
+        "late": {"error": "stale_revision", "http_status": 409, "revision_delta": 0},
         "after_revalidation": {
           "revision": 3,
           "answers": {"app_server": "elsewhere", "design_datastore": "archive"},
