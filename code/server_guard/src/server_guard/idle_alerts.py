@@ -29,7 +29,7 @@ UNKNOWN_AFTER = timedelta(days=1)                    # 막 만든 서버는 활�
 _OPEN_BUTTON = "운영 화면 열기"
 
 
-def idle_alerts(database: Database, team_id: str, servers: Sequence[Instance], used: Mapping[str, datetime], *, cloud_account_id: str, location: str,
+def idle_alerts(database: Database, team_id: str, servers: Sequence[Instance], used: Mapping[str, datetime | None], *, cloud_account_id: str, location: str,
                 now: datetime, public_url: str, server_icon: str | None = None) -> tuple[DueAlert, ...]:
     """이 팀의 팀 채널에 지금 보낼 알림. `servers`는 이 계정·위치에서 방금 읽은 서버 목록이고 `used`는 `last_used`의 결과다.
 
@@ -50,9 +50,11 @@ def idle_alerts(database: Database, team_id: str, servers: Sequence[Instance], u
         for server in sorted(servers, key=lambda one: one.id):
             if server.state != "running" or server.tags.get("env") != "test":
                 continue
-            if server.id in used and now - used[server.id] >= IDLE_FOR and server.tags.get("keep") != "true":
+            last = used.get(server.id)
+            unread = server.id in used and last is None        # 통신량이나 접속 기록을 읽지 못했다
+            if last is not None and now - last >= IDLE_FOR and server.tags.get("keep") != "true":
                 kind = IDLE
-            elif server.last_activity_at is None and now - server.created_at >= UNKNOWN_AFTER:
+            elif (server.last_activity_at is None or unread) and now - server.created_at >= UNKNOWN_AFTER:
                 kind = UNKNOWN_ACTIVITY
             else:
                 continue
@@ -128,7 +130,8 @@ def _text(kind: str, row, team, server: Instance, used: datetime | None, creator
     clock = f"{half} {(checked.hour - 1) % 12 + 1}시" + (f" {checked.minute}분" if checked.minute else "")
     return "\n".join([
         "### ❓ 서버를 쓰고 있는지 확인하지 못했습니다", *head,
-        "**이유:** CPU 사용 기록이 없거나 읽을 권한이 없음",
+        "**이유:** " + ("CPU 사용 기록이 없거나 읽을 권한이 없음" if server.last_activity_at is None
+                      else "CPU·통신량·접속 기록 가운데 읽지 못한 것이 있음"),
         f"**확인한 때:** {_short(checked.date())}({_weekday(checked.date())}) {clock} · **만료일:** {expiry}",
         f"**만든 사람:** {_shown(creator)}", "",
         "이 서버를 지금 쓰고 있는지 확인해 주세요. 쓰지 않으면 운영 화면에서 중지할 수 있습니다.",

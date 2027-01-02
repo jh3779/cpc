@@ -1,6 +1,7 @@
 """서버를 마지막으로 쓴 때를 CPU·네트워크 통신량·접속 기록 세 가지로 정한다. 읽기만 한다.
 
-셋 중 가장 늦은 때가 마지막으로 쓴 때다. 그래서 셋이 모두 조용해야 방치가 된다. 하나라도 읽지 못하면 정하지 않는다.
+셋 중 가장 늦은 때가 마지막으로 쓴 때다. 그래서 셋이 모두 조용해야 방치가 된다. 하나라도 읽지 못하면 「모름」(None)이다.
+켠 지 3일이 안 된 서버는 방치일 수 없어 통신량과 접속 기록을 읽지 않는다.
 - CPU: 어댑터가 읽은 `Instance.last_activity_at`(1시간 평균 5% 이상, 최근 6시간은 5분 최댓값 5% 이상)
 - 통신량: CloudWatch `NetworkIn`+`NetworkOut`의 24시간 합이 5MB 이상인 날. AWS의 유휴 서버 기준과 같은 5MB다
 - 접속: 어댑터의 `access_events`(Session Manager·EC2 Instance Connect·직렬 콘솔)
@@ -35,17 +36,21 @@ def _network_used(cloudwatch: Any, instance_id: str, now: datetime) -> tuple[boo
     return True, min(max(busy) + _DAY, now) if busy else None
 
 
-def last_used(cloud: Any, cloudwatch: Any, servers: Sequence[Instance], now: datetime) -> dict[str, datetime]:
-    """서버 ID마다 마지막으로 쓴 때. 켜져 있지 않거나 하나라도 읽지 못한 서버는 넣지 않는다."""
-    used: dict[str, datetime] = {}
+def last_used(cloud: Any, cloudwatch: Any, servers: Sequence[Instance], now: datetime) -> dict[str, datetime | None]:
+    """서버 ID마다 마지막으로 쓴 때. 통신량이나 접속 기록을 읽지 못했으면 None이다. 켜져 있지 않거나 CPU 기록이 없는 서버는 넣지 않는다."""
+    used: dict[str, datetime | None] = {}
     for server in servers:
         if server.state != "running" or server.last_activity_at is None:
+            continue
+        if now - server.created_at < IDLE_FOR:           # `created_at`은 마지막으로 켠 때다(`LaunchTime`)
+            used[server.id] = max(server.created_at, server.last_activity_at)
             continue
         try:
             read, network = _network_used(cloudwatch, server.id, now)
             accesses = cloud.access_events(server.id, now - LOOKBACK)
         except Exception:                                # 어댑터가 바꾸지 않은 SDK 오류도 이 서버만 「모름」으로 둔다
-            continue
+            read = False
+        used[server.id] = None
         if read:
             used[server.id] = max([server.last_activity_at, *([network] if network else []), *(e.time for e in accesses)])
     return used

@@ -141,4 +141,16 @@ def test_the_latest_of_the_three_signals_is_when_it_was_used(days, accessed_ago,
 
 @pytest.mark.parametrize("cloud", [_Cloud(fail=True), _Cloud(days=()), _Cloud(days=(0, 0))])
 def test_what_cannot_be_read_is_not_called_idle(cloud):
-    assert last_used(cloud, cloud, [_server(10)], NOW) == {}
+    assert last_used(cloud, cloud, [_server(10)], NOW) == {"i-1": None}
+
+
+def test_a_server_started_less_than_three_days_ago_is_not_read():
+    cloud = _Cloud(fail=True)
+    assert last_used(cloud, cloud, [_server(10, age_days=2)], NOW) == {"i-1": NOW - timedelta(days=2)}
+
+
+def test_unread_network_or_access_is_reported_as_unchecked(team):
+    _record(team, _tags("2027-01-25"))
+    alert, = idle_alerts(team, "t1", [_server(10)], {"i-1": None}, cloud_account_id="acc", location="ap-northeast-2", now=NOW, public_url=URL)
+    assert alert.notice.kind == UNKNOWN_ACTIVITY
+    assert "**이유:** CPU·통신량·접속 기록 가운데 읽지 못한 것이 있음" in alert.notice.text
