@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useLocation } from 'react-router'
 import cloudArt from '../../assets/cloud-art.svg'
-import LoginButton from '../../components/LoginButton/LoginButton'
+import LoginButton from '../../auth/LoginButton'
+import { loginNotice } from '../../auth/loginNotice'
 import Logo from '../../components/Logo/Logo'
 import { usePageTitle } from '../../hooks/usePageTitle'
-import { loginNotice } from '../../lib/loginNotice'
 import { DesignGraph } from './LandingArt'
 
 type Stage = {
