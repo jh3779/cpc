@@ -24,7 +24,7 @@ from typing import Any
 
 from .analysis_evidence import merge_evidence, with_id
 from .build_rules import detect_build, script_name
-from .entry_port import analyze_entry_port, command_shape, port_environment
+from .entry_port import analyze_entry_port, command_shape, makes_server, port_environment
 from .service_root import service_root_in
 from .start_command import analyze_start_command, program_argv, read_service_text
 from .start_script_field import find_start_script
@@ -166,13 +166,15 @@ class _Service:
         if proof["path"] in ("Dockerfile", "package.json"):
             return self._start_row(proof)
         named = value.partition(":")[2] if isinstance(value, str) else ""      # `app.main:app`의 `app`
-        return {"type": "server_object", "key": named or ("SpringBootApplication" if proof["path"].endswith((".java", ".kt")) else None)}
+        if not named and proof["path"].endswith((".java", ".kt")):
+            return {"type": "server_object", "key": "SpringBootApplication"}
+        return {"type": "server_object" if named and makes_server(self._text(proof["path"]), named) else "server_evidence", "key": named or None}
 
-    def _port_row(self, proof: Item, _value: Any) -> Item:
+    def _port_row(self, proof: Item, value: Any) -> Item:
         path = proof["path"]
         if path in ("Dockerfile", "package.json"):
             return self._start_row(proof)
-        if (read := port_environment(self._text(path), path, proof["line_start"])) is not None:
+        if (read := port_environment(self._text(path), path, proof["line_start"], value)) is not None:
             return {"type": "environment_reference", "key": read[0], "line_start": read[1], "line_end": read[1]}
         return {"type": "port_setting", "key": "server.port" if path.endswith(_CONFIGS) else "port"}
 

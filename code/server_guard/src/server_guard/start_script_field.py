@@ -3,6 +3,7 @@
 find_start_script(root, start_field) -> {"field": {"status", "value", "candidates", "evidence", "reason"}, "errors": [{"code", "path"}]}
 
 - `Dockerfile`이 띄우는 스크립트는 `start_scripts.find_start_scripts`의 판정을 그대로 쓴다. 여기서는 어느 `COPY`가 그 파일을 넣었는지만 더 찾는다.
+- Docker가 `npm start`를 부르면, 그 `CMD`를 `scripts.start`의 명령으로 바꿔 이미지에 그 스크립트가 있는지 따로 본다. `.dockerignore`가 뺄 수 있는 파일은 확정하지 않는다.
 - `package.json`의 `scripts.start`는 서비스 폴더에서 도는 셸 명령이므로, 폴더를 통째로 넣은 컨테이너의 `CMD`로 바꿔 같은 판정에 넘긴다.
 - 확정은 시작 방법이 모두 같은 스크립트 하나를 분명히 실행할 때뿐이다. Docker와 `npm start`가 다르면 후보(`execution_condition_not_selected`)다.
 - 시작 명령을 확정했고 스크립트를 띄우지 않으면 `not_applicable`, 이름은 나왔지만 저장소의 어느 파일인지 모르면 `unknown`(`script_not_found`)이다.
@@ -10,10 +11,11 @@ find_start_script(root, start_field) -> {"field": {"status", "value", "candidate
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field as attribute
 from pathlib import Path
 from typing import Any
 
+from .entry_port import may_be_left_out
 from .poc_fields import evidence, field
 from .start_command import dockerfile_final_stage, dockerfile_readings, follows_package_script, read_package, read_service_text, script_line
 from .start_scripts import StartScript, find_start_scripts
@@ -27,6 +29,7 @@ class _Way:
     """시작하는 방법 하나(Docker나 `npm start`)가 띄우는 스크립트들."""
     scripts: list[StartScript]
     proof_of: Callable[[StartScript], list[Item]]
+    left_out: frozenset[Path] = attribute(default_factory=frozenset)          # 이미지에서 빠질 수 있는 스크립트
 
 
 def find_start_script(root: Path, start: Item) -> dict[str, Any]:
@@ -53,9 +56,10 @@ def _decide(root: Path, start: Item, ways: list[_Way]) -> Item:
         commands = [*start["evidence"], *(proof for option in start["candidates"] for proof in option["evidence"])]
         # 근거가 없으면 시작 명령이 적힐 파일을 읽지 못한 것이다
         return field("unknown", evidence=lost or commands, reason="script_not_found" if lost else "start_command_unresolved" if commands else start["reason"])
+    left_out = any(script.path in way.left_out for way, scripts in zip(ways, used, strict=True) for script in scripts)
     if len(found) == 1 and not lost and all(len(scripts) == 1 and scripts[0].runs for scripts in used):
         path, proofs = next(iter(found.items()))
-        return field("confirmed", path, proofs)
+        return field("candidate", candidates=[{"value": path, "evidence": proofs}], reason="container_path_unverified") if left_out else field("confirmed", path, proofs)
     if lost or not all(script.runs for scripts in used for script in scripts):
         reason = "start_command_unresolved"
     else:
@@ -66,25 +70,55 @@ def _decide(root: Path, start: Item, ways: list[_Way]) -> Item:
 # ---- 시작하는 방법 ----
 
 def _docker_way(root: Path, errors: list[Item]) -> _Way | None:
-    """`Dockerfile`에 시작 명령이 없거나 그 명령이 `npm start`면 None이다."""
+    """`Dockerfile`에 시작 명령이 없으면 None이다."""
     text = _text(root, "Dockerfile", errors)
-    if not any(used for instructions in dockerfile_readings(text) for used in dockerfile_final_stage(instructions)) or follows_package_script(text):
+    starts = sorted({used[1:] for instructions in dockerfile_readings(text) for used in dockerfile_final_stage(instructions) if used})
+    if not starts:
         return None
-    scripts = find_start_scripts(root, _reader(root, errors), peek=_reader(root, None))
-    return _Way(scripts, lambda script: [*_copied_by(root, text, script), evidence(*script.pointed_by)])
+    follows = follows_package_script(text)
+    if follows:
+        command = _package_start(read_package(root, errors)[0])
+        if command is None:
+            return None
+        text = _started_by(text, command)
+    given = {"Dockerfile": text}
+    scripts = find_start_scripts(root, _reader(root, errors, given), peek=_reader(root, None, given))
+    left_out = frozenset(script.path for script in scripts if script.path is not None and may_be_left_out(root, script.path.relative_to(root).as_posix(), errors))
+
+    def proof_of(script: StartScript) -> list[Item]:
+        return [*_copied_by(root, text, script), *([evidence("Dockerfile", *lines) for lines in starts] if follows else [evidence(*script.pointed_by)])]
+    return _Way(scripts, proof_of, left_out)
+
+
+def _started_by(text: str, command: str) -> str:
+    """`Dockerfile`의 시작 명령을 모두 지우고 `command`로 시작하게 한 글. 옮길 수 없는 명령이면 시작 명령이 없는 글이다. 줄 번호는 그대로다."""
+    lines = text.split("\n")
+    for instructions in dockerfile_readings(text):
+        for name, _, start, end in instructions:
+            if name in ("CMD", "ENTRYPOINT"):
+                lines[start - 1:end] = [""] * (end - start + 1)
+    return "\n".join([*lines, f"CMD {command}" if _is_plain(command) else "", ""])
+
+
+def _package_start(package: Item) -> str | None:
+    scripts = package.get("scripts")
+    command = scripts.get("start") if isinstance(scripts, dict) else None
+    return command if isinstance(command, str) and command.strip() else None
+
+
+def _is_plain(command: str) -> bool:
+    """`CMD`에 옮겨도 뜻이 같은 명령인지. 여러 줄이거나 배열·heredoc으로 읽힐 글은 달라진다."""
+    return "\n" not in command and "\r" not in command and "<<" not in command and not command.rstrip().endswith("\\") and not command.lstrip().startswith("[")
 
 
 def _package_way(root: Path, errors: list[Item]) -> _Way | None:
     package, text = read_package(root, errors)
-    scripts = package.get("scripts")
-    command = scripts.get("start") if isinstance(scripts, dict) else None
-    if not isinstance(command, str) or not command.strip():
+    command = _package_start(package)
+    if command is None:
         return None
     line = evidence("package.json", script_line(text, "start"))
-    # 여러 줄이거나 배열·heredoc으로 읽힐 글은 `CMD`에 옮기면 뜻이 달라진다
-    plain = "\n" not in command and "\r" not in command and "<<" not in command and not command.rstrip().endswith("\\") and not command.lstrip().startswith("[")
     dockerfile = f"FROM scratch\nWORKDIR /service\nCOPY . .\nCMD {command}\n"
-    found = find_start_scripts(root, _reader(root, errors, {"package.json": dockerfile}), "package.json", _reader(root, None)) if plain else []
+    found = find_start_scripts(root, _reader(root, errors, {"package.json": dockerfile}), "package.json", _reader(root, None)) if _is_plain(command) else []
     return _Way(found, lambda _script: [line])
 
 

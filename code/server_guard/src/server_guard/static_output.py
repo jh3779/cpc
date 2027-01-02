@@ -7,6 +7,8 @@ find_static_output(root, build_command, service_path) -> {"field": {"status", "v
 - Vite: 명령의 `--outDir`, 설정 파일의 `build.outDir` 순서로 본다. 둘 다 프로젝트 루트(설정의 `root`, 없으면 서비스 폴더) 기준이고, 적혀 있지 않으면 `dist`다.
   설정 파일이 여러 개면 Vite와 같은 순서로 하나만 읽는다. 바로 내보낸 객체에 글자로 적은 값만 확정하고, 조건이나 변수로 만든 값은 `dynamic_value`로 둔다.
 - Create React App: 스크립트에 적은 `BUILD_PATH`, 없으면 `build`다.
+- 빌드 명령 가운데 읽지 못한 것이 있으면(`build_command`를 정하지 못함, 없는 스크립트를 부름, 스크립트에 인자를 더함) 다른 명령에서 찾은 폴더는 후보로만 둔다.
+- 설정을 읽지 못하면 `root`를 모르므로 `--outDir`의 값도 후보다(`dynamic_value`).
 - 적힌 값은 확정, 도구의 기본 폴더를 짐작한 것은 후보(`default_output_path`)다. `.env`는 열지 않고, 플러그인이 바꾸는 값은 알 수 없다.
 - 라이브러리나 서버용 빌드(`build.lib`, `build.ssr`)는 정적 웹이 아니므로 `no_static_build`다.
 """
@@ -33,6 +35,7 @@ _OTHER_TOOLS = frozenset({"astro", "ng", "vue-cli-service", "gatsby", "parcel", 
                           "docusaurus", "eleventy", "craco", "react-app-rewired", "gulp", "expo", "storybook", "rsbuild", "remix", "react-router", "vinxi", "esbuild"})
 _OWN_OUTPUT = frozenset({"@sveltejs/kit", "@remix-run/dev", "@react-router/dev", "@solidjs/start", "@tanstack/react-start", "laravel-vite-plugin"})   # Vite로 빌드하지만 출력 폴더를 스스로 정한다
 _RUNNERS = frozenset({"npm", "yarn", "pnpm", "bun", "npx", "bunx", "turbo", "nx", "lerna", "make", "sh", "bash", "node"})     # 그 안에서 무엇을 빌드하는지 여기서는 모른다
+_ALL_SHOWN = frozenset({None, "execution_condition_not_selected", "conflicting_evidence", "no_package_manager_evidence"})    # 빌드 명령이 모두 나와 있는 이유
 _MOVES = frozenset({"mv", "rm", "rimraf"})
 _ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)=(.*)", re.S)
 _PLAIN_PATH = re.compile(r"[\w.@+/-]{1,200}")
@@ -65,8 +68,11 @@ def find_static_output(root: Path, build: Item, service_path: str = ".") -> dict
     errors: list[Item] = []
     package, text = read_package(root, errors)
     scripts = package.get("scripts") if isinstance(package.get("scripts"), dict) else {}
-    found = [_from_command(root, command, proofs, package, errors) for command, proofs in _commands(build, scripts, text)]
+    found = [_Found(None, proofs, "dynamic_or_multi_step") if command is None else _from_command(root, command, proofs, package, errors)
+             for command, proofs in _commands(build, scripts, text)]
     found = [_inside(item, service_path) for item in found]
+    if build["reason"] not in _ALL_SHOWN and any(item.path is not None for item in found):
+        found.append(_Found(None, (), "dynamic_or_multi_step"))          # 보이지 않는 빌드가 다른 폴더에 쓸 수 있다
     if not found:                                                        # 도구를 쓰지만 어느 명령으로 빌드하는지 모르면 정적 빌드가 없다고 하지 않는다
         hidden = {"vite", "react-scripts"} & _dependencies(package) and build["evidence"]
         reason = errors[0]["code"] if errors else "dynamic_or_multi_step" if hidden else "no_static_build"
@@ -86,7 +92,7 @@ def _decide(found: list[_Found]) -> Item:
     if len(known) == 1 and len(found) == sum(item.reason is None for item in found):
         path, proofs = next(iter(known.items()))
         return field("confirmed", path, proofs)
-    reason = "execution_condition_not_selected" if len(known) > 1 or unknown else "default_output_path"
+    reason = "execution_condition_not_selected" if len(known) > 1 or unknown else next(item.reason for item in found if item.reason is not None)
     return field("candidate", candidates=[{"value": path, "evidence": proofs} for path, proofs in known.items()], reason=reason)
 
 
@@ -99,13 +105,20 @@ def _inside(item: _Found, service_path: str) -> _Found:
 
 # ---- 빌드 명령 ----
 
-def _commands(build: Item, scripts: Item, text: str) -> Iterator[tuple[str, tuple[Item, ...]]]:
-    """빌드가 실제로 부르는 명령들과 근거. 빌드 명령을 정하지 못했으면 `scripts.build`를 본다."""
+def _commands(build: Item, scripts: Item, text: str) -> Iterator[tuple[str | None, tuple[Item, ...]]]:
+    """빌드가 실제로 부르는 명령들과 근거. 무엇을 하는지 모르는 명령은 None이다. 빌드 명령을 정하지 못했으면 `scripts.build`를 본다."""
     options = [build] if build["value"] is not None else build["candidates"]
-    named = dict.fromkeys(script_name(program_argv(shlex.split(option["value"]))) for option in options) if options else {"build": None}
-    for name in named:
+    named = {} if options else {"build": None}
+    for option in options:
+        argv = program_argv(shlex.split(option["value"]))
+        name = script_name(argv)
         if name is None:
             continue
+        if argv[-1] == name and isinstance(scripts.get(name), str):
+            named[name] = None
+        else:                                                                                   # 없는 스크립트를 부르거나, 스크립트에 인자를 더한다
+            yield None, tuple({**proof, "type": "build_command", "key": f"scripts.{name}" if proof["path"] == "package.json" else "RUN"} for proof in option["evidence"])
+    for name in named:
         command, after = scripts.get(name), scripts.get(f"post{name}")
         if isinstance(command, str) and command.strip():
             whole = f"{command} && {after}" if isinstance(after, str) and after.strip() else command
@@ -229,7 +242,7 @@ def _vite(root: Path, option: str | None, proofs: tuple[Item, ...], errors: list
         if inner and key in inner and inner[key].written != "false":
             return _Found(None, (proof(inner[key], f"build.{key}"),), "no_static_build")
     if option is not None:                                               # 명령의 값이 설정보다 먼저다
-        return _placed(base, option, (*proofs, *used))
+        return _placed(base, option, (*proofs, *used), "dynamic_value" if settings is None else None)
     if inner and "outDir" in inner:
         written = inner["outDir"]
         own = (proof(written, "build.outDir"), *used)

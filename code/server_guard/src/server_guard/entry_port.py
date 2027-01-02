@@ -121,19 +121,19 @@ def _command_shape(argv: list[str]) -> tuple[str, list[str]]:
 
 
 # ---- 진입점 ----
-def _defined_line(text: str, name: str) -> int | None:
-    """모듈 최상위(조건·예외 블록 포함)에서 `name`을 만들거나 가져오는 줄."""
+def _definition(text: str, name: str) -> ast.stmt | None:
+    """모듈 최상위(조건·예외 블록 포함)에서 `name`을 만들거나 가져오는 문장."""
     pending = list(ast.parse(text).body)
     while pending:
         node = pending.pop(0)
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             if any(isinstance(t, ast.Name) and t.id == name for t in targets):
-                return node.lineno
+                return node
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
-            return node.lineno
+            return node
         elif isinstance(node, ast.ImportFrom) and any((a.asname or a.name) == name for a in node.names):
-            return node.lineno
+            return node
         elif isinstance(node, ast.If):
             pending += node.body + node.orelse
         elif isinstance(node, ast.Try):
@@ -154,13 +154,13 @@ def _module_entry(reader: _Reader, rest: list[str], proof: list) -> dict[str, An
         if text is None:
             continue
         try:
-            line = _defined_line(text, name)
+            defined = _definition(text, name)
         except (SyntaxError, ValueError, RecursionError):
             return field("unknown", evidence=proof, reason="parse_error")
-        if line is None:
+        if defined is None:
             return field("unknown", evidence=proof, reason="app_not_found")
         path = Path(os.path.normpath(relative)).as_posix()
-        return field("confirmed", f"{module}:{name}", [*proof, evidence(path, line)])
+        return field("confirmed", f"{module}:{name}", [*proof, evidence(path, defined.lineno)])
     return field("unknown", evidence=proof, reason="module_not_found")
 
 
@@ -706,19 +706,36 @@ _JS_ENVIRONMENT = re.compile(r"""process\.env(?:\.(\w+)|\[\s*["'`](\w+)["'`]\s*\
 _PLACEHOLDER = re.compile(r"[=:]\s*[\"']?\$\{([^:}]+)(?::.*)?\}")
 
 
-def port_environment(text: str, path: str, line: int) -> tuple[str | None, int] | None:
-    """포트의 근거 줄(`line`)이 환경변수로 정하는 포트면 (그 이름, 환경변수를 읽는 줄). 이름을 모르면 None이고, 환경변수가 아니면 통째로 None이다."""
+def makes_server(text: str, name: str) -> bool:
+    """`name`을 정하는 문장이 서버를 직접 만드는지(`app = FastAPI()`). 가져온 것, 함수, 다른 함수가 돌려준 것(`create_app()`)은 아니다."""
+    try:
+        node = _definition(text, name)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    made = node.value if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
+    return isinstance(made, ast.Call) and ast.unparse(made.func).rpartition(".")[2][:1].isupper()          # 클래스 이름은 대문자로 시작한다
+
+
+def may_be_left_out(root: Path, path: str, errors: list[dict[str, Any]]) -> bool:
+    """`.dockerignore`가 `path`를 이미지에서 뺄 수 있는지."""
+    return _left_out(_Reader(root, errors), path)
+
+
+def port_environment(text: str, path: str, line: int, number: int | None = None) -> tuple[str | None, int] | None:
+    """포트의 근거 줄(`line`)이 환경변수로 정하는 포트면 (그 이름, 환경변수를 읽는 줄). 이름을 모르면 None이고, 환경변수가 아니면 통째로 None이다.
+
+    한 줄에 포트가 여러 개일 수 있어, `number`를 주면 그 숫자를 낸 식만 본다."""
     if path.endswith((".properties", ".yml", ".yaml")):
         found = _PLACEHOLDER.search(text.split("\n")[line - 1])
         return (found.group(1).strip(), line) if found else None
     if not path.endswith(".py"):
         for expression, original, at in _js_sites(text):
-            if at == line and "process.env" in expression:
+            if at == line and "process.env" in expression and number in (None, _js_value(expression, original, [])[1]):
                 named = _JS_ENVIRONMENT.search(original)
                 return (named.group(1) or named.group(2) if named else None), line
         return None
     for value, visible in _python_sites(text):
-        if value.lineno == line and (read := _environment_read(value, visible)) is not None:
+        if value.lineno == line and number in (None, _python_value(value, visible, [])[1]) and (read := _environment_read(value, visible)) is not None:
             name = read.args[0] if isinstance(read, ast.Call) else read.slice
             return (name.value if isinstance(name, ast.Constant) and isinstance(name.value, str) else None), read.lineno
     return None

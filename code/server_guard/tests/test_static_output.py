@@ -152,6 +152,21 @@ def test_a_tool_whose_build_was_not_found_is_not_called_no_static_build(tmp_path
     assert _seen(_find(tmp_path, files)["field"]) == ("unknown", [], "dynamic_or_multi_step")
 
 
+@pytest.mark.parametrize("steps", ["RUN ./prepare\nRUN npm run build:web", "RUN npm run build:gone", "RUN npm run build:web -- --outDir /srv/www", "RUN npm run build -- --outDir web"])
+def test_a_build_that_was_not_settled_leaves_the_folder_a_candidate(tmp_path, steps):
+    """Docker가 무엇을 빌드하는지 모르면 `scripts.build`의 폴더를 확정하지 않는다."""
+    files = {"package.json": _package("vite build --outDir preview", scripts={"build:web": "vite build --outDir web"}), "Dockerfile": f"FROM node:20\nCOPY . .\n{steps}\n"}
+    field = _find(tmp_path, files)["field"]
+    assert field["status"] != "confirmed" and field["reason"] in ("execution_condition_not_selected", "dynamic_or_multi_step")
+
+
+@pytest.mark.parametrize("config", [
+    "export { default } from './shared.js'", "import shared from './shared.js'\nexport default shared", "export default { ...shared }", "export default mergeConfig(shared, { plugins: [] })"])
+def test_a_folder_given_to_the_command_is_not_confirmed_without_the_root(tmp_path, config):
+    """설정을 읽지 못하면 `--outDir`의 기준 폴더(`root`)를 모른다."""
+    assert _seen(_vite(tmp_path, config, "vite build --outDir out")) == ("candidate", ["out"], "dynamic_value")
+
+
 # ---- 정적 웹이 아니거나 모르는 도구 ----
 
 @pytest.mark.parametrize("files", [

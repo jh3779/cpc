@@ -146,6 +146,16 @@ def test_an_unconfirmed_literal_is_not_called_a_default(tmp_path):
     assert _rows(result, port) == [("server.js", 1, "port_setting", "port")]
 
 
+@pytest.mark.parametrize("line, kind", [
+    ("app = FastAPI()", "server_object"), ("app: FastAPI = fastapi.FastAPI(title='x')", "server_object"),
+    ("from factory import app", "server_evidence"), ("app = create_app()", "server_evidence"), ("app = other", "server_evidence"),
+    ("async def app(scope, receive, send): ...", "server_evidence")])
+def test_only_a_line_that_makes_the_server_is_called_a_server_object(tmp_path, line, kind):
+    result = _one(tmp_path, {"Dockerfile": DOCKER_UVICORN, "app/main.py": f"import fastapi\n{line}\n"})
+    entry = _fields(result)["entry"]
+    assert entry["value"] == "app.main:app" and _rows(result, entry)[-1] == ("app/main.py", 2, kind, "app")
+
+
 # ---- 상태 ----
 
 def test_values_that_contradict_each_other_are_a_conflict(tmp_path):
@@ -163,6 +173,24 @@ def test_each_port_names_its_own_variable(tmp_path):
     port = _fields(result)["port"]
     assert port["status"] == "conflict" and [(option["value"]["env_name"], option["value"]["default"]) for option in port["candidates"]] == [
         ("ADMIN_PORT", 9000), ("PORT", 3000)]
+
+
+@pytest.mark.parametrize("name, code", [
+    ("server.js", "app.listen(3000); admin.listen(process.env.ADMIN_PORT || 9000);\n"),
+    ("server.py", 'app.run(port=3000); admin_app.run(port=int(os.environ.get("ADMIN_PORT", 9000)))\n')])
+def test_two_ports_on_one_line_keep_their_own_source(tmp_path, name, code):
+    program = "node" if name.endswith(".js") else "python"
+    result = _one(tmp_path, {"package.json": json.dumps({"scripts": {"start": f"{program} {name}"}}), name: code})
+    port = _fields(result)["port"]
+    assert [option["value"] for option in port["candidates"]] == [{"default": None, "env_name": None, "effective": 3000},
+                                                                  {"default": 9000, "env_name": "ADMIN_PORT", "effective": None}]
+    assert _rows(result, port) == [(name, 1, "port_setting", "port"), (name, 1, "environment_reference", "ADMIN_PORT")]
+
+
+def test_two_variables_on_one_line_keep_their_own_names(tmp_path):
+    result = _one(tmp_path, {"package.json": '{"scripts": {"start": "node server.js"}}',
+                             "server.js": "admin.listen(process.env.ADMIN_PORT || 9000); app.listen(process.env.PORT || 3000);\n"})
+    assert [(option["value"]["env_name"], option["value"]["default"]) for option in _fields(result)["port"]["candidates"]] == [("ADMIN_PORT", 9000), ("PORT", 3000)]
 
 
 def test_values_that_depend_on_how_it_is_started_stay_candidates(tmp_path):

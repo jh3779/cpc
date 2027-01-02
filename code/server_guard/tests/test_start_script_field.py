@@ -118,6 +118,27 @@ def test_docker_that_follows_the_package_script_is_not_another_way_to_start(tmp_
     assert (field["status"], field["value"]) == ("confirmed", "run.sh")
 
 
+def test_docker_that_follows_the_package_script_shows_the_line_that_copies_it(tmp_path):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY package.json ./", "COPY run.sh ./", 'CMD ["npm", "start"]'), "package.json": _package(start="sh run.sh"), "run.sh": SCRIPT})["field"]
+    assert (field["status"], _lines(field["evidence"])) == ("confirmed", [("Dockerfile", 4, 4), ("Dockerfile", 5, 5), ("package.json", 3, 3)])
+
+
+@pytest.mark.parametrize("files", [
+    {"Dockerfile": _docker("COPY package.json ./", 'CMD ["npm", "start"]')},
+    {"Dockerfile": _docker("COPY package.json ./", 'ENTRYPOINT ["npm"]', 'CMD ["start"]')},
+    {"Dockerfile": _docker("COPY . /other", 'CMD ["npm", "start"]')},
+    {"Dockerfile": _docker("COPY . .", 'CMD ["npm", "start"]'), ".dockerignore": "*.sh\n"}])
+def test_a_script_that_is_not_in_the_image_is_only_a_candidate(tmp_path, files):
+    """내 컴퓨터의 `npm start`로는 돌지만 이미지에는 그 파일이 없다."""
+    field = _find(tmp_path, {**files, "package.json": _package(start="sh run.sh"), "run.sh": SCRIPT})["field"]
+    assert (field["status"], [option["value"] for option in field["candidates"]]) == ("candidate", ["run.sh"])
+
+
+def test_a_script_that_the_image_may_leave_out_is_only_a_candidate(tmp_path):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", 'CMD ["./run.sh"]'), ".dockerignore": "run.sh\n", "run.sh": SCRIPT})["field"]
+    assert (field["status"], field["reason"]) == ("candidate", "container_path_unverified")
+
+
 @pytest.mark.parametrize("start", ["node server.js", "node a.js && node b.js"])
 def test_a_script_that_only_one_way_of_starting_uses_is_a_candidate(tmp_path, start):
     field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", 'CMD ["./run.sh"]'), "package.json": _package(start=start), "run.sh": SCRIPT})["field"]
