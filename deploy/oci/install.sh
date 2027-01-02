@@ -3,6 +3,7 @@
 # 사용: sudo bash install.sh <cpc-….tar.gz> <도메인>
 # 새 판이 뜨지 않거나 로그인이 꺼져 있거나 도중에 끊기면(SSH 끊김, Ctrl-C) 직전 판으로 되돌리고 실패로 끝난다.
 # 되돌릴 틈도 없이 끊겼으면(강제 종료, 재부팅) 다음 실행이 먼저 되돌린 뒤 설치한다.
+# 공용 DB로 켤 때 옮기지 않은 작업 기록이 남았으면 서비스를 멈추기 전에 끝난다. 화면에서 보이지 않아도 되면 앞에 CPC_LEAVE_RECORDS=1을 붙인다.
 set -euo pipefail
 die() { echo "멈춤: $*" >&2; exit 1; }
 
@@ -123,7 +124,8 @@ if [ ! -f "$release/.ready" ]; then
 fi
 # 서비스가 받을 환경 그대로(systemd가 파일을 읽는다) 새 판을 불러와 본다 — 빠진 패키지와 틀린 설정을 서비스를 멈추기 전에 찾는다.
 # 위의 확인은 글자로만 본 것이라, 서비스가 실제로 받는 값도 여기서 다시 본다. 그다음 DB만 임시 파일로 바꿔 운영 DB는 건드리지 않는다.
-systemd-run --quiet --wait --collect --pipe -p User=cpc -p PrivateTmp=yes -p EnvironmentFile="$env_file" \
+# 공용 DB(SERVER_GUARD_DB)는 내용을 바꾸지 않는다: 로그인과 기록의 쓰기 권한이 있는지 행을 바꾸지 않고 보고, 웹 DB에 옮기지 않은 것이 남았는지 읽는다.
+systemd-run --quiet --wait --collect --pipe -p User=cpc -p PrivateTmp=yes -p ProtectHome=yes -p EnvironmentFile="$env_file" \
   -p WorkingDirectory="$release/code/server_guard" -p Environment="PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1" \
   "$release/venv/bin/python" -c 'import os, sys, tempfile
 if os.environ.get("SERVER_GUARD_WEB_DB") != sys.argv[1]:
@@ -131,9 +133,51 @@ if os.environ.get("SERVER_GUARD_WEB_DB") != sys.argv[1]:
 if any(name.startswith("AWS_") for name in os.environ):
     sys.exit("서비스가 AWS_ 로 시작하는 값을 받는다")
 os.environ["SERVER_GUARD_WEB_DB"] = tempfile.mkdtemp() + "/check.db"
+# 앱은 불러오는 것만으로 공용 DB의 행을 지울 수 있어(끝난 과정의 가입 시도 등) 주소를 빼고 불러온다. 공용 DB는 아래에서 따로 본다
+shared = os.environ.pop("SERVER_GUARD_DB", "").strip()
 from server_guard import api
 if not api.AUTH.enabled or api.AUTH.public_origin != sys.argv[2]:
-    sys.exit("로그인이 꺼져 있거나 공개 주소가 도메인과 다르다")' "$db" "https://$domain" \
+    sys.exit("로그인이 꺼져 있거나 공개 주소가 도메인과 다르다")
+# 기관 연결 등록은 공용 DB가 있을 때만 설정 파일을 읽으므로, 주소를 뺀 위의 불러오기로는 틀린 파일을 찾지 못한다
+broker = os.environ.get("SERVER_GUARD_BROKER_IDENTITY", "").strip()
+if shared and broker:
+    try:
+        from server_guard import broker_sts
+        broker_sts.load_broker_identity(broker)
+    except Exception as error:
+        sys.exit(f"SERVER_GUARD_BROKER_IDENTITY의 설정 파일을 읽지 못했다({type(error).__name__})")
+if shared:
+    from server_guard.db import Database
+    class Undo(Exception):
+        pass
+    try:
+        with Database(shared).transaction() as tx:
+            # 로그인과 기록이 쓰는 표마다 넣기·고치기·지우기 권한을 0행짜리 문장으로 본다. 행은 생기지도 바뀌지도 않는다
+            for table, column in (("users", "login"), ("oauth_states", "expires_at"), ("sessions", "expires_at"), ("plan_owners", "created_at"),
+                                  ("history", "status"), ("ops_watches", "state"), ("ops_notices", "status"), ("ops_history", "sha")):
+                tx.execute(f"INSERT INTO {table} SELECT * FROM {table} WHERE 1 = 0")
+                tx.execute(f"UPDATE {table} SET {column} = {column} WHERE 1 = 0")
+                tx.execute(f"DELETE FROM {table} WHERE 1 = 0")
+            # 로그인과 그 뒤 첫 요청이 쓰는 칸은 실제로 넣고 고쳐 본다(GitHub 번호는 양수라 -1은 겹치지 않는다)
+            past = "1970-01-01T00:00:00+00:00"
+            tx.insert("users", github_id=-1, login="install-preflight", first_seen=past, last_seen=past, revoke_epoch=0, link_version=0)
+            tx.execute("UPDATE users SET login = login, first_seen = first_seen, last_seen = last_seen WHERE github_id = ?", (-1,))
+            tx.insert("sessions", token_hash="install-preflight", github_id=-1, expires_at=past, issued_at=past, last_seen_at=past, revoke_epoch=0)
+            tx.execute("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?", (past, "install-preflight"))
+            raise Undo      # 항상 되돌린다
+    except Undo:
+        pass
+    except Exception as error:
+        sys.exit(f"공용 DB에 쓰지 못했다({type(error).__name__}) — 계정의 권한을 본다")
+if shared and os.path.exists(sys.argv[1]):
+    from server_guard.db import Database
+    from server_guard.db_migrate import not_moved
+    try:
+        left = not_moved(Database(shared, read_only=True), sys.argv[1])
+    except Exception as error:
+        sys.exit(f"웹 DB와 공용 DB를 비교하지 못했다({type(error).__name__})")
+    if left["plan_owners"] or (any(left.values()) and sys.argv[3] != "1"):
+        sys.exit(f"공용 DB로 옮기지 않은 것이 남았다: {left} — deploy/oci/README.md 5절")' "$db" "https://$domain" "${CPC_LEAVE_RECORDS:-}" \
   || die "이 환경 파일로는 새 판이 뜨지 않는다(서비스는 그대로 둔다)"
 install -d -m 0755 /etc/caddy
 sed "s/__DOMAIN__/$domain/" "$release/deploy/Caddyfile.template" > "$caddyfile.new"
@@ -165,6 +209,9 @@ systemctl start cpc-web
 wait_healthy || { echo "건강 확인 응답: $code" >&2; rollback; }
 code=$(reply 5 -H "Host: $domain" http://127.0.0.1:8000/api/backend)
 [ "$code" = 401 ] || { echo "로그인 없이 /api/backend가 $code 다(401이어야 한다)" >&2; rollback; }
+# 로그인 시작은 DB에 쓴다. 여기서 실패하면 아무도 로그인할 수 없다
+code=$(reply 5 -H "Host: $domain" http://127.0.0.1:8000/api/auth/login)
+[ "$code" = 302 ] || { echo "로그인 시작이 $code 다(302여야 한다)" >&2; rollback; }
 
 # 4. API가 정상일 때만 밖으로 연다
 mv "$caddyfile.new" "$caddyfile"
