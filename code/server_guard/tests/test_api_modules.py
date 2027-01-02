@@ -207,6 +207,22 @@ def test_a_shared_address_set_in_another_file_only_leaves_a_clue(tmp_path):
     assert [(origin.path, origin.line, origin.reason) for origin in call.origins] == [("main.ts", 2, "order")]
 
 
+@pytest.mark.parametrize("use, value, places", [
+    ('axios.defaults.baseURL = "/local"\naxios.get("/a")', "/local/a", [(None, 3)]),      # 방금 정했으니 앞서 무엇이었든 이것을 쓴다
+    ('axios.defaults.baseURL = "/local"\nsetup()\naxios.get("/a")', "${axios.baseURL}/a", [(None, 3), ("main.ts", 2)]),
+    ('axios.defaults.baseURL = "/local"\nexport const load = () => axios.get("/a")', "${axios.baseURL}/a", [(None, 3), ("main.ts", 2)]),
+])
+def test_both_places_that_set_the_address_are_kept(tmp_path, use, value, places):
+    call = _call(tmp_path, {"main.ts": AXIOS + 'axios.defaults.baseURL = "/main"', "use.ts": AXIOS + 'import "./main"\n' + use})
+    assert call.address.value == value
+    assert [(origin.path, origin.line) for origin in call.origins] == places
+
+
+def test_a_hook_in_another_file_keeps_the_address_open(tmp_path):
+    call = _call(tmp_path, {"main.ts": AXIOS + 'axios.interceptors.request.use((c) => { c.url = "/x"; return c })', "use.ts": AXIOS + 'axios.get("/a")'})
+    assert not call.address.complete and [(origin.path, origin.reason) for origin in call.origins] == [("main.ts", "rewritten")]
+
+
 @pytest.mark.parametrize("main, use", [
     ('axios.defaults.baseURL = "/x"; axios.defaults.baseURL = "/y"', 'axios.get("/a")'),
     ('axios.defaults.baseURL = "/x"', 'const api = axios.create({ timeout: 1 }); api.get("/a")'),       # 만들기 전에 정했는지 모른다

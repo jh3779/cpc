@@ -10,7 +10,7 @@ branches(source, parts, at) -> 변수가 고를 수 있는 값마다 따라간 �
   예비 주소는 그 주소로 연결된다는 근거가 아니다. `.env` 파일은 열지 않는다.
 - `import`: 다른 파일에서 가져온 값인데 그 파일에서 찾지 못했다. 파일(`module`)과 그쪽의 이름(`key`)까지만 적는다.
 - 가져온 값은 `Source`에 `project`가 있으면 그 파일에서 이어 찾고, 찾은 파일을 `path`에 적는다. `project`가 없으면 같은 파일만 본다.
-- `unknown`: 알 수 없다. `reason`은 `parameter`(함수가 받은 값), `reassigned`(값이 바뀔 수 있음), `computed`(계산한 값), `order`(요청보다 먼저 정했는지 알 수 없음), `property`(객체의 속성), `not_found`다.
+- `unknown`: 알 수 없다. `reason`은 `parameter`(함수가 받은 값), `reassigned`(값이 바뀔 수 있음), `computed`(계산한 값), `order`(요청보다 먼저 정했는지 알 수 없음), `rewritten`(보내기 직전에 주소를 바꿈), `property`(객체의 속성), `not_found`다.
 - 환경변수를 계산에 쓰면(`(env || "").replace(…)`) `env`로 적고 `reason`에 `computed`를 남긴다. 예비 주소는 적지 않는다.
 - 이름이 같아도 그 자리에서 보이지 않는 변수나 매개변수에 가려진 변수는 쓰지 않는다.
 """

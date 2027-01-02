@@ -9,11 +9,13 @@ joined(base, url) -> 공통 주소를 붙인 조각들
 - 다른 파일에서 가져온 객체는 `Source`에 `project`가 있으면 그 파일에서 이어 찾는다.
 - 찾지 못한 객체(`IMPORTED`)는 axios인지 알 수 없다. 공통 주소도 모르므로 주소 앞에 `${api.baseURL}`을 붙여, 같은 출처로 가는 것처럼 보이지 않게 한다.
 - **확실하지 않은 공통 주소는 모르는 것으로 둔다.** `create`의 설정과, 같은 파일에서 요청보다 먼저 조건 없이 한 번 쓴 `api.defaults.baseURL = …`만 쓴다.
-  요청의 설정을 변수로 주었는데 내용을 모르거나, 요청을 가로채 주소를 바꾸는 코드가 있어도 모르는 것이다.
+  요청의 설정을 변수로 주었는데 내용을 모를 때도 모르는 것이다.
+- 보내기 직전에 주소를 바꾸는 코드(`api.interceptors.request.use(…)`)가 있으면 `rewritten`이다. 호출에 적힌 주소가 다 있어도 확정하지 않는다.
 - 요청 주소가 `https://…`나 `//…`이면 공통 주소를 붙이지 않는다. 요청 주소의 앞부분을 모르면 붙는지 알 수 없어 붙이지 않는다.
 - 놓치는 모양: 매개변수로 받은 객체, `this.api.get(…)`, 다른 함수가 만들어 준 객체(`const api = makeApi()`). 가져온 것을 바로 부르는 `http("/a")`는
   그 파일에서 axios로 만든 것을 확인했을 때만 안다.
-- 다른 파일에서 `axios.defaults.baseURL`을 정하면 언제 실행되는지 몰라 공통 주소를 모르는 것으로 두고, 정한 자리를 출처에 적는다.
+- 다른 파일에서 `axios.defaults.baseURL`을 정하면 언제 실행되는지 몰라 공통 주소를 모르는 것으로 두고, 정한 자리들을 출처에 적는다.
+  이 파일에서 정한 바로 다음에 함수 밖에서 요청할 때만 이 파일의 것을 쓴다.
 - 가져온 객체의 `defaults`를 또 다른 파일에서 바꾸는 것과, 객체를 함수에 넘겨(`setup(api)`) 그 안에서 바꾸는 것은 알지 못한다.
 """
 from __future__ import annotations
@@ -28,9 +30,10 @@ from .stack_js import js_catches, js_functions, js_pairs, js_shadowed
 
 AXIOS, INSTANCE, IMPORTED, UNSURE, OTHER = "axios", "instance", "imported", "unsure", "other"
 _MAX_DEPTH = 5
+_MAX_CLUES = 5                                                   # 출처에 적는 다른 자리의 수
 _WITHOUT_BODY = (None, "get", "delete", "head", "options")        # 설정이 둘째 값인 것. 나머지는 둘째가 보낼 데이터이고 셋째가 설정이다
 _NOT_CLIENT = re.compile(r"new\s+(?:Map|Set|WeakMap|URLSearchParams|Headers|FormData)(?![\w$])|(?:express|fastify|Router|express\s*\.\s*Router)\s*\(")
-_SETS_DEFAULT = re.compile(r"(?<![\w$.])([\w$]+)\s*\.\s*defaults\s*\.\s*baseURL\s*=(?![=>])")
+_TOUCHES_AXIOS = re.compile(r"(?<![\w$.])([\w$]+)\s*\.\s*(?:defaults|interceptors)(?![\w$])")
 _CREATE = re.compile(r"([\w$]+)\s*\.\s*create\s*(?:<[^()]*>\s*)?(?=\()")
 _MADE = re.compile(r"(?<![\w$.])([\w$]+)\s*(?::[^=;(){}]*)?=\s*[\w$]+\s*\.\s*create\s*[(<]")
 _RENAMED = re.compile(r"""(?<![\w$.])(?:import\s+([\w$]+)[^;"'()]{0,300}?from\s*["']axios["']|([\w$]+)\s*=\s*require\s*\(\s*["']axios["'])""")
@@ -41,6 +44,7 @@ _ABSOLUTE = re.compile(r"(?:[a-z][a-z0-9+.-]*:)?//", re.I)
 class Client:
     kind: str                                                    # AXIOS · INSTANCE · IMPORTED · UNSURE(만든 자리는 있지만 바뀔 수 있음) · OTHER(요청을 보내지 않는 것이 분명함)
     base: Parts | None = None                                    # 공통 주소. 없으면 None
+    rewritten: bool = False                                      # 보내기 직전에 주소를 바꾸는 코드가 있는지
     origins: tuple[Origin, ...] = ()                             # 객체와 공통 주소가 어디서 왔는지
 
 
@@ -60,18 +64,18 @@ def client_of(source: Source, name: str, at: int, depth: int = 0, done: bool = F
     if origin.kind == IMPORT:
         if origin.module == "axios":
             return _axios(source, name, at, done) if origin.key in (None, "default") else None
-        return _from_file(source, name, origin, at, depth, done) or Client(IMPORTED, _unknown(name), (origin,))
+        return _from_file(source, name, origin, at, depth, done) or Client(IMPORTED, _unknown(name), origins=(origin,))
     place, settled = declaration(source.code, name, at)
     if place is None:
         return _axios(source, name, at, done) if known else None
     if not settled:
         made = any(match.group(1) == name for match in _MADE.finditer(source.code))
-        return Client(UNSURE, _unknown(name), (origin,)) if made or known else None
+        return Client(UNSURE, _unknown(name), origins=(origin,)) if made or known else None
     opened = re.compile(rf"(?:(?:const|let|var)\s+)?{re.escape(name)}\s*(?::[^=;(){{}}]*)?=(?![=>])").match(source.code, place)
     if opened is None:
         return known
     return _made_by(source, name, place, *bare(source, opened.end(), value_end(source, opened.end())), at, depth, done) or (
-        Client(UNSURE, _unknown(name), (origin,)) if known else None)
+        Client(UNSURE, _unknown(name), origins=(origin,)) if known else None)
 
 
 def _made_by(source: Source, name: str, place: int, start: int, end: int, at: int, depth: int, done: bool) -> Client | None:
@@ -88,7 +92,8 @@ def _made_by(source: Source, name: str, place: int, start: int, end: int, at: in
     elif base is None and not origins:
         base, origins = parent.base, parent.origins              # 만들 때 정하지 않으면 axios의 기본값을 물려받는다
     kind = parent.kind if parent.kind in (IMPORTED, UNSURE) else INSTANCE
-    return Client(kind, base, (Origin(name, VALUE, line_of(source, place)), *origins))
+    hooks = _hook_origins(source, name)                          # axios에 건 것은 `create`로 만든 객체에 이어지지 않는다
+    return Client(kind, base, bool(hooks), (Origin(name, VALUE, line_of(source, place)), *(item for item in origins if item.reason != "rewritten"), *hooks))
 
 
 def _from_file(source: Source, name: str, origin: Origin, at: int, depth: int, done: bool) -> Client | None:
@@ -102,33 +107,51 @@ def _from_file(source: Source, name: str, origin: Origin, at: int, depth: int, d
               else _made_by(found.source, name, found.at, *found.span, found.at, found.hops, True))
     if client is None or client.kind == OTHER:
         return client
-    origins = tuple(replace(item, path=item.path or found.source.path) for item in client.origins)
+    hooks = _hook_origins(source, name)
+    client = replace(client, rewritten=client.rewritten or bool(hooks))
+    origins = (*(replace(item, path=item.path or found.source.path) for item in client.origins), *hooks)
     if changed := _defaults(source, name, at, done):             # 가져다 쓰는 파일에서 공통 주소를 바꿨다
         return replace(client, base=changed[0], origins=(origin, *origins, *changed[1]))
     return replace(client, origins=(origin, *origins))
 
 
 def _axios(source: Source, name: str, at: int, done: bool) -> Client:
-    """axios 자신. 다른 파일에서도 공통 주소를 정하면 언제 실행되는지 모르므로 정하지 않는다."""
-    others = [item for item in _project_defaults(source) if item[0].path != source.path]
-    if not others:
-        return Client(AXIOS, *_defaults(source, name, at, done))
-    return Client(AXIOS, _unknown(name), tuple(Origin(f"{name}.baseURL", UNKNOWN, line_of(other, start), reason="order", path=other.path) for other, start in others[:1]))
+    """axios 자신. 다른 파일에서도 공통 주소를 정하면 언제 실행되는지 모르므로, 이 파일에서 방금 정한 것이 아니면 정하지 않는다."""
+    own, hooks = _defaults(source, name, at, done), _hook_origins(source, name)
+    elsewhere = [(other, alias) for other, alias in _axios_elsewhere(source) if other.path != source.path]
+    hooks += tuple(replace(hook, path=other.path) for other, alias in elsewhere for hook in _hook_origins(other, alias))
+    label, others = f"{name}.baseURL", [(other, change) for other, alias in elsewhere for change in _changes(other.code, alias)]
+    base, origins = own or (None, ())
+    if others and not (own and not done and _right_before(source.code, _changes(source.code, name)[-1], at)):
+        base = _unknown(name)
+        origins += tuple(Origin(label, UNKNOWN, line_of(other, change.start()), reason="order", path=other.path) for other, change in others[:_MAX_CLUES])
+    return Client(AXIOS, base, bool(hooks), (*origins, *hooks))
 
 
-def _project_defaults(source: Source) -> list[tuple[Source, int]]:
-    """프로젝트에서 `axios.defaults.baseURL = …`을 적은 (파일, 값의 자리)들. 한 번만 살핀다."""
+def _axios_elsewhere(source: Source) -> list[tuple[Source, str]]:
+    """프로젝트에서 axios의 설정을 건드리는 (파일, 그 파일에서의 axios 이름)들. 한 번만 살핀다."""
     if source.project is None:
         return []
-    if "defaults" not in source.project.memo:
-        places = []
-        for other in source.project.mentioning(".defaults"):
-            for match in _SETS_DEFAULT.finditer(other.code):
+    if "axios" not in source.project.memo:
+        found = {}
+        for other in {item.path: item for word in (".defaults", ".interceptors") for item in source.project.mentioning(word)}.values():
+            for match in _TOUCHES_AXIOS.finditer(other.code):
                 origin = local_origin(other, match.group(1), match.start())[0]
                 if match.group(1) == "axios" and origin.kind != IMPORT or origin.kind == IMPORT and origin.module == "axios":
-                    places.append((other, match.end()))
-        source.project.memo["defaults"] = places
-    return source.project.memo["defaults"]
+                    found[other.path, match.group(1)] = other, match.group(1)
+        source.project.memo["axios"] = list(found.values())
+    return source.project.memo["axios"]
+
+
+def _hook_origins(source: Source, name: str) -> tuple[Origin, ...]:
+    return tuple(Origin(f"{name}.interceptors", UNKNOWN, line_of(source, at), reason="rewritten") for at in _hooks(source.code, name)[:_MAX_CLUES])
+
+
+@lru_cache(maxsize=256)
+def _hooks(code: str, name: str) -> tuple[int, ...]:
+    """요청을 가로채 `baseURL`이나 `url`을 만지는 코드의 자리들. 가로채는 함수를 이름으로 주면 무엇을 하는지 몰라 함께 센다."""
+    return tuple(hook.start() for hook in re.finditer(rf"(?<![\w$.]){re.escape(name)}\s*\.\s*interceptors\s*\.\s*request\s*\.\s*use\s*(?=\()", code)
+                 if "{" not in (given := code[hook.end():js_pairs(code).get(hook.end(), len(code))]) or re.search(r"(?<![\w$])(?:baseURL|url)(?![\w$])", given))
 
 
 def request_base(source: Source, opened: int, method: str | None, label: str) -> tuple[Parts | None, tuple[Origin, ...]]:
@@ -195,7 +218,7 @@ def _defaults(source: Source, name: str, at: int, done: bool) -> tuple[Parts | N
     if not places:
         return ()
     first = places[0]
-    if len(places) == 1 and first.re.groups == 2 and first.group(2) == "=" and runs_once(code, first.start()) and (done or _before(code, first.start(), at)):
+    if len(places) == 1 and first.group(2) == "=" and runs_once(code, first.start()) and (done or _before(code, first.start(), at)):
         return read_value(source, label, first.end(), value_end(source, first.end()))
     return [(label, False)], (Origin(label, UNKNOWN, line_of(source, first.start()), reason="order" if len(places) == 1 else "reassigned"),)
 
@@ -206,10 +229,13 @@ def _changes(code: str, name: str) -> tuple[re.Match[str], ...]:
     word = re.escape(name)
     places = [place for place in re.finditer(rf"(?<![\w$.]){word}\s*\.\s*defaults(?![\w$])(?:\s*\.\s*([\w$]+)\s*([-+*/&|?]*=(?![=>]))?)?", code)
               if place.group(1) is None or place.group(1) == "baseURL" and place.group(2)]
-    for hook in re.finditer(rf"(?<![\w$.]){word}\s*\.\s*interceptors\s*\.\s*request\s*\.\s*use\s*(?=\()", code):
-        if re.search(r"(?<![\w$])(?:baseURL|url)(?![\w$])", code[hook.end():js_pairs(code).get(hook.end(), len(code))]):
-            places.append(hook)
     return tuple(places)
+
+
+def _right_before(code: str, change: re.Match[str], at: int) -> bool:
+    """함수 밖에서, 공통 주소를 정한 다음 다른 함수를 부르지 않고 바로 요청하는지."""
+    return (runs_once(code, change.start()) and change.end() <= at and "(" not in code[change.end():at]
+            and not any(item.start <= at <= item.end for item in js_functions(code)))
 
 
 def _before(code: str, place: int, at: int) -> bool:

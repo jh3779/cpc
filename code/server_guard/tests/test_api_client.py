@@ -82,7 +82,6 @@ def test_settings_that_cannot_be_read_leave_the_address_open(text):
     ('axios.defaults.baseURL = "/x"; axios.defaults.baseURL = "/y"; axios.get("/a")', "reassigned"),
     ('axios.defaults.baseURL ||= "/v2"; axios.get("/a")', "order"),
     ('axios.defaults = settings; axios.get("/a")', "order"),
-    ('axios.interceptors.request.use((c) => { c.baseURL = "/v2"; return c }); axios.get("/a")', "order"),
 ])
 def test_a_shared_address_that_may_not_apply_is_left_open(text, reason):
     """어디에서 정했는지는 출처에 남긴다."""
@@ -99,6 +98,28 @@ def test_a_shared_address_that_may_not_apply_is_left_open(text, reason):
 ])
 def test_a_shared_address_set_plainly_before_the_call_is_used(text):
     assert _call(AXIOS + text).address == Address(RELATIVE, "/v2/a", True)
+
+
+HOOK = 'NAME.interceptors.request.use((c) => { c.baseURL = "/hook"; return c })\n'
+
+
+@pytest.mark.parametrize("text, value", [
+    (HOOK.replace("NAME", "axios") + 'axios.get("/a")', "/a"),
+    (HOOK.replace("NAME", "axios") + 'axios.get("/a", { baseURL: "/request" })', "/request/a"),
+    (HOOK.replace("NAME", "axios") + 'axios.get("https://pay.com/a")', "https://pay.com/a"),
+    ('const api = axios.create({ baseURL: "/v1" })\n' + HOOK.replace("NAME", "api") + 'api.get("/a")', "/v1/a"),
+    ('axios.interceptors.request.use(rewrite)\naxios.get("/a")', "/a"),      # 무엇을 하는 함수인지 모른다
+])
+def test_an_address_rewritten_before_sending_is_never_settled(text, value):
+    """적힌 주소와 바꾸는 줄은 단서로 남는다."""
+    call = _call(AXIOS + text)
+    assert call.address == Address(UNRESOLVED, value, False)
+    assert [origin.reason for origin in call.origins if origin.name.endswith(".interceptors")] == ["rewritten"]
+
+
+def test_a_hook_on_axios_does_not_reach_a_client_made_from_it():
+    call = _call(AXIOS + HOOK.replace("NAME", "axios") + 'const api = axios.create({ baseURL: "/v1" }); api.get("/a")')
+    assert call.address == Address(RELATIVE, "/v1/a", True)
 
 
 def test_each_call_looks_at_what_came_before_it():

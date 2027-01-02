@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 
-from .api_address import UNREAD, Address, Parts, address_of, argument, parts_in
+from .api_address import UNREAD, UNRESOLVED, Address, Parts, address_of, argument, parts_in
 from .api_client import IMPORTED, OTHER, UNSURE, client_of, joined, own_names, request_base
 from .api_modules import Project
 from .api_origin import IMPORT, MAX_CHOICES, Choices, Origin, Source, alternatives, branches, declaration, follow, imported_names, line_of, local_origin, source_of
@@ -86,11 +86,15 @@ def find_api_calls(text: str, path: str = "", project: Project | None = None) ->
         base = None
         if client is not None:
             base, more = request_base(source, opened, method, f"{name}.baseURL") if shown else (None, ())
-            base, more = (base, more) if base is not None else (client.base, client.origins)
+            hooks = tuple(origin for origin in client.origins if origin.reason == "rewritten")
+            base, more = (base, (*more, *hooks)) if base is not None else (client.base, client.origins)
             url, origins = joined(base, url), (*origins, *more)
         candidates = tuple(dict.fromkeys(address_of(joined(base, parts)) for parts in options))
         if cut or len(candidates) > MAX_CHOICES:                 # 같은 주소를 합친 뒤에도 보지 못한 것이 있었다는 것을 남긴다
             candidates = (*(one for one in candidates[:MAX_CHOICES] if one != UNREAD), UNREAD)
+        address = address_of(url)
+        if client is not None and client.rewritten:              # 적힌 주소는 단서로 남기되, 그리로 간다고 하지 않는다
+            address, candidates = _unsettled(address), tuple(map(_unsettled, candidates))
         # 원문에는 있는데 판독기가 주석이나 문자열로 보고 가렸으면 `hidden_text`다
         reason = _why_unsure(code, at, source.pairs.get(opened), doubt) if shown else "hidden_text"
         if reason is None and client is not None and (imported or client.kind == UNSURE):
@@ -99,8 +103,12 @@ def find_api_calls(text: str, path: str = "", project: Project | None = None) ->
             reason = "unsure_client"
         kind = "fetch" if client is None else "unknown" if imported else "axios"
         line, closed = line_of(source, at), source.pairs.get(opened) if shown else None
-        found.append(ApiCall(kind, method, line, line if closed is None else line_of(source, closed), SUSPECTED if reason else CALL, address_of(url), origins, reason, candidates))
+        found.append(ApiCall(kind, method, line, line if closed is None else line_of(source, closed), SUSPECTED if reason else CALL, address, origins, reason, candidates))
     return found
+
+
+def _unsettled(address: Address) -> Address:
+    return replace(address, kind=UNRESOLVED, complete=False)
 
 
 def _url(source: Source, at: int, opened: int, config: bool, shown: bool) -> tuple[Parts | None, tuple[Origin, ...], list[Parts | None], bool]:
