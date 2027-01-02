@@ -126,7 +126,7 @@ def _web_file() -> dict[str, str]:
 
 def test_the_web_group_and_its_exported_file_match_the_lock():
     """`requirements-web.txt`는 `web` 묶음과 그 의존성 전체를 uv.lock의 버전·해시로 고정한 파일이다."""
-    group, dev, exported = _group("web"), _group("dev"), _web_file()
+    group, dev, exported = _group("web"), {**_group("mysql"), **_group("dev")}, _web_file()
     assert all(dev[name] == pin for name, pin in group.items()), "시험하는 버전과 배포하는 버전이 다르다"
     packages = {_norm(p["name"]): p for p in LOCK["package"]}
     needed, queue = set(), list(group)
