@@ -133,7 +133,7 @@
 | `discord_watchdog.py` | S5 방치·확인 불가 알림 계획, 7일 재질문과 봇 임대의 로컬 모형. 방치 알림은 `creator_discord_id`를 받으면 그 사람만 멘션함. 실제 연결·전송·클라우드 실행은 별도 |
 | `discord_repo_watch.py` · `discord_ops_notice.py` | 봇의 저장소 새 커밋 확인과 운영 변경 알림 전송(봇 설계 6-3절). 가짜 창구·가짜 GitHub·가짜 Discord로만 시험. 실행 프로그램에 붙이는 것은 ⬜ |
 | `discord_bot_run.py` | **늘 켜 두는 봇의 실행 프로그램**: 시작할 때 봇 계정과 팀·승인자 채널의 권한(보기·보내기·기록 보기)을 확인하고 1분마다 웹 서버에 「살아 있음」을 보고한다. 알림은 보내지 않는다. 추가 패키지 없음. 설치는 `deploy/oci/bot.md`(실제 서버 ⬜) |
-| `bot_api_server.py` | 웹 서버에 붙이는 봇 창구(`/api/bot/*`). 봇 자격의 SHA-256(`SERVER_GUARD_BOT_TOKEN_SHA256`)과 `SERVER_GUARD_DB`가 있을 때만 붙고, 봇은 「살아 있음」 보고만 할 수 있다. 로그인 세션 대신 봇 자격으로 검사하는 경로는 `/api/bot/heartbeat` 하나다 |
+| `bot_api_server.py` | 웹 서버에 붙이는 봇 창구(`/api/bot/*`). 봇 자격의 SHA-256(`SERVER_GUARD_BOT_TOKEN_SHA256`)과 `SERVER_GUARD_DB`가 있을 때만 붙고(공용 DB가 없으면 웹은 켜고 봇 창구만 끈다), 봇은 「살아 있음」 보고만 할 수 있다. 로그인 세션 대신 봇 자격으로 검사하는 경로는 `/api/bot/heartbeat` 하나다 |
 | `discord_account_link.py` | S4 계정 연결 모의 원장. 인증된 세션·재로그인 신원과 채널 확인을 주입하며 실제 OAuth·Discord·삭제 게이트는 연결하지 않음. `creator_discord_id(계정)`은 멘션할 Discord ID를 원장에서 읽어 하나로 정해질 때만 돌려줌(없거나 둘 이상이면 None) |
 | `discord_responses.py` · `discord_bot_api.py` | 만료 연장·유지 응답과 실행 확정의 조건부 기록, 인증 범위를 주입하는 봇 창구(연결 DM 확인 `cpc:link:`만 받고 만료·방치 응답은 거절)의 오프라인 시험 구현. 운영 저장소·웹 앱·실제 Discord 연결은 별도 |
 | `discord_interactions.py` | 서명을 검증한 Discord 응답만 만료·방치 알림 응답으로 적용하는 서비스 진입점의 오프라인 시험 구현. 서명 검증기는 주입한 모의이며 실제 검증·HTTP 수신은 별도 |

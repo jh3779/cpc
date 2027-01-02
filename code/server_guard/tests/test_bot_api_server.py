@@ -15,6 +15,8 @@ pytest.importorskip("fastapi")
 
 from server_guard import bot_api_server as bot  # noqa: E402
 from server_guard.db import Database  # noqa: E402
+from server_guard.db_migrate import migrate  # noqa: E402
+from test_oci_deploy_files import _preflight, switched  # noqa: E402, F401
 
 TOKEN = "bot-credential-for-test"
 HASH = hashlib.sha256(TOKEN.encode()).hexdigest()
@@ -27,11 +29,17 @@ def test_nothing_is_attached_without_the_hash():
 @pytest.mark.parametrize("env", [
     {bot.ENV_HASHES: TOKEN, bot.ENV_DB: "sqlite:///x.db"},             # 원래 값을 적음
     {bot.ENV_HASHES: f"{HASH},{HASH},{HASH}", bot.ENV_DB: "sqlite:///x.db"},
-    {bot.ENV_HASHES: HASH},                                            # DB 없음
+    {bot.ENV_HASHES: TOKEN},                                           # DB가 없어도 모양은 본다
 ])
 def test_a_wrong_setting_stops_the_server(env):
     with pytest.raises(ValueError):
         bot.from_env(env)
+
+
+@pytest.mark.parametrize("url", [{}, {bot.ENV_DB: " "}])
+def test_without_the_shared_db_only_the_bot_window_is_off(url, caplog):
+    assert bot.from_env({bot.ENV_HASHES: HASH, **url}) is None
+    assert bot.ENV_DB in caplog.text and HASH not in caplog.text
 
 
 def _server_env(tmp_path, url):
@@ -70,6 +78,26 @@ def test_only_the_heartbeat_opens_to_the_bot_on_a_server_with_login(tmp_path):
     assert json.loads(done.stdout.strip().splitlines()[-1]) == [200, 401, 401, 401, 401, 403]
     with Database(url).transaction() as tx:
         assert [row["bot_id"] for row in tx.all("SELECT bot_id FROM bot_heartbeat")] == [bot.WORKER_ID]
+
+
+def test_the_web_server_starts_after_going_back_to_sqlite_with_the_hash_left(tmp_path):
+    """되돌릴 때 공용 DB 주소만 지우고 해시를 남겨도 웹은 켜지고, 봇의 보고는 로그인이 없는 요청으로 거절된다."""
+    env = _server_env(tmp_path, "")
+    del env[bot.ENV_DB]
+    probe = _PROBE + "print(client.get('/api/health').status_code)\n"
+    done = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-2000:]
+    statuses, health = done.stdout.strip().splitlines()[-2:]
+    assert json.loads(statuses) == [401, 401, 401, 401, 401, 403] and health == "200"
+
+
+def test_a_new_version_can_be_installed_while_the_bot_window_is_on(tmp_path, switched):  # noqa: F811
+    """설치 검사는 공용 DB 주소를 빼고 앱을 불러온다. 해시가 있어도 통과하고, 해시의 모양이 틀리면 서비스를 멈추기 전에 멈춘다."""
+    web, shared, settings = switched
+    migrate(shared, web)
+    done = _preflight(tmp_path, **settings, **{bot.ENV_HASHES: HASH})
+    assert done.returncode == 0, done.stderr
+    assert _preflight(tmp_path, **settings, **{bot.ENV_HASHES: TOKEN}).returncode != 0
 
 
 # 설치 문서의 옛 자격 확인 명령을 그대로 실행해, 요청이 실제 웹 앱의 자격 검사까지 가는지 본다
