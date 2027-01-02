@@ -12,11 +12,13 @@ from moto import mock_aws
 
 from server_guard.aws_temps import SETTLED_AFTER, creation_note
 from server_guard.executor import DurableIntentLog
-from server_guard.port import CloudError, CloudUnavailable
+from server_guard.port import AccessDenied, CloudError, CloudUnavailable
 from server_guard.restore_journal import CreationJournal
 from server_guard.audit import AuditLog
 from server_guard.source_compare import InMemoryCompareLedger, compared_source, recover_comparisons
 from server_guard.source_compare_aws import FENCE_TAG, AwsSourceCompare
+
+PLAN, RUN = "plan-1", "0" * 32
 
 
 class _Ec2:
@@ -60,7 +62,7 @@ class World:
     def port(self):
         cloud = SimpleNamespace(ec2=self.ec2, _session=SimpleNamespace(client=self.client), _trail=lambda name, since, wanted: [
             {"CloudTrailEvent": json.dumps(b)} for n, b in self.trail if n == name and wanted(b)])
-        return AwsSourceCompare(cloud, self.ebs, CreationJournal(self.path / "j.json"), now=lambda: self.now, sleep=lambda s: None)
+        return AwsSourceCompare(cloud, self.ebs, CreationJournal(self.path / "j.json"), plan_id=PLAN, now=lambda: self.now, sleep=lambda s: None)
 
     def client(self, name, config):
         assert config.retries["total_max_attempts"] == 1
@@ -70,7 +72,7 @@ class World:
         return DurableIntentLog(self.path / "i.json")
 
     def compared(self):
-        return compared_source(self.port(), InMemoryCompareLedger(), self.intents(), AuditLog(lambda: datetime.now(timezone.utc)), volume_id=self.volume, backup_id=self.backup,
+        return compared_source(self.port(), InMemoryCompareLedger(), self.intents(), AuditLog(lambda: datetime.now(timezone.utc)), run_id=RUN, volume_id=self.volume, backup_id=self.backup,
                                account="acct", region="ap-northeast-2", now=lambda: self.now, sleep=lambda s: None)
 
     def hold(self):
@@ -97,13 +99,13 @@ def test_two_empty_pages_pass_and_only_our_snapshot_and_tag_disappear(world):
     with world.compared() as r:
         assert r.hold(world.volume, world.backup, world.now) is None
         (latest,) = world.snapshots()
-        assert world.tags()[FENCE_TAG].startswith("compare-")
+        assert world.tags()[FENCE_TAG] == f"compare-{RUN}"
     assert world.tags() == {"project": "p"} and not world.snapshots() and not world.intents().pending()
     assert [(a["FirstSnapshotId"], a["SecondSnapshotId"], a.get("NextToken")) for a in world.ebs.asked] == [
         (world.backup, latest, None), (world.backup, latest, "t")]
     kw = next(kw for name, kw in world.ec2.calls if name == "create_snapshot")
     named = {t["Key"]: t["Value"] for t in kw["TagSpecifications"][0]["Tags"]}
-    assert (named["env"], named["purpose"]) == ("test", "restore-check") and kw["Description"] == creation_note(named["creation-token"])
+    assert (named["env"], named["purpose"]) == ("test", "restore-check") and named["provision-id"] == f"check-of-{PLAN}" and kw["Description"] == creation_note(named["creation-token"])
 
 
 @pytest.mark.parametrize("page, code", [
@@ -151,7 +153,7 @@ def test_a_lost_snapshot_not_yet_listed_is_found_in_the_call_history_by_descript
     note = next(kw["Description"] for name, kw in world.ec2.calls if name == "create_snapshot")
     world.trail = [("CreateSnapshot", {"requestParameters": {"description": "someone else"}, "responseElements": {"snapshotId": world.backup}}),
                    ("CreateSnapshot", {"requestParameters": {"description": note}, "responseElements": {"snapshotId": sid}})]
-    assert recover_comparisons(world.port(), world.intents()) == []
+    assert recover_comparisons(lambda run, volume: world.port(), world.intents()) == []
     assert not world.snapshots() and not world.intents().pending()
     assert world.real.describe_snapshots(SnapshotIds=[world.backup])["Snapshots"]
     world.ec2.get_paginator = real_pages
@@ -162,7 +164,7 @@ def test_time_alone_never_closes_a_lost_creation(world):
     world.ec2.get_paginator = lambda name: SimpleNamespace(paginate=lambda Filters: [{"Snapshots": []}])
     world.hold()
     world.now += SETTLED_AFTER + timedelta(days=30)
-    assert len(recover_comparisons(world.port(), world.intents())) == 1
+    assert len(recover_comparisons(lambda run, volume: world.port(), world.intents())) == 1
 
 
 @pytest.mark.parametrize("change, gone", [({}, True), ({"errorCode": "Client.UnauthorizedOperation"}, False), ({"requestParameters": {"snapshotId": "snap-other"}}, False)])
@@ -192,3 +194,49 @@ def test_a_client_that_retries_is_refused(world):
     world.ebs = _Ebs([], attempts=5)
     with pytest.raises(ValueError):
         world.port()
+
+
+def _guarded(world):
+    """검사 역할처럼, 지금 값이 이 실행의 값일 때만 태그 삭제를 받아 준다(`IAM정책-기관백업-검사-v01.json`)."""
+    real = world.ec2.real
+
+    class Guarded:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def delete_tags(self, Resources, Tags):
+            if world.tags().get(FENCE_TAG) != f"compare-{RUN}":
+                raise ClientError({"Error": {"Code": "UnauthorizedOperation", "Message": ""}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "DeleteTags")
+            return real.delete_tags(Resources=Resources, Tags=Tags)
+    world.ec2.real = Guarded()
+
+
+def test_an_admin_lock_does_not_leave_the_cleanup_open_when_the_role_refuses(world):
+    """열린 채 남으면 관리자가 잠금을 푼 뒤에도 이 디스크를 다시 대조할 수 없다."""
+    _guarded(world)
+    world.real.create_tags(Resources=[world.volume], Tags=[{"Key": FENCE_TAG, "Value": "true"}])
+    assert world.hold() == "source_locked" and world.tags() == {FENCE_TAG: "true"} and not world.intents().pending()
+    world.real.delete_tags(Resources=[world.volume], Tags=[{"Key": FENCE_TAG}])
+    assert world.hold() is None and world.tags() == {}
+
+
+@pytest.mark.parametrize("volume_left", [True, False])
+def test_a_run_that_stopped_before_writing_the_fence_is_closed(world, volume_left):
+    _guarded(world)
+    world.intents().record(f"compare-{RUN}", "source_compare", world.volume)
+    if not volume_left:
+        world.tags = dict                                             # 없는 볼륨의 태그는 권한 판정에 쓸 수 없다
+        world.real.delete_volume(VolumeId=world.volume)
+    assert recover_comparisons(lambda run, volume: world.port(), world.intents()) == [] and not world.intents().pending()
+
+
+@pytest.mark.parametrize("blind", [False, True], ids=["still-there", "cannot-read"])
+def test_a_refusal_is_an_error_while_our_fence_may_remain(world, blind):
+    port = world.port()
+    port.set_fence(world.volume, f"compare-{RUN}")
+
+    def refuse(**kw):
+        raise ClientError({"Error": {"Code": "UnauthorizedOperation", "Message": ""}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "op")
+    world.ec2.real = SimpleNamespace(delete_tags=refuse, describe_volumes=refuse if blind else world.real.describe_volumes)
+    with pytest.raises(AccessDenied if blind else CloudUnavailable):
+        port.clear_fence(world.volume, f"compare-{RUN}")

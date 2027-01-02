@@ -1,0 +1,133 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadVolumesAndSnapshots",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeVolumes",
+        "ec2:DescribeSnapshots",
+        "ec2:DescribeLockedSnapshots"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "SnapshotOnlyThisPlansVolumes",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateSnapshot"
+      ],
+      "Resource": "arn:aws:ec2:*:${AWS::AccountId}:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "CreateSnapshotsWithPlanTags",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateSnapshot"
+      ],
+      "Resource": "arn:aws:ec2:*::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:RequestTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        },
+        "StringNotEquals": {
+          "aws:RequestTag/purpose": "restore-check"
+        }
+      }
+    },
+    {
+      "Sid": "TagOnlyWhileCreating",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateTags"
+      ],
+      "Resource": "arn:aws:ec2:*::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:RequestTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}",
+          "ec2:CreateAction": "CreateSnapshot"
+        }
+      }
+    },
+    {
+      "Sid": "LockOnlyThisPlansBackupsForOneToTwoWeeks",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:LockSnapshot"
+      ],
+      "Resource": "arn:aws:ec2:*::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        },
+        "NumericGreaterThanEquals": {
+          "ec2:SnapshotLockDuration": "7"
+        },
+        "NumericLessThanEquals": {
+          "ec2:SnapshotLockDuration": "14"
+        }
+      }
+    },
+    {
+      "Sid": "DenyChangesWithoutPlanSessionTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateSnapshot",
+        "ec2:CreateTags",
+        "ec2:LockSnapshot"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:PrincipalTag/provision-id": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyChangesWithoutOwnerSessionTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateSnapshot",
+        "ec2:CreateTags",
+        "ec2:LockSnapshot"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:PrincipalTag/${TagPrefix}owner": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyRemovingOrOpeningBackups",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:DeleteSnapshot",
+        "ec2:UnlockSnapshot",
+        "ec2:ModifySnapshotAttribute",
+        "ec2:ModifySnapshotTier",
+        "ec2:DeleteTags",
+        "ec2:DeleteVolume",
+        "ec2:TerminateInstances",
+        "rds:DeleteDBSnapshot",
+        "rbin:DeleteRule",
+        "rbin:UpdateRule",
+        "rbin:UnlockRule"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
