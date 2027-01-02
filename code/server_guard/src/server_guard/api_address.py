@@ -25,7 +25,9 @@ from .secret_values import redact_secrets
 RELATIVE, ABSOLUTE, UNRESOLVED = "relative", "absolute", "unresolved"
 _MAX_ADDRESS = 500                                               # 이보다 긴 것은 주소가 아니라 데이터로 본다
 _MAX_ARGUMENT = 1000                                             # 첫 번째 값을 살피는 글자 수. 호출이 겹겹이 든 파일에서 오래 걸리지 않게 한다
-_MARKS = {mark: re.compile(rf"[()\[\]{{}}{re.escape(mark)}]") for mark in ",+"}
+_MARKS = {",": re.compile(r"[()\[\]{},]|(?<=[\w$])<"), "+": re.compile(r"[()\[\]{}+]")}
+_MAX_TYPES = 500                                                 # `make<A, B>()`의 형식 목록을 살피는 글자 수
+_AFTER_TYPES = re.compile(r"\s*(?:[(),;:\]}|&\[.?=`]|$)")          # 형식 목록 뒤에 올 수 있는 것. 비교식이면 값이 온다
 _STRING = re.compile(r""""((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'""")
 _PLAIN_ESCAPE = re.compile(r"""\\([/'"`\\$])""")
 _VARIABLE = re.compile(r"(?:[^\W\d]|\$)[\w$]*(?:\s*\??\.\s*[\w$]+)*")      # `id`, `config.api.url`, `import.meta.env?.VITE_API_URL`
@@ -77,10 +79,14 @@ def argument(text: str, code: str, pairs: Mapping[int, int], opened: int, config
 
 
 def split(code: str, start: int, end: int, mark: str) -> Iterator[tuple[int, int]]:
-    """`start`~`end`를 괄호 밖의 `mark`에서 나눈 범위들."""
-    depth = 0
+    """`start`~`end`를 괄호 밖의 `mark`에서 나눈 범위들. `make<A, B>()`의 형식 목록 속 쉼표는 세지 않는다."""
+    depth, skipped = 0, start
     for found in _MARKS[mark].finditer(code, start, end):
-        if found.group() in "([{":
+        if found.start() < skipped:
+            continue
+        if found.group() == "<":
+            skipped = _types_end(code, found.start(), end)
+        elif found.group() in "([{":
             depth += 1
         elif found.group() in ")]}":
             depth -= 1
@@ -88,6 +94,18 @@ def split(code: str, start: int, end: int, mark: str) -> Iterator[tuple[int, int
             yield start, found.start()
             start = found.end()
     yield start, end
+
+
+def _types_end(code: str, at: int, end: int) -> int:
+    """`at`의 `<`로 시작한 형식 목록이 끝난 자리. 형식 목록이 아니면 `at` 그대로다."""
+    depth = 0
+    for mark in re.compile(r"[<>]").finditer(code, at, min(end, at + _MAX_TYPES)):
+        if mark.group() == ">" and code[mark.start() - 1] == "=":      # `() => void`
+            continue
+        depth += 1 if mark.group() == "<" else -1
+        if not depth:
+            return mark.end() if _AFTER_TYPES.match(code, mark.end()) else at
+    return at
 
 
 def skip_blank(text: str, at: int, end: int) -> int:
