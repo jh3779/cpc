@@ -69,17 +69,37 @@ def test_an_address_is_not_used_after_login():
     assert [status(limit, address, "/api/github/repos") for address in (ONE, OTHER)] == [200, 429]
 
 
-def test_old_addresses_are_forgotten_and_full_cells_are_not(monkeypatch):
-    monkeypatch.setattr(wl, "MAX_ADDRESSES", 3)
+def test_old_addresses_are_forgotten():
     now = [0]
     limit = limits(lambda: now[0])
     assert [status(limit, f"192.0.2.{n}") for n in range(3)] == [200] * 3
-    # 칸이 다 차면 새 주소들은 한 칸을 함께 쓴다. 이미 칸이 있는 주소는 자기 한도 그대로다.
-    assert [status(limit, f"192.0.2.{n}") for n in (10, 11, 0)] == [200, 429, 429]
-    assert len(limit._recent) == 4
     now[0] += 60
-    assert [status(limit, f"192.0.2.{n}") for n in (20, 21)] == [200, 200]
-    assert set(limit._recent) == set(limit._active) and len(limit._recent) <= 4
+    assert status(limit, "192.0.2.20") == 200
+    assert list(limit._recent) == [("login", "192.0.2.20")] and set(limit._active) == set(limit._recent)
+
+
+def test_a_full_table_drops_the_address_that_was_quiet_the_longest(monkeypatch):
+    """새 방문자를 막지도, 한 칸에 몰지도 않는다. 먼저 온 주소라도 최근에 썼으면 남긴다."""
+    monkeypatch.setattr(wl, "MAX_ADDRESSES", 3)
+    now = [0]
+    limit = limits(lambda: now[0], requests=2)
+    for n in (0, 1, 2, 0, 3):
+        now[0] += 1
+        assert status(limit, f"192.0.2.{n}") == 200
+    assert {address for _, address in limit._recent} == {"192.0.2.0", "192.0.2.2", "192.0.2.3"}
+    assert [status(limit, f"192.0.2.{n}") for n in (0, 3, 3)] == [429, 200, 429]
+
+
+def test_an_address_keeps_its_count_while_the_table_is_full(monkeypatch):
+    """불변 조건: 칸이 남아 있는 주소는 다른 주소의 칸이 만료되거나 지워져도 한도가 새로 시작되지 않는다."""
+    monkeypatch.setattr(wl, "MAX_ADDRESSES", 2)
+    now = [0]
+    limit = limits(lambda: now[0])
+    assert [status(limit, f"192.0.2.{n}") for n in (0, 1)] == [200, 200]
+    now[0] = 59
+    assert [status(limit, OTHER), status(limit, OTHER)] == [200, 429]
+    now[0] = 60
+    assert status(limit, OTHER) == 429
 
 
 def test_a_request_in_progress_keeps_its_cell(monkeypatch):
@@ -147,7 +167,7 @@ def guarded(path, client=wl.client_address):
         await send({"type": "http.response.body", "body": b""})
     budget = wl.Budget(requests=1, seconds=60, concurrent=1, body_bytes=128)
     return GuardedRequests(app, guard=WorkerGuard(path, clock=lambda: 100), category=wl.category, policy={"login": budget, "callback": budget},
-                           resolve=lambda scope: None, client=client, login_total=wl.LOGIN_TOTAL, rotate_after=60, response_limit=1024, diagnostic=lambda *_: None)
+                           resolve=lambda scope: None, client=client, rotate_after=60, response_limit=1024, diagnostic=lambda *_: None)
 
 
 def guarded_status(app, address, path):
@@ -169,20 +189,41 @@ def test_worker_processes_count_each_address_together(tmp_path, path):
     assert guarded_status(second, "2001:db8:1:2::ffff", path) == 429
 
 
-def test_worker_processes_have_a_total_for_requests_in_progress(tmp_path):
-    guard = WorkerGuard(tmp_path / "guard.db", clock=lambda: 100)
+def test_login_starts_left_by_a_killed_process_do_not_stop_callbacks(tmp_path):
+    """강제 종료로 남은 처리 중 칸은 그 주소의 그 분류에만 남는다."""
+    guard = WorkerGuard(tmp_path / "guard.db", clock=lambda: 1000)
     budget = wl.Budget(requests=5, seconds=60, concurrent=1, body_bytes=128)
-    with guard.slot("login", budget, ONE, total=2), guard.slot("callback", budget, OTHER, total=2):
-        with pytest.raises(RequestLimited):
-            with guard.slot("login", budget, "203.0.113.1", total=2):
-                pass
-        with pytest.raises(RequestLimited):                          # 로그인 시작과 콜백을 합쳐 센다
-            with guard.slot("callback", budget, "203.0.113.1", total=2):
-                pass
-        with guard.slot("approval", budget, "1"):                    # 로그인한 사용자의 요청은 이 상한과 상관없다
+    with guard.transaction() as db:
+        for n in range(20):
+            db.execute("INSERT INTO web_slots VALUES (?, 'login', 10, 1)", (f"dead{n}@192.0.2.{n}",))
+    for category, address in (("callback", "192.0.2.1"), ("callback", OTHER), ("login", OTHER)):
+        with guard.slot(category, budget, address):
             pass
-    with guard.slot("login", budget, "203.0.113.1", total=2):
+    with pytest.raises(RequestLimited):
+        with guard.slot("login", budget, "192.0.2.1"):
+            pytest.fail()
+
+
+# 이 변경 바로 앞 판이 쓰던 조건과 기록 모양. 로그인 전 요청의 주체는 늘 빈 문자열이었다
+BEFORE = "SELECT count(*) FROM web_slots WHERE category=? AND (instr(token, ':') = 0 OR substr(token, instr(token, ':') + 1) = '') AND issued>?"
+
+
+@pytest.mark.parametrize("category", ["login", "callback"])
+@pytest.mark.parametrize("address", [ONE, "2001:db8:1:2::", ""])
+def test_a_change_of_version_does_not_refill_the_budget(tmp_path, category, address):
+    now = [10]
+    guard = WorkerGuard(tmp_path / "guard.db", clock=lambda: now[0])
+    budget = wl.Budget(requests=1, seconds=60, concurrent=1, body_bytes=128)
+    with guard.transaction() as db:                                  # 올리기: 옛 판의 기록은 누구의 것인지 몰라 모든 주소에 센다
+        db.execute("INSERT INTO web_slots VALUES ('abc:', ?, 10, 0)", (category,))
+    with pytest.raises(RequestLimited):
+        with guard.slot(category, budget, address):
+            pytest.fail()
+    now[0] = 70
+    with guard.slot(category, budget, address):
         pass
+    with guard.transaction() as db:                                  # 되돌리기: 옛 판의 조건이 새 기록을 센다
+        assert db.execute(BEFORE, (category, 10)).fetchone() == (1,)
 
 
 def test_the_login_server_counts_each_address_through_the_shared_file(session_guard):

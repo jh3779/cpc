@@ -15,7 +15,7 @@ BEFORE_LOGIN = frozenset({"login", "callback"})                     # 사용자�
 # 로그인 전 요청은 모든 주소와 두 분류를 합쳐 `concurrent`의 이 배수까지만 함께 처리한다.
 # 한 주소가 쓸 수 있는 것은 분류마다 한 배씩 두 배까지라, 한 주소가 다 써도 다른 주소의 몫이 남는다
 LOGIN_TOTAL = 3
-MAX_ADDRESSES = 1000                                                # 분류마다 따로 세는 주소의 수. 넘으면 새 주소들은 한 칸을 함께 쓴다
+MAX_ADDRESSES = 1000                                                # 이 프로세스가 분류마다 기억하는 주소의 수. 넘으면 가장 오래 쓰지 않은 주소의 기록을 지운다
 
 
 @dataclass(frozen=True)
@@ -80,17 +80,19 @@ class WebLimits:
         self._recent: dict[tuple[str, str], deque] = {}
         self._active: dict[tuple[str, str], int] = {}
 
-    def _address_cell(self, group, address, now):
-        """이 주소의 칸. 처음 보는 주소면 다 지난 칸을 먼저 지운다. 처리 중인 요청이 있는 칸은 지우지 않는다."""
-        if (group, address) in self._recent:
-            return group, address
+    def _make_room(self, group, now):
+        """처음 보는 주소의 칸을 만들기 전에 다 지난 칸을 지운다. 그래도 자리가 없으면 가장 오래 쓰지 않은 칸을 지운다.
+
+        지워진 주소는 한도가 새로 시작된다. 그러려면 한도의 `seconds` 안에 주소 `MAX_ADDRESSES`개가 필요하고, 함께 처리하는 수는 그때도 묶인다.
+        처리 중인 요청이 있는 칸은 지우지 않는다.
+        """
         cells = [key for key in self._recent if key[0] == group]
-        for key in cells:
-            recent = self._recent[key]
-            if not self._active.get(key) and (not recent or recent[-1] <= now - self._policy[group].seconds):
-                del self._recent[key]
-                self._active.pop(key, None)
-        return group, address if sum(key in self._recent for key in cells) < MAX_ADDRESSES else ""
+        idle = sorted((key for key in cells if not self._active.get(key)), key=lambda key: self._recent[key][-1] if self._recent[key] else -math.inf)
+        for left, key in zip(range(len(cells), 0, -1), idle):
+            if left < MAX_ADDRESSES and self._recent[key] and self._recent[key][-1] > now - self._policy[group].seconds:
+                break
+            del self._recent[key]
+            self._active.pop(key, None)
 
     def _busy(self, key, limit):
         if self._active.get(key, 0) >= limit.concurrent:
@@ -107,7 +109,9 @@ class WebLimits:
         with self._lock:
             now = self._clock()
             if group in BEFORE_LOGIN:
-                key = self._address_cell(group, client_address(request.scope), now)
+                key = (group, client_address(request.scope))
+                if key not in self._recent:
+                    self._make_room(group, now)
             recent = self._recent.setdefault(key, deque())
             while recent and recent[0] <= now - limit.seconds:
                 recent.popleft()

@@ -10,7 +10,8 @@ import sqlite3
 import time
 
 
-_COUNTED = "(instr(token, ':') = 0 OR substr(token, instr(token, ':') + 1) = ?)"      # 이 주체의 칸과, 주체를 적지 않던 판의 칸
+BEFORE_LOGIN = ("login", "callback")                                # 회원을 아직 모르는 분류. 주체는 접속 주소다
+_COUNTED = "(instr(token, '{0}') = 0 OR substr(token, instr(token, '{0}') + 1) = ?)"  # 이 주체의 칸과, 주체를 적지 않던 판의 칸
 
 
 class RequestLimited(Exception):
@@ -38,29 +39,29 @@ class WorkerGuard:
             yield db
 
     @contextmanager
-    def slot(self, category, budget, subject="", *, total=None):
+    def slot(self, category, budget, subject=""):
         """(분류, 주체)마다 센다. 주체는 서버가 확인한 회원이고, 로그인 전 요청은 접속 주소다(모르면 빈 문자열 한 칸을 함께 쓴다).
-        `total`은 로그인 전 두 분류(로그인 시작, 콜백)의 모든 주소를 합쳐 함께 처리하는 수의 상한이다.
         유실된 활성 슬롯은 임의의 시간 경과만으로 풀지 않는다.
 
         주체는 칸 이름 뒤에 `<임의 값>:<주체>`로 적는다. 표 모양이 그대로라 옛 판으로 되돌려도 같은 파일을 쓴다(옛 판은 분류 전체로 센다).
-        주체가 없는 옛 판의 기록은 누구의 것인지 알 수 없어 모든 주체의 한도에 센다."""
+        주체가 없는 옛 판의 기록은 누구의 것인지 알 수 없어 모든 주체의 한도에 센다.
+        접속 주소는 `<임의 값>@<주소>`로 적고 `:`는 `-`로 바꾼다. 옛 판은 `:`가 없는 기록을 분류 전체로 세므로 되돌린 직후에도 빠지지 않는다."""
         if category not in {"login", "callback", "upload", "github", "approval"}:
             raise ValueError("unknown category")
-        token = f"{secrets.token_hex(16)}:{subject}"
+        separator = "@" if category in BEFORE_LOGIN else ":"
+        subject = subject.replace(":", "-") if category in BEFORE_LOGIN else subject
+        token, counted = f"{secrets.token_hex(16)}{separator}{subject}", _COUNTED.format(separator)
         with self.transaction() as db:
             now = self.clock()
             cutoff = now - budget.seconds
             db.execute("DELETE FROM web_slots WHERE category=? AND active=0 AND issued<=?", (category, cutoff))
-            recent, oldest = db.execute(f"SELECT count(*),min(issued) FROM web_slots WHERE category=? AND {_COUNTED} AND issued>?",
+            recent, oldest = db.execute(f"SELECT count(*),min(issued) FROM web_slots WHERE category=? AND {counted} AND issued>?",
                                         (category, subject, cutoff)).fetchone()
             if recent >= budget.requests:
                 raise RequestLimited(max(1, math.ceil(oldest - cutoff)))
-            active, = db.execute(f"SELECT count(*) FROM web_slots WHERE category=? AND {_COUNTED} AND active=1",
+            active, = db.execute(f"SELECT count(*) FROM web_slots WHERE category=? AND {counted} AND active=1",
                                  (category, subject)).fetchone()
             if active >= budget.concurrent:
-                raise RequestLimited(1)
-            if total is not None and db.execute("SELECT count(*) FROM web_slots WHERE category IN ('login','callback') AND active=1").fetchone()[0] >= total:
                 raise RequestLimited(1)
             db.execute("INSERT INTO web_slots VALUES (?,?,?,1)", (token, category, now))
         try:
@@ -134,15 +135,16 @@ class GuardedRequests:
     """#436의 분류·정책을 주입하는 비스트리밍 API용 ASGI 경계. 로그인 자체는 기존 서버가 담당한다.
 
     resolve(scope)는 서버의 인증된 (회원, 발급 당시 회수 세대, 발급 시각)을 돌려준다.
-    client(scope)는 로그인 전 요청의 한도를 셀 접속 주소를 돌려준다. 함께 처리하는 수는 모든 주소와 두 분류를 합쳐 `concurrent`의 `login_total`배까지다.
+    client(scope)는 로그인 전 요청의 한도를 셀 접속 주소를 돌려준다. 모든 주소를 합친 동시 처리 상한은 프로세스마다 `web_limits.py`가 지킨다.
+    그 상한을 여기서 세면 강제 종료로 남은 칸이 다른 주소와 콜백까지 막는다.
     민감 작업은 호출 직전에 scope["cpc.require_current"]()로 다시 확인한다.
     """
-    def __init__(self, app, *, guard, category, policy, resolve, rotate_after, response_limit, diagnostic, client=lambda scope: "", login_total=1):
+    def __init__(self, app, *, guard, category, policy, resolve, rotate_after, response_limit, diagnostic, client=lambda scope: ""):
         if any(type(n) is not int or n <= 0 for n in (rotate_after, response_limit)):
             raise ValueError("invalid request policy")
         self.app, self.guard, self.category = app, guard, category
         self.policy, self.resolve, self.diagnostic = policy, resolve, diagnostic
-        self.client, self.login_total = client, login_total
+        self.client = client
         self.rotate_after, self.response_limit = rotate_after, response_limit
 
     async def __call__(self, scope, receive, send):
@@ -186,12 +188,12 @@ class GuardedRequests:
 
         try:
             limit = self.policy[group]                              # None: 한도 없이 세션 확인만 하는 묶음
-            session = None if group in ("login", "callback") else await asyncio.to_thread(self.resolve, scope)    # DB를 기다리는 동안 다른 요청을 막지 않는다
-            if session is None and group not in ("login", "callback"):
+            session = None if group in BEFORE_LOGIN else await asyncio.to_thread(self.resolve, scope)    # DB를 기다리는 동안 다른 요청을 막지 않는다
+            if session is None and group not in BEFORE_LOGIN:
                 raise PermissionError()
             # 한 회원이나 한 접속 주소가 다른 쪽의 한도를 다 쓰지 못한다
-            subject, total = (self.client(scope), limit.concurrent * self.login_total) if session is None else (str(session[0]), None)
-            with (nullcontext() if limit is None else self.guard.slot(group, limit, subject, total=total)):
+            subject = self.client(scope) if session is None else str(session[0])
+            with (nullcontext() if limit is None else self.guard.slot(group, limit, subject)):
                 if session is not None:
                     member, epoch, issued = session
 
@@ -206,7 +208,7 @@ class GuardedRequests:
                 if not complete:
                     raise ValueError("incomplete response")
                 status = response["status"]
-                if group in ("login", "callback"):
+                if group in BEFORE_LOGIN:
                     await deliver()
                 else:
                     with self.guard.publication(member):
