@@ -410,7 +410,7 @@ def install(app, *, auth, mode, rows_for, env=None):
         raise OrgAccessConfigError(f"{ENV_DB}는 로그인을 켠 engine 모드에서만 쓴다")
     if not os.path.isfile(path):
         raise OrgAccessConfigError("기관 저장소가 없다 — init 명령으로 만든다")
-    if _same_file(path, auth.path):
+    if auth.path and _same_file(path, auth.path):    # 로그인을 공용 DB에만 두면 파일이 없다
         # 조회는 기관 저장소의 읽기 잠금을 쥔 채 로그인 세션을 다시 확인하고, 그 확인은 로그인 저장소에 마지막 활동 시각을 쓴다.
         raise OrgAccessConfigError(f"{ENV_DB}는 로그인 저장소({ENV_WEB_DB})와 다른 파일이어야 한다")
     store = OrgStore(path)
