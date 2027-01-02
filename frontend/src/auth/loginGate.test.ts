@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { AuthState } from './useAuth.ts'
+import { checkLogin } from './checkLogin.ts'
 import { guestGate, memberGate } from './loginGate.ts'
 
 const user = { github_id: 1, login: 'example-user' }
@@ -15,7 +16,25 @@ test('홈은 로그인한 사람과 로그인을 쓰지 않는 서버에서만 �
   assert.equal(memberGate(member), 'show')
   assert.equal(memberGate(noLogin), 'show')
   assert.equal(memberGate(guest), 'leave')
-  assert.equal(memberGate(failed), 'leave')
+})
+
+test('홈은 로그인 확인에 실패하면 주소를 그대로 둔다', () => {
+  assert.equal(memberGate(failed), 'failed')
+})
+
+test('홈은 제한 시간을 넘긴 뒤 온 답에 맞춰 열리거나 랜딩으로 보낸다', async () => {
+  for (const [answer, expected] of [[noLogin, 'show'], [member, 'show'], [guest, 'leave']] as const) {
+    const gates: string[] = []
+    await new Promise<void>((done) => {
+      const read = () => new Promise<AuthState>((resolve) => setTimeout(() => resolve(answer), 40))
+      const onReady = (state: AuthState) => {
+        gates.push(memberGate(state))
+        done()
+      }
+      checkLogin(read, onReady, () => gates.push(memberGate(failed)), 10)
+    })
+    assert.deepEqual(gates, ['failed', expected])
+  }
 })
 
 test('랜딩은 로그인한 사람만 홈으로 보낸다', () => {
