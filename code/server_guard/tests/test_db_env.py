@@ -452,6 +452,15 @@ def test_a_comment_inside_a_kotlin_call_does_not_hide_the_name(tmp_path, code):
     assert (field["status"], field["value"]) == ("confirmed", ["REAL", "REGION"])
 
 
+@pytest.mark.parametrize("code", [
+    'val env = System.getenv()\nval r = env["REGION"]\n', 'fun f() = System.getenv().filterKeys { it.startsWith("APP_") }\n',
+    'val env: Map<String, String> = System.getenv( /* c */ )\n',
+])
+def test_taking_the_whole_environment_in_kotlin_keeps_the_list_open(tmp_path, code):
+    field = _env(analyze_env_db(_project(tmp_path, {KOTLIN: code + REAL})))
+    assert (field["status"], field["reason"]) == ("candidate", "dynamic_name")
+
+
 @pytest.mark.parametrize("files", [
     {"shared/__init__.py": "from pydantic_settings import BaseSettings as SettingsBase\n", "c.py": "from shared import SettingsBase\nclass Settings(SettingsBase):\n    region: str\n"},
     {"a.py": "from pydantic_settings import BaseSettings as First\n", "b.py": "from a import First as Second\n",

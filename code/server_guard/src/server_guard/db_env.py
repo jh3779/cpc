@@ -35,7 +35,7 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
 - DB를 잘못 확정할 수 있는 모양: JS·Java에서 환경변수로 갈라지는 `if` 안의 연결 함수, `BaseSettings`를 다른 파일을 거쳐 물려받은 클래스의 기본값, 서비스가 실행하지 않는 보조 스크립트의 연결.
 - 확정하지 않는 것: JS 템플릿 문자열 안의 `process.env`.
 - 놓치는 모양: `import os as o`의 `o.getenv`, `"X" in os.environ`, `process?.env?.X`, `import.meta.env.X`, `globalThis.process.env.X`(앞에 점이 붙은 `process`는 자체 설정 객체일 수 있어 읽지 않는다).
-- Kotlin에서는 `val env = System.getenv()` 뒤의 `env["X"]`, Ktor의 `environment.config`, dotenv 같은 라이브러리로 읽는 이름, `@field:[Value(…) …]`처럼 대괄호로 묶은 표기를 놓친다.
+- Kotlin에서는 `val env = System.getenv()` 뒤의 `env["X"]`(이름은 놓치고, 목록을 확정하지 않는다), Ktor의 `environment.config`, dotenv 같은 라이브러리로 읽는 이름, `@field:[Value(…) …]`처럼 대괄호로 묶은 표기를 놓친다.
 - Java에서는 `environment.getProperty("X")`와, 설정 파일에 없이 환경변수로만 주는 점 있는 키(`@Value("${a.b}")`)도 놓친다.
 - 환경 전체를 읽는 `os.environ.items()`·`dict(os.environ)`·`Object.keys(process.env)`는 이름을 알 수 없는데도 확정을 막지 않는다.
 - 덜 확정하는 모양: 여러 줄 글이나 짝이 맞지 않는 따옴표가 있는 YAML에서 다른 줄의 따옴표 안에 `# ${이름}`이 있으면 `env_names`가 `candidate`로 내려가고, 그 이름은 후보에서도 빠진다.
@@ -81,6 +81,8 @@ _JAVA_VALUE_TEXT = re.compile(r'"((?:[^"\\\n]|\\.)*)"\s*\)')
 _KOTLIN_VALUE_TEXT = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 # Kotlin. `System.getenv()["X"]`·`System.getenv().get("X")`와 `@param:Value`처럼 자리를 적은 표기가 더 있다
 _KOTLIN_ENV_MAP = re.compile(r"(?<![\w$])System\s*\.\s*getenv\s*\(\s*\)\s*(?:!!\s*)?(?:\[|\??\.\s*(?:get|getValue|getOrDefault|getOrElse)\s*\()")
+# 환경 전체를 받는 `val env = System.getenv()`. 뒤에서 읽는 이름을 알 수 없다
+_KOTLIN_ENV_ALL = re.compile(r"(?<![\w$])System\s*\.\s*getenv\s*\(\s*\)(?!\s*(?:!!\s*)?(?:\[|\??\.\s*(?:get|getValue|getOrDefault|getOrElse)\s*\())")
 _KOTLIN_ENV_KEY = re.compile(r'\s*"([A-Za-z_]\w*)"')
 _KOTLIN_VALUE = re.compile(_JAVA_VALUE.pattern.replace("@", r"@(?:(?:param|field|get|set|property|setparam)\s*:\s*)?", 1))
 _KOTLIN_TEMPLATE = re.compile(r"(?<!\\)(?:\\\\)*\$[{A-Za-z_]")                # `\\`로 막지 않은 `$`. 값을 끼워 넣는 자리다
@@ -524,6 +526,7 @@ def _kotlin_env(text: str) -> list[tuple[str | None, int]]:
             named = _KOTLIN_ENV_KEY.match(text, _SPACES.match(code, m.end()).end())
             closed = named and code.startswith(("]", ",", ")"), _SPACES.match(code, named.end()).end())
             out.append((named.group(1) if closed else None, _line_of(text, m.start())))
+    out += [(None, _line_of(text, m.start())) for m in _KOTLIN_ENV_ALL.finditer(code)]
     return out
 
 
