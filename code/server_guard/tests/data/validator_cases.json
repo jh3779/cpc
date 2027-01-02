@@ -1337,7 +1337,14 @@
         "needs": {"db": "unknown"},
         "datastores": [
           {"id": "p", "engine": "postgres", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-p"]},
-          {"id": "m", "engine": "mysql", "status": "conflict", "scope": "runtime", "evidence_refs": ["ev-m"]}
+          {
+            "id": "m",
+            "engine": null,
+            "status": "conflict",
+            "scope": "runtime",
+            "evidence_refs": ["ev-m", "ev-m-alt"],
+            "candidates": [{"value": "mysql", "evidence_refs": ["ev-m"]}, {"value": "mongodb", "evidence_refs": ["ev-m-alt"]}]
+          }
         ],
         "answers": {"app_server": "elsewhere", "design_datastore": "none"},
         "run_status": "success",
@@ -1346,7 +1353,8 @@
         "evidence": [
           {"evidence_id": "ev-p", "type": "dependency", "key": "p"},
           {"evidence_id": "ev-m", "type": "conflicting_configuration", "key": "m"},
-          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"},
+          {"evidence_id": "ev-m-alt", "type": "conflicting_configuration", "key": "m"}
         ]
       },
       "expected": {
@@ -1361,7 +1369,7 @@
         "design_datastore": {"status": "not_applicable"},
         "notices": [
           {"code": "datastore_not_selected", "target_id": "p", "evidence_refs": ["ev-p"]},
-          {"code": "datastore_not_selected", "target_id": "m", "evidence_refs": ["ev-m"]}
+          {"code": "datastore_not_selected", "target_id": "m", "evidence_refs": ["ev-m", "ev-m-alt"]}
         ]
       }
     },
