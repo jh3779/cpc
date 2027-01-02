@@ -248,7 +248,7 @@ def _answer_need(service: Item, value: str, ref: str) -> None:
     unsure = open_engine(service)
     store = (unsure if unsure is not None and unsure["engine"]["status"] == "conflict" else None) \
         or next((store for store in found if value in values_of(store["engine"])), None) \
-        or next((store for store in stores if not values_of(store["engine"]) and not only_for_development(store)), None)      # 종류를 모르던 DB가 있으면 답이 그 종류다
+        or next((store for store in stores if not found and not values_of(store["engine"]) and not only_for_development(store)), None)   # 후보가 없고 종류를 모르던 DB가 있으면 답이 그 종류다
     if store is None:
         last = max((int(store["datastore_id"].rpartition("-")[2]) for store in stores), default=0)
         store = {"datastore_id": f"{service['service_id']}/db-{last + 1:02d}", "engine": field("unknown", reason="not_found"),

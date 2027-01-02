@@ -306,3 +306,13 @@ def test_a_needed_database_with_one_candidate_holds_the_design_until_it_is_answe
     assert to_design(first, server_only=True)["held"] == []
     first["questions"], first["validation"] = [], []                      # 검증기가 문제를 주지 않아도 DB를 조용히 빼지 않는다
     assert [item["reason"] for item in to_design(first)["held"]] == ["db_engine_unresolved"]
+
+
+def test_another_kind_than_the_candidate_does_not_settle_a_database_that_was_not_asked_about():
+    nameless = {**store(2, "mysql"), "engine": field("unknown", refs=["ev-1"], reason="engine_unresolved")}
+    first = analysis(store(1, "mysql"), nameless, needs=field("confirmed", "required", ["ev-1"]))
+    handed = to_design(answered(first, "postgres"))
+    candidate, kept, new = handed["analysis"]["services"][0]["datastores"]
+    assert [candidate, kept] == first["services"][0]["datastores"]            # 후보와 종류를 모르는 DB는 그대로다
+    assert (new["datastore_id"], new["engine"]["value"]) == ("svc-01/db-03", "postgres")
+    assert [item["path"] for item in handed["profile"]["evidence"] if item["field"] == "needs.db_engine"] == ["(사용자 답)"]
