@@ -1,0 +1,16 @@
+{
+  "revision": 2,
+  "evidence": [{"evidence_id": "ev-e6d906f6d1b8", "type": "user_answer", "key": "svc-01:needs.db"}],
+  "needs": {"db": {"status": "confirmed", "value": "required", "candidates": [], "evidence_refs": ["ev-e6d906f6d1b8"], "reason": null}},
+  "datastores": [
+    {
+      "datastore_id": "svc-01/db-01",
+      "engine": {"status": "confirmed", "value": "postgres", "candidates": [], "evidence_refs": ["ev-e6d906f6d1b8"], "reason": null},
+      "roles": {"status": "confirmed", "value": ["sql"], "candidates": [], "evidence_refs": ["ev-e6d906f6d1b8"], "reason": null},
+      "environments": [],
+      "provisioning_intent": "undecided"
+    }
+  ],
+  "design_datastore": {"status": "confirmed", "value": "svc-01/db-01", "candidates": [], "evidence_refs": ["ev-e6d906f6d1b8"], "reason": null},
+  "answers": [{"question_id": "svc-01:needs.db", "value": "postgres", "source": "user", "revision": 2}]
+}
