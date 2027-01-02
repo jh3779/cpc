@@ -389,13 +389,15 @@ def settings_files(root: Path) -> list[str]:
                 classes += _classes(rel(root, path), _read(path, root, []))
             except (SyntaxError, ValueError, RecursionError):
                 continue
-    found = [item for item in _settings(classes) if not item.alias]
+    every = _settings(classes)                                           # 다른 이름(alias)도 남겨야 그 이름을 거친 부모를 따라간다
     order: list[_Class] = []
-    for start in sorted(found, key=lambda c: not c.fields):
+    names = {c.name for c in every}
+    # 같은 조건이면 저장소 안의 부모가 있는 클래스가 먼저다. 부모 파일까지 함께 가야 해서, 뒤에 놓으면 상한에 밀린다
+    for start in sorted((c for c in every if not c.alias), key=lambda c: (not c.fields, not names.intersection(c.parents))):
         line = [start]
         for item in line:                                                # 부모를 차례로 덧붙이며 위로 올라간다
-            line += [c for c in found if c.name in item.parents and c not in line]
-        order += line
+            line += [c for c in every if c.name in item.parents and c not in line]
+        order += [c for c in line if not c.alias]
     return list(dict.fromkeys(item.path for item in order))
 
 

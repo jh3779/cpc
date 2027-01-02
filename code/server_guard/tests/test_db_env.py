@@ -509,6 +509,15 @@ def test_settings_files_follow_the_parents_and_put_the_fields_first(tmp_path):
     assert db_env.settings_files(root) == ["core/zapp.py", "core/base.py", "a_empty.py"]
 
 
+def test_settings_files_follow_a_parent_that_was_imported_under_another_name(tmp_path):
+    root = _project(tmp_path, {
+        "core/base.py": PYDANTIC + "class Shared(BaseSettings):\n    model_config = {'env_prefix': 'APP_'}\n",
+        "core/export.py": "from core.base import Shared as Exported\n",
+        "core/app.py": "from core.export import Exported\nclass Settings(Exported):\n    region: str\n",
+        "other.py": PYDANTIC + "class Other(BaseSettings):\n    name: str\n"})
+    assert db_env.settings_files(root)[:2] == ["core/app.py", "core/base.py"]
+
+
 def test_writing_an_env_var_is_not_reading_it(tmp_path):
     root = _project(tmp_path, {"app.py": 'import os\nos.environ["SET_HERE"] = "1"\n',
                                "server.js": 'process.env.ALSO_SET = "1";\n'})

@@ -1691,6 +1691,15 @@ def test_arm1_sends_the_config_that_the_build_command_points_to(tmp_path, comman
     assert "outDir" in found["tsconfig.json"] and not any("hunter2" in given for given in found.values())
 
 
+def test_a_build_config_that_is_not_there_does_not_take_a_place(tmp_path):
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs/release.json").write_text('{"compilerOptions": {"outDir": "../dist"}}\n', encoding="utf-8")
+    command = "tsc -p configs/first.json || tsc -p configs/second.json || tsc -p configs/release.json"
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"build": command, "start": "node dist/x.js"}}), encoding="utf-8")
+    record = poc_runner.run_arm0(tmp_path, case_id="01", commit="0000000")
+    assert set(poc_runner._select(record, tmp_path)) == {"package.json", "configs/release.json"}
+
+
 @pytest.mark.parametrize(("command", "sent"), [
     ("cd backend && tsc -p tsconfig.build.json", "backend/tsconfig.build.json"), ("cd backend && tsc", "backend/tsconfig.json"),
     ("cd ./backend; tsc --project=tsconfig.build.json", "backend/tsconfig.build.json"), ("cd .. && tsc -p tsconfig.json", None),

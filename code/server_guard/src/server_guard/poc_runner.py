@@ -217,7 +217,7 @@ def _build_configs(root: Path) -> list[str]:
         command = data["scripts"]["build"]
     except (ValueError, KeyError, TypeError, RecursionError):
         return []
-    return build_projects(command)[:MAX_BUILD_CONFIGS]
+    return [path for path in build_projects(command) if _text(root, path)][:MAX_BUILD_CONFIGS]      # 없는 파일이 자리를 차지하지 않게
 
 
 def _select(record: dict[str, Any], root: Path) -> dict[str, str]:
