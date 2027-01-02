@@ -1,5 +1,5 @@
 {
-  "version": "0.4",
+  "version": "0.5",
   "cases": [
     {
       "id": "T01",
@@ -804,7 +804,7 @@
         "runtime_refs": ["ev-start"],
         "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
-      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "expected": {"error": "unknown_question", "question_id": "svc-01:needs.db", "revision_delta": 0},
       "scope": "answer"
     },
     {
@@ -822,7 +822,7 @@
         "runtime_refs": ["ev-start"],
         "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
-      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "expected": {"error": "unknown_question", "question_id": "svc-01:needs.db", "revision_delta": 0},
       "scope": "answer"
     },
     {
@@ -847,7 +847,7 @@
           {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
         ]
       },
-      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "expected": {"error": "unknown_question", "question_id": "svc-01:design_datastore", "revision_delta": 0},
       "scope": "answer"
     },
     {
@@ -1088,7 +1088,7 @@
           {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
         ]
       },
-      "expected": {"error": "unknown_question", "revision_delta": 0},
+      "expected": {"error": "unknown_question", "question_id": "svc-01:design_datastore", "revision_delta": 0},
       "scope": "answer"
     },
     {
@@ -1388,8 +1388,8 @@
         "runtime_refs": ["ev-start"],
         "evidence": [{"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}]
       },
-      "expected": {"error": "unknown_question", "revision_delta": 0},
-      "scope": "proposal"
+      "expected": {"error": "unknown_question", "question_id": "svc-01:needs.db", "revision_delta": 0},
+      "scope": "answer"
     },
     {
       "id": "T45",
@@ -1425,7 +1425,7 @@
         "app_server": "unknown",
         "reuse_previous_db": false
       },
-      "scope": "proposal"
+      "scope": "service"
     },
     {
       "id": "T46",
@@ -1449,8 +1449,8 @@
           {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
         ]
       },
-      "expected": {"error": "unknown_question", "revision_delta": 0},
-      "scope": "proposal"
+      "expected": {"error": "unknown_question", "question_id": "svc-01:design_datastore", "revision_delta": 0},
+      "scope": "answer"
     },
     {
       "id": "T47",
@@ -1493,7 +1493,7 @@
         "app_server": "unknown",
         "reuse_previous_db": false
       },
-      "scope": "proposal"
+      "scope": "service"
     },
     {
       "id": "T48",
@@ -1543,7 +1543,7 @@
         "eligible_ids": [],
         "notices": []
       },
-      "scope": "proposal"
+      "scope": "service"
     },
     {
       "id": "T49",
@@ -1590,7 +1590,7 @@
         "preserve_errors": true,
         "role_status": "candidate"
       },
-      "scope": "proposal"
+      "scope": "service"
     },
     {
       "id": "T50",
@@ -1744,7 +1744,7 @@
     },
     {
       "id": "T53",
-      "title": "단독 MongoDB 충돌, 정책 확인 전 분기",
+      "title": "단독 미지원 충돌, 묻지 않고 안내만",
       "input": {
         "mode": "design",
         "role": "app",
@@ -1770,8 +1770,21 @@
           {"evidence_id": "ev-mongo-alt", "type": "conflicting_configuration", "key": "mongo"}
         ]
       },
-      "expected": {"invariants": ["preserve_conflict", "no_automatic_provision"], "open_question": "ask_or_notice_only"},
-      "scope": "pending",
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "design_kind": "web_app",
+        "eligible_ids": ["mongo"],
+        "notices": [
+          {"code": "datastore_provisioning_unsupported", "target_id": "mongo", "evidence_refs": ["ev-mongo", "ev-mongo-alt"]}
+        ],
+        "invariants": ["preserve_conflict", "no_automatic_provision"]
+      },
+      "scope": "service",
       "proposal_steps": [
         {
           "variant": "all_unsupported",
@@ -2315,6 +2328,125 @@
           "selected_id": "archive"
         }
       }
+    },
+    {
+      "id": "T68",
+      "title": "MySQL 후보 하나에 PostgreSQL로 답변",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [{"id": "m", "engine": "mysql", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-m"]}],
+        "answers": {"app_server": "elsewhere", "db": "postgres"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-m", "type": "dependency", "key": "mysql-driver"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": "postgres",
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "design_kind": "web_app",
+        "selected_id": "new-01",
+        "eligible_ids": ["m", "new-01"],
+        "design_datastore": {"status": "confirmed", "value": "new-01"},
+        "notices": [{"code": "datastore_not_selected", "target_id": "m", "evidence_refs": ["ev-m"]}]
+      },
+      "scope": "service",
+      "unknown_engine_variant": {
+        "add_datastore": {"id": "x", "engine": null, "status": "unknown", "scope": "runtime", "evidence_refs": ["ev-x"]},
+        "add_evidence": {"evidence_id": "ev-x", "type": "connection", "key": "x"},
+        "expected": {
+          "db_engine": "postgres",
+          "selected_id": "new-01",
+          "eligible_ids": ["m", "new-01"],
+          "datastore_count": 3,
+          "unchanged_ids": ["m", "x"]
+        }
+      }
+    },
+    {
+      "id": "T69",
+      "title": "MySQL 후보 하나에 필요 없음으로 답변",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [{"id": "m", "engine": "mysql", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-m"]}],
+        "answers": {"app_server": "elsewhere", "db": "none"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-m", "type": "dependency", "key": "mysql-driver"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
+      },
+      "expected": {
+        "issues": [],
+        "action": "design",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "design_kind": "web_app",
+        "eligible_ids": ["m"],
+        "design_datastore": {"status": "not_applicable"},
+        "notices": [{"code": "datastore_not_selected", "target_id": "m", "evidence_refs": ["ev-m"]}]
+      },
+      "scope": "service"
+    },
+    {
+      "id": "T70",
+      "title": "MySQL 후보 하나에 모르겠음으로 답변",
+      "input": {
+        "mode": "design",
+        "role": "app",
+        "role_status": "confirmed",
+        "needs": {"db": "unknown"},
+        "datastores": [{"id": "m", "engine": "mysql", "status": "candidate", "scope": "runtime", "evidence_refs": ["ev-m"]}],
+        "answers": {"app_server": "elsewhere", "db": "unknown"},
+        "run_status": "success",
+        "app_runtime": {"port": 8080, "runtime": "node", "framework": "express", "entry": "app.js", "start_command": "node app.js"},
+        "runtime_refs": ["ev-start"],
+        "evidence": [
+          {"evidence_id": "ev-m", "type": "dependency", "key": "mysql-driver"},
+          {"evidence_id": "ev-start", "type": "run_command", "key": "scripts.start"}
+        ]
+      },
+      "expected": {
+        "issues": [
+          {
+            "field": "needs.db",
+            "issue_type": "weak_evidence",
+            "reason": "declared_dependency_only",
+            "evidence_refs": ["ev-m"],
+            "required": false,
+            "requires_confirmation": false,
+            "options": [],
+            "target_id": "svc-01"
+          }
+        ],
+        "action": "design",
+        "role": "app",
+        "db_engine": null,
+        "server_runtime": {"port": "unknown", "runtime": "unknown", "framework": "unknown", "entry": "unknown", "start_command": null},
+        "app_server": "elsewhere",
+        "design_kind": "web_app",
+        "eligible_ids": ["m"],
+        "design_datastore": {"status": "unknown", "reason": "declared_dependency_only"},
+        "notices": [{"code": "datastore_not_selected", "target_id": "m", "evidence_refs": ["ev-m"]}]
+      },
+      "scope": "service"
     }
   ]
 }
