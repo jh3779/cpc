@@ -1,37 +1,5 @@
 import { GITHUB_PATH } from '../../lib/githubPath'
 
-export function CloudArt() {
-  return (
-      <svg className="mx-auto block max-h-[32dvh] w-[min(490px,85vw)]" aria-hidden="true" viewBox="0 0 360 205">
-        <defs>
-          <linearGradient id="landing-a" x2=".35" y2="1">
-            <stop stopColor="white" />
-            <stop offset="1" stopColor="#c8d4ed" />
-          </linearGradient>
-          <filter id="landing-s" x="-50%" y="-50%" width="200%" height="220%">
-            <feDropShadow dx="1" dy="10" stdDeviation="8" floodColor="#686c9e" floodOpacity=".19" />
-          </filter>
-        </defs>
-        <g fill="none" stroke="white" strokeWidth="1.5">
-          <ellipse cx="180" cy="114" rx="164" ry="51" transform="rotate(-14 180 114)" />
-          <path d="M48 70h30m-15-15v30M293 130h22m-11-11v22" />
-        </g>
-        <g filter="url(#landing-s)">
-          <path transform="translate(0 0)" d="M105 146l76-33 76 33v10l-76 33-76-33Z" fill="#9caed2" />
-          <path transform="translate(0 0)" fill="url(#landing-a)" d="M105 146l76-33 76 33-76 33Z" />
-          <path transform="translate(0 -15)" d="M105 146l76-33 76 33v10l-76 33-76-33Z" fill="#9caed2" />
-          <path transform="translate(0 -15)" fill="url(#landing-a)" d="M105 146l76-33 76 33-76 33Z" />
-          <path transform="translate(0 -30)" d="M105 146l76-33 76 33v10l-76 33-76-33Z" fill="#9caed2" />
-          <path transform="translate(0 -30)" fill="url(#landing-a)" d="M105 146l76-33 76 33-76 33Z" />
-          <path fill="url(#landing-a)" d="M141 114a26 26 0 0 1-1-52 41 41 0 0 1 80 6 23 23 0 0 1 0 46Z" />
-          <path stroke="#8194b9" strokeWidth="6" strokeLinejoin="round" strokeLinecap="round" fill="none" d="M180 96V63m-13 13 13-13 13 13" />
-          <circle cx="75" cy="150" r="10" fill="#afa7cd" />
-          <circle cx="290" cy="52" r="13" fill="url(#landing-a)" />
-        </g>
-      </svg>
-  )
-}
-
 export function DesignGraph({ active }: { active: boolean }) {
   return (
       <svg className="block h-auto max-h-[29vh] w-full max-desktop:max-h-[155px]" viewBox="0 0 470 206" role="img" aria-label="GitHub 저장소를 CPC가 분석해 서버와 데이터베이스 구성을 제안하는 예시">
