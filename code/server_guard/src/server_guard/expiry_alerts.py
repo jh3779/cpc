@@ -14,39 +14,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Collection
 from dataclasses import dataclass, replace
 from datetime import date, datetime
-from urllib.parse import urlencode
 
+from .alert_text import (SERVER_ICON, CLEANUP_BUTTON, UNKNOWN, REGIONS, CLOUDS, ANY_CLOUD, Person, person_of, person_text, short_day, weekday, plain, ops_link)
 from .db import Database
 from .discord_delivery_shared import alert_key
 from .discord_notifications import DeliveryRecord, DeliveryState, Destination, ExpiryNotice, NotificationDelivery, resource_ref
 from .discord_responses_shared import SharedResponseStore, tag_day_of
 from .expiry_day import expiry_day
 from .permit import PermitState
-
-_LINK_PLAN = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}")     # 운영 화면이 받는 계획 ID(`api._OPS_PLAN_ID`)
-_ICON = re.compile(r"<a?:[A-Za-z0-9_]{2,32}:[0-9]{15,20}>")       # Discord에 등록한 그림을 글에 넣는 모양
-_BUTTON = "운영 화면에서 정리하기"
-_UNKNOWN = "확인하지 못함"
-_NAME_MAX = 60
-_REGIONS = {"ap-northeast-2": "서울", "ap-southeast-2": "시드니", "asia-northeast3": "서울"}       # 없으면 리전 코드를 그대로 적는다
-
-
-@dataclass(frozen=True)
-class _Cloud:
-    """클라우드마다 다른 이름. 처음에 연결한 클라우드(`cloud_accounts.provider`)로 고른다."""
-    where: str
-    account: str
-    tags: tuple[str, str]                 # 자원에 붙이는 표시의 이름에 「이/가」, 「은/는」을 붙인 말
-    prefix: dict[str, str]                # 자원 이름 앞에 붙는 말
-
-
-_CLOUDS = {"aws": _Cloud("AWS", "계정", ("태그가", "태그는"), {"instance": "EC2 ", "volume": "EBS ", "snapshot": "EBS "}),
-           "gcp": _Cloud("GCP", "프로젝트", ("라벨이", "라벨은"), {"instance": "Compute Engine ", "volume": "Compute Engine "})}
-_ANY_CLOUD = _Cloud("클라우드", "계정", ("태그가", "태그는"), {})
 
 
 @dataclass(frozen=True)
@@ -98,13 +76,6 @@ class NoAlertChannel(LookupError):
         self.unsettled = unsettled
 
 
-@dataclass(frozen=True)
-class _Person:
-    text: str                             # 멘션이나 GitHub 계정 이름
-    discord: tuple[str, ...] = ()
-    known: bool = True                    # 기록이 있는가
-
-
 def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: str, leave_out: Collection[int] = frozenset(),
                keep_tagged: Collection[int] = frozenset(), approver_channel_found: bool = True,
                server_icon: str | None = None) -> tuple[DueAlert, ...]:
@@ -116,7 +87,7 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
     같은 알림을 한 번 다시 보낸다. 팀 채널도 없으면 조용히 넘기지 않고 `NoAlertChannel`을 낸다. `server_icon`은 Discord에
     등록한 서버 그림이고 없으면 글만 보낸다.
     """
-    if server_icon is not None and not _ICON.fullmatch(server_icon):
+    if server_icon is not None and not SERVER_ICON.fullmatch(server_icon):
         raise ValueError("서버 그림은 <:이름:번호> 모양이어야 합니다")
     today = expiry_day(now)
     with database.transaction() as tx:
@@ -158,7 +129,7 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
             key, progress, _ = _progress(tx, number, kind, day, seq, destination, now)
             if progress is not None:
                 continue
-            creator = _person(tx, row["responsible_github_id"])
+            creator = person_of(tx, row["responsible_github_id"])
             notes = [f"> 승인자 채널을 찾을 수 없어 팀 채널로 보냅니다.\n> **승인자:** {_people(approvers)} · **관리자:** {_people(admins)}"] if instead else []
             notes += _why_now(tx, number, kind, day, seq, destination, creator, late=left < 0 and kind == "expiry_day")
             text = _text(row, team, day, left, creator, notes, keep=number in keep_tagged, instead=instead, icon=server_icon)
@@ -167,8 +138,8 @@ def due_alerts(database: Database, team_id: str, *, now: datetime, public_url: s
             alerts.append(DueAlert(
                 # 알림 ID를 키로 만들어, 다시 계산해도 같은 알림이 같은 ID를 갖는다
                 ExpiryNotice("expiry-" + hashlib.sha256(key.encode()).hexdigest()[:16], resource_ref(number), kind, day, seq, text,
-                             _link(row, public_url), creator_discord_id=creator.discord[0] if creator.discord else None,
-                             also_mention=tuple(dict.fromkeys(others)), link_button=_BUTTON),
+                             ops_link(row, public_url), creator_discord_id=creator.discord[0] if creator.discord else None,
+                             also_mention=tuple(dict.fromkeys(others)), link_button=CLEANUP_BUTTON),
                 destination, team_id, number, row["response_gen"], row["link_version"]))
         return (*_unsettled(tx, team_id, keys, now), *alerts)
 
@@ -247,53 +218,36 @@ def _answered(tx, number: int, seq: int) -> bool:
                           "WHERE rr.active_resource_no = ? AND r.state <> 'closed'", (number,)))
 
 
-def _person(tx, github_id: int | None) -> _Person:
-    """확인을 마친 Discord 계정을 모두 멘션한다. 한 사람이 여러 계정을 연결할 수 있다."""
-    if github_id is None:
-        return _Person(_UNKNOWN, known=False)
-    found = tx.all("SELECT discord_user_id FROM account_links WHERE github_id = ? AND verified_at IS NOT NULL "
-                   "ORDER BY verified_at, discord_user_id", (github_id,))
-    linked = tuple(row["discord_user_id"] for row in found)
-    if linked:
-        return _Person(" ".join(f"<@{discord}>" for discord in linked), linked)
-    user = tx.one("SELECT login FROM users WHERE github_id = ?", (github_id,))
-    return _Person(f"GitHub 계정 `{user['login'].replace('`', '')}`" if user and user["login"] else _UNKNOWN)
+def _people(people: list[Person]) -> str:
+    return ", ".join(person_text(person) for person in people) or UNKNOWN
 
 
-def _shown(person: _Person) -> str:
-    return person.text if person.discord or not person.known else f"{person.text}(Discord 연결 안 됨)"
-
-
-def _people(people: list[_Person]) -> str:
-    return ", ".join(_shown(person) for person in people) or _UNKNOWN
-
-
-def _approvers_and_admin(tx, team_id: str, admin_enrollment_id: str | None) -> tuple[list[_Person], list[_Person]]:
+def _approvers_and_admin(tx, team_id: str, admin_enrollment_id: str | None) -> tuple[list[Person], list[Person]]:
     rows = tx.all("SELECT e.enrollment_id, e.team_role, m.github_id FROM enrollments e JOIN members m ON m.member_id = e.member_id "
                   "WHERE e.team_id = ? AND e.active_member_id IS NOT NULL AND m.status = 'active' ORDER BY e.enrollment_id", (team_id,))
-    return ([_person(tx, row["github_id"]) for row in rows if row["team_role"] == "approver"],
-            [_person(tx, row["github_id"]) for row in rows if row["enrollment_id"] == admin_enrollment_id])
+    return ([person_of(tx, row["github_id"]) for row in rows if row["team_role"] == "approver"],
+            [person_of(tx, row["github_id"]) for row in rows if row["enrollment_id"] == admin_enrollment_id])
 
 
-def _why_now(tx, number: int, kind: str, day: date, seq: int, destination: Destination, creator: _Person, *, late: bool) -> list[str]:
+def _why_now(tx, number: int, kind: str, day: date, seq: int, destination: Destination, creator: Person, *, late: bool) -> list[str]:
     """제목 아래에 적을, 늦었거나 다시 보내는 이유. 같은 만료일의 같은 알림을 마지막으로 전달한 기록과 견준다."""
     sent = tx.all("SELECT creator_seq, alert_key FROM bot_deliveries WHERE resource_no = ? AND kind = ? AND expires_on = ? AND state = ? "
                   "ORDER BY sent_at DESC", (number, kind, day.isoformat(), DeliveryState.DELIVERED))
     if not sent:
-        return [f"> 만료일({_short(day)})에 알리지 못해 지금 알립니다."] if late else []
+        return [f"> 만료일({short_day(day)})에 알리지 못해 지금 알립니다."] if late else []
     notes = []
     if sent[0]["creator_seq"] != seq:
         if not creator.known:
             notes.append("> 만든 사람 기록이 지워져 다시 알립니다.")
         else:
-            notes.append("> 만든 사람 기록이 " + ("" if creator.text == _UNKNOWN else f"{creator.text} 님으로 ") + "바뀌어 다시 알립니다.")
+            notes.append("> 만든 사람 기록이 " + ("" if creator.text == UNKNOWN else f"{creator.text} 님으로 ") + "바뀌어 다시 알립니다.")
     if not destination.stand_in and _place(sent[0]) != destination.key:
         notes.append("> 이 채널이 새 승인자 채널로 등록되어 다시 알립니다.")
     return notes
 
 
-def _text(row, team, day: date, left: int, creator: _Person, notes: list[str], *, keep: bool, instead: bool, icon: str | None) -> str:
-    cloud, kind = _CLOUDS.get(row["provider"], _ANY_CLOUD), _KINDS[row["resource_type"]]
+def _text(row, team, day: date, left: int, creator: Person, notes: list[str], *, keep: bool, instead: bool, icon: str | None) -> str:
+    cloud, kind = CLOUDS.get(row["provider"], ANY_CLOUD), _KINDS[row["resource_type"]]
     title = f"### 📅 만료 {left}일 전입니다" if left > 0 else "### ⏰ 오늘이 만료일입니다" if left == 0 else f"### ⚠️ 만료일이 {-left}일 지났습니다"
     if keep:
         notes = [*notes, f"> **확인해 주세요:** 이 {kind.name}에는 만료 없이 유지한다는 `keep=true` {cloud.tags[0]} 있습니다.\n"
@@ -303,18 +257,18 @@ def _text(row, team, day: date, left: int, creator: _Person, notes: list[str], *
                          "연장할 날짜를 따로 챙기지 않으셔도 됩니다."]
     personal = team["mode"] == "personal"
     names = [team["team_name"]] if personal else [team["institution_name"], " ".join(n for n in (team["course_name"], team["team_name"]) if n)]
-    scope = " · ".join(shown for name in names if name and (shown := _plain(name))) or _UNKNOWN
+    scope = " · ".join(shown for name in names if name and (shown := plain(name))) or UNKNOWN
     account = f"{cloud.where} {'' if personal else '실습 '}{cloud.account}" + (f"(끝 {row['account_ref'][-4:]})" if row["account_ref"] else "")
     lines = [title, *notes, f"**사용 범위:** {scope}",
-             f"**클라우드:** {account} · {_REGIONS.get(row['location'], row['location'])} 리전",
+             f"**클라우드:** {account} · {REGIONS.get(row['location'], row['location'])} 리전",
              f"{icon + ' ' if icon and row['resource_type'] == 'instance' else ''}**대상:** "
              f"{cloud.prefix.get(row['resource_type'], '')}{kind.name} `{row['resource_id']}`",
-             f"**만료일:** {_short(day)}({_weekday(day)}) · **자동으로 지우지 않습니다**",
-             f"**만든 사람:** {_shown(creator)} · **할 수 있는 일:** {kind.choices}", ""]
+             f"**만료일:** {short_day(day)}({weekday(day)}) · **자동으로 지우지 않습니다**",
+             f"**만든 사람:** {person_text(creator)} · **할 수 있는 일:** {kind.choices}", ""]
     if row["resource_type"] == "snapshot":
         lines += [f"{kind.cost} {kind.rights}", f"CPC는 스냅샷 삭제를 지원하지 않습니다. 다 썼으면 {cloud.where}에서 직접 삭제해 주세요."]
     elif left > 0:
-        lines += [f"{_short(day)}({_weekday(day)})까지 쓸 수 있습니다. 더 쓰려면 그 전에 연장해 주세요.", kind.rights]
+        lines += [f"{short_day(day)}({weekday(day)})까지 쓸 수 있습니다. 더 쓰려면 그 전에 연장해 주세요.", kind.rights]
     else:
         lines += [kind.cost + (f" 더 쓰려면 연장하고, 다 썼으면 {kind.finished}" if left < 0 else ""), kind.rights]
     if creator.known and not creator.discord:
@@ -322,27 +276,6 @@ def _text(row, team, day: date, left: int, creator: _Person, notes: list[str], *
     if instead:
         lines.append("승인자 채널을 다시 등록하면 그 뒤의 알림은 승인자 채널로 갑니다.")
     return "\n".join(lines)
-
-
-def _short(day: date) -> str:
-    return f"{day.month}월 {day.day}일"
-
-
-def _weekday(day: date) -> str:
-    return "월화수목금토일"[day.weekday()]
-
-
-def _plain(name: str) -> str:
-    """사람이 정한 이름이 줄이나 글자 모양을 바꾸지 못하게 한다."""
-    name = " ".join(name.split())
-    return re.sub(r"([\\*_~`|<>\[\]#@])", r"\\\1", name if len(name) <= _NAME_MAX else name[:_NAME_MAX - 1] + "…")
-
-
-def _link(row, public_url: str) -> str:
-    base = public_url.rstrip("/") + "/ops"
-    if not _LINK_PLAN.fullmatch(row["plan_id"]):         # 화면이 받지 않는 계획 ID면 운영 화면의 첫 화면으로 간다
-        return base
-    return base + "?" + urlencode({"plan": row["plan_id"], "resource": row["resource_id"]})
 
 
 __all__ = ["DueAlert", "NoAlertChannel", "due_alerts"]

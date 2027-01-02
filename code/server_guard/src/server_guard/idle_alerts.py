@@ -13,13 +13,13 @@ import json
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
 
+from .alert_text import (SERVER_ICON, CLEANUP_BUTTON, UNKNOWN, REGIONS, CLOUDS, ANY_CLOUD, person_of, person_text, short_day, weekday, plain, ops_link)
 from .db import Database
 from .discord_delivery_shared import alert_key
 from .discord_notifications import DeliveryState, Destination, ExpiryNotice, resource_ref
 from .discord_responses_shared import tag_day_of
 from .discord_watchdog import IDLE_FOR
-from .expiry_alerts import (_ANY_CLOUD, _BUTTON, _CLOUDS, _ICON, _REGIONS, _UNKNOWN, DueAlert, NoAlertChannel, _link, _person, _plain,
-                            _short, _shown, _weekday)
+from .expiry_alerts import DueAlert, NoAlertChannel
 from .expiry_day import KST, expiry_day
 from .model import Instance
 
@@ -36,7 +36,7 @@ def idle_alerts(database: Database, team_id: str, servers: Sequence[Instance], u
     등록되지 않은 자원과 다른 팀의 자원은 건너뛴다. 팀 채널이 없으면 `NoAlertChannel`을 낸다. 보냈는지 모르는 앞 알림이 있으면
     새로 보내지 않고 채널에서 찾아보는 알림(`look_only`)만 낸다.
     """
-    if server_icon is not None and not _ICON.fullmatch(server_icon):
+    if server_icon is not None and not SERVER_ICON.fullmatch(server_icon):
         raise ValueError("서버 그림은 <:이름:번호> 모양이어야 합니다")
     today = expiry_day(now)
     with database.transaction() as tx:
@@ -74,13 +74,13 @@ def idle_alerts(database: Database, team_id: str, servers: Sequence[Instance], u
             if quiet:
                 continue
             key = alert_key(resource_ref(number), kind, today.isoformat(), seq, destination.key)
-            creator = _person(tx, row["responsible_github_id"])
+            creator = person_of(tx, row["responsible_github_id"])
             text = _text(kind, row, team, server, used.get(server.id), creator, expires, now, server_icon)
             prefix = "idle-" if kind == IDLE else "watch-"
             alerts.append(DueAlert(
                 ExpiryNotice(prefix + hashlib.sha256(key.encode()).hexdigest()[:16], resource_ref(number), kind, today, seq, text,
-                             _link(row, public_url), creator_discord_id=creator.discord[0] if creator.discord else None,
-                             also_mention=creator.discord[1:], link_button=_BUTTON if kind == IDLE else _OPEN_BUTTON),
+                             ops_link(row, public_url), creator_discord_id=creator.discord[0] if creator.discord else None,
+                             also_mention=creator.discord[1:], link_button=CLEANUP_BUTTON if kind == IDLE else _OPEN_BUTTON),
                 destination, team_id, number, row["response_gen"], row["link_version"]))
         return tuple(alerts)
 
@@ -106,14 +106,14 @@ def _sent_before(tx, team_id: str, number: int, kind: str, now: datetime) -> tup
 
 
 def _text(kind: str, row, team, server: Instance, used: datetime | None, creator, expires: date | None, now: datetime, icon: str | None) -> str:
-    cloud = _CLOUDS.get(row["provider"], _ANY_CLOUD)
+    cloud = CLOUDS.get(row["provider"], ANY_CLOUD)
     personal = team["mode"] == "personal"
     names = [team["team_name"]] if personal else [team["institution_name"], " ".join(n for n in (team["course_name"], team["team_name"]) if n)]
-    scope = " · ".join(shown for name in names if name and (shown := _plain(name))) or _UNKNOWN
+    scope = " · ".join(shown for name in names if name and (shown := plain(name))) or UNKNOWN
     account = f"{cloud.where} {'' if personal else '실습 '}{cloud.account}" + (f"(끝 {row['account_ref'][-4:]})" if row["account_ref"] else "")
-    shown_name = _plain(server.tags.get("Name", "")).replace("\\", "").replace("`", "")
-    expiry = f"{_short(expires)}({_weekday(expires)})" if expires else _UNKNOWN
-    head = [f"**사용 범위:** {scope}", f"**클라우드:** {account} · {_REGIONS.get(row['location'], row['location'])} 리전",
+    shown_name = plain(server.tags.get("Name", "")).replace("\\", "").replace("`", "")
+    expiry = f"{short_day(expires)}({weekday(expires)})" if expires else UNKNOWN
+    head = [f"**사용 범위:** {scope}", f"**클라우드:** {account} · {REGIONS.get(row['location'], row['location'])} 리전",
             f"{icon + ' ' if icon else ''}**대상:** {cloud.prefix.get('instance', '')}서버 `{row['resource_id']}`",
             *([f"**표시 이름:** `{shown_name}`"] if shown_name else [])]
     if kind == IDLE:
@@ -121,8 +121,8 @@ def _text(kind: str, row, team, server: Instance, used: datetime | None, creator
         days = (now - used).days
         return "\n".join([
             f"### 💤 {days}일째 쓰지 않은 서버가 있습니다", *head,
-            f"**마지막으로 쓴 날:** {_short(last)}({_weekday(last)}) · **만료일:** {expiry}",
-            f"**만든 사람:** {_shown(creator)} · **할 수 있는 일:** 중지 / 삭제", "",
+            f"**마지막으로 쓴 날:** {short_day(last)}({weekday(last)}) · **만료일:** {expiry}",
+            f"**만든 사람:** {person_text(creator)} · **할 수 있는 일:** 중지 / 삭제", "",
             "서버가 계속 켜져 비용이 듭니다. 지금 쓰지 않으면 중지하고, 다 썼으면 삭제를 요청해 주세요.",
             "답이 없어도 중지하거나 지우지 않습니다.", "중지와 삭제 요청은 팀원 누구나 할 수 있습니다."])
     checked = now.astimezone(KST)
@@ -132,8 +132,8 @@ def _text(kind: str, row, team, server: Instance, used: datetime | None, creator
         "### ❓ 서버를 쓰고 있는지 확인하지 못했습니다", *head,
         "**이유:** " + ("CPU 사용 기록이 없거나 읽을 권한이 없음" if server.last_activity_at is None
                       else "CPU·통신량·접속 기록 가운데 읽지 못한 것이 있음"),
-        f"**확인한 때:** {_short(checked.date())}({_weekday(checked.date())}) {clock} · **만료일:** {expiry}",
-        f"**만든 사람:** {_shown(creator)}", "",
+        f"**확인한 때:** {short_day(checked.date())}({weekday(checked.date())}) {clock} · **만료일:** {expiry}",
+        f"**만든 사람:** {person_text(creator)}", "",
         "이 서버를 지금 쓰고 있는지 확인해 주세요. 쓰지 않으면 운영 화면에서 중지할 수 있습니다.",
         "기록을 읽을 때까지 「오래 쓰지 않은 서버」 알림은 오지 않습니다. 만료 알림은 그대로 옵니다.",
         "이 문제 때문에 CPC가 서버를 중지하거나 지우지는 않습니다."])
