@@ -348,11 +348,39 @@ def test_the_leader_of_an_earlier_team_with_members_left_is_not_taken_out_of_it(
     assert _make(store, who["kim"], "새 팀", "c2") and store.roster(old).admins == {str(LEE)}
 
 
-def test_a_name_stays_closed_while_another_person_who_used_it_is_removed(teams, db):  # noqa: F811
+@pytest.mark.parametrize("reopen, answer", [(True, None), (False, "invite_name")])
+def test_the_manager_chooses_whether_readmitting_reopens_the_name(teams, db, log, reopen, answer):  # noqa: F811
+    """앞서 이름을 이어 쓰게 하고 제외한 계정이 있어도, 고른 대로 풀린다. 그 계정은 계속 막힌다."""
     store, course_store, invite, who = teams
     store.remove_student("org", "c1", who["lee"], reuse_name=True, github_id=BOSS)
     assert _join(course_store, invite, 99, "이둘") is None
     second = _rows(db, "members", "github_id = 99")[0]["member_id"]
     store.remove_student("org", "c1", second, github_id=BOSS)
-    store.readmit("org", "c1", who["lee"], github_id=BOSS)
-    assert _join(course_store, invite, LEE, "이둘") == "invite_name"
+    store.readmit("org", "c1", second, reopen_name=reopen, github_id=BOSS)
+    assert log.entries[-1]["details"]["name_reopened"] is reopen
+    assert _join(course_store, invite, LEE, "이둘") == "invite_removed"
+    assert _join(course_store, invite, 99, "이둘") == answer
+
+
+def test_an_earlier_team_is_handed_over_after_both_have_joined_the_next_course(teams, db):  # noqa: F811
+    store, course_store, _, who = teams
+    _account(db)
+    old = _make(store, who["kim"])
+    store.add("org", old, who["lee"], github_id=BOSS)
+    _run(db, "UPDATE courses SET ends_on = '2027-01-03' WHERE course_id = 'c1'")
+    _, invite, _ = _link(course_store, "c2")
+    assert _join(course_store, invite, KIM, "김하나") is None and _join(course_store, invite, LEE, "이둘") is None
+    _refused(409, lambda: _make(store, who["kim"], "새 팀", "c2"))
+    store.change_admin("org", old, who["lee"], 1, github_id=BOSS)
+    new = _make(store, who["kim"], "새 팀", "c2")
+    assert _active(db, who["kim"]) == new and store.roster(old).admins == {str(LEE)}
+    assert [(row["github_id"], row["state"]) for row in _rows(db, "access_revocations")] == [(KIM, "revoking")]
+
+
+def test_someone_removed_from_the_course_does_not_take_over_its_team(teams, db):  # noqa: F811
+    store, _, _, who = teams
+    team = _make(store, who["kim"])
+    store.add("org", team, who["lee"], github_id=BOSS)
+    _run(db, "UPDATE course_memberships SET left_at = '2027-01-04', is_active = NULL WHERE member_id = ?", who["lee"])
+    _refused(409, lambda: store.change_admin("org", team, who["lee"], 1, github_id=BOSS))
+    assert store.roster(team).admins == {str(KIM)}

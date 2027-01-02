@@ -115,7 +115,7 @@ class OrgTeams:
             new = _enrollment_of(tx, new_admin_member_id)
             if new is None or new["team_id"] != team_id or new["member_id"] != new_admin_member_id:
                 raise Refused(409, "이 팀의 팀원만 팀장이 될 수 있어요. 먼저 팀에 넣어 주세요.")
-            _student(tx, institution_id, team["course_id"], new_admin_member_id)
+            _in_course(tx, institution_id, team["course_id"], new_admin_member_id)
             if new["enrollment_id"] == team["admin_enrollment_id"]:
                 raise Refused(409, "이미 이 팀의 팀장이에요.")
             self._keep_access(tx, team_id, new_admin_member_id)
@@ -164,8 +164,12 @@ class OrgTeams:
             return False if kept else None
         return self._change("student_removed", institution_id, github_id, work, saved)
 
-    def readmit(self, institution_id: str, course_id: str, member_id: str, *, github_id: int) -> dict[str, Any]:
-        """제외한 교육생이 초대 링크로 다시 가입할 수 있게 하고 막았던 이름을 연다. 바로 가입되지는 않는다."""
+    def readmit(self, institution_id: str, course_id: str, member_id: str, *, reopen_name: bool = True,
+                github_id: int) -> dict[str, Any]:
+        """제외한 교육생이 초대 링크로 다시 가입할 수 있게 한다. 바로 가입되지는 않는다.
+
+        `reopen_name`이면 그 사람이 쓰던 이름의 막힘도 푼다(D-154 ①). 그 이름을 앞서 쓰다 제외된 다른 계정은 계속 막힌다.
+        """
         closed: list[str] = []
 
         def work(tx: Transaction, who: dict[str, str]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -178,12 +182,11 @@ class OrgTeams:
             for membership_id in closed:
                 tx.execute("UPDATE course_memberships SET readmitted_at = ? WHERE course_membership_id = ?",
                            (timestamp(self._now()), membership_id))
-            # 이름도 다시 연다. 그 이름을 이어 쓴 다른 사람도 제외돼 있으면 막힌 채로 둔다
-            for entry in {row["roster_entry_id"] for row in rows}:
-                if not tx.all("SELECT course_membership_id FROM course_memberships WHERE roster_entry_id = ? "
-                              "AND left_at IS NOT NULL AND readmitted_at IS NULL", (entry,)):
+            if reopen_name:
+                for entry in {row["roster_entry_id"] for row in rows}:
                     tx.execute("UPDATE course_roster SET closed_at = NULL WHERE roster_entry_id = ?", (entry,))
-            return {"member_id": member_id, "readmitted": True}, {"course_id": course_id, "member_id": member_id}
+            return {"member_id": member_id, "readmitted": True}, {"course_id": course_id, "member_id": member_id,
+                                                                      "name_reopened": reopen_name}
 
         def saved(_: dict[str, Any]) -> bool | None:
             kept = self._exists(institution_id, "course_memberships WHERE course_membership_id = ? AND readmitted_at IS NULL",
@@ -274,12 +277,22 @@ def _team(tx: Transaction, institution_id: str, team_id: str) -> dict[str, Any]:
     return row
 
 
-def _student(tx: Transaction, institution_id: str, course_id: str, member_id: str) -> None:
-    """이 기관의 활성 교육생이고 지금 참여 중인 과정이 이 과정이어야 한다."""
+def _in_course(tx: Transaction, institution_id: str, course_id: str, member_id: str) -> None:
+    """이 기관의 활성 교육생이고 이 과정에 참여한 기록이 있어야 한다. 앞 과정 팀의 새 팀장은 이것으로 본다.
+
+    다음 과정에 가입한 사람도 제외되지 않았으면 앞 과정의 팀을 이어받을 수 있다(그러지 않으면 옛 팀장이 빠질 수 없다).
+    """
     row = tx.one("SELECT member_id, institution_id, role, status FROM members WHERE member_id = ?", (member_id,))
     found = (member_id, institution_id, STUDENT, ACTIVE)
-    if row is None or (row["member_id"], row["institution_id"], row["role"], row["status"]) != found:
+    if row is None or (row["member_id"], row["institution_id"], row["role"], row["status"]) != found or not tx.all(
+            "SELECT course_membership_id FROM course_memberships WHERE course_id = ? AND member_id = ? AND is_active = 1",
+            (course_id, member_id)):
         raise Refused(409, _NOT_IN_COURSE)
+
+
+def _student(tx: Transaction, institution_id: str, course_id: str, member_id: str) -> None:
+    """팀에 넣는 사람은 `_in_course`에 더해, 지금 참여 중인 과정이 이 과정이어야 한다."""
+    _in_course(tx, institution_id, course_id, member_id)
     course = current_course(tx, member_id)
     if course is None or course["course_id"] != course_id:
         raise Refused(409, _NOT_IN_COURSE)

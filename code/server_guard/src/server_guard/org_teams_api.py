@@ -36,6 +36,10 @@ class RemoveIn(Body):
     reuse_name: bool = False                                          # 제외한 사람이 쓰던 이름을 다시 쓸 수 있게 한다
 
 
+class ReadmitIn(Body):
+    reopen_name: bool = True                                          # 쓰던 이름의 막힘도 푼다
+
+
 def router(store: Callable[[], OrgTeams | None], manages: Callable[[], Manages | None],
            user_id: Callable[[Request], int | None], require_current: Callable[[Request], None]) -> APIRouter:
     r = APIRouter(prefix="/api/org/{org}")
@@ -63,8 +67,8 @@ def router(store: Callable[[], OrgTeams | None], manages: Callable[[], Manages |
             return source.remove_student(org, course_id, member_id, reuse_name=body.reuse_name, github_id=uid)
 
     @r.post("/courses/{course_id}/students/{member_id}/readmit")
-    def readmit(org: str, course_id: str, member_id: str, body: Body, request: Request) -> dict[str, Any]:
+    def readmit(org: str, course_id: str, member_id: str, body: ReadmitIn, request: Request) -> dict[str, Any]:
         with allowed(request, org) as (source, uid):
-            return source.readmit(org, course_id, member_id, github_id=uid)
+            return source.readmit(org, course_id, member_id, reopen_name=body.reopen_name, github_id=uid)
 
     return r
