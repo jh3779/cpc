@@ -381,3 +381,16 @@ def test_the_command_says_when_it_could_not_confirm_the_result(tmp_path, url, mo
     monkeypatch.setattr(om.SharedMembers, "register_manager", unknown)
     code, _ = _run(["--github-id", "7", "--name", "가상 교육원"], url, str(tmp_path))
     assert code == 1 and "확인하지 못했어요" in capsys.readouterr().err
+
+
+def test_registering_a_returned_member_is_not_claimed_when_the_connection_is_lost(db, log, monkeypatch):  # noqa: F811
+    """나간 회원의 행을 다시 쓰므로, 지금 담당자라도 다른 명령이 등록했을 수 있다(#616 리뷰)."""
+    members = om.SharedMembers(db, log)
+    org, member = members.register_manager(7, "boss", name="가상 교육원")
+    with db.transaction() as tx:
+        tx.execute("UPDATE members SET status = 'removed' WHERE member_id = ?", (member,))
+    restore = _break_first(db, monkeypatch, after_commit=True)
+    with pytest.raises(om.ResultUnknown):
+        members.register_manager(7, "boss", institution_id=org)
+    restore()
+    assert log.entries[-1]["code"] == "result_unknown"

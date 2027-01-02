@@ -1899,6 +1899,14 @@ app.include_router(course_invites_api.manager_router(lambda: COURSE_INVITES, lam
 app.include_router(course_invites_api.student_router(lambda: COURSE_INVITES, lambda: AUTH.enabled, _begin_login))
 
 
+# ---- 팀, 팀장 교체, 과정에서 제외(3.3, 이슈 #603) ----
+from . import org_teams, org_teams_api  # noqa: E402
+
+_TEAM_PARTS = course_invites.shared_audit(os.environ) if AUTH.enabled else None
+ORG_TEAMS = org_teams.OrgTeams(*_TEAM_PARTS) if _TEAM_PARTS else None
+app.include_router(org_teams_api.router(lambda: ORG_TEAMS, lambda: MANAGES_ORG, _uid, _require_current))
+
+
 # ---- 기관 AWS 계정 연결의 등록(1.1.2, #316). 로그인·공용 DB·브로커 설정이 모두 있는 서버에만 붙는다(`org_registration_server`) ----
 from . import org_registration_server  # noqa: E402
 

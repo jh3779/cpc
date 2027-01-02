@@ -24,20 +24,20 @@ _NOT_READY = "이 서버는 아직 초대와 역할을 저장하지 않아요."
 _FAILED = "회원 정보를 읽거나 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."
 
 
-class _Body(BaseModel):
+class Body(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class NamesIn(_Body):
+class NamesIn(Body):
     names: list[str] = Field(max_length=2000)
 
 
-class InviteIn(_Body):
+class InviteIn(Body):
     student_cap: int
     expires_on: str = Field(max_length=10)         # 2027-03-31. 한국 시간이고 이 날까지 쓸 수 있다
 
 
-class TokenIn(_Body):
+class TokenIn(Body):
     token: str = Field(max_length=200)
 
 
@@ -60,20 +60,25 @@ def _refusals():
         raise HTTPException(503, str(error)) from None
 
 
-def manager_router(store: Callable[[], CourseInvites | None], manages: Callable[[], Manages | None],
-                   user_id: Callable[[Request], int | None], require_current: Callable[[Request], None],
-                   invite_url: Callable[[str], str]) -> APIRouter:
-    r = APIRouter(prefix="/api/org/{org}/courses/{course_id}")
-
+def manager_gate(store: Callable[[], Any], manages: Callable[[], Manages | None],
+                 user_id: Callable[[Request], int | None], require_current: Callable[[Request], None]):
+    """`with gate(request, org) as (저장소, GitHub 숫자 ID)`. 그 기관의 담당에게만 준다. 팀 경로(`org_teams_api`)도 쓴다."""
     @contextmanager
     def allowed(request: Request, org: str):
-        """그 기관의 담당에게만 저장소와 그 사람의 GitHub 숫자 ID를 준다."""
         uid, source = user_id(request), store()
         with manager_access(uid, source, manages(), not_ready=_NOT_READY, failed=_FAILED, log=_log,
                             log_format="초대·명단을 읽거나 저장하지 못했다: %s") as require_manager, _refusals():
             require_manager(org)
             require_current(request)
             yield source, uid
+    return allowed
+
+
+def manager_router(store: Callable[[], CourseInvites | None], manages: Callable[[], Manages | None],
+                   user_id: Callable[[Request], int | None], require_current: Callable[[Request], None],
+                   invite_url: Callable[[str], str]) -> APIRouter:
+    r = APIRouter(prefix="/api/org/{org}/courses/{course_id}")
+    allowed = manager_gate(store, manages, user_id, require_current)
 
     @r.get("/students")
     def students(org: str, course_id: str, request: Request) -> dict[str, Any]:
@@ -86,13 +91,13 @@ def manager_router(store: Callable[[], CourseInvites | None], manages: Callable[
             return source.add_names(org, course_id, body.names, github_id=uid)
 
     @r.post("/roster/{roster_entry_id}/remove")
-    def remove_name(org: str, course_id: str, roster_entry_id: str, body: _Body, request: Request) -> dict[str, Any]:
+    def remove_name(org: str, course_id: str, roster_entry_id: str, body: Body, request: Request) -> dict[str, Any]:
         with allowed(request, org) as (source, uid):
             source.remove_name(org, course_id, roster_entry_id, github_id=uid)
             return {"roster_entry_id": roster_entry_id, "removed": True}
 
     @r.post("/blocked/{course_join_attempt_id}/unblock")
-    def unblock(org: str, course_id: str, course_join_attempt_id: str, body: _Body, request: Request) -> dict[str, Any]:
+    def unblock(org: str, course_id: str, course_join_attempt_id: str, body: Body, request: Request) -> dict[str, Any]:
         with allowed(request, org) as (source, uid):
             source.unblock(org, course_id, course_join_attempt_id, github_id=uid)
             return {"course_join_attempt_id": course_join_attempt_id, "unblocked": True}
@@ -109,7 +114,7 @@ def manager_router(store: Callable[[], CourseInvites | None], manages: Callable[
             return {**made, "url": invite_url(token)}
 
     @r.post("/invites/{invite_id}/cancel")
-    def cancel(org: str, course_id: str, invite_id: str, body: _Body, request: Request) -> dict[str, Any]:
+    def cancel(org: str, course_id: str, invite_id: str, body: Body, request: Request) -> dict[str, Any]:
         with allowed(request, org) as (source, uid):
             return source.cancel(org, course_id, invite_id, github_id=uid)
 

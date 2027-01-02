@@ -12,7 +12,7 @@
   이름 빼기, 막힘 풀기, 차단, 링크 취소는 다른 요청도 똑같이 바꿀 수 있어, 바뀌어 있으면 「결과를 알 수 없음」이다.
 - 과정이 끝나면 그 과정의 가입 시도 기록을 지운다(서버를 켤 때, 명단이나 링크를 열 때).
 
-아직 하지 않는 것: 과정에서 제외하기와 다시 허용하기, 팀 만들기. 명단의 이름을 언제 지울지는 정하지 않았다.
+팀과 과정에서 제외하기는 `org_teams`가 한다. 명단의 이름을 언제 지울지는 정하지 않았다.
 부르는 쪽의 책임: `students`·`invites`로 읽기 전에 요청한 사람이 그 기관의 담당인지 확인한다.
 """
 from __future__ import annotations
@@ -79,12 +79,23 @@ class CourseInvites:
     # ---- 명단 ----
     def students(self, institution_id: str, course_id: str) -> dict[str, Any]:
         with self._database.transaction() as tx:
-            course = _course(tx, institution_id, course_id)
+            course = course_of(tx, institution_id, course_id)
             self._forget(tx)
             people = {row["roster_entry_id"]: row for row in tx.all(
                 "SELECT s.roster_entry_id, s.member_id, s.joined_at, u.login FROM course_memberships s "
                 "JOIN members m ON m.member_id = s.member_id JOIN users u ON u.github_id = m.github_id "
                 "WHERE s.course_id = ? AND s.is_active = 1", (course_id,))}
+            placed = {row["member_id"]: row["team_id"] for row in tx.all(
+                "SELECT e.member_id, e.team_id FROM enrollments e JOIN teams t ON t.team_id = e.team_id "
+                "WHERE t.course_id = ? AND e.active_member_id IS NOT NULL", (course_id,))}
+            teams = tx.all("SELECT t.team_id, t.name, e.member_id AS admin_member_id, t.admin_generation FROM teams t "
+                           "LEFT JOIN enrollments e ON e.enrollment_id = t.admin_enrollment_id "
+                           "WHERE t.institution_id = ? AND t.course_id = ? ORDER BY t.name, t.team_id", (institution_id, course_id))
+            removed = tx.all("SELECT s.member_id, u.login, r.name, s.left_at FROM course_memberships s "
+                             "JOIN members m ON m.member_id = s.member_id JOIN users u ON u.github_id = m.github_id "
+                             "JOIN course_roster r ON r.roster_entry_id = s.roster_entry_id "
+                             "WHERE s.course_id = ? AND s.left_at IS NOT NULL AND s.readmitted_at IS NULL "
+                             "ORDER BY s.left_at, s.member_id", (course_id,))
             agreed = {row["member_id"] for row in tx.all(
                 "SELECT member_id FROM consents WHERE course_id = ? AND kind = ? AND withdrawn_at IS NULL", (course_id, STOP_AT_90))}
             names = tx.all("SELECT roster_entry_id, name, closed_at FROM course_roster WHERE course_id = ? AND name IS NOT NULL "
@@ -92,8 +103,8 @@ class CourseInvites:
             blocked = tx.all("SELECT course_join_attempt_id, login, blocked_at FROM course_join_attempts "
                              "WHERE course_id = ? AND blocked_at IS NOT NULL ORDER BY blocked_at", (course_id,))
             return {"member_cap": course["member_cap"], "student_cap": course["student_cap"], "seats": _seats(course),
-                    "joined": _joined(tx, course_id), "blocked": blocked,
-                    "roster": [_roster_line(row, people.get(row["roster_entry_id"]), agreed) for row in names]}
+                    "joined": _joined(tx, course_id), "blocked": blocked, "teams": teams, "removed": removed,
+                    "roster": [_roster_line(row, people.get(row["roster_entry_id"]), agreed, placed) for row in names]}
 
     def add_names(self, institution_id: str, course_id: str, names: Sequence[str], *, github_id: int) -> dict[str, Any]:
         """이미 있는 이름은 그대로 두고 알려 준다. 거부하면 하나도 저장하지 않는다."""
@@ -175,7 +186,7 @@ class CourseInvites:
 
     def invites(self, institution_id: str, course_id: str) -> dict[str, Any]:
         with self._database.transaction() as tx:
-            course, joined = _course(tx, institution_id, course_id), _joined(tx, course_id)
+            course, joined = course_of(tx, institution_id, course_id), _joined(tx, course_id)
             rows = tx.all(_INVITE + "WHERE i.course_id = ? ORDER BY i.expires_at DESC, i.invite_id", (course_id,))
             return {"seats": _seats(course), "joined": joined, "invites": [self._line(row, joined) for row in rows]}
 
@@ -221,7 +232,7 @@ class CourseInvites:
 
         def work(tx: Transaction, _number: str) -> tuple[str | None, dict[str, Any] | None]:
             nonlocal blocked_id
-            _lock_institution(tx, invite.institution_id)
+            lock_institution(tx, invite.institution_id)
             row = _invite(tx, "invite_id", invite.invite_id)                # 로그인하는 사이 바뀌었을 수 있어 잠근 뒤 다시 읽는다
             if row is None:
                 return "failed", None
@@ -309,9 +320,9 @@ class CourseInvites:
                 saved: Callable[[Any], bool | None]) -> Any:
         """담당 기관이 바꾸는 일. `fn(tx, 과정)`은 (돌려줄 값, 기록할 내용)을 준다."""
         def work(tx: Transaction, _number: str) -> tuple[Any, dict[str, Any] | None]:
-            _lock_institution(tx, institution_id)
-            who = _manager(tx, institution_id, github_id)
-            result, details = fn(tx, {**_course(tx, institution_id, course_id), **who})
+            lock_institution(tx, institution_id)
+            who = acting_manager(tx, institution_id, github_id)
+            result, details = fn(tx, {**course_of(tx, institution_id, course_id), **who})
             return result, None if details is None else {**who, "course_id": course_id, **details}
         return self._audit.change(code, work, saved, unknown=_UNKNOWN)
 
@@ -319,23 +330,23 @@ class CourseInvites:
         """`column`이 비어 있으면 저장되지 않은 것이다(False). 값이 있거나 행이 없으면 다른 요청이 적었을 수 있어 알 수 없다(None).
         시각이 같아도 이번 요청의 것이라고 볼 수 없다."""
         with self._database.transaction() as tx:
-            _lock_institution(tx, institution_id)
+            lock_institution(tx, institution_id)
             row = tx.one(f"SELECT {column} AS at FROM {table} WHERE {key} = ?", (value,))
         return False if row is not None and row["at"] is None else None
 
     def _exists(self, institution_id: str, where: str, *values: str) -> bool:
         with self._database.transaction() as tx:
-            _lock_institution(tx, institution_id)                            # 끊긴 연결의 저장이 아직 끝나지 않았으면 여기서 기다린다
+            lock_institution(tx, institution_id)                            # 끊긴 연결의 저장이 아직 끝나지 않았으면 여기서 기다린다
             return bool(tx.all(f"SELECT 1 AS found FROM {where}", values))
 
 
-def _lock_institution(tx: Transaction, institution_id: str) -> None:
+def lock_institution(tx: Transaction, institution_id: str) -> None:
     """회원·과정을 바꾸는 쪽이 모두 기관 행을 먼저 잠근다."""
     if tx.one("SELECT institution_id FROM institutions WHERE institution_id = ?" + tx.for_update, (institution_id,)) is None:
         raise CourseNotFound("institution")
 
 
-def _manager(tx: Transaction, institution_id: str, github_id: int) -> dict[str, str]:
+def acting_manager(tx: Transaction, institution_id: str, github_id: int) -> dict[str, str]:
     """지금 그 기관의 담당이면 감사 기록에 적을 사람을 준다. 기관 행을 잠근 뒤에 부른다."""
     row = tx.one("SELECT member_id, institution_id, role, status FROM members WHERE institution_id = ? AND github_id = ?",
                  (institution_id, github_id))
@@ -356,7 +367,7 @@ def _invite(tx: Transaction, column: str, value: str) -> dict[str, Any] | None:
     return tx.one(_INVITE + f"WHERE i.{column} = ?", (value,))
 
 
-def _course(tx: Transaction, institution_id: str, course_id: str) -> dict[str, Any]:
+def course_of(tx: Transaction, institution_id: str, course_id: str) -> dict[str, Any]:
     row = tx.one("SELECT course_id, ends_on, member_cap, student_cap FROM courses WHERE institution_id = ? AND course_id = ?",
                  (institution_id, course_id))
     if row is None or row["course_id"] != course_id:                         # MySQL은 끝의 빈칸을 무시하고 찾는다
@@ -373,11 +384,13 @@ def _joined(tx: Transaction, course_id: str) -> int:
     return tx.all("SELECT COUNT(*) AS n FROM course_memberships WHERE course_id = ? AND is_active = 1", (course_id,))[0]["n"]
 
 
-def _roster_line(row: dict[str, Any], person: dict[str, Any] | None, agreed: set[str]) -> dict[str, Any]:
+def _roster_line(row: dict[str, Any], person: dict[str, Any] | None, agreed: set[str],
+                 placed: dict[str, str]) -> dict[str, Any]:
     state = "joined" if person else "closed" if row["closed_at"] is not None else "waiting"
     person = person or {"member_id": None, "login": None, "joined_at": None}
     return {"roster_entry_id": row["roster_entry_id"], "name": row["name"], "state": state, "member_id": person["member_id"],
             "login": person["login"], "joined_at": person["joined_at"],
+            "team_id": placed.get(person["member_id"]),
             "stop_at_90": person["member_id"] in agreed if person["member_id"] else None}
 
 
@@ -457,7 +470,7 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def from_env(env) -> CourseInvites | None:
+def shared_audit(env) -> tuple[Database, FileAuditLog] | None:
     """공용 DB와 감사 기록 폴더가 모두 있어야 한다. 감사 기록이 깨졌으면 서버를 시작하지 않는다.
 
     폴더는 기관 연결 등록(`org_registration_server`)과 같다: `SERVER_GUARD_WEB_STATE_DIR`, 없으면 로그인 DB(`SERVER_GUARD_WEB_DB`)의 폴더.
@@ -467,7 +480,15 @@ def from_env(env) -> CourseInvites | None:
         return None
     folder = Path(state).expanduser() if state else Path(web_db).expanduser().parent
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    invites = CourseInvites(Database(url), FileAuditLog(folder / AUDIT_FILE, lambda: datetime.now(timezone.utc)))
+    return Database(url), FileAuditLog(folder / AUDIT_FILE, lambda: datetime.now(timezone.utc))
+
+
+def from_env(env) -> CourseInvites | None:
+    """`shared_audit`이 없으면 None."""
+    parts = shared_audit(env)
+    if parts is None:
+        return None
+    invites = CourseInvites(*parts)
     try:
         invites.forget_ended()
     except Exception as error:                     # 지우기는 다음에 명단이나 링크를 열 때 다시 한다. 드라이버 문구에는 접속 정보가 있을 수 있다

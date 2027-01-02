@@ -492,7 +492,7 @@ Table access_revocations {
   team_id text [not null]
   github_id integer [not null, note: '권한을 회수할 옛 관리자']
   cloud_account_id text [not null]
-  state text [not null, note: '회수 중, 완료, 취소']
+  state text [not null, note: '회수 중(revoking), 완료(done), 취소(cancelled). done을 적는 코드는 아직 없음']
   attempts integer [not null, note: 'state가 회수 중일 때만 올리고, 저장한 뒤 호출. 0이면 호출한 적 없음. 재지정은 이 값이 읽은 그대로일 때만 확정']
   created_at text [not null]
   verified_at text [note: '제공자에서 권한이 없어진 것을 확인한 시각']
