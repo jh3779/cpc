@@ -81,10 +81,10 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
 
 1번부터 6번이 끝날 때까지 다른 사람은 서버를 쓸 수 없다.
 
-1. 서비스를 멈추고 웹 DB의 사본을 남긴다.
+1. 서비스를 멈추고 **부팅 때 자동으로 켜지는 것도 끈 뒤** 웹 DB의 사본을 남긴다. 도중에 서버가 재부팅돼도 웹은 꺼진 채 남는다. 재부팅됐으면 하던 단계부터 이어서 한다(`move` 도중이었으면 DB를 비우고 3번부터).
 
    ```bash
-   sudo systemctl stop cpc-web
+   sudo systemctl disable --now cpc-web
    sudo install -d -m 0700 /var/backups/cpc
    sudo cp -p /var/lib/cpc/web.db "/var/backups/cpc/web-$(date -u +%Y%m%dT%H%M%SZ).db"
    ```
@@ -99,19 +99,19 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
 
 4. `sudo systemctl start cpc-web`으로 켜고 `check.sh`를 돌린다.
 5. 사람이 확인한다: 허용한 계정으로 로그인된다 · 바꾸기 전에 만든 작업 기록이 열린다 · 허용 밖 계정은 거부된다 · `sudo systemctl restart cpc-web` 뒤에도 로그인이 남는다 · 서버에서 MySQL로 가는 연결을 막으면 로그인이 거부되고, 다시 열면 된다.
-6. 모두 맞으면 허용 목록을 되돌리고 서비스를 다시 켠다.
+6. 팀원에게 여는 조건은 [D-153](../../docs/01_canonical/결정-기록.md) ③의 ㉠~㉤을 **01-06(수) 18시까지 모두** 확인한 것이다: ㉠ 웹 전환 PR 3개와 배포 설정 PR 병합 ㉡ 허용 계정 로그인, 허용 밖 거부, 재시작 뒤 로그인 유지 ㉢ 연결이 끊기면 로그인 거부 ㉣ SQLite로 되돌려 보기(이 순서를 시작하기 전에 한 번 해 둔다) ㉤ 옮기기·비교와 바꾸기 전 작업 기록 열기. 모두 맞으면 통과로 적고 확인한 커밋(`cat /opt/cpc/current/RELEASE`)을 함께 남긴 뒤, **그날 안에** 허용 목록을 되돌리고 `sudo systemctl enable cpc-web && sudo systemctl restart cpc-web`을 실행한다. 하나라도 확인하지 못했거나 그날 안에 열 수 없으면 팀원에게 열지 않고 아래 「SQLite로 되돌리기」를 한다.
 
 ### SQLite로 되돌리기
 
-1. `sudo systemctl stop cpc-web`
+1. `sudo systemctl disable --now cpc-web`
 2. 환경 파일에서 `SERVER_GUARD_DB` 줄을 지우고 허용 목록을 되돌린다. 차단한 사람은 다시 넣지 않는다.
-3. `sudo systemctl start cpc-web` 뒤 `check.sh`를 돌리고 로그인해 본다.
+3. `sudo systemctl enable --now cpc-web` 뒤 `check.sh`를 돌리고 로그인해 본다.
 
 모두 다시 로그인해야 하고, MySQL에서 만든 계획과 작업 기록은 보이지 않는다. MySQL 접속 패키지가 없는 이전 판으로 되돌릴 때도 `SERVER_GUARD_DB` 줄부터 지운다. 남아 있으면 그 판이 켜지지 않고, `install.sh`는 환경 파일을 되돌리지 않는다.
 
 **되돌리는 연습을 했으면** 실제로 바꿀 때는 빈 DB를 새로 준비해 「바꾸는 순서」를 처음부터 한다.
 
-이미 쓰던 MySQL로 돌아갈 때는 서비스를 멈춘 채 `SERVER_GUARD_DB` 줄을 다시 넣고 아래를 실행한 뒤 켠다. 되돌린 동안 생긴 계획이 없어도 실행한다(그사이 차단한 사람의 옛 세션을 지운다).
+이미 쓰던 MySQL로 돌아갈 때는 `sudo systemctl disable --now cpc-web`으로 멈춘 채 `SERVER_GUARD_DB` 줄을 다시 넣고 아래를 실행한 뒤 `sudo systemctl enable --now cpc-web`으로 켠다. 되돌린 동안 생긴 계획이 없어도 실행한다(그사이 차단한 사람의 옛 세션을 지운다).
 
 ```bash
 sudo bash /opt/cpc/current/deploy/db.sh add-plans      # "sessions_cleared": true 가 나와야 한다
@@ -122,6 +122,6 @@ sudo bash /opt/cpc/current/deploy/db.sh check
 
 ### 바꾼 뒤 새 판 설치
 
-`install.sh`는 서비스를 멈추기 전에 MySQL에 접속되는지와 `web.db`에 옮기지 않은 것이 남았는지를 읽기만 하고 확인한다. 하나라도 걸리면 서비스를 그대로 두고 끝난다. 남은 것이 작업 기록이나 운영 변경 알림뿐이고 보이지 않아도 되면 `sudo CPC_LEAVE_RECORDS=1 bash install.sh …`로 설치한다. 계획이 남았으면 이 방법으로도 넘어가지 않는다.
+`install.sh`는 서비스를 멈추기 전에 MySQL에 접속되는지, 로그인에 필요한 쓰기가 되는지(써 보고 되돌린다), `web.db`에 옮기지 않은 것이 남았는지를 확인한다. 데이터는 바꾸지 않는다. 새 판을 켠 뒤에는 로그인 시작이 302인지도 본다. 하나라도 걸리면 서비스를 그대로 두고 끝난다. 남은 것이 작업 기록이나 운영 변경 알림뿐이고 보이지 않아도 되면 `sudo CPC_LEAVE_RECORDS=1 bash install.sh …`로 설치한다. 계획이 남았으면 이 방법으로도 넘어가지 않는다.
 
 `/var/backups/cpc/`에는 MySQL의 사본이 들어가지 않는다. MySQL의 백업은 따로 한다.

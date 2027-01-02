@@ -132,6 +132,16 @@ def test_only_records_can_be_left_behind_on_purpose(tmp_path, switched):
     assert done.returncode == 0, done.stderr
 
 
+def test_the_preflight_stops_when_the_shared_db_cannot_be_written(tmp_path, switched):
+    web, shared, settings = switched
+    migrate(shared, web)
+    (tmp_path / "cpc.db").chmod(0o400)
+    if os.access(tmp_path / "cpc.db", os.W_OK):
+        pytest.skip("권한을 무시하는 계정이다")
+    done = _preflight(tmp_path, **settings)
+    assert done.returncode != 0 and "공용 DB에 쓰지 못했다" in done.stderr
+
+
 @pytest.mark.parametrize("url", ["sqlite:///{tmp}/no-tables.db", "mysql://cpc:neutral-value@127.0.0.1:1/cpc?ssl=disabled", "mysql://cpc:neutral-value@db/cpc"])
 def test_a_shared_db_that_cannot_be_used_stops_the_preflight(tmp_path, url):
     done = _preflight(tmp_path, db=_web(tmp_path, []), SERVER_GUARD_DB=url.format(tmp=tmp_path))

@@ -124,7 +124,7 @@ if [ ! -f "$release/.ready" ]; then
 fi
 # 서비스가 받을 환경 그대로(systemd가 파일을 읽는다) 새 판을 불러와 본다 — 빠진 패키지와 틀린 설정을 서비스를 멈추기 전에 찾는다.
 # 위의 확인은 글자로만 본 것이라, 서비스가 실제로 받는 값도 여기서 다시 본다. 그다음 DB만 임시 파일로 바꿔 운영 DB는 건드리지 않는다.
-# 공용 DB(SERVER_GUARD_DB)는 읽기만 한다: 접속되고 표가 있는지, 웹 DB에 옮기지 않은 것이 남았는지.
+# 공용 DB(SERVER_GUARD_DB)는 내용을 바꾸지 않는다: 로그인에 필요한 쓰기가 되는지 써 보고 되돌리고, 웹 DB에 옮기지 않은 것이 남았는지 읽는다.
 systemd-run --quiet --wait --collect --pipe -p User=cpc -p PrivateTmp=yes -p EnvironmentFile="$env_file" \
   -p WorkingDirectory="$release/code/server_guard" -p Environment="PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1" \
   "$release/venv/bin/python" -c 'import os, sys, tempfile
@@ -137,6 +137,20 @@ from server_guard import api
 if not api.AUTH.enabled or api.AUTH.public_origin != sys.argv[2]:
     sys.exit("로그인이 꺼져 있거나 공개 주소가 도메인과 다르다")
 shared = os.environ.get("SERVER_GUARD_DB", "").strip()
+if shared:
+    from server_guard.db import Database
+    class Undo(Exception):
+        pass
+    try:
+        with Database(shared).transaction() as tx:
+            tx.insert("oauth_states", state_hash="install-preflight", expires_at="1970-01-01T00:00:00+00:00")
+            tx.execute("UPDATE oauth_states SET expires_at = expires_at WHERE state_hash = ?", ("install-preflight",))
+            tx.execute("DELETE FROM oauth_states WHERE state_hash = ?", ("install-preflight",))
+            raise Undo
+    except Undo:
+        pass
+    except Exception as error:
+        sys.exit(f"공용 DB에 쓰지 못했다({type(error).__name__}) — 계정의 권한을 본다")
 if shared and os.path.exists(sys.argv[1]):
     from server_guard.db import Database
     from server_guard.db_migrate import not_moved
@@ -177,6 +191,9 @@ systemctl start cpc-web
 wait_healthy || { echo "건강 확인 응답: $code" >&2; rollback; }
 code=$(reply 5 -H "Host: $domain" http://127.0.0.1:8000/api/backend)
 [ "$code" = 401 ] || { echo "로그인 없이 /api/backend가 $code 다(401이어야 한다)" >&2; rollback; }
+# 로그인 시작은 DB에 쓴다. 여기서 실패하면 아무도 로그인할 수 없다
+code=$(reply 5 -H "Host: $domain" http://127.0.0.1:8000/api/auth/login)
+[ "$code" = 302 ] || { echo "로그인 시작이 $code 다(302여야 한다)" >&2; rollback; }
 
 # 4. API가 정상일 때만 밖으로 연다
 mv "$caddyfile.new" "$caddyfile"
