@@ -35,7 +35,7 @@ BROKER_ACCT = "999988887777"
 OTHER = "444455556666"
 BROKER = f"arn:aws:iam::{BROKER_ACCT}:role/cpc-broker"
 PREFIX = "cpc-"
-TEMPLATE = Path(__file__).resolve().parents[3] / "docs/02_technical-design/policies/CFN템플릿-기관설정-v07.json"
+TEMPLATE = Path(__file__).resolve().parents[3] / "docs/02_technical-design/policies/CFN템플릿-기관설정-v08.json"
 ROLE_RESOURCES = {"read": "ReadRole", "delete": "DeleteRole", "tag": "TagRole"}
 DEPLOY_ROLE_RESOURCES = {"deploy": "DeployRole", "server": "ServerRole"}       # 배포를 켰을 때만 생기는 역할
 
@@ -45,7 +45,7 @@ def _account(**over) -> OrgCloudAccount:
                   read_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}read",
                   delete_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}delete",
                   tag_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}tag",
-                  template_version="org-setup-v07")
+                  template_version="org-setup-v08")
     fields.update(over)
     return OrgCloudAccount(**fields)
 
@@ -342,7 +342,7 @@ def test_role_arn_must_match_the_stored_link():
     ([], "version_tag_missing"),
     (None, "version_tag_missing"),
     ([{"Key": "cpc-template-version", "Value": "org-setup-v00"}], "version_mismatch"),
-    ([{"Key": "other-template-version", "Value": "org-setup-v07"}], "version_tag_missing"),
+    ([{"Key": "other-template-version", "Value": "org-setup-v08"}], "version_tag_missing"),
 ])
 def test_template_version_tag_is_checked_on_each_role(tags, code):
     roles = _template_roles()
@@ -511,7 +511,7 @@ def test_every_finding_code_is_declared_and_details_hide_secrets():
 
 # ---- 권한 정책(v02) ----
 
-@pytest.mark.parametrize("version", ["org-setup-v01", "org-setup-v02", "org-setup-v03", "org-setup-v04", "org-setup-v05"])
+@pytest.mark.parametrize("version", ["org-setup-v01", "org-setup-v02", "org-setup-v03", "org-setup-v04", "org-setup-v05", "org-setup-v06", "org-setup-v07"])
 def test_old_template_version_is_no_longer_accepted(version):
     with pytest.raises(OrgAwsError):
         _account(template_version=version)         # v01은 정책 조회 권한이, v02는 소스 신원 허용이, v03은 배포 부분을 점검할 권한이, v04는 보안 그룹의 사용처를 볼 권한이, v05는 CloudTrail 기록과 휴지통 규칙을 볼 권한이 없다
@@ -595,7 +595,7 @@ def test_denied_policy_read_means_that_role_is_not_checked(op):
 
 
 def test_missing_template_reference_stops_before_any_call(monkeypatch, tmp_path):
-    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v07", tmp_path / "없음.json")
+    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v08", tmp_path / "없음.json")
     org_aws._load_template.cache_clear()
     sts, iam = FakeSts(), FakeIam(_template_roles())
     try:

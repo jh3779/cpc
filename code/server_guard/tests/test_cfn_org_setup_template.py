@@ -1,4 +1,4 @@
-"""기관 설정 CloudFormation 템플릿(`CFN템플릿-기관설정-v07.json`, D-117 ②) 정적 시험 — AWS를 호출하지 않는다.
+"""기관 설정 CloudFormation 템플릿(`CFN템플릿-기관설정-v08.json`, D-117 ②) 정적 시험 — AWS를 호출하지 않는다.
 
 이 시험이 보장하는 것: 템플릿이 정책 JSON(단일 원본)과 같고, 역할 4종의 정책이 D-117 ①이 정한 조건·Deny를 **문자 그대로** 담고 있다
 (삭제 역할의 env·계획 태그·owner 태그 일치, owner 태그 변경 Deny, 태그 역할의 허용 키 제한, 읽기 역할의 태그 쓰기 없음, 신뢰 정책의 External ID, 학생 가드레일).
@@ -335,7 +335,7 @@ def violations(r: dict) -> list[str]:
     if not _deny_covers(stu, CREATE_ACTIONS | TAG_WRITE_ACTIONS, "ForAnyValue:StringEqualsIgnoreCase", "aws:TagKeys", ["env", "provision-id"]):
         v.append("STU-ENVPLAN: 학생이 env·provision-id 태그를 쓰는 것을 막는 Deny가 없다")
     # 연장·유지·삭제 잠금 키도 학생은 쓸 수 없다 — 서비스의 태그 역할만 쓴다(연장·유지 승인 흐름을 건너뛰어 수명을 늘리거나 정리를 막는 길을 닫는다). 키마다 따로 확인한다
-    for key in sorted(TAG_ROLE_KEYS):
+    for key in sorted(TAG_ROLE_KEYS | {"cleanup-request-id"}):                          # 백업 태그도 서비스만 쓴다(v08)
         if not _deny_covers(stu, CREATE_ACTIONS | TAG_WRITE_ACTIONS, "ForAnyValue:StringEqualsIgnoreCase", "aws:TagKeys", [key]):
             v.append(f"STU-LIFECYCLE: 학생이 {key} 태그를 쓰는 것을 막는 Deny가 없다")
     # 소유 태그가 없는 기존 자원의 소유권 주장 불가 — 생성 시점(ec2:CreateAction이 있는 요청)만 소유 태그 없는 자원에 쓸 수 있다
@@ -417,7 +417,7 @@ def test_outputs_are_the_role_arns_and_the_template_version(template, gen):
     out = template["Outputs"]
     assert set(out) == {"ReadRoleArn", "DeleteRoleArn", "TagRoleArn", "DeployRoleArn", "TemplateVersion"}
     assert [out[k]["Value"] for k in ("ReadRoleArn", "DeleteRoleArn", "TagRoleArn")] == [{"Fn::GetAtt": [rid, "Arn"]} for rid in ("ReadRole", "DeleteRole", "TagRole")]
-    assert out["TemplateVersion"]["Value"] == gen.ORG_TEMPLATE_VERSION == "org-setup-v07"
+    assert out["TemplateVersion"]["Value"] == gen.ORG_TEMPLATE_VERSION == "org-setup-v08"
     for rid in ("ReadRole", "DeleteRole", "TagRole", "DeployRole", "ServerRole"):
         assert template["Resources"][rid]["Properties"]["Tags"] == [{"Key": {"Fn::Sub": "${TagPrefix}template-version"}, "Value": gen.ORG_TEMPLATE_VERSION}]
 
@@ -701,6 +701,7 @@ MUTATIONS = [
     ("학생: expires를 Deny에서 빼기", _m_student_without("expires"), "STU-LIFECYCLE: 학생이 expires"),
     ("학생: keep을 Deny에서 빼기", _m_student_without("keep"), "STU-LIFECYCLE: 학생이 keep"),
     ("학생: delete-lock을 Deny에서 빼기", _m_student_without("delete-lock"), "STU-LIFECYCLE: 학생이 delete-lock"),
+    ("학생: 백업 태그를 Deny에서 빼기", _m_student_without("cleanup-request-id"), "STU-LIFECYCLE: 학생이 cleanup-request-id"),
     ("학생: env·계획 키 Deny를 대소문자 구분 비교로", _case_sensitive("student", "DenyWritingServiceOnlyTags"), "STU-ENVPLAN"),
     ("학생: 수명 키 Deny를 대소문자 구분 비교로", _case_sensitive("student", "DenyWritingServiceOnlyTags"), "STU-LIFECYCLE"),
     ("학생: owner 삭제 Deny를 대소문자 구분 비교로", _case_sensitive("student", "DenyOwnerTagRemovalOrUserTagging"), "STU-REMOVE"),
