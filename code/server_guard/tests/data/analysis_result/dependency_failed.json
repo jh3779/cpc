@@ -1,0 +1,13 @@
+{
+  "schema_version": "phase1-draft-1",
+  "analysis_id": "analysis-01",
+  "revision": 1,
+  "service_id": "svc-01",
+  "run_status": "failure",
+  "errors": [{"code": "unreadable", "target_type": "service", "target_id": "svc-01", "module": "dependency", "path": "backend", "retryable": false}],
+  "evidence": [],
+  "fields": {"env_names": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "incomplete_scan"}},
+  "needs": {"db": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "incomplete_scan"}},
+  "datastores": [],
+  "datastore_scan": "incomplete"
+}
