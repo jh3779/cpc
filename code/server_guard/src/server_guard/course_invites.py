@@ -79,7 +79,7 @@ class CourseInvites:
     # ---- 명단 ----
     def students(self, institution_id: str, course_id: str) -> dict[str, Any]:
         with self._database.transaction() as tx:
-            course = _course(tx, institution_id, course_id)
+            course = course_of(tx, institution_id, course_id)
             self._forget(tx)
             people = {row["roster_entry_id"]: row for row in tx.all(
                 "SELECT s.roster_entry_id, s.member_id, s.joined_at, u.login FROM course_memberships s "
@@ -186,7 +186,7 @@ class CourseInvites:
 
     def invites(self, institution_id: str, course_id: str) -> dict[str, Any]:
         with self._database.transaction() as tx:
-            course, joined = _course(tx, institution_id, course_id), _joined(tx, course_id)
+            course, joined = course_of(tx, institution_id, course_id), _joined(tx, course_id)
             rows = tx.all(_INVITE + "WHERE i.course_id = ? ORDER BY i.expires_at DESC, i.invite_id", (course_id,))
             return {"seats": _seats(course), "joined": joined, "invites": [self._line(row, joined) for row in rows]}
 
@@ -232,7 +232,7 @@ class CourseInvites:
 
         def work(tx: Transaction, _number: str) -> tuple[str | None, dict[str, Any] | None]:
             nonlocal blocked_id
-            _lock_institution(tx, invite.institution_id)
+            lock_institution(tx, invite.institution_id)
             row = _invite(tx, "invite_id", invite.invite_id)                # 로그인하는 사이 바뀌었을 수 있어 잠근 뒤 다시 읽는다
             if row is None:
                 return "failed", None
@@ -320,9 +320,9 @@ class CourseInvites:
                 saved: Callable[[Any], bool | None]) -> Any:
         """담당 기관이 바꾸는 일. `fn(tx, 과정)`은 (돌려줄 값, 기록할 내용)을 준다."""
         def work(tx: Transaction, _number: str) -> tuple[Any, dict[str, Any] | None]:
-            _lock_institution(tx, institution_id)
-            who = _manager(tx, institution_id, github_id)
-            result, details = fn(tx, {**_course(tx, institution_id, course_id), **who})
+            lock_institution(tx, institution_id)
+            who = acting_manager(tx, institution_id, github_id)
+            result, details = fn(tx, {**course_of(tx, institution_id, course_id), **who})
             return result, None if details is None else {**who, "course_id": course_id, **details}
         return self._audit.change(code, work, saved, unknown=_UNKNOWN)
 
@@ -330,23 +330,23 @@ class CourseInvites:
         """`column`이 비어 있으면 저장되지 않은 것이다(False). 값이 있거나 행이 없으면 다른 요청이 적었을 수 있어 알 수 없다(None).
         시각이 같아도 이번 요청의 것이라고 볼 수 없다."""
         with self._database.transaction() as tx:
-            _lock_institution(tx, institution_id)
+            lock_institution(tx, institution_id)
             row = tx.one(f"SELECT {column} AS at FROM {table} WHERE {key} = ?", (value,))
         return False if row is not None and row["at"] is None else None
 
     def _exists(self, institution_id: str, where: str, *values: str) -> bool:
         with self._database.transaction() as tx:
-            _lock_institution(tx, institution_id)                            # 끊긴 연결의 저장이 아직 끝나지 않았으면 여기서 기다린다
+            lock_institution(tx, institution_id)                            # 끊긴 연결의 저장이 아직 끝나지 않았으면 여기서 기다린다
             return bool(tx.all(f"SELECT 1 AS found FROM {where}", values))
 
 
-def _lock_institution(tx: Transaction, institution_id: str) -> None:
+def lock_institution(tx: Transaction, institution_id: str) -> None:
     """회원·과정을 바꾸는 쪽이 모두 기관 행을 먼저 잠근다."""
     if tx.one("SELECT institution_id FROM institutions WHERE institution_id = ?" + tx.for_update, (institution_id,)) is None:
         raise CourseNotFound("institution")
 
 
-def _manager(tx: Transaction, institution_id: str, github_id: int) -> dict[str, str]:
+def acting_manager(tx: Transaction, institution_id: str, github_id: int) -> dict[str, str]:
     """지금 그 기관의 담당이면 감사 기록에 적을 사람을 준다. 기관 행을 잠근 뒤에 부른다."""
     row = tx.one("SELECT member_id, institution_id, role, status FROM members WHERE institution_id = ? AND github_id = ?",
                  (institution_id, github_id))
@@ -367,7 +367,7 @@ def _invite(tx: Transaction, column: str, value: str) -> dict[str, Any] | None:
     return tx.one(_INVITE + f"WHERE i.{column} = ?", (value,))
 
 
-def _course(tx: Transaction, institution_id: str, course_id: str) -> dict[str, Any]:
+def course_of(tx: Transaction, institution_id: str, course_id: str) -> dict[str, Any]:
     row = tx.one("SELECT course_id, ends_on, member_cap, student_cap FROM courses WHERE institution_id = ? AND course_id = ?",
                  (institution_id, course_id))
     if row is None or row["course_id"] != course_id:                         # MySQL은 끝의 빈칸을 무시하고 찾는다

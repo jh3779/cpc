@@ -8,31 +8,31 @@ from fastapi import APIRouter, Request
 from pydantic import Field
 
 from .course_access import Manages
-from .course_invites_api import _Body, manager_gate
+from .course_invites_api import Body, manager_gate
 from .org_teams import OrgTeams
 
 _ID = 191
 
 
-class TeamIn(_Body):
+class TeamIn(Body):
     name: str = Field(max_length=200)
     course_id: str = Field(max_length=_ID)
     admin_member_id: str = Field(max_length=_ID)
 
 
-class MemberIn(_Body):
+class MemberIn(Body):
     member_id: str = Field(max_length=_ID)
     from_team_id: str | None = Field(default=None, max_length=_ID)   # 다른 팀에서 옮길 때 지금 팀
 
 
-class AdminIn(_Body):
+class AdminIn(Body):
     new_admin_member_id: str = Field(max_length=_ID)
     admin_generation: int
     remove_previous: bool = False
     reuse_name: bool = False
 
 
-class RemoveIn(_Body):
+class RemoveIn(Body):
     reuse_name: bool = False                                          # 제외한 사람이 쓰던 이름을 다시 쓸 수 있게 한다
 
 
@@ -63,7 +63,7 @@ def router(store: Callable[[], OrgTeams | None], manages: Callable[[], Manages |
             return source.remove_student(org, course_id, member_id, reuse_name=body.reuse_name, github_id=uid)
 
     @r.post("/courses/{course_id}/students/{member_id}/readmit")
-    def readmit(org: str, course_id: str, member_id: str, body: _Body, request: Request) -> dict[str, Any]:
+    def readmit(org: str, course_id: str, member_id: str, body: Body, request: Request) -> dict[str, Any]:
         with allowed(request, org) as (source, uid):
             return source.readmit(org, course_id, member_id, github_id=uid)
 

@@ -24,20 +24,20 @@ _NOT_READY = "이 서버는 아직 초대와 역할을 저장하지 않아요."
 _FAILED = "회원 정보를 읽거나 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."
 
 
-class _Body(BaseModel):
+class Body(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class NamesIn(_Body):
+class NamesIn(Body):
     names: list[str] = Field(max_length=2000)
 
 
-class InviteIn(_Body):
+class InviteIn(Body):
     student_cap: int
     expires_on: str = Field(max_length=10)         # 2027-03-31. 한국 시간이고 이 날까지 쓸 수 있다
 
 
-class TokenIn(_Body):
+class TokenIn(Body):
     token: str = Field(max_length=200)
 
 
@@ -91,13 +91,13 @@ def manager_router(store: Callable[[], CourseInvites | None], manages: Callable[
             return source.add_names(org, course_id, body.names, github_id=uid)
 
     @r.post("/roster/{roster_entry_id}/remove")
-    def remove_name(org: str, course_id: str, roster_entry_id: str, body: _Body, request: Request) -> dict[str, Any]:
+    def remove_name(org: str, course_id: str, roster_entry_id: str, body: Body, request: Request) -> dict[str, Any]:
         with allowed(request, org) as (source, uid):
             source.remove_name(org, course_id, roster_entry_id, github_id=uid)
             return {"roster_entry_id": roster_entry_id, "removed": True}
 
     @r.post("/blocked/{course_join_attempt_id}/unblock")
-    def unblock(org: str, course_id: str, course_join_attempt_id: str, body: _Body, request: Request) -> dict[str, Any]:
+    def unblock(org: str, course_id: str, course_join_attempt_id: str, body: Body, request: Request) -> dict[str, Any]:
         with allowed(request, org) as (source, uid):
             source.unblock(org, course_id, course_join_attempt_id, github_id=uid)
             return {"course_join_attempt_id": course_join_attempt_id, "unblocked": True}
@@ -114,7 +114,7 @@ def manager_router(store: Callable[[], CourseInvites | None], manages: Callable[
             return {**made, "url": invite_url(token)}
 
     @r.post("/invites/{invite_id}/cancel")
-    def cancel(org: str, course_id: str, invite_id: str, body: _Body, request: Request) -> dict[str, Any]:
+    def cancel(org: str, course_id: str, invite_id: str, body: Body, request: Request) -> dict[str, Any]:
         with allowed(request, org) as (source, uid):
             return source.cancel(org, course_id, invite_id, github_id=uid)
 

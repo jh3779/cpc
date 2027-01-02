@@ -18,7 +18,7 @@ from typing import Any
 
 from .approval_roles import Roster
 from .audit import FileAuditLog
-from .course_invites import Refused, _course, _lock_institution, _manager
+from .course_invites import Refused, acting_manager, course_of, lock_institution
 from .db import Database, Transaction, timestamp
 from .org_audit import OrgAudit
 from .org_members import ACTIVE, APPROVER, MANAGER, STUDENT, current_course
@@ -60,7 +60,7 @@ class OrgTeams:
             raise Refused(422, "팀 이름을 적어 주세요." if not name else f"팀 이름은 {MAX_TEAM_NAME}자까지예요.")
 
         def work(tx: Transaction, who: dict[str, str]) -> tuple[dict[str, Any], dict[str, Any]]:
-            _course(tx, institution_id, course_id)
+            course_of(tx, institution_id, course_id)
             _student(tx, institution_id, course_id, admin_member_id)
             tx.insert("teams", team_id=team_id, institution_id=institution_id, course_id=course_id, name=name, admin_generation=1,
                       approver_set_version=0)
@@ -146,7 +146,7 @@ class OrgTeams:
         membership_id = ""
 
         def work(tx: Transaction, who: dict[str, str]) -> tuple[dict[str, Any], dict[str, Any]]:
-            _course(tx, institution_id, course_id)
+            course_of(tx, institution_id, course_id)
             enrollment = _enrollment_of(tx, member_id)
             if enrollment is not None and enrollment["course_id"] == course_id and \
                     enrollment["admin_enrollment_id"] == enrollment["enrollment_id"]:
@@ -170,7 +170,7 @@ class OrgTeams:
         closed: list[str] = []
 
         def work(tx: Transaction, who: dict[str, str]) -> tuple[dict[str, Any], dict[str, Any]]:
-            _course(tx, institution_id, course_id)
+            course_of(tx, institution_id, course_id)
             closed[:] = [row["course_membership_id"] for row in tx.all(
                 "SELECT course_membership_id FROM course_memberships WHERE course_id = ? AND member_id = ? "
                 "AND left_at IS NOT NULL AND readmitted_at IS NULL", (course_id, member_id))]
@@ -247,15 +247,15 @@ class OrgTeams:
     def _change(self, code: str, institution_id: str, github_id: int, fn: Callable[..., Any],
                 saved: Callable[[Any], bool | None]) -> Any:
         def work(tx: Transaction, _number: str) -> tuple[Any, dict[str, Any] | None]:
-            _lock_institution(tx, institution_id)
-            who = _manager(tx, institution_id, github_id)
+            lock_institution(tx, institution_id)
+            who = acting_manager(tx, institution_id, github_id)
             result, details = fn(tx, who)
             return result, None if details is None else {**who, **details}
         return self._audit.change(code, work, saved, unknown=_UNKNOWN)
 
     def _exists(self, institution_id: str, where: str, *values: Any) -> bool:
         with self._database.transaction() as tx:
-            _lock_institution(tx, institution_id)                            # 끊긴 연결의 저장이 아직 끝나지 않았으면 여기서 기다린다
+            lock_institution(tx, institution_id)                            # 끊긴 연결의 저장이 아직 끝나지 않았으면 여기서 기다린다
             return bool(tx.all(f"SELECT 1 AS found FROM {where}", values))
 
 
