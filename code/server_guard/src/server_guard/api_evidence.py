@@ -83,7 +83,7 @@ def find_api_calls(text: str, path: str = "", project: Project | None = None) ->
             continue
         base = None
         if client is not None:
-            base, more = request_base(source, opened, f"{name}.baseURL") if shown else (None, ())
+            base, more = request_base(source, opened, method, f"{name}.baseURL") if shown else (None, ())
             base, more = (base, more) if base is not None else (client.base, client.origins)
             url, origins = joined(base, url), (*origins, *more)
         candidates = tuple(dict.fromkeys(address_of(joined(base, parts)) for parts in options))

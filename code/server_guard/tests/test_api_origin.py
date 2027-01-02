@@ -117,6 +117,14 @@ def test_a_secret_held_in_a_variable_never_reaches_the_result(text):
     assert "hunter2" not in repr(_call(text))
 
 
+@pytest.mark.parametrize("declared", ['import {{ BASE }} from "./{0}/config"', 'import BASE from "{0}"', 'const {{ BASE }} = require("./{0}")'])
+def test_a_token_in_an_import_path_never_reaches_the_result(declared):
+    token = "ghp_" + "a" * 36
+    call = _call(declared.format(token) + "\nfetch(`${BASE}/a`)")
+    assert call.origins[0].kind == IMPORT and call.origins[0].module is None
+    assert token not in repr(call)
+
+
 def test_variables_dropped_with_the_query_are_not_reported():
     assert _call("const KEY = import.meta.env.VITE_KEY\nfetch(`/a?key=${KEY}`)").origins == ()
 

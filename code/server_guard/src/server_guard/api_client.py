@@ -26,6 +26,7 @@ from .stack_js import js_shadowed
 
 AXIOS, INSTANCE, IMPORTED, UNSURE, OTHER = "axios", "instance", "imported", "unsure", "other"
 _MAX_DEPTH = 5
+_WITHOUT_BODY = (None, "get", "delete", "head", "options")        # 설정이 둘째 값인 것. 나머지는 둘째가 보낼 데이터이고 셋째가 설정이다
 _NOT_CLIENT = re.compile(r"new\s+(?:Map|Set|WeakMap|URLSearchParams|Headers|FormData)(?![\w$])|(?:express|fastify|Router|express\s*\.\s*Router)\s*\(")
 _SETS_DEFAULT = re.compile(r"(?<![\w$.])([\w$]+)\s*\.\s*defaults\s*\.\s*baseURL\s*=(?![=>])")
 _CREATE = re.compile(r"([\w$]+)\s*\.\s*create\s*(?:<[^()]*>\s*)?(?=\()")
@@ -134,13 +135,18 @@ def _project_defaults(source: Source) -> list[tuple[Source, int]]:
     return source.project.memo["defaults"]
 
 
-def request_base(source: Source, opened: int, label: str) -> tuple[Parts | None, tuple[Origin, ...]]:
-    """요청마다 따로 준 `baseURL`: `axios.get("/a", { baseURL })`. 마지막 인자에서만 찾는다."""
+def request_base(source: Source, opened: int, method: str | None, label: str) -> tuple[Parts | None, tuple[Origin, ...]]:
+    """요청마다 따로 준 `baseURL`: `axios.get("/a", { baseURL })`. 설정이 들어가는 자리의 객체만 본다.
+
+    `axios.post("/a", { baseURL })`의 둘째 값은 설정이 아니라 보낼 데이터다. 설정을 변수로 준 것(`axios.get("/a", config)`)은 알지 못한다.
+    """
     close = source.pairs.get(opened)
     if close is None or "baseURL" not in source.text[opened:close]:
         return None, ()
-    *_, (start, end) = split(source.code, opened + 1, close, ",")
-    return _in_config(source, start, end, label) if source.code.startswith("{", skip_blank(source.text, start, end)) else (None, ())
+    given = list(split(source.code, opened + 1, close, ","))
+    objects = [source.code.startswith("{", skip_blank(source.text, *place)) for place in given]
+    place = 0 if method == "request" or method is None and objects[0] else 1 if method in _WITHOUT_BODY else 2
+    return _in_config(source, *given[place], label) if place < len(given) and objects[place] else (None, ())
 
 
 def joined(base: Parts | None, url: Parts | None) -> Parts | None:

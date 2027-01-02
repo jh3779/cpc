@@ -22,6 +22,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .api_address import Address, Parts, address_of, env_names, parts_in, skip_blank, split
+from .secret_values import redact_secrets
 from .stack_js import js_block, js_code, js_declaration_commas, js_shadowed, js_stored
 
 ENV, VALUE, IMPORT, UNKNOWN = "env", "value", "import", "unknown"
@@ -365,7 +366,8 @@ def _imported(source: Source, name: str, root: str, rest: str) -> Origin | None:
 
 
 def _module(name: str) -> str | None:
-    return name if _MODULE.fullmatch(name) else None
+    """결과에 적을 수 있는 모듈 경로. 토큰 모양이 든 것은 적지 않는다. 그런 이름의 파일은 읽지 않으므로(`api_scan`) 찾을 것도 없다."""
+    return name if _MODULE.fullmatch(name) and not redact_secrets(name)[1] else None
 
 
 def line_of(source: Source, at: int) -> int:

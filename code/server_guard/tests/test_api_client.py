@@ -37,6 +37,19 @@ def test_the_shared_address_is_put_in_front(text, expected):
     assert (call.client, call.certainty, call.address) == ("axios", CALL, expected)
 
 
+@pytest.mark.parametrize("text, value", [
+    ('axios.post("/orders", { baseURL: "/metadata" })', "/orders"),      # 둘째 값은 보낼 데이터다
+    ('axios.put("/orders", { baseURL: "/metadata" }, { timeout: 1 })', "/orders"),
+    ('axios.patch("/orders", data, { baseURL: "/v2" })', "/v2/orders"),
+    ('axios.post("/orders", { baseURL: "/metadata" }, { baseURL: "/v2" })', "/v2/orders"),
+    ('axios.delete("/orders", { baseURL: "/v2" })', "/v2/orders"),
+    ('axios("/orders", { baseURL: "/v2" })', "/v2/orders"),
+    ('axios.request({ url: "/orders", baseURL: "/v2", data: { baseURL: "/metadata" } })', "/v2/orders"),
+])
+def test_only_the_request_settings_change_the_shared_address(text, value):
+    assert _call(AXIOS + text).address == Address(RELATIVE, value, True)
+
+
 def test_a_full_address_does_not_get_the_shared_one():
     call = _call(AXIOS + 'const api = axios.create({ baseURL: "/api" }); api.get("https://pay.com/a")')
     assert call.address == Address(ABSOLUTE, "https://pay.com/a", True)
