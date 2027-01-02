@@ -108,7 +108,7 @@ def test_a_node_default_names_the_variable_it_comes_from(tmp_path, code, name, l
 @pytest.mark.parametrize("code, line", [
     ("import os\nimport uvicorn\nuvicorn.run(app, port=int(os.getenv('PORT', '7000')))\n", 3),
     ("import os\nPORT = int(os.environ.get('PORT', 7000))\nuvicorn.run(app, port=PORT)\n", 2),       # 읽는 줄은 부르는 줄이 아니다
-    ("import os\nPORT = os.environ['PORT'] or 7000\nuvicorn.run(app, port=int(PORT))\n", 2)])
+    ("import os\nPORT = os.environ.get('PORT') or 7000\nuvicorn.run(app, port=int(PORT))\n", 2)])
 def test_a_python_default_points_at_the_line_that_reads_the_variable(tmp_path, code, line):
     result = _one(tmp_path, {"package.json": '{"scripts": {"start": "python main.py"}}', "main.py": code})
     port = _fields(result)["port"]

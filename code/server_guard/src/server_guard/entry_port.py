@@ -43,6 +43,7 @@ _JS_GOES_ON = re.compile(r"\s*(?:\+(?!\+)|-(?!-)|!=|[|&?:.*/%<>=^(\[]|(?:in|inst
 _JS_NOT_DONE = re.compile(r"(?:(?<!\+)\+|(?<!-)-|[|&?:.*/%<>=!~^(,]|\b(?:typeof|new|await|void|in|instanceof))\s*$")   # 앞 줄이 이것으로 끝나도 이어진다
 _JS_DEFAULT = re.compile(r"""process\.env(?:\.\w+|\[[^\]]*\])\s*(?:(?:,\s*10\s*)?\)\s*)?(?:\|\||\?\?)\s*(?:(\d+)|"(\d+)"|'(\d+)')(?=[\s,)]|$)""")
 _JS_CALCULATES = re.compile(r"[-*/%?:<>=&!^~|,]|[\w$)\]\"'`]\s*\+")              # 기본값의 앞에 있으면 그 숫자가 그대로 포트가 되지 않는다
+_JS_CONDITION = re.compile(r"(?<!\?)\?(?![?.])")                              # `a ? b : c`의 물음표. `??`와 `?.`은 아니다
 Finding = tuple[str, int | None, list[dict[str, Any]]]           # (literal|default|env|dynamic, 숫자, 근거)
 
 
@@ -396,13 +397,28 @@ def _argument_ports(argv: list[str], proof: list) -> list[Finding]:
     return found
 
 
+def _js_default_stays(rest: str) -> bool:
+    """기본값 뒤에 남은 식(`rest`)이 그 숫자를 바꾸지 않는지. 숫자가 이미 있으면 뒤의 `|| 다른 값`은 쓰이지 않는다."""
+    while True:
+        rest = re.sub(r"^[\s)]*(?:,\s*10\s*(?=\)))?[\s)]*", "", rest)
+        if not rest.startswith(("||", "??")):
+            return not rest
+        depth, at = 0, 2
+        while at < len(rest) and not (depth == 0 and rest[at] in "),"):        # 다른 값 하나가 끝나는 자리까지
+            if depth == 0 and _JS_CONDITION.match(rest, at):
+                return False                                                   # `조건 ? 값 : 값`의 조건이었다
+            depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(rest[at], 0)
+            at += 1
+        rest = rest[at:]
+
+
 def _js_value(expression: str, original: str, proof: list) -> Finding:
     """masked 식(`expression`)과 같은 자리의 원문(`original`)으로 숫자를 분류한다."""
     if expression.isdigit():
         return _number(expression, "literal", proof)
     if "process.env" in expression:
         default = _JS_DEFAULT.search(original)
-        if default and not _JS_CALCULATES.search(re.sub(r"\|\||\?\?", "", expression[:default.start()])) and re.fullmatch(r"[\s)]*(?:,\s*10\s*)?[\s)]*", original[default.end():]):
+        if default and not _JS_CALCULATES.search(re.sub(r"\|\||\?\?", "", expression[:default.start()])) and _js_default_stays(expression[default.end():]):
             return _number(default.group(1) or default.group(2) or default.group(3), "default", proof)
         return "env", None, proof                           # 계산이 섞였으면 그 안의 숫자를 기본값으로 내지 않는다
     return "dynamic", None, proof
@@ -511,6 +527,20 @@ def _is_environment(node: ast.expr) -> tuple[bool, ast.expr | None]:
     return False, None
 
 
+def _inside_int(node: ast.expr) -> ast.expr:
+    return node.args[0] if isinstance(node, ast.Call) and ast.unparse(node.func) == "int" and node.args else node
+
+
+def _first_or_later(first: ast.expr, later: ast.expr) -> tuple[bool, ast.expr | None]:
+    """`first or later`에서 (환경변수 읽기인지, 환경변수가 없을 때 쓰는 값)."""
+    read = _inside_int(first)
+    environment, default = _is_environment(read)
+    if isinstance(read, ast.Subscript) or read is not first and default is None:
+        return environment, None                                   # 환경변수가 없으면 오류가 나서 뒤의 값까지 가지 않는다
+    used = isinstance(default, ast.Constant) and bool(default.value) and (read is first or str(default.value).strip("0 ") != "")
+    return environment, default if used else later                 # 앞의 기본값이 비었거나 0이면 뒤의 값을 쓴다
+
+
 def _python_value(node: ast.expr, assigned: dict[str, ast.expr], proof: list, depth: int = 0) -> Finding:
     if isinstance(node, ast.Call) and ast.unparse(node.func) == "int" and node.args:
         return _python_value(node.args[0], assigned, proof, depth)
@@ -518,7 +548,7 @@ def _python_value(node: ast.expr, assigned: dict[str, ast.expr], proof: list, de
         return _number(node.value, "literal", proof)
     environment, default = _is_environment(node)
     if not environment and isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
-        environment, default = _is_environment(node.values[0])[0], node.values[-1]
+        environment, default = _first_or_later(node.values[0], node.values[-1])
     if environment:
         if isinstance(default, ast.Constant) and type(default.value) in (int, str):
             return _number(default.value, "default", proof)
@@ -808,7 +838,7 @@ def _environment_read(node: ast.expr, assigned: dict[str, ast.expr], depth: int 
     if isinstance(node, ast.Call) and ast.unparse(node.func) == "int" and node.args:
         return _environment_read(node.args[0], assigned, depth)
     if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
-        node = node.values[0]
+        node = _inside_int(node.values[0])
     if _is_environment(node)[0] and (isinstance(node, ast.Subscript) or _given(node, 0, "key")):
         return node
     return _environment_read(assigned[node.id], assigned, 1) if isinstance(node, ast.Name) and depth == 0 and node.id in assigned else None

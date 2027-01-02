@@ -180,6 +180,39 @@ def test_text_next_to_a_quoted_default_is_not_lost(tmp_path, code):
     assert (port["status"], port["candidates"]) == ("unknown", [])
 
 
+@pytest.mark.parametrize("name, code", [("server.js", f"app.listen({value});\n") for value in (
+    'parseInt(process.env.PORT || "4000", 10) || 3000', "Number(process.env.PORT || 4000) || 3000", "process.env.PORT || 4000 || 3000", "+(process.env.PORT ?? 4000) || config.port",
+    "Number(process.env.PORT || 4000 || base + 1) || 3000", "parseInt(process.env.PORT || '4000' || pick(1, 2), 10)", "Number(process.env.PORT || 4000) || (dev ? 1 : 2)",
+    "Number(process.env.PORT || 4000) || config?.port")] + [
+    ("server.js", "const PORT = parseInt(process.env.PORT || '4000', 10)\n  || 3000\napp.listen(PORT)\n")] + [("app.py", f"app.run(port={value})\n") for value in (
+    'int(os.getenv("PORT", "4000")) or 3000', 'int(os.getenv("PORT", "4000") or 3000)', 'int(os.getenv("PORT", 4000) or args.port or 3000)', 'int(os.environ.get("PORT", default="4000")) or 3000',
+    'int(os.getenv("PORT", "0")) or 4000', 'int(os.getenv("PORT", "") or 4000)', 'int(os.getenv("PORT") or "4000")')])
+def test_a_later_fallback_does_not_hide_the_default(tmp_path, name, code):
+    """환경변수가 없으면 4000이다. 뒤의 값은 환경변수를 숫자로 바꾸지 못할 때만 쓰인다."""
+    _, port = _run(_repo(tmp_path, {name: code}), _start("node" if name.endswith(".js") else "python", name))
+    assert (port["status"], port["reason"], [c["value"] for c in port["candidates"]]) == ("candidate", "env_default", [4000])
+
+
+@pytest.mark.parametrize("value", ['int(os.environ["PORT"]) or 3000', 'int(os.environ["PORT"] or 3000)', 'int(os.environ.get("PORT")) or 3000'])
+def test_a_fallback_that_is_not_reached_without_the_variable_is_not_a_default(tmp_path, value):
+    """환경변수가 없으면 그 자리에서 오류가 나므로 3000을 쓰지 못한다."""
+    _, port = _run(_repo(tmp_path, {"app.py": f"app.run(port={value})\n"}), _start("python", "app.py"))
+    assert (port["reason"], port["candidates"]) == ("env_dynamic", [])
+
+
+@pytest.mark.parametrize("value, name", [('int(os.getenv("PORT", "4000")) or 3000', "PORT"), ('int(os.getenv("APP_PORT") or 4000)', "APP_PORT")])
+def test_the_name_is_read_from_the_same_place_as_the_default(value, name):
+    assert port_sources(f"app.run(port={value})\n", "app.py", 1, 4000) == [(name, 1)]
+
+
+@pytest.mark.parametrize("value", [
+    "Number(process.env.PORT || 4000 || 3000) + 1000", "process.env.PORT || 4000 || 3000 ? 80 : 90", "Number(process.env.PORT || 4000) && 3000", "(process.env.PORT || 4000 || 3000) * 2",
+    "process.env.PORT || 4000 && 3000", "Number(process.env.PORT || 4000) || 3000 ? 80 : 90", "Math.max(process.env.PORT || 4000 || 1, 8000)"])
+def test_a_later_fallback_does_not_hide_a_calculation(tmp_path, value):
+    _, port = _run(_repo(tmp_path, {"server.js": f"app.listen({value});\n"}), _start("node", "server.js"))
+    assert (port["status"], port["candidates"]) == ("unknown", [])
+
+
 @pytest.mark.parametrize("read", ['os.getenv("PORT", 4000)', 'os.getenv("PORT", default=4000)', 'os.getenv(key="PORT", default=4000)', 'os.getenv(default=4000, key="PORT")',
                                   'os.environ.get(key="PORT", default="4000")', 'os.getenv(key="PORT") or 4000'])
 def test_a_name_given_by_keyword_is_the_same_environment_variable(read):
