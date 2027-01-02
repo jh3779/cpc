@@ -12,7 +12,7 @@ from server_guard.app_run import build_app
 from server_guard.deployer import prepare_deployment
 from server_guard.provision import DB_ENGINES
 from server_guard.webapp_flow import suggest_design
-from test_analysis_questions import APP, analysis, answered, issue, say, store, unsure, which
+from test_analysis_questions import APP, analysis, answered, issue, put, say, store, unsure, which
 
 
 def sure(value):
@@ -262,3 +262,15 @@ def test_no_database_is_handed_over_when_only_a_server_is_made():
 def test_a_database_question_does_not_hold_a_server_only_design():
     result = analysis(store(1, "mysql"))
     assert to_design(result)["held"] and to_design(result, server_only=True)["held"] == []
+
+
+def test_a_chosen_database_whose_kind_is_still_open_holds_the_design():
+    from test_analysis_questions import picked
+    first, chosen, after, made = picked()
+    [held] = to_design(made)["held"]
+    assert (held["reason"], held["question_id"]) == ("question_unanswered", "svc-01:needs.db")
+    unsure_too = put(first, chosen, {"question_id": "svc-01:needs.db", "value": "unknown", "revision": 3}, revision=3, validate=after)
+    assert [item["reason"] for item in to_design(unsure_too)["held"]] == ["answered_unknown"]
+    quiet = put(first, chosen)                                            # 검증기가 종류를 묻는 문제를 주지 않아도 보류한다
+    assert [(item["reason"], item["question_id"]) for item in to_design(quiet)["held"]] == [("db_engine_unresolved", None)]
+    assert to_design(quiet, server_only=True)["held"] == []

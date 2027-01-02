@@ -63,9 +63,10 @@ def make_questions(result: Item) -> list[Item]:
             refs += [ref for ref in issue["evidence_refs"] if ref not in refs]
             continue
         labels = {option["value"]: option["label"] for option in issue["options"]}
+        text, text_of = (_ENGINE_TEXT if name == "needs.db" and _picked_open(service) else (ask.text, ask.text_of))
         asked[target, name] = {
             "question_id": f"{target}:{name}", "target_id": target, "field": name, "issue_type": issue["issue_type"], "required": True,
-            "text": ask.text if len(services) == 1 else ask.text_of.format(service["name"]),
+            "text": text if len(services) == 1 else text_of.format(service["name"]),
             "options": [*({"value": value, "label": label} for value, label in labels.items() if value in allowed),
                         {"value": UNKNOWN, "label": labels.get(UNKNOWN, "모르겠음")}],
             "evidence_refs": list(issue["evidence_refs"]),
@@ -102,7 +103,7 @@ def apply_answers(original: Item, answers: Iterable[Mapping[str, Any]], *, revis
             raise AnswerRejected("validation_failed")
         errors = checked_again["errors"]                                  # 마지막에 돌린 검증의 오류만 적는다
         result["evidence"] = merge_evidence(result["evidence"], checked_again["evidence"])
-        result["validation"] = _left([asked[answer["question_id"]] for answer in done], done, checked_again["validation"])
+        result["validation"] = _left([asked[answer["question_id"]] for answer in done], done, checked_again["validation"], result["services"])
         result["questions"] += [question for question in make_questions(result) if question["question_id"] not in asked]
     _add_errors(result, errors)
     return checked(result, check_analysis)
@@ -131,17 +132,19 @@ def _put(result: Item, question: Item, value: Any) -> None:
         result["evidence"] = merge_evidence(result["evidence"], [proof])
         ASKED[name].put(service, value, proof["evidence_id"])
     if name in DB_FIELDS:
-        result["notices"] += [notice("datastore_not_selected", store) for store in found
-                              if store["datastore_id"] != service["design_datastore"]["value"] and can_be_created(store)]      # 만들지 못하는 DB의 안내는 처음 결과에 이미 있다
+        unused = [notice("datastore_not_selected", store) for store in found
+                  if store["datastore_id"] != service["design_datastore"]["value"] and can_be_created(store)]      # 만들지 못하는 DB의 안내는 처음 결과에 이미 있다
+        result["notices"] += [item for item in unused if item not in result["notices"]]
 
 
-def _left(questions: Iterable[Item], answers: Iterable[Item], validation: Iterable[Item]) -> list[Item]:
+def _left(questions: Iterable[Item], answers: Iterable[Item], validation: Iterable[Item], services: Iterable[Item]) -> list[Item]:
     """답한 뒤에 남은 문제. 답한 칸의 문제는 빼고, 「모르겠음」이면 다시 묻지 않게 적는다."""
     left = list(validation)
+    opened = {service["service_id"] for service in services if _picked_open(service)}   # 고른 DB의 종류를 이어서 묻는다
     for question, answer in zip(questions, answers):
         target, name = question["target_id"], question["field"]
         if answer["value"] != UNKNOWN:
-            names = DB_FIELDS if name in DB_FIELDS else (name,)
+            names = DB_FIELDS if name in DB_FIELDS and target not in opened else (name,)
             left = [issue for issue in left if not _about(issue, target, *names)]
         else:
             quiet = {"required": name not in DB_FIELDS, "requires_confirmation": False, "options": []}
@@ -153,7 +156,25 @@ def _about(issue: Item, target: str, *names: str) -> bool:
     return issue["target_id"] == target and issue["field"] in names
 
 
+def open_engine(service: Item) -> Item | None:
+    """종류가 충돌해 아직 정해지지 않은 설계 DB. 고른 것이거나 하나뿐인 것이고, 만들 수 있는 후보가 있을 때만."""
+    chosen, found = service["design_datastore"], design_databases(service)
+    if chosen["status"] == "confirmed":
+        store = next(store for store in service["datastores"] if store["datastore_id"] == chosen["value"])
+    elif chosen["status"] == "unknown" and len(found) == 1 and found[0]["engine"]["status"] == "conflict":
+        store = found[0]
+    else:
+        return None
+    return store if store["engine"]["status"] != "confirmed" and can_be_created(store) else None
+
+
+def _picked_open(service: Item) -> bool:
+    return service["design_datastore"]["status"] == "confirmed" and open_engine(service) is not None
+
+
 def _settled(service: Item, name: str) -> bool:
+    if name == "needs.db" and _picked_open(service):                      # DB를 쓰는 것은 정해졌고 종류가 남았다
+        return False
     return ASKED[name].now(service)["status"] in ("confirmed", "not_applicable")
 
 
@@ -166,6 +187,8 @@ def _server_values(service: Item) -> tuple[str, ...]:
 
 
 def _need_values(service: Item) -> tuple[str, ...]:
+    if _picked_open(service):
+        return CREATED_ENGINES
     found = design_databases(service)
     return () if len(found) > 1 or any(not can_be_created(store) for store in found) else ("none", *CREATED_ENGINES)
 
@@ -214,8 +237,9 @@ def _answer_need(service: Item, value: str, ref: str) -> None:
         _no_database(service, ref)
         return
     stores = service["datastores"]
-    found = design_databases(service)                                     # 이 질문은 설계 대상 DB가 하나 이하일 때만 나온다
-    store = next((store for store in found if value in values_of(store["engine"])), None) \
+    found = design_databases(service)
+    store = open_engine(service) \
+        or next((store for store in found if value in values_of(store["engine"])), None) \
         or next((store for store in stores if not values_of(store["engine"])), None)      # 종류를 모르던 DB가 있으면 답이 그 종류다
     if store is None:
         last = max((int(store["datastore_id"].rpartition("-")[2]) for store in stores), default=0)
@@ -247,6 +271,7 @@ class _Ask:
     put: Callable[[Item, str, str], None]                                 # 답과 그 근거의 번호를 서비스에 넣는다
 
 
+_ENGINE_TEXT = ("고른 DB의 종류는 무엇인가요?", "{} 서비스에서 고른 DB의 종류는 무엇인가요?")
 ASKED = {
     "role": _Ask(_kind_values, lambda service: service["role"], "이 프로젝트는 무엇인가요?", "{} 서비스는 무엇인가요?", _answer_kind),
     "app_server": _Ask(_server_values, lambda service: service["app_server"], "이 앱이 통신할 서버가 필요한가요?", "{} 앱이 통신할 서버가 필요한가요?", _answer_server),

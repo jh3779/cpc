@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .analysis_questions import DB_FIELDS, UNKNOWN as _UNKNOWN
+from .analysis_questions import DB_FIELDS, UNKNOWN as _UNKNOWN, open_engine
 from .analysis_result import CREATED_ENGINES, Item
 from .provision_plan import slug
 
@@ -44,10 +44,10 @@ _OTHER_SQL = ("oracle", "sqlserver")                                      # SQL�
 def to_design(result: Item, *, server_only: bool = False) -> Item:
     selected = [service for service in result["services"] if service["service_id"] in result["selected_service_ids"]]
     held = [reason for service in selected for reason in _held(service, result)
-            if not (server_only and reason["question_id"] in _db_questions(result))]
+            if not (server_only and _about_db(reason, result))]
     left_out = [service["service_id"] for service in selected if _nothing_to_design(service)]
     targets = [service for service in selected if service["service_id"] not in left_out]
-    only_db = all(reason["question_id"] in _db_questions(result) for reason in held if reason["service_id"] not in left_out)
+    only_db = all(_about_db(reason, result) for reason in held if reason["service_id"] not in left_out)
     return {"analysis_id": result["analysis_id"], "revision": result["revision"],
             "profile": _profile(targets[0], result, server_only) if len(targets) == 1 and only_db else None,
             "analysis": result, "held": held, "notices": result["notices"]}
@@ -55,6 +55,10 @@ def to_design(result: Item, *, server_only: bool = False) -> Item:
 
 def _db_questions(result: Item) -> list[str]:
     return [question["question_id"] for question in result["questions"] if question["field"] in DB_FIELDS]
+
+
+def _about_db(reason: Item, result: Item) -> bool:
+    return reason["reason"] == "db_engine_unresolved" or reason["question_id"] in _db_questions(result)
 
 
 def _nothing_to_design(service: Item) -> str | None:
@@ -76,6 +80,11 @@ def _held(service: Item, result: Item) -> list[Item]:
         if question["required"] and question["target_id"].split("/")[0] == number and answers.get(question["question_id"], _UNKNOWN) == _UNKNOWN:
             reason = "answered_unknown" if question["question_id"] in answers else "question_unanswered"
             held.append({"service_id": number, "reason": reason, "question_id": question["question_id"]})
+    if open_engine(service) is not None:                                  # 만들 수 있는 후보가 있는 충돌은 종류가 정해져야 한다
+        engine = next((question["question_id"] for question in result["questions"]
+                       if question["target_id"] == number and question["field"] == "needs.db"), None)
+        if engine is None or not any(reason["question_id"] == engine for reason in held):
+            held.append({"service_id": number, "reason": "answered_unknown" if engine in answers else "db_engine_unresolved", "question_id": engine})
     asked = {(question["target_id"], question["field"]) for question in result["questions"]}
     if any(issue["required"] and issue["target_id"].split("/")[0] == number and issue["field"] not in ("role", "app_server", *DB_FIELDS)
            and (issue["target_id"], issue["field"]) not in asked for issue in result["validation"]):

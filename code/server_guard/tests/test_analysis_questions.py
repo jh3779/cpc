@@ -516,3 +516,48 @@ def test_an_answer_settles_the_database_that_had_two_candidates(answer):
     assert [(item["datastore_id"], item["engine"]["value"]) for item in stores] == [("svc-01/db-01", answer)]   # DB가 늘지 않는다
     other = {"postgres": "ev-c141ca7f28d0", "mysql": "ev-1"}[answer]
     assert other not in stores[0]["engine"]["evidence_refs"]             # 다른 DB를 가리키던 근거는 옮기지 않는다
+
+
+# --- 종류가 충돌한 DB를 골랐거나 그것 하나뿐일 때 (#657 T52·T53) ---
+
+def clash(number, *names):
+    proofs = [{"value": name, "evidence_refs": ["ev-1"]} for name in names]
+    return {**store(number, names[0]), "engine": field("conflict", candidates=proofs, reason="conflicting_configuration")}
+
+
+def picked(*others):
+    """확정 DB와 충돌 DB 가운데 충돌 DB를 고른다. 검증기는 그 뒤에 종류를 묻는 문제를 돌려준다."""
+    first = analysis(store(1, "postgres", "confirmed"), clash(2, *(others or ("mysql", "mongodb"))),
+                     issues=[which("svc-01/db-01", "svc-01/db-02")])
+    after = lambda _: checked_by([which("svc-01/db-01", "svc-01/db-02"), issue()])
+    chosen = {"question_id": "svc-01:design_datastore", "value": "svc-01/db-02", "revision": 2}
+    return first, chosen, after, put(first, chosen, validate=after)
+
+
+def test_the_kind_of_the_chosen_database_is_asked_next():
+    made = picked()[3]
+    asked = made["questions"][-1]
+    assert (asked["question_id"], asked["text"]) == ("svc-01:needs.db", "고른 DB의 종류는 무엇인가요?")
+    assert [option["value"] for option in asked["options"]] == ["postgres", "mysql", "unknown"]
+    assert design(made)[:2] == ("confirmed", "svc-01/db-02") and engines(made)[1][2] == "conflict"
+
+
+@pytest.mark.parametrize("value", ["mysql", "postgres"])          # postgres는 이 DB의 후보에 없다
+def test_the_second_answer_goes_into_the_chosen_database(value):
+    first, chosen, after, _ = picked()
+    made = put(first, chosen, {"question_id": "svc-01:needs.db", "value": value, "revision": 3}, revision=3, validate=after)
+    assert engines(made) == [(POSTGRES, "postgres", "confirmed"), ("svc-01/db-02", value, "confirmed")]
+    assert design(made)[:2] == ("confirmed", "svc-01/db-02")
+    assert notices(made) == [("datastore_not_selected", POSTGRES)]        # 두 번 답해도 한 번만 적는다
+    assert check_analysis(made) == []
+
+
+@pytest.mark.parametrize("value", ["postgres", "mysql"])
+def test_an_answer_does_not_add_a_database_beside_the_only_clashing_one(value):
+    made = answered(analysis(clash(1, "mongodb", "postgres")), value)
+    assert engines(made) == [(POSTGRES, value, "confirmed")] and design(made)[:2] == ("confirmed", POSTGRES)
+
+
+def test_a_clashing_database_without_a_kind_we_can_make_is_not_asked_again():
+    first, chosen, after, made = picked("mongodb", "cassandra")
+    assert [question["field"] for question in made["questions"]] == ["design_datastore"]
