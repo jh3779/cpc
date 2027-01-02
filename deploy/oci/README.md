@@ -74,7 +74,23 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
 
 - **빈 DB와 전용 계정**: 그 DB 하나에만 권한이 있는 계정을 쓴다. 관리자 계정을 쓰지 않는다.
 - **인증서**: MySQL의 CA 인증서를 `/etc/cpc/mysql-ca.pem`에 소유자 root, 권한 0644로 둔다. 서버 이름까지 확인하므로, 주소의 `<호스트>`는 인증서에 적힌 이름이어야 한다. 맞지 않으면 접속을 거부하며, 이 확인은 끄지 않는다.
-- **인증서 확인 순서**: OCI MySQL은 따로 고르지 않으면 서비스가 정한 인증서(Service defined)를 쓴다. 그 인증서에 접속 주소의 이름이 들어 있는지는 [OCI 문서](https://docs.oracle.com/en-us/iaas/mysql-database/doc/advanced-options.html)에서 확인하지 못했다 ⬜. **DB를 만들면 이것부터 확인한다.** 이름이 맞지 않아 접속이 거부되면 직접 만든 인증서(User defined)로 바꾼다. OCI Certificates에 인증서를 등록하고 DB가 읽을 권한을 줘야 하며, [바꾸면 DB가 다시 시작된다](https://docs.oracle.com/en-us/iaas/mysql-database/doc/updating-security-certificate.html). 무료 DB에서 바꿀 수 있는지도 확인하지 못했다 ⬜.
+- **인증서의 이름**: OCI MySQL이 기본으로 쓰는 인증서(Service defined)에는 접속 주소의 이름이 없다. 2027-01-02(토)에 만든 무료 DB(26.10.0)의 인증서에는 `MySQL_Endpoint_Server`라는 이름 하나만 있었다 ✅. 그래서 아래처럼 웹 서버에 그 이름을 적고 `SERVER_GUARD_DB`의 `<호스트>`에도 쓴다. 이름과 CA 확인은 그대로 켜 둔다. 시험용 인증서로는 이 이름이 통과하고 다른 CA의 인증서는 거부됐다 ✅. 실제 DB에 로그인하는 것은 아직 해 보지 않았다 ⬜.
+
+  ```bash
+  H='<DB의 내부 FQDN>'
+  # 1. 인증서의 이름과 만료일을 본다
+  openssl s_client -starttls mysql -connect "$H:3306" -showcerts </dev/null 2>/dev/null > ~/mysql-certs.txt
+  openssl x509 -in ~/mysql-certs.txt -noout -subject -enddate
+  # 2. 함께 온 CA 인증서(두 번째)를 저장하고 CA인지 확인한다(CA:TRUE)
+  awk '/BEGIN CERTIFICATE/{n++} n==2; /END CERTIFICATE/&&n==2{exit}' ~/mysql-certs.txt | sudo install -D -o root -g root -m 0644 /dev/stdin /etc/cpc/mysql-ca.pem
+  openssl x509 -in /etc/cpc/mysql-ca.pem -noout -subject -ext basicConstraints
+  # 3. 인증서의 이름이 DB를 가리키게 한다
+  echo "$(getent hosts "$H" | awk '{print $1; exit}') mysql_endpoint_server" | sudo tee -a /etc/hosts
+  getent hosts mysql_endpoint_server
+  ```
+
+  이름이 흔해서, 우리 DB가 맞는지는 3번의 이름이 아니라 2번의 CA 인증서로 가려진다. 이 CA가 DB마다 따로 만들어지는지와 나중에 바뀌는지는 OCI 문서에서 확인하지 못했다 ⬜. DB를 다시 만들었거나 인증서 오류로 접속이 거부되면 `/etc/hosts`에서 그 줄을 지우고 1번부터 다시 한다. 서버를 재부팅한 뒤에도 3번의 줄이 남는지 `getent`로 확인한다 ⬜.
+- **위 방법이 안 되면**: 직접 만든 인증서(User defined)로 바꾼다. OCI Certificates에 인증서를 등록하고 DB가 읽을 권한을 줘야 하며, [바꾸면 DB가 다시 시작된다](https://docs.oracle.com/en-us/iaas/mysql-database/doc/updating-security-certificate.html). 무료 DB에서 바꿀 수 있는지는 확인하지 못했다 ⬜.
 - **판**: 바꿀 판을 먼저 **SQLite 설정 그대로** 설치하고 2절의 확인을 마친다. 이 기능이 들어가기 전의 판에는 MySQL 접속 패키지가 없다.
 - **확인에 쓸 기록**: 확인할 사람이 로그인해 작업 기록을 한 건 만들어 둔다.
 
