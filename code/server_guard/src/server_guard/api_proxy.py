@@ -20,7 +20,7 @@ from .api_address import Address, address_of, setting, skip_blank, split
 from .api_client import read_value
 from .api_modules import Project
 from .api_origin import Origin, Source, bare, line_of, source_of
-from .api_vite import exported_configs, object_at, spreads
+from .api_vite import ONLY, exported_configs, object_at, spreads
 from .secret_values import redact_secrets
 from .stack_js import js_pairs
 
@@ -56,7 +56,7 @@ def find_proxies(text: str, path: str = "", project: Project | None = None) -> P
     exported = exported_configs(source, pairs)
     if exported is None:
         return Proxies((), doubt is None and "proxy" not in code)
-    configs, complete = exported
+    configs, complete = exported[0], exported[1] == ONLY
     complete, rules = complete and doubt is None, []
     for opened, close in configs:
         complete = complete and not spreads(source, opened, close)

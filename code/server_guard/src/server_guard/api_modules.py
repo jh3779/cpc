@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 from .api_address import setting, skip_blank, split
 from .api_origin import Source, bare, source_of, value_end
-from .api_vite import exported_configs, object_at, spreads
+from .api_vite import ONLY, UNSURE, exported_configs, object_at, spreads
 from .stack_js import js_block, js_pairs
 
 MAX_HOPS = 5
@@ -130,8 +130,10 @@ class Project:
                 target = self.resolve(source.path, module) if module else None
                 return None if target is None else self._exported(target, match.group(1), hops + 1, seen)
         whole = list(_DEFAULT.finditer(code))
-        if key not in (None, "default") and (assigned := self._assigned(source, key, whole, hops)):
-            return assigned
+        if key not in (None, "default") and (places := self._assigned(source, key, whole)):
+            if len(places) != 1 or js_block(code, places[0].start() - 1)[0] != -1:      # 처음에 내보낸 것으로 돌아가면 틀릴 수 있다
+                return None
+            return self._expression(source, places[0].start(), places[0].end(), hops)
         if len(whole) != 1:
             return None
         found = self._expression(source, whole[0].start(), whole[0].end(), hops)
@@ -142,15 +144,12 @@ class Project:
             return found
         return self._member(source, found, key) if common and key is not None else None
 
-    def _assigned(self, source: Source, key: str, whole: list[re.Match[str]], hops: int) -> Found | None:
-        """`exports.api = …`나 `module.exports.api = …`로 담은 값. `module.exports`를 통째로 바꾸면 그 앞에 담은 것과 `exports.api`는 쓰이지 않는다."""
+    def _assigned(self, source: Source, key: str, whole: list[re.Match[str]]) -> list[re.Match[str]]:
+        """`exports.api = …`나 `module.exports.api = …`로 담은 자리들. `module.exports`를 통째로 바꾸면 그 앞에 담은 것과 `exports.api`는 쓰이지 않는다."""
         places = list(re.finditer(rf"(?<![\w$.])(module\s*\.\s*)?exports\s*\.\s*{re.escape(key)}\s*=(?![=>])", source.code))
-        replaced = whole[-1].start() if whole and whole[-1].group().startswith("module") else None
-        if replaced is not None:
-            places = [place for place in places if place.group(1) and place.start() > replaced]
-        if len(places) != 1 or js_block(source.code, places[0].start() - 1)[0] != -1:
-            return None
-        return self._expression(source, places[0].start(), places[0].end(), hops)
+        if whole and whole[-1].group().startswith("module"):
+            places = [place for place in places if place.group(1) and place.start() > whole[-1].start()]
+        return places
 
     def _expression(self, source: Source, at: int, start: int, hops: int) -> Found:
         start, end = bare(source, start, value_end(source, start))
@@ -197,29 +196,40 @@ class Project:
 
 
 def _vite_aliases(source: Source) -> list[tuple[str, str | None]]:
-    """Vite가 내보내는 설정의 (줄임 주소, 폴더나 파일). 무엇을 가리키는지 읽지 못했으면 None이다."""
-    pairs, text, code = js_pairs(source.code), source.text, source.code
+    """Vite가 내보내는 설정의 (줄임 주소, 폴더나 파일). 무엇을 가리키는지 정할 수 없으면 None이다.
+
+    설정이 조건에 따라 달라지면 모든 설정이 똑같이 적은 것만 정한다.
+    """
+    pairs = js_pairs(source.code)
+    configs, answer = exported_configs(source, pairs) or ([], UNSURE)
+    each = [_aliases_in(source, pairs, *config) for config in configs]
+    return [(name, place if answer == ONLY or answer != UNSURE and all((name, place) in other for other in each) else None)
+            for aliases in each for name, place in aliases]
+
+
+def _aliases_in(source: Source, pairs: dict[int, int], opened: int, close: int) -> list[tuple[str, str | None]]:
+    """설정 객체 하나의 별칭들."""
+    text, code = source.text, source.code
     out: list[tuple[str, str | None]] = []
-    for opened, close in (exported_configs(source, pairs) or ([], False))[0]:
-        resolve = setting(text, code, opened, close + 1, "resolve")
-        inside = object_at(source, pairs, *resolve) if resolve else None
-        place = setting(text, code, inside[0], inside[1] + 1, "alias") if inside else None
-        if place is None:
-            continue
-        start, end = bare(source, *place)
-        if code.startswith("[", start) and pairs.get(start) == end - 1:      # `[{ find: "@", replacement: … }]`
-            for part in split(code, start + 1, end - 1, ","):
-                item = object_at(source, pairs, *part)
-                find, to = (setting(text, code, item[0], item[1] + 1, key) if item else None for key in ("find", "replacement"))
-                name = _ALIAS_NAME.fullmatch(text, *bare(source, *find)) if find else None
-                if name and name.group(2):
-                    out.append((name.group(2), _alias_place(source, to)))
-        elif block := object_at(source, pairs, start, end):
-            for first, last in split(code, block[0] + 1, block[1], ","):
-                name = _ALIAS_NAME.match(text, skip_blank(text, first, last), last)
-                colon = skip_blank(text, name.end(), last) if name else last
-                if name and text.startswith(":", colon):
-                    out.append((name.group(2) or name.group(3), None if spreads(source, *block) else _alias_place(source, (colon + 1, last))))
+    resolve = setting(text, code, opened, close + 1, "resolve")
+    inside = object_at(source, pairs, *resolve) if resolve else None
+    place = setting(text, code, inside[0], inside[1] + 1, "alias") if inside else None
+    if place is None:
+        return out
+    start, end = bare(source, *place)
+    if code.startswith("[", start) and pairs.get(start) == end - 1:      # `[{ find: "@", replacement: … }]`
+        for part in split(code, start + 1, end - 1, ","):
+            item = object_at(source, pairs, *part)
+            find, to = (setting(text, code, item[0], item[1] + 1, key) if item else None for key in ("find", "replacement"))
+            name = _ALIAS_NAME.fullmatch(text, *bare(source, *find)) if find else None
+            if name and name.group(2):
+                out.append((name.group(2), _alias_place(source, to)))
+    elif block := object_at(source, pairs, start, end):
+        for first, last in split(code, block[0] + 1, block[1], ","):
+            name = _ALIAS_NAME.match(text, skip_blank(text, first, last), last)
+            colon = skip_blank(text, name.end(), last) if name else last
+            if name and text.startswith(":", colon):
+                out.append((name.group(2) or name.group(3), None if spreads(source, *block) else _alias_place(source, (colon + 1, last))))
     return out
 
 

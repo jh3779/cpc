@@ -105,6 +105,22 @@ def test_an_alias_that_cannot_be_read_is_not_guessed(tmp_path, alias):
     assert call.reason == "imported_client"
 
 
+ALIAS = "{ resolve: { alias: { '@': path.resolve(__dirname, 'src') } } }"
+
+
+@pytest.mark.parametrize("config, found", [
+    (f"defineConfig(({{ mode }}) => {{ if (mode === 'test') {{ return {ALIAS} }} return {{}} }})", False),      # 시험 모드에서만 쓴다
+    (f"defineConfig(({{ mode }}) => {{ if (mode === 'test') {{ return {ALIAS} }} return {ALIAS.replace('src', 'app')} }})", False),
+    (f"defineConfig(({{ mode }}) => {{ if (mode === 'test') {{ return {ALIAS} }} return {ALIAS} }})", True),
+    (f"mergeConfig({{ plugins: [] }}, {ALIAS})", True),
+    (f"mergeConfig(shared(), {ALIAS})", False),
+])
+def test_an_alias_used_only_in_some_modes_is_not_settled(tmp_path, config, found):
+    call = _call(tmp_path, {"vite.config.ts": f"export default {config}", "src/api.ts": CLIENT, "app/api.ts": _other("https://app.com"),
+                            "src/use.ts": 'import { api } from "@/api"\napi.get("/a")'})
+    assert (call.address.value == "https://api.shop.com/a") is found and (call.reason == "imported_client") is not found
+
+
 @pytest.mark.parametrize("paths, module, file", [
     ('"@api/*": ["./src/client"]', "@api/orders", "src/client.ts"),           # 대상에 `*`가 없으면 적힌 파일 하나다
     ('"@api": ["./src/client"]', "@api", "src/client.ts"),
@@ -128,6 +144,8 @@ NODE = 'const axios = require("axios")\nconst a = axios.create({ baseURL: "https
     ("module.exports = { api: a, api: b }", "https://b.com/x"),
     ("exports.api = a; module.exports = { other: b }", None),
     ("exports.api = a; if (ok) { exports.api = b }", None),
+    ("module.exports = { api: a }; if (ok) { module.exports.api = b }", None),      # 처음 것으로 돌아가지 않는다
+    ("module.exports = { api: a }; module.exports.api = a; module.exports.api = b", None),
     ("if (ok) { module.exports = { api: a } }", None),
     ("module.exports = { api: a, ...rest }", None),
 ])
