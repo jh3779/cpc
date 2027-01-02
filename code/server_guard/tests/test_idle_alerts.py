@@ -147,6 +147,16 @@ def test_what_cannot_be_read_is_not_called_idle(cloud):
     assert last_used(cloud, cloud, [_server(10)], NOW) == {"i-1": None}
 
 
+def test_records_missing_on_different_days_are_not_summed():
+    class Gappy(_Cloud):
+        def get_metric_statistics(self, *, MetricName, **_):
+            missing = {"NetworkIn": 1, "NetworkOut": 2}[MetricName]      # 둘 다 세 개지만 같은 날이 아니다
+            return {"Datapoints": [{"Timestamp": NOW - timedelta(days=i), "Sum": 0.0} for i in range(4) if i != missing]}
+
+    cloud = Gappy()
+    assert last_used(cloud, cloud, [_server(10)], NOW) == {"i-1": None}
+
+
 def test_a_server_started_less_than_three_days_ago_is_not_read():
     cloud = _Cloud(fail=True)
     assert last_used(cloud, cloud, [_server(10, age_days=2)], NOW) == {"i-1": NOW - timedelta(days=2)}
