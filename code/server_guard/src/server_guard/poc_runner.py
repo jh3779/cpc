@@ -25,6 +25,7 @@ import copy
 import fcntl
 import json
 import os
+import posixpath
 import re
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -35,7 +36,8 @@ from urllib.parse import quote, unquote
 from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import analyze_rules
 from .build_run import BUILD_FIELDS, VERSION_PATH, has_local_path, run_part
-from .entry_port import analyze_entry_port
+from .db_env import settings_files
+from .entry_port import analyze_entry_port, build_projects
 from .llm_arm import AuditFailed, CallCapReached
 from .poc_budget import BudgetExceeded
 from .poc_db_evidence import SQL_ENGINES, connects
@@ -55,8 +57,10 @@ _LANGUAGES = ("python", "javascript", "typescript", "java", "kotlin")   # 확정
 _CANDIDATE_LANGUAGES = ("c++", "rust")                               # 후보로만 받는 언어. 확정으로 답해도 후보로 낮춘다
 MAX_SENT_FILES = 12
 MAX_SENT_BYTES = 60_000
+MAX_SETTINGS_FILES = 2                                               # 그 가운데 설정 클래스 파일
+MAX_BUILD_CONFIGS = 2                                                # 그 가운데 빌드 명령이 가리키는 설정 파일
 _CONFIG_NAMES = ("Dockerfile", "package.json", "requirements.txt", "pyproject.toml", "pom.xml", "build.gradle",
-                 "build.gradle.kts", "Cargo.toml", "CMakeLists.txt",
+                 "build.gradle.kts", "Cargo.toml", "CMakeLists.txt", "tsconfig.json",
                  "src/main/resources/application.properties", "src/main/resources/application.yml")
 _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 _META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage", "elapsed_ms")
@@ -206,15 +210,33 @@ def run_arm0(case_root: str | Path, *, case_id: str, commit: str, service_root: 
 
 
 # ---- 1안 ----
+def _build_configs(root: Path) -> list[str]:
+    """`package.json`의 `build` 명령이 `-p`·`--project`로 가리키는 설정 파일. 폴더를 적었으면 그 안의 `tsconfig.json`이다. 서비스 폴더 밖은 뺀다."""
+    try:
+        data = json.loads(_text(root, "package.json") or "")
+        command = data["scripts"]["build"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return []
+    return [path for path in build_projects(command) if _text(root, path)][:MAX_BUILD_CONFIGS]      # 없는 파일이 자리를 차지하지 않게
+
+
 def _select(record: dict[str, Any], root: Path) -> dict[str, str]:
-    """보낼 파일: 0안의 근거 파일 → 후보의 근거 파일 → 설정 파일 → 진입 파일. 파일 수와 바이트에 상한을 둔다."""
-    paths = [e["path"] for item in record["fields"].values() for e in item["evidence"]]
+    """보낼 파일: 설정 클래스 → `tsconfig.json`과 빌드 명령이 가리키는 설정 파일 → 0안의 근거 파일 → 후보의 근거 파일 → 설정 파일 → 진입 파일. 파일 수와 바이트에 상한을 둔다.
+
+    1안은 파일을 찾아볼 수 없어, 지시문이 보라고 한 앞의 파일은 상한에 밀리지 않게 맨 앞에 둔다. 그 필드를 확정했으면 보낼 이유가 없다."""
+    fields = record["fields"]
+    classes, renamed = settings_files(root) if fields["env_names"]["status"] != "confirmed" else ([], [])
+    paths = classes[:MAX_SETTINGS_FILES]
+    paths += ["tsconfig.json", *_build_configs(root)] if fields["entry"]["status"] != "confirmed" else []
+    # 부모를 다른 이름으로 내보낸 파일. 설정 클래스 파일의 자리는 쓰지 않고, 거기에 이미 뽑힌 파일은 다시 세지 않는다.
+    paths += [path for path in renamed if path not in classes[:MAX_SETTINGS_FILES]][:MAX_SETTINGS_FILES]
+    paths += [e["path"] for item in record["fields"].values() for e in item["evidence"]]
     paths += [e["path"] for item in record["fields"].values() for option in item["candidates"] for e in option["evidence"]]
     paths += list(_CONFIG_NAMES)
     entry = record["fields"]["entry"]["value"]
     if isinstance(entry, str):
         paths.append(entry.split(":")[0].replace(".", "/") + ".py" if ":" in entry else entry)
-    paths += ["main.py", "app.py", "app/main.py", "server.js", "index.js", "app.js"]
+    paths += ["main.py", "app.py", "app/main.py", "server.js", "index.js", "app.js", "src/main.ts", "src/index.ts", "src/server.ts"]
     sent: dict[str, str] = {}
     total = 0
     for path in dict.fromkeys(paths):

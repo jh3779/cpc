@@ -219,6 +219,21 @@ def _typescript(start="node dist/index.js", build="tsc", **files):
             "tsconfig.json": TS_CONFIG, "src/index.ts": TS_SERVER, **files}
 
 
+@pytest.mark.parametrize("build", ["tsc", "webpack"])
+def test_a_built_server_file_that_exists_is_still_confirmed_as_a_server(tmp_path, build):
+    """원본은 확정하지 못해도, 실행하는 파일이 서버인 것은 확인된다."""
+    item = _stack(tmp_path, _typescript(build=build, **{"dist/index.js": TS_SERVER}))["fields"]["is_server"]
+    assert (item["status"], item["value"]) == ("confirmed", True), item
+
+
+@pytest.mark.parametrize(("copy", "status"), [("COPY . .", "confirmed"), ("COPY worker.js dist/index.js", "candidate")])
+def test_a_built_file_that_the_container_replaces_is_not_confirmed_as_a_server(tmp_path, copy, status):
+    files = _typescript(**{"dist/index.js": TS_SERVER, "worker.js": "console.log(1);\n",
+                           "Dockerfile": f'FROM node:20\nWORKDIR /app\n{copy}\nCMD ["node", "dist/index.js"]\n'})
+    item = _stack(tmp_path, files)["fields"]["is_server"]
+    assert item["status"] == status, item
+
+
 @pytest.mark.parametrize("files", [
     _typescript(), _typescript("node dist/index"), _typescript(build="rimraf dist && tsc -p ."),
     _typescript(**{"tsconfig.json": '{"compilerOptions": {"strict": true,\n\n\n"outDir": "dist"}}\n'}),

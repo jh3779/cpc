@@ -5,6 +5,9 @@ analyze_entry_port(service_root, start_field) -> {"run_status", "fields": {"entr
 
 ④가 판정한 시작 명령을 입력으로 받는다.
 - 진입점: Python ASGI·WSGI는 `모듈:객체`, Node·Python 스크립트·Spring Boot는 파일 경로. 파일이 루트 안에 있어야 확정한다.
+- Node 실행 파일이 `tsconfig`의 `outDir`(`extends`로 물려받은 것 포함) 안에 있으면 빌드 결과다. 원본이 실제로 빌드되는지는 확인하지
+  않으므로 확정하지 않고, 실행 파일과 원본(그 설정에서 하나만 있을 때)을 후보로 둔다(`compiled_output`). 맞는 설정이 여럿이면 모두의
+  원본을 후보에 올린다(빌드 명령을 글만 보고 어느 설정이 쓰이는지 가릴 수 없다). 포트는 실행 파일에서 읽는다.
 - 포트 우선순위: ① 명령 인자 ② 직접 실행하는 파일의 코드(node·python) ③ Spring 설정 파일(java).
   환경변수 기본값은 candidate(`env_default`), `EXPOSE`만 있으면 unknown(`expose_only`). 프레임워크 기본 포트는 추정하지 않는다.
 - 시작 명령이 조건에 따라 갈리면(candidate) 후보마다 판정해 같을 때만 확정한다.
@@ -35,6 +38,12 @@ _MODULE_TARGET = re.compile(r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*):([A-Za-z_]\w*)(
 _PYTHON = re.compile(r"^python(3(\.\d+)?)?$")
 _NODE_VALUE_OPTIONS = frozenset({"-r", "--require", "--import", "--loader", "--env-file", "--title", "--conditions", "-C"})
 _NODE_EVAL = frozenset({"-e", "--eval", "-p", "--print"})
+# `tsc -p tsconfig.build.json`, `tsc --project './tsconfig.build.json'`
+_PROJECT_OPTION = re.compile(r"""(?:^|\s)(?:-p|--project)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))""")
+_CHANGE_FOLDER = re.compile(r"\s*cd\s+(\S+)\s*")
+_TSC_PROGRAMS = {"tsc", "vue-tsc"}
+_JSONC = re.compile(r'("(?:\\.|[^"\\\n])*"?)|//[^\n]*|/\*(?:.*?\*/|.*)|,(?=(?:\s|//[^\n]*\n|/\*.*?\*/)*[}\]])', re.S)   # 주석과 끝 쉼표. 닫히지 않은 것은 한 번에 넘긴다
+_TS_SOURCES = {".js": (".ts", ".tsx"), ".mjs": (".mts",), ".cjs": (".cts",)}
 _C_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`', re.S)
 _PROFILE_OPTION = re.compile(r"(?:--|-D)spring\.profiles\.(?:active|include)=(.+)")
 Finding = tuple[str, int | None, list[dict[str, Any]]]           # (literal|default|env|dynamic, 숫자, 근거)
@@ -188,6 +197,89 @@ def _node_target(reader: _Reader, rest: list[str]) -> tuple[str | None, str]:
     return None, "module_not_found"
 
 
+def build_projects(command: Any) -> list[str]:
+    """`build` 명령에서 `tsc`의 `-p`·`--project`가 가리키는 설정 파일(서비스 루트 기준). 폴더를 적었으면 그 안의 `tsconfig.json`이고, `cd`로 옮긴
+    폴더를 반영한다. 서비스 폴더 밖은 뺀다."""
+    paths, folder = [], "."
+    for part in re.split(r"&&|\|\||;", command if isinstance(command, str) else ""):
+        if moved := _CHANGE_FOLDER.fullmatch(part):                      # `cd backend && tsc`
+            folder = posixpath.join(folder, moved[1].strip("\"'"))
+            continue
+        compiler = next((word for word in re.finditer(r"\S+", part) if posixpath.basename(word[0].strip("\"'")) in _TSC_PROGRAMS), None)
+        if compiler is None:                                              # `mkdir -p`의 `-p`는 설정 경로가 아니다
+            continue
+        named = [found[1] or found[2] or found[3] for found in _PROJECT_OPTION.finditer(part, compiler.end())]
+        if not named and folder != ".":
+            named = ["tsconfig.json"]
+        for name in named:
+            path = posixpath.normpath(posixpath.join(folder, name))
+            path = path if path.endswith(".json") else posixpath.normpath(f"{path}/tsconfig.json")
+            if not path.startswith(("/", "../")) and "\\" not in path and ":" not in path:
+                paths.append(path)
+    return list(dict.fromkeys(paths))
+
+
+def _json_object(text: str | None) -> dict[str, Any]:
+    """`tsconfig.json`처럼 주석과 끝 쉼표가 있을 수 있는 글. 객체로 읽지 못하면 빈 객체다."""
+    try:
+        data = json.loads(_without_comments(text or ""))
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _without_comments(text: str) -> str:
+    """주석과 끝 쉼표를 같은 길이의 빈칸으로 바꾼다. 줄 번호가 그대로다."""
+    return _JSONC.sub(lambda match: match.group(1) or re.sub(r"[^\n]", " ", match[0]), text)
+
+
+def _tsc_folder(reader: _Reader, config: str, key: str, seen: tuple[str, ...] = ()) -> tuple[str, list[dict[str, Any]]] | None:
+    """`config`나 그것이 `extends`한 설정에 적힌 `key` 폴더. (서비스 루트 기준 폴더, 거쳐 간 설정과 적힌 설정의 근거)"""
+    if config.startswith(("/", "../")) or config in seen or len(seen) >= 5 or (text := reader.read(config)) is None:
+        return None
+    clean, data = _without_comments(text), _json_object(text)
+    options = data.get("compilerOptions")
+    written = options.get(key) if isinstance(options, dict) else None
+    if not data:                                                          # 깨진 설정은 주석을 뺀 글에서 단서를 찾는다
+        written = next(iter(re.findall(rf'"{key}"\s*:\s*"([^"\\]*)"', clean)), None)
+    if isinstance(written, str):
+        folder = posixpath.normpath(posixpath.join(posixpath.dirname(config), written))
+        return folder, [evidence(config, _line_of(clean, max(clean.find(f'"{key}"'), 0)))]
+    parents = data.get("extends")
+    for parent in reversed(parents if isinstance(parents, list) else [parents]):
+        if isinstance(parent, str) and parent.startswith("."):           # 패키지에서 물려받은 설정은 읽지 않는다
+            name = posixpath.normpath(posixpath.join(posixpath.dirname(config), parent))
+            if found := _tsc_folder(reader, name if name.endswith(".json") else f"{name}.json", key, (*seen, config)):
+                return found[0], [evidence(config, _line_of(clean, named.start() if (named := re.search(rf'"extends"\s*:\s*(?:\[[^\]]*?)?{re.escape(json.dumps(parent, ensure_ascii=False))}', clean)) else 0)), *found[1]]
+    return None
+
+
+def _compiled(reader: _Reader, path: str, proof: list) -> dict[str, Any] | None:
+    """실행 파일이 TypeScript 빌드 결과면 `entry` 필드를, 아니면 None. 약속은 파일 맨 위에 있다."""
+    stem, suffix = posixpath.splitext(path)
+    if suffix not in _TS_SOURCES:
+        return None
+    scripts = _json_object(reader.read("package.json")).get("scripts")
+    build = scripts.get("build") if isinstance(scripts, dict) else None
+    matched = []                                                          # 처음 맞은 설정에서 멈추지 않는다
+    for config in dict.fromkeys([*build_projects(build), "tsconfig.json"]):
+        if (found := _tsc_folder(reader, config, "outDir")) and found[0] != "." and path.startswith(found[0] + "/"):
+            matched.append((config, *found))
+    if not matched:
+        return None
+    written = [item for _, _, chain in matched for item in chain]
+    values = {path: [*proof, *(item for i, item in enumerate(written) if item not in written[:i])]}
+    for config, out, _ in matched:
+        base, root_dir = posixpath.dirname(config), _tsc_folder(reader, config, "rootDir")
+        folders = [root_dir[0]] if root_dir else [posixpath.join(base, "src"), base]
+        names = (posixpath.normpath(posixpath.join(folder, stem[len(out) + 1:])) + end for folder in folders for end in _TS_SOURCES[suffix])
+        sources = [name for name in dict.fromkeys(names) if reader.read(name) is not None]
+        if len(sources) == 1:
+            values.setdefault(sources[0], [evidence(sources[0], 1), *(root_dir[1] if root_dir else [])])
+    candidates = [{"value": value, "evidence": proofs} for value, proofs in values.items()]
+    return field("candidate", candidates=candidates, reason="compiled_output")
+
+
 def _spring_entry(reader: _Reader, proof: list) -> dict[str, Any]:
     paths, truncated = reader.walk((".java", ".kt"))
     mains = []
@@ -220,7 +312,8 @@ def _entry(reader: _Reader, argv: list[str], proof: list) -> tuple[dict[str, Any
         path, reason = None, "unsupported_command"
     if path is None:
         return field("unknown", evidence=proof, reason=reason), ""
-    return field("confirmed", path, proof), path
+    compiled = _compiled(reader, path, proof) if kind == "node" else None
+    return compiled or field("confirmed", path, proof), path
 
 
 # ---- 컨테이너 경로 ----
@@ -350,6 +443,8 @@ def _copied_in_place(reader: _Reader, instructions: list[tuple[str, str, int, in
 
 
 def _unverified(item: dict[str, Any]) -> dict[str, Any]:
+    if item["reason"] == "compiled_output":                              # 후보는 두고, 실행하는 파일도 확인하지 못했음을 알린다
+        return {**item, "reason": "container_path_unverified"}
     if item["status"] != "confirmed":
         return item
     return field("candidate", candidates=[{"value": item["value"], "evidence": item["evidence"]}], reason="container_path_unverified")

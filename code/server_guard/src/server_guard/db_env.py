@@ -24,14 +24,18 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
 - 다른 명령의 인자로만 나온 스크립트(`cat info.sh`, `gosu app start.sh`)는 실행되는지 알 수 없다. 거기에만 있는 이름이 있으면 `env_names`를 확정하지 않는다. 이유는 `execution_condition_not_selected`다.
 - `Dockerfile.prod`처럼 옆에 있는 `Dockerfile.*`의 시작 스크립트도 본다. 어느 파일로 띄우는지 알 수 없어, 거기에만 있는 이름이 있으면 `env_names`를 확정하지 않는다. 이유는 `execution_condition_not_selected`다.
 - 신호가 없으면 `unknown`이다. 못 찾은 것이지 없다고 확인한 것이 아니다.
+- `pydantic` 설정 클래스(`BaseSettings`와 그것을 물려받은 클래스)가 있으면 `env_names`를 확정하지 않는다. 필드 이름은 찾지 않으므로 이유만 `settings_class`로 알린다.
+- Kotlin(`.kt`)에서는 `System.getenv("이름")`, `System.getenv()["이름"]`·`System.getenv().get("이름")`, `@Value("\\${이름}")`를 읽는다. 주석과 문자열 안은 읽지 않고, 문자열에 끼운 `${…}` 안의 코드는 읽는다.
+  `\\`로 막지 않은 `$`가 있는 `@Value`와 이름을 글자로 적지 않은 접근은 이름을 읽을 수 없는 접근이다(`dynamic_name`). 빌드 스크립트(`.kts`)는 읽지 않는다. DB는 Kotlin 코드에서 찾지 않고, 읽지 못한 `.kt`가 있어도 DB의 확정은 막지 않는다.
 - 응답 모양은 `build_run_mock`(④)과 같고, 결과 기록 형식(docs/02_technical-design/PoC-결과기록-형식-20261224.md)을 따른다.
 - `test`·`build`·`dist`·`target` 같은 폴더는 서비스 실행에 쓰는 코드가 아니라고 보고 건너뛴다(②와 같은 목록).
 - 탐색 상한은 이 도구가 읽는 파일 2,000개와 폴더 2,000개다. 이미지·문서와 건너뛰는 폴더는 세지 않는다.
 - DB를 놓치는 모양: DB 이름이 없는 연결(`create_engine(url)`), Kotlin 코드, `docker-compose.yml`, `config/config.json`(Sequelize), 직접 만든 연결 함수.
 - 시험 파일(`test_*.py`, `*.spec.ts`)과 예제·문서 폴더의 DB는 세지 않는다.
 - DB를 잘못 확정할 수 있는 모양: JS·Java에서 환경변수로 갈라지는 `if` 안의 연결 함수, `BaseSettings`를 다른 파일을 거쳐 물려받은 클래스의 기본값, 서비스가 실행하지 않는 보조 스크립트의 연결.
-- 확정하지 않는 것: `pydantic` 설정 클래스의 환경변수, JS 템플릿 문자열 안의 `process.env`.
+- 확정하지 않는 것: JS 템플릿 문자열 안의 `process.env`.
 - 놓치는 모양: `import os as o`의 `o.getenv`, `"X" in os.environ`, `process?.env?.X`, `import.meta.env.X`, `globalThis.process.env.X`(앞에 점이 붙은 `process`는 자체 설정 객체일 수 있어 읽지 않는다).
+- Kotlin에서는 `val env = System.getenv()` 뒤의 `env["X"]`(이름은 놓치고, 목록을 확정하지 않는다), Ktor의 `environment.config`, dotenv 같은 라이브러리로 읽는 이름, `@field:[Value(…) …]`처럼 대괄호로 묶은 표기를 놓친다.
 - Java에서는 `environment.getProperty("X")`와, 설정 파일에 없이 환경변수로만 주는 점 있는 키(`@Value("${a.b}")`)도 놓친다.
 - 환경 전체를 읽는 `os.environ.items()`·`dict(os.environ)`·`Object.keys(process.env)`는 이름을 알 수 없는데도 확정을 막지 않는다.
 - 덜 확정하는 모양: 여러 줄 글이나 짝이 맞지 않는 따옴표가 있는 YAML에서 다른 줄의 따옴표 안에 `# ${이름}`이 있으면 `env_names`가 `candidate`로 내려가고, 그 이름은 후보에서도 빠진다.
@@ -46,8 +50,9 @@ import re
 import stat
 import tomllib
 from collections.abc import Iterable
+from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import (
@@ -73,6 +78,19 @@ _JAVA_ENV = re.compile(r'''(?<![\w$])System\s*\.\s*getenv\s*\(\s*"([A-Za-z_]\w*)
 # Spring의 `@Value(...)`. 괄호가 없거나 `value` 말고 다른 인자만 있는 것(Lombok의 `@Value`)은 뺀다
 _JAVA_VALUE = re.compile(r"@(?:org\.springframework\.beans\.factory\.annotation\.)?Value\s*\((?!\s*(?!value\b)\w+\s*=(?!=))\s*(?:value\s*=\s*)?")
 _JAVA_VALUE_TEXT = re.compile(r'"((?:[^"\\\n]|\\.)*)"\s*\)')
+_KOTLIN_VALUE_TEXT = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+# Kotlin. `System.getenv()["X"]`·`System.getenv().get("X")`와 `@param:Value`처럼 자리를 적은 표기가 더 있다
+_KOTLIN_ENV_MAP = re.compile(r"(?<![\w$])System\s*\.\s*getenv\s*\(\s*\)\s*(?:!!\s*)?(?:\[|\??\.\s*(?:get|getValue|getOrDefault|getOrElse)\s*\()")
+# 환경 전체를 받는 `val env = System.getenv()`. 뒤에서 읽는 이름을 알 수 없다
+_KOTLIN_ENV_ALL = re.compile(r"(?<![\w$])System\s*\.\s*getenv\s*\(\s*\)(?!\s*(?:!!\s*)?(?:\[|\??\.\s*(?:get|getValue|getOrDefault|getOrElse)\s*\())")
+_KOTLIN_ENV_KEY = re.compile(r'\s*"([A-Za-z_]\w*)"')
+_KOTLIN_VALUE = re.compile(_JAVA_VALUE.pattern.replace("@", r"@(?:(?:param|field|get|set|property|setparam)\s*:\s*)?", 1))
+_KOTLIN_TEMPLATE = re.compile(r"(?<!\\)(?:\\\\)*\$[{A-Za-z_]")                # `\\`로 막지 않은 `$`. 값을 끼워 넣는 자리다
+_KOTLIN_CODE = re.compile(r"""//[^\n]*|/\*|\"\"\"|"|'(?:\\u[0-9A-Fa-f]{4}|\\.|[^'\\\n])'|[{}]""")
+_SPACES = re.compile(r"\s*")
+_KOTLIN_COMMENT = re.compile(r"/\*|\*/")
+_KOTLIN_STRING = re.compile(r'"|\$\{|\\.|\n')
+_KOTLIN_RAW_STRING = re.compile(r'"""+|\$\{')
 _SPRING_CONFIG = re.compile(r"^(?:application|bootstrap)(?:-[\w.-]+)?\.(?:properties|ya?ml)$")
 _SPRING_NAME = re.compile(r"\b[A-Z_][A-Z0-9_]*\b")
 _SPRING_ESCAPE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|\n[ \t\f]*)?")          # 다음 줄로 이은 자리, `\u0041`, 그 밖의 역슬래시
@@ -137,8 +155,8 @@ def analyze_env_db(project_root: str | Path) -> dict[str, Any]:
 
     errors: list[dict[str, Any]] = []
     paths, truncated, unreadable = _collect(root)
-    if truncated:
-        errors.append({"code": "explore_limit", "path": None})
+    if truncated:                                                        # `.kt`만 상한을 넘었으면 그 파일을 적는다
+        errors.append({"code": "explore_limit", "path": truncated if isinstance(truncated, str) else None})
     errors += [{"code": "unreadable", "path": path} for path in unreadable]
     fields = {
         "env_names": _find_env_names(root, paths, errors),
@@ -161,14 +179,15 @@ def _is_wanted(name: str) -> bool:
     """이 도구가 읽는 파일인가(소문자 파일 이름). 탐색 상한은 이 파일들만 센다. 비밀 이름(`.env.local.py`)은 열지 않으므로 뺀다."""
     if is_secret_file(name):
         return False
-    return name.endswith((".py", ".java", ".prisma", *_JS_SUFFIXES)) or name in _DB_FILES or _SPRING_CONFIG.match(name) is not None
+    return name.endswith((".py", ".java", ".kt", ".prisma", *_JS_SUFFIXES)) or name in _DB_FILES or _SPRING_CONFIG.match(name) is not None
 
 
-def _collect(root: Path) -> tuple[list[Path], bool, list[str]]:
-    """(읽을 파일, 상한에 걸렸는지, 열지 못한 폴더). 얕은 폴더부터 보고, 링크 폴더와 건너뛸 폴더에는 들어가지 않는다."""
+def _collect(root: Path) -> tuple[list[Path], bool | str, list[str]]:
+    """(읽을 파일, 상한에 걸렸는지, 열지 못한 폴더). `.kt`는 따로 세고, `.kt`만 넘쳤으면 두 번째 값은 넘친 첫 파일이다. 얕은 폴더부터 보고, 링크 폴더와 건너뛸 폴더에는 들어가지 않는다."""
     found: list[Path] = []
     unreadable: list[str] = []
     queue, seen = [root], 0
+    kotlin, over = 0, ""
     while seen < len(queue):
         if seen >= MAX_DIRS:
             return found, True, unreadable
@@ -186,10 +205,15 @@ def _collect(root: Path) -> tuple[list[Path], bool, list[str]]:
                 if entry.name not in IGNORED_DIR_NAMES and entry.name not in _SKIPPED_DIRS:
                     queue.append(child)
             elif _is_wanted(entry.name.lower()) and _is_file(entry):
-                if len(found) >= MAX_READ_FILES:
+                if entry.name.lower().endswith(".kt"):                   # DB 쪽 파일을 밀어내지 않게 따로 센다
+                    if kotlin >= MAX_READ_FILES:
+                        over = over or rel(root, child)
+                        continue
+                    kotlin += 1
+                elif len(found) - kotlin >= MAX_READ_FILES:
                     return found, True, unreadable
                 found.append(child)
-    return found, False, unreadable
+    return found, over or False, unreadable
 
 
 def _is_file(entry: os.DirEntry[str]) -> bool:
@@ -201,11 +225,12 @@ def _is_file(entry: os.DirEntry[str]) -> bool:
 
 
 def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]]) -> dict[str, Any]:
-    """C-02: `os.getenv`·`os.environ`·`process.env`·`System.getenv`·Java `@Value`·Spring 설정의 `${이름}`·시작 스크립트에서 이름을 모은다."""
+    """C-02: `os.getenv`·`os.environ`·`process.env`·`System.getenv`·Java와 Kotlin의 `@Value`·Spring 설정의 `${이름}`·시작 스크립트에서 이름을 모은다."""
     found: list[tuple[str, str, int]] = []                              # (이름, 파일, 줄)
     unnamed = False                                                      # 이름을 읽지 못한 접근이 있었나
     direct: set[str] = set()                                             # 코드가 환경변수로 직접 읽는 이름
     supplied: set[str] = set()                                           # Spring 설정 파일의 `${…}` 밖에 나오는 이름
+    classes: list[_Class] = []
     for path in paths:
         name = path.name.lower()
         if name.endswith(".py"):
@@ -214,6 +239,8 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
             scan = _js_env
         elif name.endswith(".java"):
             scan = _java_env
+        elif name.endswith(".kt"):
+            scan = _kotlin_env
         elif _SPRING_CONFIG.match(name):
             scan = _spring_env
         else:
@@ -225,6 +252,8 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
             text, whole = _spring_texts(name, text)
         try:
             hits = scan(text)
+            if scan is _python_env:
+                classes += _classes(rel(root, path), text)
             if scan is _spring_env:
                 supplied |= _spring_names(text) | _spring_names(whole)
                 if set(_SPRING_PLACEHOLDER.findall(whole)) - {env for env, _ in hits}:
@@ -233,6 +262,8 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
                 direct |= {env for env, _ in hits if env is not None}
             if scan is _java_env:
                 hits += _java_value(text)
+            if scan is _kotlin_env:
+                hits += _java_value(text, _mask_kotlin(text), _KOTLIN_VALUE)
             unnamed = unnamed or any(env is None for env, _ in hits)
             found += [(env, rel(root, path), line) for env, line in hits if env is not None]
         except (SyntaxError, ValueError, RecursionError):
@@ -245,19 +276,21 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
     only_in_variants = [hit for hit in variants if hit[0] not in known]
     found += only_in_variants
     incomplete = bool(errors) or unread
+    settings = any(not item.alias for item in _settings(classes))
     if not found:       # 못 읽은 곳이 있으면 신호가 없는 것이 아니라 다 보지 못한 것이다
-        return _field("unknown", reason="incomplete_scan" if incomplete else "dynamic_name" if unnamed else "no_signal")
+        return _field("unknown", reason="incomplete_scan" if incomplete else "dynamic_name" if unnamed else "settings_class" if settings
+                      else "no_signal")
     places = sorted({(path, line) for _, path, line in found})
     names = sorted({env for env, _, _ in found})
     evidence = [_ev(path, line) for path, line in places]
     from_config = bool(supplied.difference(direct).intersection(names))   # 환경변수인지 설정 파일의 값인지 알 수 없는 이름
-    if incomplete or unnamed or from_config or only_in_variants:      # 다 보지 못했거나 가릴 수 없다. 확정값은 에이전트가 고칠 수 없어 후보로 남긴다
+    if incomplete or unnamed or from_config or settings or only_in_variants:      # 다 보지 못했거나 가릴 수 없다. 확정값은 에이전트가 고칠 수 없어 후보로 남긴다
         candidates = [{"value": name, "evidence": [_ev(path, line) for path, line in
                                                    sorted({(p, n) for env, p, n in found if env == name})]}
                       for name in names]
         return _field("candidate", evidence=evidence, candidates=candidates,
                       reason="incomplete_scan" if incomplete else "dynamic_name" if unnamed else "config_key" if from_config
-                      else "execution_condition_not_selected")
+                      else "settings_class" if settings else "execution_condition_not_selected")
     return _field("confirmed", names, evidence)
 
 
@@ -297,6 +330,81 @@ def _script_env(root: Path, errors: list[dict[str, Any]]) -> tuple[list[tuple[st
             unread, unnamed = unread or shell.calls_script, unnamed or shell.unnamed
             (started if dockerfile == "Dockerfile" and script.runs else variants).extend((env, rel(root, script.path), line) for env, line in shell.hits)
     return started, variants, unread, unnamed
+
+
+_PYDANTIC = "pydantic.BaseSettings"
+
+
+class _Class(NamedTuple):
+    """파이썬 클래스 하나. `parents`는 `import … as`를 되돌린 부모 이름이고, `fields`는 형을 적은 필드가 있는지다."""
+    path: str
+    name: str
+    parents: tuple[str, ...]
+    fields: bool
+    alias: bool = False                                              # 클래스가 아니라 `import … as`로 붙인 다른 이름이다
+
+
+def _classes(path: str, text: str) -> list[_Class]:
+    if "class" not in text and not re.search(r"\bas\b", text):
+        return []
+    nodes = list(ast.walk(ast.parse(text.lstrip("\ufeff"))))
+    original: dict[str, str] = {}                                        # 가져온 이름 → 원래 이름. `pydantic`에서 온 것은 구분해 둔다
+    for node in nodes:
+        if isinstance(node, ast.ImportFrom):
+            ours = not node.level and (node.module or "").startswith("pydantic")
+            original.update({a.asname or a.name: _PYDANTIC if ours and a.name == "BaseSettings" else a.name for a in node.names})
+
+    def parent(node: ast.expr) -> str:
+        if isinstance(node, ast.Subscript):                              # `Base[T]`
+            node = node.value
+        if isinstance(node, ast.Attribute):
+            return _PYDANTIC if node.attr == "BaseSettings" and ast.unparse(node.value).startswith("pydantic") else node.attr
+        return original.get(node.id, node.id) if isinstance(node, ast.Name) else ""
+
+    def is_field(node: ast.stmt) -> bool:
+        return (isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and not node.target.id.startswith("_")
+                and node.target.id != "model_config" and "ClassVar" not in ast.unparse(node.annotation))
+
+    aliases = [_Class(path, name, (origin,), False, True) for name, origin in original.items() if name != origin.rsplit(".", 1)[-1]]
+    return aliases + [_Class(path, node.name, tuple(map(parent, node.bases)), any(map(is_field, node.body)))
+                      for node in nodes if isinstance(node, ast.ClassDef)]
+
+
+def _settings(classes: list[_Class]) -> list[_Class]:
+    """설정 클래스. 부모를 이름으로만 따라가므로, 이름이 같은 다른 클래스를 물려받은 것도 들어올 수 있다(확정을 덜 하는 쪽이다)."""
+    names = {_PYDANTIC} if any(c.name == "BaseSettings" and not c.alias for c in classes) else {_PYDANTIC, "BaseSettings"}      # 저장소가 직접 만든 같은 이름의 클래스는 다른 것이다
+    found: list[_Class] = []
+    while more := [c for c in classes if c not in found and names.intersection(c.parents)]:
+        found += more
+        names |= {c.name for c in more}
+    return found
+
+
+def settings_files(root: Path) -> tuple[list[str], list[str]]:
+    """설정 클래스가 있는 파일과, 부모를 다른 이름으로 내보낸 파일. 앞의 것은 필드가 있는 파일과 그 부모 클래스의 파일(접두사가 적혀 있을 수 있다)이 먼저다.
+
+    뒤의 것에도 접두사가 적혀 있을 수 있다. 설정 클래스 파일의 자리를 빼앗지 않도록 따로 돌려준다.
+    다른 설정 클래스가 함께 있는 파일은 두 목록에 다 들어간다. 앞에서 뽑히지 않을 수 있어 부르는 쪽이 겹친 것을 거른다."""
+    classes: list[_Class] = []
+    for path in _collect(root)[0]:
+        if path.name.lower().endswith(".py"):
+            try:
+                classes += _classes(rel(root, path), _read(path, root, []))
+            except (SyntaxError, ValueError, RecursionError):
+                continue
+    every = _settings(classes)                                           # 다른 이름(alias)도 남겨야 그 이름을 거친 부모를 따라간다
+    order: list[_Class] = []
+    renamed: list[_Class] = []
+    names = {c.name for c in every}
+    # 같은 조건이면 저장소 안의 부모가 있는 클래스가 먼저다. 부모 파일까지 함께 가야 해서, 뒤에 놓으면 상한에 밀린다
+    for start in sorted((c for c in every if not c.alias), key=lambda c: (not c.fields, not names.intersection(c.parents))):
+        line = [start]
+        for item in line:                                                # 부모를 차례로 덧붙이며 위로 올라간다
+            line += [c for c in every if c.name in item.parents and c not in line]
+        order += [c for c in line if not c.alias]
+        renamed += [c for c in line if c.alias]
+    files = list(dict.fromkeys(item.path for item in order))
+    return files, list(dict.fromkeys(item.path for item in renamed))
 
 
 def _names_from_os(tree: ast.AST) -> dict[str, str]:
@@ -388,8 +496,8 @@ def _assigned_after_bracket(code: str, start: int) -> bool:
     return False
 
 
-def _java_env(text: str) -> list[tuple[str | None, int]]:
-    code = mask_js_noncode(text)                                       # Java의 주석·문자열 표기는 JS와 같다
+def _java_env(text: str, code: str | None = None) -> list[tuple[str | None, int]]:
+    code = mask_js_noncode(text) if code is None else code             # Java의 주석·문자열 표기는 JS와 같다
     out: list[tuple[str | None, int]] = []
     for m in _JAVA_ENV_CALL.finditer(text):
         if _JAVA_ENV_HEAD.match(code, m.start()):
@@ -398,18 +506,99 @@ def _java_env(text: str) -> list[tuple[str | None, int]]:
     return out
 
 
-def _java_value(text: str) -> list[tuple[str | None, int]]:
-    code = mask_js_noncode(text)
+def _java_value(text: str, code: str | None = None, pattern: re.Pattern[str] = _JAVA_VALUE) -> list[tuple[str | None, int]]:
+    """`@Value("${이름}")`. Kotlin은 가린 글과 표기를 따로 받는다. Kotlin의 글에서는 `\\$`만 글자 `$`이고, 막지 않은 `$`는 값을 끼워 넣는 자리다."""
+    kotlin = pattern is _KOTLIN_VALUE
+    code = mask_js_noncode(text) if code is None else code
     out: list[tuple[str | None, int]] = []
-    for m in _JAVA_VALUE.finditer(text):
+    for m in pattern.finditer(code if kotlin else text):
         if not code.startswith("@", m.start()):                        # 주석·문자열 안
             continue
-        literal = _JAVA_VALUE_TEXT.match(text, m.end())
-        if literal is None or "systemEnvironment" in literal.group(1):  # 상수·이어 붙인 글·SpEL은 이름을 읽지 못한다
-            out.append((None, _line_of(text, m.start())))
+        literal = (_KOTLIN_VALUE_TEXT if kotlin else _JAVA_VALUE_TEXT).match(text, m.end())
+        if kotlin and literal and not code.startswith(")", _SPACES.match(code, literal.end()).end()):
+            literal = None                                             # 닫는 괄호는 주석을 가린 글에서 본다
+        if literal is None or "systemEnvironment" in literal.group(1) or kotlin and _KOTLIN_TEMPLATE.search(literal.group(1)):
+            out.append((None, _line_of(text, m.start())))               # 상수·이어 붙인 글·SpEL·끼워 넣은 값은 이름을 읽지 못한다
         else:                                                          # 이름 규칙은 설정 파일과 같다. 기본값은 담지 않는다
-            out += [(name.group(1), _line_of(text, m.start())) for name in _SPRING_PLACEHOLDER.finditer(literal.group(1))]
+            written = literal.group(1).replace("\\$", "$") if kotlin else literal.group(1)
+            out += [(name.group(1), _line_of(text, m.start())) for name in _SPRING_PLACEHOLDER.finditer(written)]
     return out
+
+
+def _kotlin_env(text: str) -> list[tuple[str | None, int]]:
+    """`System.getenv("X")`는 Java와 같이 읽고, `System.getenv()["X"]`·`.get("X")`를 더 읽는다. 키를 글자로 적지 않았으면 이름 자리에 None을 넣는다."""
+    code = _mask_kotlin(text)
+    out: list[tuple[str | None, int]] = []
+    for pattern in (_JAVA_ENV_CALL, _KOTLIN_ENV_MAP):                 # 호출은 주석을 가린 글에서 찾고, 키는 같은 자리의 원문에서 읽는다
+        for m in pattern.finditer(code):
+            named = _KOTLIN_ENV_KEY.match(text, _SPACES.match(code, m.end()).end())
+            closed = named and code.startswith(("]", ",", ")"), _SPACES.match(code, named.end()).end())
+            out.append((named.group(1) if closed else None, _line_of(text, m.start())))
+    out += [(None, _line_of(text, m.start())) for m in _KOTLIN_ENV_ALL.finditer(code)]
+    return out
+
+
+@lru_cache(maxsize=1)
+def _mask_kotlin(text: str) -> str:
+    """Kotlin의 주석과 문자열 안을 같은 길이의 빈칸으로 바꾼다(줄바꿈은 남긴다). 문자열에 끼운 `${…}` 안은 코드라 남긴다.
+
+    주석은 겹쳐 쓸 수 있고(`/* /* */ */`), `\"\"\"` 문자열은 여러 줄에 걸치며 그 안의 `\\`는 글자다. 닫히지 않은 한 줄 문자열은 그 줄에서 끝난 것으로 본다."""
+    if "getenv" not in text and "Value" not in text:                    # 읽을 것이 없는 파일
+        return text
+    spans: list[tuple[int, int]] = []                                    # 빈칸으로 바꿀 자리
+    strings: list[str] = []                                              # 열려 있는 문자열의 닫는 표시. 바깥 것부터
+    depths: list[int] = []                                               # 문자열에 끼운 `${`마다, 그 안에서 연 중괄호 수
+    inside = False                                                       # 지금 문자열의 글 안인가
+    at, end = 0, len(text)
+    while at < end:
+        if inside:
+            raw = strings[-1] == '"""'
+            m = (_KOTLIN_RAW_STRING if raw else _KOTLIN_STRING).search(text, at)
+            if m is None:
+                spans.append((at, end))
+                break
+            spans.append((at, m.start()))
+            at = m.end()
+            if m.group() == "${":
+                depths.append(0)
+                inside = False
+            elif m.group().startswith("\\"):
+                spans.append(m.span())
+            else:                                                        # 닫는 따옴표나 줄 끝. `\"\"\"\"`처럼 더 붙은 앞의 따옴표는 글자다
+                spans.append((m.start(), m.end() - 3 if raw else m.start()))
+                strings.pop()
+                inside = False
+            continue
+        m = _KOTLIN_CODE.search(text, at)
+        if m is None:
+            break
+        token, at = m.group(), m.end()
+        if token.startswith("//"):
+            spans.append(m.span())
+        elif token == "/*":
+            level = 1
+            while level and (edge := _KOTLIN_COMMENT.search(text, at)):
+                level += 1 if edge.group() == "/*" else -1
+                at = edge.end()
+            at = end if level else at
+            spans.append((m.start(), at))
+        elif token.startswith('"'):
+            strings.append(token)
+            inside = True
+        elif token.startswith("'"):
+            spans.append((m.start() + 1, m.end() - 1))
+        elif depths and token == "{":
+            depths[-1] += 1
+        elif depths and depths[-1]:
+            depths[-1] -= 1
+        elif depths:                                                     # `${`를 닫는 `}`. 바깥 문자열로 돌아간다
+            depths.pop()
+            inside = True
+    parts, last = [], 0
+    for start, stop in spans:
+        parts += [text[last:start], re.sub(r"[^\n]", " ", text[start:stop])]
+        last = stop
+    return "".join([*parts, text[last:]])
 
 
 def _spring_texts(name: str, text: str) -> tuple[str, str]:
@@ -451,7 +640,7 @@ def _find_db_candidates(root: Path, paths: list[Path], errors: list[dict[str, An
     weak: dict[str, str] = {}                                            # 기본값이나 환경별 설정에만 있는 DB와 그 이유
     for path in paths:
         name = path.name.lower()
-        if _TEST_FILE.search(path.name) or _EXAMPLE_DIRS.intersection(path.relative_to(root).parts[:-1]) or not (text := _read(path, root, errors)):
+        if name.endswith(".kt") or _TEST_FILE.search(path.name) or _EXAMPLE_DIRS.intersection(path.relative_to(root).parts[:-1]) or not (text := _read(path, root, errors)):
             continue
         place = rel(root, path)
         try:
@@ -478,7 +667,8 @@ def _find_db_candidates(root: Path, paths: list[Path], errors: list[dict[str, An
     candidates = [{"value": engine, "evidence": found[engine]} for engine in sorted(found)]
     several = len(found.keys() - {"redis"}) > 1
     if not several and connected.issuperset(found):
-        return _field("candidate", candidates=candidates, reason="incomplete_scan") if errors else _field("confirmed", candidates=candidates)
+        unread = [error for error in errors if not str(error["path"]).lower().endswith(".kt")]      # DB는 Kotlin 코드에서 찾지 않아, 읽지 못한 `.kt`와는 상관없다
+        return _field("candidate", candidates=candidates, reason="incomplete_scan") if unread else _field("confirmed", candidates=candidates)
     why = [] if several else [weak[engine] for engine in sorted(weak) if engine not in connected]        # redis가 옆에 있어도 막은 이유를 적는다
     return _field("candidate", candidates=candidates,
                   reason=why[0] if why else "multiple_datastores" if len(found) > 1 else "declared_dependency_only")

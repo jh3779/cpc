@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import pytest
 
+from server_guard import entry_port
 from server_guard.entry_port import analyze_entry_port
 from server_guard.poc_fields import field
 
@@ -418,3 +420,92 @@ def test_a_copy_source_the_system_cannot_open_is_not_an_exception(tmp_path, sour
     root = _repo(tmp_path, {"Dockerfile": f"FROM a\nWORKDIR /app\nCOPY . .\nCOPY {source} ./\n", "server.js": "app.listen(3000)\n"})
     result = analyze_entry_port(root, _start("node", "server.js"))
     assert result["run_status"] == "success"
+
+
+# ---- 빌드 결과를 실행하는 명령 ----
+_CONFIG = '{\n  // 빌드\n  "compilerOptions": {"rootDir": "./src", "outDir": "./dist",},\n}\n'
+
+
+def _built(tmp_path, changes: dict[str, str | None]) -> tuple[dict, dict]:
+    files = {"package.json": '{"scripts": {"build": "tsc"}}', "tsconfig.json": _CONFIG,
+             "dist/main.js": "app.listen(4100);\n", "src/main.ts": "app.listen(4100);\n", **changes}
+    return _run(_repo(tmp_path, {name: text for name, text in files.items() if text is not None}), _start("node", "dist/main.js", condition="package_script"))
+
+
+@pytest.mark.parametrize(("changes", "values"), [
+    ({}, ["dist/main.js", "src/main.ts"]),
+    ({"src/main.ts": None, "src/main.tsx": "x\n"}, ["dist/main.js", "src/main.tsx"]),
+    ({"tsconfig.json": '{"compilerOptions": {"outDir": "dist"}}'}, ["dist/main.js", "src/main.ts"]),            # rootDir이 없다
+    ({"package.json": None}, ["dist/main.js", "src/main.ts"]),
+    ({"package.json": '{"scripts": {"build": "tsc -p tsconfig.build.json"}}', "tsconfig.json": None, "tsconfig.build.json": _CONFIG},
+     ["dist/main.js", "src/main.ts"]),
+    ({"package.json": '{"scripts": {"build": "cd backend && tsc -p tsconfig.build.json"}}', "tsconfig.json": None, "src/main.ts": None,
+      "backend/tsconfig.build.json": '{"compilerOptions": {"rootDir": "src", "outDir": "../dist"}}', "backend/src/main.ts": "x\n"},
+     ["dist/main.js", "backend/src/main.ts"]),
+    ({"tsconfig.json": '{"extends": "./config/base"}', "config/base.json": '{"compilerOptions": {"rootDir": "../app", "outDir": "../dist"}}',
+      "src/main.ts": None, "app/main.ts": "x\n"}, ["dist/main.js", "app/main.ts"]),
+    ({"src/main.tsx": "x\n"}, ["dist/main.js"]),                                                              # 원본이 둘이다
+    ({"src/main.ts": None}, ["dist/main.js"]),
+    ({"tsconfig.json": '{"compilerOptions": {"outDir": "dist" broken'}, ["dist/main.js", "src/main.ts"]),
+])
+def test_a_build_output_and_its_source_are_both_candidates(tmp_path, changes, values):
+    entry, port = _built(tmp_path, changes)
+    assert (entry["status"], entry["reason"], [c["value"] for c in entry["candidates"]]) == ("candidate", "compiled_output", values), entry
+    assert (port["status"], port["value"]) == ("confirmed", 4100)                      # 포트는 실행 파일에서 읽는다
+
+
+def test_every_config_on_the_way_to_the_folders_is_evidence(tmp_path):
+    entry, _ = _built(tmp_path, {"tsconfig.json": '{"extends": "./config/output.json"}', "src/main.ts": None, "app/main.ts": "x\n",
+                                 "config/output.json": '{"extends": "./mid.json", "compilerOptions": {"outDir": "../dist"}}',
+                                 "config/mid.json": '{"extends": "./base.json"}', "config/base.json": '{"compilerOptions": {"rootDir": "../app"}}'})
+    assert [c["value"] for c in entry["candidates"]] == ["dist/main.js", "app/main.ts"], entry
+    assert {e["path"] for c in entry["candidates"] for e in c["evidence"]} >= {"tsconfig.json", "config/output.json", "config/mid.json", "config/base.json"}
+
+
+def test_a_printed_command_does_not_hide_the_real_source(tmp_path):
+    entry, _ = _built(tmp_path, {"package.json": '{"scripts": {"build": "echo tsc -p tsconfig.legacy.json && tsc -p tsconfig.build.json"}}',
+                                 "tsconfig.json": None, "tsconfig.build.json": _CONFIG, "legacy/main.ts": "x\n",
+                                 "tsconfig.legacy.json": '{"compilerOptions": {"rootDir": "legacy", "outDir": "dist"}}'})
+    assert [c["value"] for c in entry["candidates"]] == ["dist/main.js", "legacy/main.ts", "src/main.ts"], entry
+    assert {e["path"] for e in entry["candidates"][0]["evidence"]} >= {"tsconfig.legacy.json", "tsconfig.build.json"}
+
+
+def test_the_extends_evidence_names_the_parent_that_was_read(tmp_path):
+    entry, _ = _built(tmp_path, {"tsconfig.json": '{\n  "tool": {"extends": "./lookalike.json"},\n  "extends": "./base.json"\n}\n',
+                                 "base.json": '{"compilerOptions": {"rootDir": "src", "outDir": "dist"}}'})
+    assert {e["line_start"] for c in entry["candidates"] for e in c["evidence"] if e["path"] == "tsconfig.json"} == {3}, entry
+
+
+def test_the_extends_evidence_is_the_line_of_the_key(tmp_path):
+    entry, _ = _built(tmp_path, {"tsconfig.json": '{\n  "exclude": ["extends"],\n  "extends": "./base.json"\n}\n',
+                                 "base.json": '{"compilerOptions": {"rootDir": "src", "outDir": "dist"}}'})
+    assert {e["line_start"] for c in entry["candidates"] for e in c["evidence"] if e["path"] == "tsconfig.json"} == {3}, entry
+
+
+@pytest.mark.parametrize(("command", "configs"), [
+    ("cd backend && mkdir -p configs && tsc", ["backend/tsconfig.json"]), ("mkdir -p dist && cp -p a b", []),
+    ("npx tsc -p a.json && yarn run vue-tsc --project b.json", ["a.json", "b.json"]),
+    ("NODE_ENV=production node_modules/.bin/tsc -p c.json", ["c.json"]),
+    ('"tsc" --project d.json', ["d.json"]), ("npm exec -- tsc --project e.json", ["e.json"]), ("node node_modules/typescript/bin/tsc -p f.json", ["f.json"]),
+    ("mkdir -p out/tsc", []), ("node gen.js -p g.json && tsc", []),
+])
+def test_only_the_project_option_of_the_typescript_compiler_is_read(command, configs):
+    assert entry_port.build_projects(command) == configs
+
+
+@pytest.mark.parametrize("changes", [
+    {"tsconfig.json": None}, {"tsconfig.json": '{"compilerOptions": {"outDir": "build"}}'}, {"tsconfig.json": '{"compilerOptions": {}}'},
+    {"tsconfig.json": '{"compilerOptions": {"outDir": "."}}'}, {"tsconfig.json": '{"compilerOptions": {"outDir": "../dist"}}'},
+    {"tsconfig.json": '{"compilerOptions": {\n // "outDir": "dist",\n "strict": true}}'}, {"tsconfig.json": '// "outDir": "dist"\n{ broken'},
+    {"tsconfig.json": '{"extends": "./tsconfig.json"}'},
+])
+def test_a_file_outside_the_build_folder_is_confirmed_as_before(tmp_path, changes):
+    entry, _ = _built(tmp_path, changes)
+    assert (entry["status"], entry["value"]) == ("confirmed", "dist/main.js"), entry
+
+
+@pytest.mark.parametrize("text", [",/*" * 6000, '"\\' * 9000, ", " * 9000, ",//\n" * 5000, "/*" * 9000])
+def test_a_long_broken_config_is_read_quickly(tmp_path, text):
+    started = time.perf_counter()
+    entry, _ = _built(tmp_path, {"tsconfig.json": text})
+    assert time.perf_counter() - started < 1 and entry["status"] == "confirmed"        # 빌드 폴더를 알 수 없으면 전과 같다

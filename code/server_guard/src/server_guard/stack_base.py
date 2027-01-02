@@ -163,6 +163,8 @@ class _Way:
         self.sure_module = sure and self.module
         self.path = entry["value"] if sure and not self.module else None
         used = entry if sure else (entry["candidates"] or [entry])[0]
+        if entry["reason"] == "compiled_output":                          # 원본은 몰라도 실행하는 파일(첫 후보)은 확실하다
+            self.path = used["value"]
         self.module_path = used["evidence"][-1]["path"] if self.sure_module else None
         self.lines = [item for item in used["evidence"] if item not in self.proof]
 
