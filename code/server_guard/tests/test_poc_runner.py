@@ -1663,6 +1663,16 @@ def test_arm1_receives_the_prefix_written_beside_another_name_of_the_settings_ba
     assert "=== shared/__init__.py ===" in chat.prompts[0] and "PREFIX = 'APP_'" in chat.prompts[0]
 
 
+def test_the_file_with_another_name_does_not_take_the_place_of_a_second_settings_class(tmp_path):
+    for name, text in {"shared/__init__.py": "from pydantic_settings import BaseSettings as SettingsBase\nPREFIX = 'APP_'\n",
+                       "a_settings.py": "from shared import PREFIX, SettingsBase\nclass Api(SettingsBase):\n    region: str\n",
+                       "b_settings.py": "from pydantic_settings import BaseSettings\nclass Queue(BaseSettings):\n    queue_region: str\n"}.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    sent = poc_runner._select(poc_runner.run_arm0(tmp_path, case_id="01", commit="0000000"), tmp_path)
+    assert {"a_settings.py", "b_settings.py", "shared/__init__.py"} <= set(sent)
+
+
 def test_files_over_the_byte_limit_are_left_out_while_places_remain(tmp_path):
     for n in range(6):
         (tmp_path / f"r{n}.py").write_bytes(b"x = 1\n" * 2000)                                # 한 파일 12,000바이트

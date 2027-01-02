@@ -462,10 +462,10 @@ def test_taking_the_whole_environment_in_kotlin_keeps_the_list_open(tmp_path, co
 
 
 @pytest.mark.parametrize(("files", "sent"), [
-    ({"shared/__init__.py": "from pydantic_settings import BaseSettings as SettingsBase\n", "c.py": "from shared import SettingsBase\nclass Settings(SettingsBase):\n    region: str\n"}, ["c.py", "shared/__init__.py"]),
+    ({"shared/__init__.py": "from pydantic_settings import BaseSettings as SettingsBase\n", "c.py": "from shared import SettingsBase\nclass Settings(SettingsBase):\n    region: str\n"}, (["c.py"], ["shared/__init__.py"])),
     ({"a.py": "from pydantic_settings import BaseSettings as First\n", "b.py": "from a import First as Second\n",
-     "c.py": "from b import Second\nclass Settings(Second):\n    region: str\n"}, ["c.py", "b.py", "a.py"]),
-    ({"shared.py": "from pydantic_settings import (BaseSettings as\n    SettingsBase)\n", "c.py": "from shared import SettingsBase\nclass Settings(SettingsBase):\n    region: str\n"}, ["c.py", "shared.py"]),
+     "c.py": "from b import Second\nclass Settings(Second):\n    region: str\n"}, (["c.py"], ["b.py", "a.py"])),
+    ({"shared.py": "from pydantic_settings import (BaseSettings as\n    SettingsBase)\n", "c.py": "from shared import SettingsBase\nclass Settings(SettingsBase):\n    region: str\n"}, (["c.py"], ["shared.py"])),
 ])
 def test_a_settings_base_exported_under_another_name_is_followed(tmp_path, files, sent):
     root = _project(tmp_path, {**files, "main.py": 'import os\nLEVEL = os.getenv("LOG_LEVEL")\n'})
@@ -475,7 +475,7 @@ def test_a_settings_base_exported_under_another_name_is_followed(tmp_path, files
 
 def test_another_name_that_no_class_uses_does_not_keep_the_list_open(tmp_path):
     root = _project(tmp_path, {"a.py": "from pydantic_settings import BaseSettings as Env\n", "main.py": 'import os\nLEVEL = os.getenv("LOG_LEVEL")\n'})
-    assert (_env(analyze_env_db(root))["status"], db_env.settings_files(root)) == ("confirmed", [])
+    assert (_env(analyze_env_db(root))["status"], db_env.settings_files(root)) == ("confirmed", ([], []))
 
 
 def test_many_kotlin_files_do_not_push_out_the_database_files(tmp_path, monkeypatch):
@@ -506,7 +506,7 @@ def test_settings_files_follow_the_parents_and_put_the_fields_first(tmp_path):
         "a_empty.py": PYDANTIC + "class Unused(BaseSettings):\n    model_config = {}\n", "broken.py": "class (",
         "core/base.py": PYDANTIC + "class Shared(BaseSettings):\n    model_config = {'env_prefix': 'APP_'}\n",
         "core/zapp.py": "from core.base import Shared\nclass Settings(Shared):\n    region: str\n"})
-    assert db_env.settings_files(root) == ["core/zapp.py", "core/base.py", "a_empty.py"]
+    assert db_env.settings_files(root) == (["core/zapp.py", "core/base.py", "a_empty.py"], [])
 
 
 def test_settings_files_follow_a_parent_that_was_imported_under_another_name(tmp_path):
@@ -515,7 +515,7 @@ def test_settings_files_follow_a_parent_that_was_imported_under_another_name(tmp
         "core/export.py": "from core.base import Shared as Exported\n",
         "core/app.py": "from core.export import Exported\nclass Settings(Exported):\n    region: str\n",
         "other.py": PYDANTIC + "class Other(BaseSettings):\n    name: str\n"})
-    assert db_env.settings_files(root)[:2] == ["core/app.py", "core/base.py"]
+    assert db_env.settings_files(root)[0][:2] == ["core/app.py", "core/base.py"]
 
 
 def test_writing_an_env_var_is_not_reading_it(tmp_path):

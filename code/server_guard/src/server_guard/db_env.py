@@ -380,8 +380,10 @@ def _settings(classes: list[_Class]) -> list[_Class]:
     return found
 
 
-def settings_files(root: Path) -> list[str]:
-    """설정 클래스가 있는 파일. 필드가 있는 파일, 그 부모 클래스의 파일, 부모를 다른 이름으로 내보낸 파일(둘 다 접두사가 적혀 있을 수 있다) 순서다."""
+def settings_files(root: Path) -> tuple[list[str], list[str]]:
+    """설정 클래스가 있는 파일과, 부모를 다른 이름으로 내보낸 파일. 앞의 것은 필드가 있는 파일과 그 부모 클래스의 파일(접두사가 적혀 있을 수 있다)이 먼저다.
+
+    뒤의 것에도 접두사가 적혀 있을 수 있다. 설정 클래스 파일의 자리를 빼앗지 않도록 따로 돌려준다."""
     classes: list[_Class] = []
     for path in _collect(root)[0]:
         if path.name.lower().endswith(".py"):
@@ -391,14 +393,17 @@ def settings_files(root: Path) -> list[str]:
                 continue
     every = _settings(classes)                                           # 다른 이름(alias)도 남겨야 그 이름을 거친 부모를 따라간다
     order: list[_Class] = []
+    renamed: list[_Class] = []
     names = {c.name for c in every}
     # 같은 조건이면 저장소 안의 부모가 있는 클래스가 먼저다. 부모 파일까지 함께 가야 해서, 뒤에 놓으면 상한에 밀린다
     for start in sorted((c for c in every if not c.alias), key=lambda c: (not c.fields, not names.intersection(c.parents))):
         line = [start]
         for item in line:                                                # 부모를 차례로 덧붙이며 위로 올라간다
             line += [c for c in every if c.name in item.parents and c not in line]
-        order += sorted(line, key=lambda c: c.alias)                     # 거쳐 온 다른 이름의 파일은 그 클래스들 뒤에 둔다
-    return list(dict.fromkeys(item.path for item in order))
+        order += [c for c in line if not c.alias]
+        renamed += [c for c in line if c.alias]
+    files = list(dict.fromkeys(item.path for item in order))
+    return files, [path for path in dict.fromkeys(item.path for item in renamed) if path not in files]
 
 
 def _names_from_os(tree: ast.AST) -> dict[str, str]:

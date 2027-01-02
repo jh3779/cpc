@@ -225,8 +225,10 @@ def _select(record: dict[str, Any], root: Path) -> dict[str, str]:
 
     1안은 파일을 찾아볼 수 없어, 지시문이 보라고 한 앞의 파일은 상한에 밀리지 않게 맨 앞에 둔다. 그 필드를 확정했으면 보낼 이유가 없다."""
     fields = record["fields"]
-    paths = settings_files(root)[:MAX_SETTINGS_FILES] if fields["env_names"]["status"] != "confirmed" else []
+    classes, renamed = settings_files(root) if fields["env_names"]["status"] != "confirmed" else ([], [])
+    paths = classes[:MAX_SETTINGS_FILES]
     paths += ["tsconfig.json", *_build_configs(root)] if fields["entry"]["status"] != "confirmed" else []
+    paths += renamed[:MAX_SETTINGS_FILES]                  # 부모를 다른 이름으로 내보낸 파일. 설정 클래스 파일의 자리는 쓰지 않는다
     paths += [e["path"] for item in record["fields"].values() for e in item["evidence"]]
     paths += [e["path"] for item in record["fields"].values() for option in item["candidates"] for e in option["evidence"]]
     paths += list(_CONFIG_NAMES)
