@@ -79,16 +79,24 @@ class SharedMembers:
         if name is not None:
             name = _clean_name(name)
 
+        reused = False                                               # 나간 회원의 행을 다시 썼는지
+
         def change(tx, _number):
+            nonlocal reused
             org = _create_institution(tx, name) if name is not None else _lock_institution(tx, institution_id)
             if tx.all("SELECT member_id FROM members WHERE institution_id = ? AND role = ? AND status = ?" + tx.for_update,
                       (org, MANAGER, ACTIVE)):
                 raise Refused("이미 담당자가 있는 기관이에요.")
+            reused = bool(tx.all("SELECT member_id FROM members WHERE institution_id = ? AND github_id = ?", (org, github_id)))
             member = _save_manager(tx, org, github_id, login)
             return (org, member), {"actor_id": _SERVICE, "institution_id": org, "member_id": member,
                                    "institution_created": name is not None}
 
-        return self._audit.change("manager_registered", change, self._is_active_manager,
+        def saved(registered):
+            active = self._is_active_manager(registered)
+            return None if active and reused else active             # 같은 행을 다른 명령이 등록했을 수 있다
+
+        return self._audit.change("manager_registered", change, saved,
                                   unknown="저장됐는지 확인하지 못했어요. DB 연결을 확인한 뒤 같은 명령을 다시 실행해 주세요. "
                                           "이미 저장됐다면 이미 있다고 알려 드려요.")
 

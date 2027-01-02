@@ -60,20 +60,25 @@ def _refusals():
         raise HTTPException(503, str(error)) from None
 
 
-def manager_router(store: Callable[[], CourseInvites | None], manages: Callable[[], Manages | None],
-                   user_id: Callable[[Request], int | None], require_current: Callable[[Request], None],
-                   invite_url: Callable[[str], str]) -> APIRouter:
-    r = APIRouter(prefix="/api/org/{org}/courses/{course_id}")
-
+def manager_gate(store: Callable[[], Any], manages: Callable[[], Manages | None],
+                 user_id: Callable[[Request], int | None], require_current: Callable[[Request], None]):
+    """`with gate(request, org) as (저장소, GitHub 숫자 ID)`. 그 기관의 담당에게만 준다. 팀 경로(`org_teams_api`)도 쓴다."""
     @contextmanager
     def allowed(request: Request, org: str):
-        """그 기관의 담당에게만 저장소와 그 사람의 GitHub 숫자 ID를 준다."""
         uid, source = user_id(request), store()
         with manager_access(uid, source, manages(), not_ready=_NOT_READY, failed=_FAILED, log=_log,
                             log_format="초대·명단을 읽거나 저장하지 못했다: %s") as require_manager, _refusals():
             require_manager(org)
             require_current(request)
             yield source, uid
+    return allowed
+
+
+def manager_router(store: Callable[[], CourseInvites | None], manages: Callable[[], Manages | None],
+                   user_id: Callable[[Request], int | None], require_current: Callable[[Request], None],
+                   invite_url: Callable[[str], str]) -> APIRouter:
+    r = APIRouter(prefix="/api/org/{org}/courses/{course_id}")
+    allowed = manager_gate(store, manages, user_id, require_current)
 
     @r.get("/students")
     def students(org: str, course_id: str, request: Request) -> dict[str, Any]:
