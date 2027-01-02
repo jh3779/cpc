@@ -182,6 +182,33 @@ def test_a_script_that_is_allowed_to_run_is_confirmed(tmp_path, lines):
     assert (field["status"], field["value"]) == ("confirmed", "run.sh")
 
 
+@pytest.mark.parametrize("run", [
+    "if [ -f run.sh ]; then chmod 644 run.sh; fi", "test -f x || chmod 644 run.sh", "chmod 644 run.sh; true", "chmod -x run.sh", "chmod a-x run.sh || true",
+    "find . -name '*.sh' -exec chmod 644 {} +", "find . -type f | xargs chmod 644", "bash -c 'chmod 644 run.sh'", "chmod $MODE run.sh", "chmod 644 $FILES",
+    "for f in *.sh; do chmod 644 $f; done", "cd / && chmod 600 app/run.sh", "chmod -R go-x /app", "chmod u=rwx,go= run.sh", "chmod 711 run.sh",
+    "chmod --reference=README.md run.sh", "chmod 644 */run.sh ./run.sh", "<<EOF\nchmod 644 run.sh\nEOF", "if true; then cd /app; chmod 644 run.sh; fi"])
+def test_a_build_step_that_may_take_the_permission_away_keeps_the_script_a_candidate(tmp_path, run):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY --chmod=755 . .", "RUN " + run, 'CMD ["./run.sh"]'), "run.sh": SCRIPT})["field"]
+    assert (field["status"], field["reason"]) == ("candidate", "exec_permission_unverified")
+
+
+@pytest.mark.parametrize("run", [
+    "false && chmod +x run.sh; true", "chmod +x run.sh || true", "exit 0; chmod +x run.sh", "(false && chmod +x run.sh); true", "false && cd /tmp; chmod +x run.sh",
+    "true || chmod +x run.sh && ls", "sleep 1 & chmod +x other.sh", "echo chmod +x run.sh", "echo 'chmod +x run.sh'", "--mount=type=bind,target=/app chmod +x run.sh",
+    "ls # && chmod +x run.sh", "chmod a=x run.sh", "chmod +r run.sh", "chmod 600 run.sh && chmod +x run.sh"])
+def test_a_permission_that_may_not_have_been_given_is_not_counted(tmp_path, run):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", "RUN " + run, 'CMD ["./run.sh"]'), "run.sh": SCRIPT}, executable=False)["field"]
+    assert (field["status"], field["reason"]) == ("candidate", "exec_permission_unverified")
+
+
+@pytest.mark.parametrize("run", [
+    "chmod 600 /root/.ssh/id || true", "if [ -f x ]; then chmod 644 other.txt; fi", "chmod g+w run.sh || true", "find . -name '*.sh' -exec chmod +x {} \\;",
+    "chmod 700 $HOME/.ssh && chmod 755 run.sh", "chmod -R a+rX .", "ls; chmod 755 run.sh", "chmod 644 a/run.sh", "chmod 755 run.sh 2>/dev/null"])
+def test_a_build_step_that_cannot_take_the_permission_away_changes_nothing(tmp_path, run):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY --chmod=755 . .", "RUN " + run, 'CMD ["./run.sh"]'), "run.sh": SCRIPT})["field"]
+    assert (field["status"], field["value"]) == ("confirmed", "run.sh")
+
+
 def test_an_image_can_take_the_permission_away(tmp_path):
     field = _find(tmp_path, {"Dockerfile": _docker("COPY --chmod=644 run.sh ./", 'CMD ["./run.sh"]'), "run.sh": SCRIPT})["field"]
     assert field["reason"] == "exec_permission_unverified"

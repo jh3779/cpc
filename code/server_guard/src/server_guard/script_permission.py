@@ -4,8 +4,10 @@ may_be_refused(root, text, script, in_image=…) -> bool      권한이 없어 �
 
 - `sh run.sh`처럼 셸이 읽어서 도는 파일은 권한이 필요 없다.
 - 이미지에서는 그 자리에 마지막으로 넣은 `COPY`·`ADD`의 `--chmod`(없으면 저장소 파일의 권한)를 쓰고, 뒤의 `RUN chmod`가 바꾼다.
-- 누구나 실행할 수 있게 주는 것만 센다(`+x`, `a+x`, `755`). `u+x`나 `744`는 다른 사용자로 켜면 거부될 수 있다.
-- `chmod`는 늘 도는 것이 분명한 줄만 본다. `if`나 `||`가 섞인 줄, 변수로 적은 경로, `find … -exec chmod`는 세지 않는다. 모르면 참이다.
+- 권한은 비트로 따라가며, 확실한 것만 남긴다. 누구나 읽고 실행할 수 있어야 통과한다. `u+x`나 `744`는 다른 사용자로 켜면 거부될 수 있다.
+- 권한을 주는 `chmod`는 늘 도는 것이 분명할 때만 센다: `RUN`의 마지막 `&&` 묶음에서 명령으로 적은 것. 그 묶음이 모두 성공해야 빌드가 이어진다.
+- 그 밖의 `chmod`(조건문, `||`, `find … -exec`)는 돌았을 수도 있다고 보고 빼앗을 수 있는 권한만 뺀다. 대상이나 값을 읽지 못하면 이 파일의 것일 수 있다고 본다.
+- `chmod`라고 적지 않은 것(`install -m`, 따로 실행한 스크립트)은 보지 않는다.
 """
 from __future__ import annotations
 
@@ -21,8 +23,12 @@ from .start_command import dockerfile_exec_form
 from .start_scripts import _final_instructions, _ImageFiles, _read_dockerfile, _start_words
 
 _MOST_INSTRUCTIONS = 200                                             # 명령마다 앞부분을 다시 읽으므로, 더 길면 모르는 것으로 둔다
-_MAY_NOT_RUN = re.compile(r"\|\||(?:^|[\s;])(?:if|for|while|until|case)\s")
+_READ_AND_RUN = 0o555                                                # 셸 스크립트는 읽을 수도 있어야 돈다
 _FLAG = re.compile(r"--chmod=(\S+)")
+_RUN_FLAGS = re.compile(r"(?:--\w+(?:=\S+)?\s+)*")
+_OPTION = re.compile(r"-[Rcfv]+|--[a-z]\S*")
+_CLAUSE = re.compile(r"([ugoa]*)((?:[-+=][rwxXst]*)+)")
+_LEAVES = frozenset({"exit", "exec", "return", "break", "continue"})       # 뒤의 명령을 건너뛸 수 있다
 
 
 def may_be_refused(root: Path, text: str, script: Path, *, in_image: bool) -> bool:
@@ -54,47 +60,117 @@ def _places(root: Path, instructions: list, script: Path, entrypoint: object, co
 def _granted(root: Path, instructions: list, script: Path, place: str, own: bool) -> bool:
     if len(instructions) > _MOST_INSTRUCTIONS:
         return False
-    granted = False
+    bits = 0                                                           # 확실히 있는 권한. 모르면 0이다
     for number, (name, args, _, _) in enumerate(instructions):
+        before = [item for item in instructions[:number] if item[0] not in ("COPY", "ADD", "RUN")]
         if name in ("COPY", "ADD"):
-            files = _ImageFiles(root, [item for item in instructions[:number] if item[0] not in ("COPY", "ADD", "RUN")] + [instructions[number]])
-            if files._last_at(place)[0] == script:
+            if _ImageFiles(root, [*before, instructions[number]])._last_at(place)[0] == script:
                 flag = _FLAG.search(args)
-                granted = _for_everyone(flag.group(1)) if flag else own
+                bits = 0o755 if own else 0o644
+                bits = _changed(bits, flag.group(1)) if flag else bits
+        elif name == "RUN" and "<<" in args:                           # 이어지는 줄에 적은 명령은 읽지 않는다
+            bits = 0
         elif name == "RUN" and "chmod" in args:
-            workdir = _ImageFiles(root, [item for item in instructions[:number] if item[0] not in ("COPY", "ADD", "RUN")]).workdir
-            for mode in _chmod(args, workdir, place):
-                granted = _for_everyone(mode)
-    return granted
+            for sure, mode in _chmods(args, _ImageFiles(root, before).workdir, place):
+                after = _changed(bits, mode)
+                bits = after if sure else bits & after
+    return bits & _READ_AND_RUN == _READ_AND_RUN
 
 
-def _chmod(args: str, folder: str, place: str) -> Iterator[str]:
-    """`RUN` 한 줄이 `place`의 권한을 바꾸는 값들."""
-    words = dockerfile_exec_form(args)
-    if words is None and _MAY_NOT_RUN.search(args):
+def _chmods(args: str, workdir: str, place: str) -> Iterator[tuple[bool, str]]:
+    """`RUN` 한 줄에서 `place`의 권한을 바꾸는 (반드시 그렇게 되는지, 값)들. 값을 모르면 비어 있다."""
+    flags = _RUN_FLAGS.match(args).group(0)
+    words = dockerfile_exec_form(args[len(flags):])
+    yield from _in_shell(args[len(flags):], workdir, place, "--mount" not in flags) if words is None else _in_command(words, workdir, place, "--mount" not in flags)
+
+
+def _in_shell(text: str, folder: str | None, place: str, sure: bool) -> Iterator[tuple[bool, str]]:
+    parts = _commands(text)
+    if parts is None:
+        yield False, ""
         return
-    for part in [words] if words is not None else map(_words, re.split(r"&&|[;\n]", args)):
-        if part[:1] == ["cd"] and len(part) == 2:
-            folder = posixpath.join(folder, part[1])
-        if not part or part[0].rsplit("/", 1)[-1] != "chmod":
+    last = max((number for number, (joint, _) in enumerate(parts) if joint != "&&"), default=0)     # 마지막 `&&` 묶음의 첫 명령
+    sure = sure and parts[last][0] in ("", ";") and not any(_LEAVES & set(words) for _, words in parts)
+    for number, (_, words) in enumerate(parts):
+        runs = sure and number >= last
+        if words[:1] == ["cd"]:
+            folder = posixpath.join(folder, words[1]) if runs and folder and len(words) == 2 and _plain(words[1]) else None
+        yield from _in_command(words, folder, place, runs)
+
+
+def _commands(text: str) -> list[tuple[str, list[str]]] | None:
+    """셸에 적은 글을 (앞의 이음표, 낱말들)로 나눈다. 나누지 못하면 None."""
+    parts: list[tuple[str, list[str]]] = [("", [])]
+    for line in text.split("\n"):
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split, lexer.commenters = True, ""
+        try:
+            words = list(lexer)
+        except ValueError:
+            return None
+        skip = False
+        for word in words:
+            if word.startswith("#"):
+                break
+            if skip:
+                skip = False
+            elif set(word) & set("<>"):
+                skip = True                                            # 입출력을 돌리는 파일 이름
+            elif not word or set(word) - set("();|&"):
+                parts[-1][1].append(word)
+            else:
+                parts.append((word, []))
+        parts.append((";", []))
+    while len(parts) > 1 and not parts[-1][1] and parts[-1][0] == ";":
+        parts.pop()
+    return parts
+
+
+def _in_command(words: list[str], folder: str | None, place: str, sure: bool) -> Iterator[tuple[bool, str]]:
+    for number, word in enumerate(words):
+        if posixpath.basename(word) != "chmod":
+            if "chmod" in word and re.search(r"\s", word):             # `sh -c "chmod …"`
+                yield from _in_shell(word, None, place, False)
             continue
-        options = [word for word in part[1:] if re.fullmatch(r"-[Rcfv]+|--(?:recursive|changes|silent|quiet|verbose)", word)]
-        mode, *targets = [word for word in part[1:] if word not in options] or [""]
-        deep = any("R" in option or option == "--recursive" for option in options)
-        for target in (posixpath.normpath(posixpath.join(folder, target)) for target in targets):
-            if (deep and (place == target or place.startswith(target.rstrip("/") + "/"))
-                    or posixpath.dirname(target) == posixpath.dirname(place) and fnmatch.fnmatchcase(posixpath.basename(place), posixpath.basename(target))):
-                yield mode
+        given = [item for item in words[number + 1:] if not _OPTION.fullmatch(item)]
+        options = [item for item in words[number + 1:] if _OPTION.fullmatch(item)]
+        deep = any("R" in item or item == "--recursive" for item in options)
+        if any(item.startswith("--reference") for item in options):
+            given.insert(0, "")
+        mode, targets = given[0] if given else "", given[1:]
+        named = [_names(target, folder, place, deep) for target in targets]
+        if sure and number == 0 and True in named:
+            yield True, mode
+        elif not targets or any(one is not False for one in named):
+            yield False, mode
 
 
-def _words(part: str) -> list[str]:
-    try:
-        return shlex.split(part)
-    except ValueError:
-        return []
+def _plain(target: str) -> bool:
+    return not re.search(r"[$`{}~\\]", target)
 
 
-def _for_everyone(mode: str) -> bool:
+def _names(target: str, folder: str | None, place: str, deep: bool) -> bool | None:
+    """`target`이 `place`를 가리키는지. 알 수 없으면 None."""
+    if not _plain(target):
+        return None
+    if folder is None and not target.startswith("/"):
+        return None if deep or ".." in target or fnmatch.fnmatchcase(posixpath.basename(place), posixpath.basename(target)) else False
+    wanted, parts = posixpath.normpath(posixpath.join(folder or "/", target)).strip("/").split("/"), place.strip("/").split("/")
+    wanted = [part for part in wanted if part]
+    return (len(wanted) <= len(parts) if deep else len(wanted) == len(parts)) and all(map(fnmatch.fnmatchcase, parts, wanted))
+
+
+def _changed(bits: int, mode: str) -> int:
+    """`mode`로 바꾼 뒤의 권한. 읽지 못하는 값이면 0이다."""
     if re.fullmatch(r"[0-7]{3,4}", mode):
-        return int(mode, 8) & 0o111 == 0o111
-    return re.fullmatch(r"(?:a|ugo)?[+=][rwX]*x[rwxX]*", mode) is not None
+        return int(mode, 8) & 0o777
+    for clause in mode.split(","):
+        read = _CLAUSE.fullmatch(clause)
+        if read is None:
+            return 0
+        who = sum({"u": 0o700, "g": 0o070, "o": 0o007, "a": 0o777}[one] for one in set(read.group(1))) if "a" not in read.group(1) else 0o777
+        who = who or 0o777
+        for sign, letters in re.findall(r"([-+=])([rwxXst]*)", read.group(2)):
+            given = (0o444 if "r" in letters else 0) | (0o222 if "w" in letters else 0) | (0o111 if "x" in letters or "X" in letters and bits & 0o111 else 0)
+            bits = bits & ~(given & who) if sign == "-" else (bits if sign == "+" else bits & ~who) | given & who
+    return bits
