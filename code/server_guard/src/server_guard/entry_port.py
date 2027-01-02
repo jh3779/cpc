@@ -6,6 +6,7 @@ analyze_entry_port(service_root, start_field) -> {"run_status", "fields": {"entr
 ④가 판정한 시작 명령을 입력으로 받는다.
 - 진입점: Python ASGI·WSGI는 `모듈:객체`, Node·Python 스크립트·Spring Boot는 파일 경로. 파일이 루트 안에 있어야 확정한다.
 - 포트 우선순위: ① 명령 인자 ② 직접 실행하는 파일의 코드(node·python) ③ Spring 설정 파일(java).
+  `node server.js --port 4000`처럼 프로그램에 넘긴 인자는 포트까지 이어지는지 확인하지 않으므로 후보로만 두고, 코드가 숫자나 환경변수만으로 포트를 정하면 쓰지 않는다.
   환경변수 기본값은 candidate(`env_default`), `EXPOSE`만 있으면 unknown(`expose_only`). 프레임워크 기본 포트는 추정하지 않는다.
 - 시작 명령이 조건에 따라 갈리면(candidate) 후보마다 판정해 같을 때만 확정한다.
 - 확정하지 않는 것: 파일 안에서 두 번 이상 묶일 수 있는 이름의 포트, 다른 설정이 덮을 수 있는 Spring 파일 포트
@@ -28,6 +29,7 @@ from typing import Any
 from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import is_link_or_reparse_point
 from .poc_fields import SKIPPED_DIRS, evidence, field
+from .port_default import JS_ENVIRONMENT, environment_read, given, js_value, python_value, reads_environment
 from .start_command import dockerfile_readings, program_argv
 
 MAX_SOURCE_FILES = 2000
@@ -37,6 +39,9 @@ _NODE_VALUE_OPTIONS = frozenset({"-r", "--require", "--import", "--loader", "--e
 _NODE_EVAL = frozenset({"-e", "--eval", "-p", "--print"})
 _C_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`', re.S)
 _PROFILE_OPTION = re.compile(r"(?:--|-D)spring\.profiles\.(?:active|include)=(.+)")
+_ONLY_ENVIRONMENT = re.compile(r"""(?:(?:Number|parseInt)\(\s*|\+)?process\.env(?:\??\.\w+|(?:\?\.)?\[\s*["'`]\w+["'`]\s*\])\s*(?:(?:,\s*10\s*)?\))?(?:\s*(?:\|\||\?\?)\s*(?:[0-9]+|"[0-9]+"|'[0-9]+'))?\s*(?:,\s*10\s*)?\)?""")
+_JS_GOES_ON = re.compile(r"\s*(?:\+(?!\+)|-(?!-)|!=|[|&?:.*/%<>=^(\[]|(?:in|instanceof)\b)")          # 다음 줄이 이것으로 시작하면 앞 줄에 이어진다. `++n`은 새 문장이다
+_JS_NOT_DONE = re.compile(r"(?:(?<!\+)\+|(?<!-)-|[|&?:.*/%<>=!~^(,]|\b(?:typeof|new|await|void|in|instanceof))\s*$")   # 앞 줄이 이것으로 끝나도 이어진다
 Finding = tuple[str, int | None, list[dict[str, Any]]]           # (literal|default|env|dynamic, 숫자, 근거)
 
 
@@ -85,6 +90,16 @@ def _mask_noise(text: str) -> str:
     return _C_NOISE.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)), text)
 
 
+def _mask_quoted(text: str) -> str:
+    """`_mask_noise`와 같지만 따옴표는 남긴다. 그래야 문자열로 끝난 식을 덜 끝난 것으로 읽지 않는다."""
+    return _C_NOISE.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)) if match.group(0).startswith("/") else match.group(0)[0] + re.sub(r"[^\n]", " ", match.group(0)[1:-1]) + match.group(0)[-1], text)
+
+
+def _without_comments(text: str) -> str:
+    """C 계열 주석만 같은 길이의 공백으로 바꾼다. 문자열은 그대로 둔다."""
+    return _C_NOISE.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)) if match.group(0).startswith("/") else match.group(0), text)
+
+
 def _line_of(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
 
@@ -121,19 +136,19 @@ def _command_shape(argv: list[str]) -> tuple[str, list[str]]:
 
 
 # ---- 진입점 ----
-def _defined_line(text: str, name: str) -> int | None:
-    """모듈 최상위(조건·예외 블록 포함)에서 `name`을 만들거나 가져오는 줄."""
+def _definition(text: str, name: str) -> ast.stmt | None:
+    """모듈 최상위(조건·예외 블록 포함)에서 `name`을 만들거나 가져오는 문장."""
     pending = list(ast.parse(text).body)
     while pending:
         node = pending.pop(0)
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             if any(isinstance(t, ast.Name) and t.id == name for t in targets):
-                return node.lineno
+                return node
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
-            return node.lineno
+            return node
         elif isinstance(node, ast.ImportFrom) and any((a.asname or a.name) == name for a in node.names):
-            return node.lineno
+            return node
         elif isinstance(node, ast.If):
             pending += node.body + node.orelse
         elif isinstance(node, ast.Try):
@@ -154,13 +169,13 @@ def _module_entry(reader: _Reader, rest: list[str], proof: list) -> dict[str, An
         if text is None:
             continue
         try:
-            line = _defined_line(text, name)
+            defined = _definition(text, name)
         except (SyntaxError, ValueError, RecursionError):
             return field("unknown", evidence=proof, reason="parse_error")
-        if line is None:
+        if defined is None:
             return field("unknown", evidence=proof, reason="app_not_found")
         path = Path(os.path.normpath(relative)).as_posix()
-        return field("confirmed", f"{module}:{name}", [*proof, evidence(path, line)])
+        return field("confirmed", f"{module}:{name}", [*proof, evidence(path, defined.lineno)])
     return field("unknown", evidence=proof, reason="module_not_found")
 
 
@@ -358,7 +373,7 @@ def _unverified(item: dict[str, Any]) -> dict[str, Any]:
 # ---- 포트 ----
 def _number(value: str | int, kind: str, proof: list) -> Finding:
     text = str(value).strip()
-    if text.isdigit() and 0 < int(text) <= 65535:
+    if text.isascii() and text.isdigit() and 0 < int(text) <= 65535:
         return kind, int(text), proof
     return "dynamic", None, proof
 
@@ -385,8 +400,7 @@ def _js_value(expression: str, original: str, proof: list) -> Finding:
     if expression.isdigit():
         return _number(expression, "literal", proof)
     if "process.env" in expression:
-        default = re.search(r"process\.env(?:\.\w+|\[[^\]]*\])\s*(?:\)\s*)?(?:\|\||\?\?)\s*[\"']?(\d+)", original)
-        return _number(default.group(1), "default", proof) if default else ("env", None, proof)
+        return _default(js_value(expression, original), proof)
     return "dynamic", None, proof
 
 
@@ -432,8 +446,26 @@ def _js_declaration(code: str, name: str, used_at: int) -> re.Match | None:
     return declared
 
 
+def _js_value_end(code: str, start: int) -> int:
+    """선언한 값의 식이 끝나는 자리. 괄호 안이거나 앞뒤에 연산자가 있으면 다음 줄까지 이어진다."""
+    depth = 0
+    for at in range(start, len(code)):
+        character = code[at]
+        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(character, 0)
+        if depth < 0 or depth == 0 and character in ";,":
+            return at
+        if character == "\n" and depth == 0 and not _JS_NOT_DONE.search(code[start:at]) and not _JS_GOES_ON.match(code, at):
+            return at
+    return len(code)
+
+
 def _js_ports(text: str, path: str) -> list[Finding]:
-    code, found = _mask_noise(text), []
+    return [_js_value(expression, original, [evidence(path, line)]) for expression, original, line in _js_sites(text)]
+
+
+def _js_sites(text: str) -> list[tuple[str, str, int]]:
+    """`.listen(…)`에 준 포트 식의 (주석과 문자열의 내용을 가린 식, 주석만 가린 식, 줄)."""
+    code, plain, found = _mask_quoted(text), _without_comments(text), []
     for call in re.finditer(r"\.listen\s*\(", code):
         depth, end = 0, call.end()
         while end < len(code) and not (depth == 0 and code[end] in ",)"):
@@ -441,7 +473,7 @@ def _js_ports(text: str, path: str) -> list[Finding]:
             end += 1
         start = call.end() + len(code[call.end():end]) - len(code[call.end():end].lstrip())
         expression = code[start:end].strip()
-        if not expression or "=>" in expression or expression.startswith(("function", "(")):
+        if not expression.strip("\"'` ") or "=>" in expression or expression.startswith(("function", "(")):
             continue
         member = re.search(r"\bport\s*:\s*([^,}\n]+)", expression) if expression.startswith("{") else None
         if expression.startswith("{"):
@@ -454,32 +486,24 @@ def _js_ports(text: str, path: str) -> list[Finding]:
             declared = _js_declaration(code, expression, call.start())
             if declared:
                 start, line = declared.start(1), _line_of(text, declared.start(1))
-                expression = declared.group(1).strip()
-        found.append(_js_value(expression, text[start:start + len(expression)], [evidence(path, line)]))
+                expression = code[start:_js_value_end(code, start)].strip()
+        found.append((expression, plain[start:start + len(expression)], line))
     return found
 
 
-def _is_environment(node: ast.expr) -> tuple[bool, ast.expr | None]:
-    """(환경변수 읽기인지, 기본값 식)."""
-    if isinstance(node, ast.Subscript):
-        return ast.unparse(node.value) in ("os.environ", "environ"), None
-    if isinstance(node, ast.Call) and ast.unparse(node.func) in ("os.getenv", "getenv", "os.environ.get", "environ.get"):
-        return True, node.args[1] if len(node.args) > 1 else None
-    return False, None
+def _default(value: object, proof: list) -> Finding:
+    """환경변수가 없을 때의 값(`value`)이 포트로 쓸 수 있는 숫자일 때만 기본값이다."""
+    number = _number(value, "default", proof)[1] if type(value) in (int, str) else None
+    return ("env" if number is None else "default"), number, proof
 
 
 def _python_value(node: ast.expr, assigned: dict[str, ast.expr], proof: list, depth: int = 0) -> Finding:
+    if environment_read(node) is not None:
+        return _default(python_value(node), proof)
     if isinstance(node, ast.Call) and ast.unparse(node.func) == "int" and node.args:
         return _python_value(node.args[0], assigned, proof, depth)
     if isinstance(node, ast.Constant) and type(node.value) in (int, str):
         return _number(node.value, "literal", proof)
-    environment, default = _is_environment(node)
-    if not environment and isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
-        environment, default = _is_environment(node.values[0])[0], node.values[-1]
-    if environment:
-        if isinstance(default, ast.Constant) and type(default.value) in (int, str):
-            return _number(default.value, "default", proof)
-        return "env", None, proof
     if isinstance(node, ast.Name) and depth == 0 and node.id in assigned:
         return _python_value(assigned[node.id], assigned, proof, 1)
     return "dynamic", None, proof
@@ -524,6 +548,11 @@ def _single_assignments(tree: ast.AST, scopes: dict[ast.AST, ast.AST | None]) ->
 
 
 def _python_ports(text: str, path: str) -> list[Finding]:
+    return [_python_value(value, visible, [evidence(path, value.lineno)]) for value, visible in _python_sites(text)]
+
+
+def _python_sites(text: str) -> list[tuple[ast.expr, dict[str, ast.expr]]]:
+    """`uvicorn.run(…)`·`app.run(…)`에 준 `port` 식과, 그 자리에서 보이는 한 번만 대입한 이름들."""
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError):
@@ -538,7 +567,7 @@ def _python_ports(text: str, path: str) -> list[Finding]:
         value = next((k.value for k in node.keywords if k.arg == "port"), None)
         if value is not None and (owner == "uvicorn" or owner.endswith("app")):
             visible = {name: bound for name, (bound, scope) in single.items() if scope is None or scope is scopes[node]}
-            found.append(_python_value(value, visible, [evidence(path, value.lineno)]))
+            found.append((value, visible))
     return found
 
 
@@ -604,6 +633,28 @@ def _spring_ports(reader: _Reader, argv: list[str]) -> list[Finding]:
     return []
 
 
+def _ignores_arguments(text: str, source: str) -> bool:
+    """포트를 정하는 식이 모두 숫자이거나 환경변수(와 그 기본값)뿐인지. 다른 것이 섞인 식은 명령의 인자를 쓸 수 있다."""
+    if source.endswith(".py"):
+        return all(_only_environment(value, visible) for value, visible in _python_sites(text))
+    return all(expression.isdigit() or _ONLY_ENVIRONMENT.fullmatch(original.strip()) is not None for expression, original, _ in _js_sites(text))
+
+
+def _only_environment(node: ast.expr, assigned: dict[str, ast.expr], depth: int = 0) -> bool:
+    """숫자·문자열, 환경변수 읽기와 그것들을 잇는 `or`·`int()`만으로 된 식인지. 모르는 것이 하나라도 있으면 거짓이다."""
+    if isinstance(node, ast.Name):
+        return depth == 0 and node.id in assigned and _only_environment(assigned[node.id], assigned, 1)
+    if isinstance(node, ast.BoolOp):
+        parts = node.values
+    elif isinstance(node, ast.Call) and (ast.unparse(node.func) == "int" or reads_environment(node)):
+        parts = [*node.args, *(given.value for given in node.keywords)]
+    elif isinstance(node, ast.Subscript) and reads_environment(node):
+        parts = [node.slice]
+    else:
+        return isinstance(node, ast.Constant)
+    return all(_only_environment(part, assigned, depth) for part in parts)
+
+
 def _port(reader: _Reader, argv: list[str], proof: list, source: str, remapped: bool) -> dict[str, Any]:
     arguments = _argument_ports(argv, proof)
     overridable = False
@@ -611,12 +662,11 @@ def _port(reader: _Reader, argv: list[str], proof: list, source: str, remapped: 
     if source:
         text = reader.read(source) or ""
         code = _python_ports(text, source) if source.endswith(".py") else _js_ports(text, source)
-    if arguments:
-        given = {value for _, value, _ in arguments}
-        found = arguments + [item for item in code if item[0] == "literal" and item[1] not in given]   # 코드 숫자가 다르면 확정하지 않는다
-    elif code:
-        found = code
-    else:
+    if source and arguments and code and _ignores_arguments(text, source):
+        arguments = []                                      # 프로그램에 넘긴 인자인데, 코드는 다른 것으로 포트를 정한다
+    passed = bool(source and arguments)                     # 프로그램이 그 인자를 포트로 쓰는지는 확인하지 않는다
+    found = arguments + code
+    if not found:
         found = _spring_ports(reader, argv) if _command_shape(argv)[0] == "java" else []
         overridable = bool(found) and _spring_override(reader, argv)
     if not found:
@@ -630,10 +680,10 @@ def _port(reader: _Reader, argv: list[str], proof: list, source: str, remapped: 
         kinds = {kind for kind, _, _ in found}
         return field("unknown", evidence=all_evidence, reason="env_dynamic" if "env" in kinds else "dynamic_value")
     literal = len(values) == 1 and all(kind == "literal" for kind, _, _ in found)
-    if literal and not overridable:
+    if literal and not overridable and not passed:
         result = field("confirmed", values[0], all_evidence)
         return _unverified(result) if remapped and not arguments else result      # 명령 인자의 포트는 경로와 무관하다
-    reason = ("override_possible" if literal else
+    reason = ("dynamic_value" if passed else "override_possible" if literal else
               "env_default" if len(values) == 1 and {kind for kind, _, _ in found} == {"default"} else "conflicting_values")
     return field("candidate", candidates=[{"value": v, "evidence": [e for _, value, items in found if value == v for e in items]}
                                           for v in values], reason=reason)
@@ -646,7 +696,8 @@ def _merge(results: list[dict[str, Any]], settled: bool) -> dict[str, Any]:
     values = list(dict.fromkeys(r["value"] for r in confirmed))
     if settled and len(confirmed) == len(results) and len(values) == 1:
         return field("confirmed", values[0], proof)
-    candidates = [{"value": v, "evidence": [e for r in confirmed if r["value"] == v for e in r["evidence"]]} for v in values]
+    candidates = [{"value": v, "evidence": [e for r in confirmed if r["value"] == v for e in r["evidence"]]
+                   + [e for r in results for c in r["candidates"] if c["value"] == v for e in c["evidence"]]} for v in values]
     candidates += [c for r in results for c in r["candidates"] if c["value"] not in values]
     if candidates:
         return field("candidate", candidates=candidates, reason="execution_condition_not_selected")
@@ -687,3 +738,56 @@ def analyze_entry_port(service_root: str | Path, start_field: dict[str, Any]) ->
     if len(commands) == 1 and settled:
         return _response(entries[0], ports[0], errors)
     return _response(_merge(entries, settled), _merge(ports, settled), errors)
+
+
+# ---- 분석 결과 형식(`analysis_execution`)이 쓰는 것. 위의 판정은 바꾸지 않는다. ----
+command_shape = _command_shape
+mask_noise = _mask_noise
+_PLACEHOLDER = re.compile(r"[=:]\s*[\"']?\$\{([^:}]+)(?::.*)?\}")
+
+
+def makes_server(text: str, name: str) -> bool:
+    """`name`을 정하는 문장이 서버를 직접 만드는지(`app = FastAPI()`). 가져온 것, 함수, 다른 함수가 돌려준 것(`create_app()`)은 아니다."""
+    try:
+        node = _definition(text, name)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    made = node.value if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
+    return isinstance(made, ast.Call) and ast.unparse(made.func).rpartition(".")[2][:1].isupper()          # 클래스 이름은 대문자로 시작한다
+
+
+def may_be_left_out(root: Path, path: str, errors: list[dict[str, Any]]) -> bool:
+    """`.dockerignore`가 `path`를 이미지에서 뺄 수 있는지."""
+    return _left_out(_Reader(root, errors), path)
+
+
+def port_sources(text: str, path: str, line: int, number: int | None = None) -> list[tuple[str | None, int] | None]:
+    """포트의 근거 줄(`line`)에서 포트를 정하는 것들. 환경변수면 (그 이름, 환경변수를 읽는 줄)이고 이름을 모르면 이름이 None이다. 직접 적은 숫자면 통째로 None이다.
+
+    한 줄에 포트가 여러 개일 수 있어, `number`를 주면 그 숫자를 낸 식만 본다."""
+    found: list[tuple[str | None, int] | None] = []
+    if path.endswith((".properties", ".yml", ".yaml")):
+        setting = _PLACEHOLDER.search(text.split("\n")[line - 1])
+        found = [(setting.group(1).strip(), line) if setting else None]
+    elif path.endswith(".py"):
+        for value, visible in _python_sites(text):
+            if value.lineno == line and number in (None, _python_value(value, visible, [])[1]):
+                read = _environment_read(value, visible)
+                name = given(read, 0, "key") if isinstance(read, ast.Call) else read.slice if read is not None else None
+                found.append(None if read is None else (name.value if isinstance(name, ast.Constant) and isinstance(name.value, str) else None, read.lineno))
+    else:
+        for expression, original, at in _js_sites(text):
+            if at == line and number in (None, _js_value(expression, original, [])[1]):
+                named = JS_ENVIRONMENT.search(original)
+                found.append(((named.group(1) or named.group(2)) if named else None, line) if "process.env" in expression else None)
+    return list(dict.fromkeys(found)) or [None]
+
+
+def _environment_read(node: ast.expr, assigned: dict[str, ast.expr], depth: int = 0) -> ast.Call | ast.Subscript | None:
+    """`_python_value`와 같은 순서로 풀어, 환경변수를 읽는 식을 찾는다."""
+    if isinstance(node, ast.Call) and ast.unparse(node.func) == "int" and node.args:
+        return _environment_read(node.args[0], assigned, depth)
+    read = environment_read(node)
+    if read is not None:
+        return read if isinstance(read, ast.Subscript) or given(read, 0, "key") else None
+    return _environment_read(assigned[node.id], assigned, 1) if isinstance(node, ast.Name) and depth == 0 and node.id in assigned else None

@@ -301,8 +301,8 @@ def _docker_start(text: str) -> _Found | None:
     return _Found(found[0].argv if same else None, tuple(lines[number] for number in sorted(lines)))
 
 
-def _script_line(text: str) -> int:
-    """최상위 `scripts.start` 키가 있는 줄. 같은 키가 겹치면 JSON 해석과 같이 마지막 것이다."""
+def _script_line(text: str, name: str = "start") -> int:
+    """최상위 `scripts.<name>` 키가 있는 줄. 같은 키가 겹치면 JSON 해석과 같이 마지막 것이다."""
     open_keys: list[str | None] = []                    # 열려 있는 객체·배열이 어느 키 아래에 있는지
     key: str | None = None
     position = 0
@@ -319,7 +319,7 @@ def _script_line(text: str) -> int:
             key = None
         elif token.startswith('"') and index + 1 < len(tokens) and tokens[index + 1].group() == ":":
             key = json.loads(token)
-            if key == "start" and open_keys[1:] == ["scripts"]:
+            if key == name and open_keys[1:] == ["scripts"]:
                 position = match.start()
     return text.count("\n", 0, position) + 1
 
@@ -420,3 +420,25 @@ def analyze_start_command(service_root: str | Path) -> dict[str, Any]:
 JSON_TOKEN = _JSON_TOKEN
 dockerfile_final_stage = _final_stage
 dockerfile_exec_form = _exec_form
+
+
+def follows_package_script(text: str) -> bool:
+    """`Dockerfile`의 시작 명령이 `npm start`처럼 `scripts.start`를 따라가는 것인지."""
+    found = _docker_start(text)
+    return found is not None and found.argv is not None and program_argv(found.argv) in _FOLLOWED_STARTS
+
+
+def read_package(root: Path, errors: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
+    """(`package.json`의 내용, 본문). 파일이 없거나 읽지 못하면 빈 값이고, 읽지 못한 이유는 `errors`에 남긴다."""
+    text, problem = read_service_text(root, "package.json")
+    if problem:
+        errors.append({"code": problem, "path": "package.json"})
+    try:
+        data = json.loads(text or "{}")
+    except (ValueError, RecursionError):
+        errors.append({"code": "parse_error", "path": "package.json"})
+        data = {}
+    return (data if isinstance(data, dict) else {}), text or ""
+
+
+script_line = _script_line
