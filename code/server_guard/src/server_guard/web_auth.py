@@ -1,7 +1,7 @@
 """웹 GitHub 로그인(GitHub App의 사용자 인증) — 허용 목록에 든 사람과 기관 회원만, 자기 계획만.
 
 `SERVER_GUARD_WEB_AUTH=github`일 때만 켠다(기본 꺼짐 = 로컬 단일 사용자 동작 그대로). 켜면 아래가 모두 있어야 하고, 하나라도
-없거나 형식이 틀리면 **서버를 시작하지 않는다**: 앱의 Client ID·Client secret, 허용할 GitHub 숫자 ID 목록, 공개 주소, 기록 DB 파일.
+없거나 형식이 틀리면 **서버를 시작하지 않는다**: 앱의 Client ID·Client secret, 허용할 GitHub 숫자 ID 목록, 공개 주소, 기록 DB(파일이나 공용 DB).
 
 - 로그인: state를 **DB(해시, 10분, 1회용)와 브라우저 쿠키 양쪽**에 두고 콜백에서 대조한다(남의 로그인을 끝내게 하는 위조 방지).
 - 토큰 교환·사용자 조회는 표준 라이브러리로 GitHub를 부른다. GitHub 토큰은 **DB·파일에 쓰지 않는다** — 저장소 목록(D-092 초안)을 위해
@@ -10,7 +10,8 @@
 - 판단은 바뀌지 않는 **숫자 ID**로 한다(계정 이름은 표시용).
 - 인증 DB를 읽지 못하면 로그인이 필요한 요청은 모두 거부한다(fail-closed).
 - `SERVER_GUARD_DB`(공용 DB 주소)가 있으면 사용자·로그인 시도·세션·계획 주인을 **공용 DB에만** 적고 읽는다. 공용 DB에 닿지 못해도
-  파일로 넘어가지 않고 거부한다. 파일의 세션은 옮기지 않으므로 모두 다시 로그인한다(D-131 ⑤).
+  파일로 넘어가지 않고 거부한다. 파일의 세션은 옮기지 않으므로 모두 다시 로그인한다(D-131 ⑤). 이때 `SERVER_GUARD_WEB_DB`는 없어도 된다.
+  파일 설정도 함께 주면 켤 때 옮기지 않은 계획이 있는지, 파일로 되돌렸던 적이 있는지 본다. 파일 설정이 없으면 둘 다 알 수 없다.
 - 공용 DB가 있으면 활성 기관 회원도 로그인한다(#603). 회원인지는 요청마다 세션을 확인한 **뒤에** 한 번 읽는다(허용 목록에 든 사람은 읽지
   않는다). 회원이 쓸 수 있는 범위(`User.reach`)는 `member_reach`가 정하고 `api`가 경로마다 막는다.
 """
@@ -233,8 +234,11 @@ class WebAuth:
         self.idle_timeout = timedelta(minutes=30)
         if not enabled:
             return
+        if db_path is None:                                           # 공용 DB만 쓴다 — 표를 읽을 수 있는지만 본다
+            assert plans is not None and logins is not None
+            self._require_moved(plans)
+            return
         try:
-            assert db_path is not None
             db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with contextlib.closing(self._connect()) as db, db:
                 for stmt in _SCHEMA:
@@ -250,7 +254,7 @@ class WebAuth:
         서버를 켤 때가 아니라 로그인 정보를 처음 쓰기 직전에 한다: 다른 설정이 틀려 시작하지 못하거나 설치 전에 불러와 보기만 하면 지우지 않는다.
         파일의 `user_version`이 1이면 파일에 로그인을 두고 마지막으로 쓴 것이다. 공용 DB의 행은 이 표시를 보고 공용 DB를 다시 쓸 때 지운다."""
         with self._settling:
-            if self._settled:
+            if self._settled or self.path is None:                    # 파일이 없으면 되돌렸던 흔적도 없다(되돌렸다면 `--add-plans`가 세션을 지운다)
                 return
             with contextlib.closing(self._connect()) as db, db:
                 if self._shared_logins is None:
@@ -265,7 +269,7 @@ class WebAuth:
 
     def _require_moved(self, plans: SharedPlanOwners) -> None:
         """옮기지 않은 계획이 있으면 시작하지 않는다 — 그 계획은 주인에게도 404가 된다."""
-        old = self._run(lambda db: db.execute("SELECT plan_id, github_id FROM plan_owners").fetchall())
+        old = self._run(lambda db: db.execute("SELECT plan_id, github_id FROM plan_owners").fetchall()) if self.path else []
         try:
             left = plans.not_moved(old)
         except Exception as exc:                                     # 드라이버 문구에는 접속 정보가 들어 있을 수 있다
@@ -293,10 +297,11 @@ class WebAuth:
         if urllib.parse.urlsplit(public).hostname not in LOCAL_HOSTS and not public.startswith("https://"):
             raise AuthConfigError(f"{ENV_PUBLIC_URL}가 이 컴퓨터(127.0.0.1·localhost)가 아니면 https여야 한다(쿠키가 평문으로 오가지 않게)")
         db = env.get(ENV_WEB_DB, "").strip()
-        if not db:
-            raise AuthConfigError(f"로그인을 켜면 {ENV_WEB_DB}(세션·계획 주인을 둘 파일)가 필요하다")
+        shared = env.get(ENV_DB, "").strip()
+        if not db and not shared:
+            raise AuthConfigError(f"로그인을 켜면 {ENV_WEB_DB}(세션·계획 주인을 둘 파일)나 {ENV_DB}(공용 DB 주소)가 필요하다")
         plans = logins = reach = None
-        if shared := env.get(ENV_DB, "").strip():
+        if shared:
             try:
                 database = Database(shared)
             except Exception as exc:
@@ -305,7 +310,7 @@ class WebAuth:
         idle = env.get("SERVER_GUARD_IDLE_SECONDS")                   # 옛 세션은 로그인 정보를 처음 쓰기 직전에 지운다. 틀린 설정은 그 전에 여기서 거른다
         if idle and (not idle.isascii() or not idle.isdecimal() or not 0 < int(idle) <= SESSION_TTL.total_seconds()):
             raise AuthConfigError("invalid idle timeout")
-        auth = cls(enabled=True, db_path=Path(db).expanduser(), client_id=client_id, allowed=frozenset(int(p) for p in parts), public_url=public,
+        auth = cls(enabled=True, db_path=Path(db).expanduser() if db else None, client_id=client_id, allowed=frozenset(int(p) for p in parts), public_url=public,
                    github=github or UrllibGitHub(client_id, secret), plans=plans, logins=logins, reach=reach)
         if idle:
             auth.idle_timeout = timedelta(seconds=int(idle))
