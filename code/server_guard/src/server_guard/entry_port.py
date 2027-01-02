@@ -42,7 +42,7 @@ _ONLY_ENVIRONMENT = re.compile(r"""(?:(?:Number|parseInt)\(\s*|\+)?process\.env(
 _JS_GOES_ON = re.compile(r"\s*(?:\+(?!\+)|-(?!-)|!=|[|&?:.*/%<>=^(\[]|(?:in|instanceof)\b)")          # 다음 줄이 이것으로 시작하면 앞 줄에 이어진다. `++n`은 새 문장이다
 _JS_NOT_DONE = re.compile(r"(?:(?<!\+)\+|(?<!-)-|[|&?:.*/%<>=!~^(,]|\b(?:typeof|new|await|void|in|instanceof))\s*$")   # 앞 줄이 이것으로 끝나도 이어진다
 _JS_DEFAULT = re.compile(r"""process\.env(?:\.\w+|\[[^\]]*\])\s*(?:(?:,\s*10\s*)?\)\s*)?(?:\|\||\?\?)\s*(?:(\d+)|"(\d+)"|'(\d+)')(?=[\s,)]|$)""")
-_JS_CALCULATES = re.compile(r"[-*/%?:<>=&!^~|,]|[\w$)\]]\s*\+")              # 기본값의 앞에 있으면 그 숫자가 그대로 포트가 되지 않는다
+_JS_CALCULATES = re.compile(r"[-*/%?:<>=&!^~|,]|[\w$)\]\"'`]\s*\+")              # 기본값의 앞에 있으면 그 숫자가 그대로 포트가 되지 않는다
 Finding = tuple[str, int | None, list[dict[str, Any]]]           # (literal|default|env|dynamic, 숫자, 근거)
 
 
@@ -89,6 +89,11 @@ class _Reader:
 def _mask_noise(text: str) -> str:
     """C 계열 주석·문자열을 같은 길이의 공백으로 바꾼다(줄 번호와 위치는 그대로)."""
     return _C_NOISE.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)), text)
+
+
+def _mask_quoted(text: str) -> str:
+    """`_mask_noise`와 같지만 따옴표는 남긴다. 그래야 문자열로 끝난 식을 덜 끝난 것으로 읽지 않는다."""
+    return _C_NOISE.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)) if match.group(0).startswith("/") else match.group(0)[0] + re.sub(r"[^\n]", " ", match.group(0)[1:-1]) + match.group(0)[-1], text)
 
 
 def _without_comments(text: str) -> str:
@@ -463,8 +468,8 @@ def _js_ports(text: str, path: str) -> list[Finding]:
 
 
 def _js_sites(text: str) -> list[tuple[str, str, int]]:
-    """`.listen(…)`에 준 포트 식의 (주석·문자열을 가린 식, 주석만 가린 식, 줄)."""
-    code, plain, found = _mask_noise(text), _without_comments(text), []
+    """`.listen(…)`에 준 포트 식의 (주석과 문자열의 내용을 가린 식, 주석만 가린 식, 줄)."""
+    code, plain, found = _mask_quoted(text), _without_comments(text), []
     for call in re.finditer(r"\.listen\s*\(", code):
         depth, end = 0, call.end()
         while end < len(code) and not (depth == 0 and code[end] in ",)"):
@@ -472,7 +477,7 @@ def _js_sites(text: str) -> list[tuple[str, str, int]]:
             end += 1
         start = call.end() + len(code[call.end():end]) - len(code[call.end():end].lstrip())
         expression = code[start:end].strip()
-        if not expression or "=>" in expression or expression.startswith(("function", "(")):
+        if not expression.strip("\"'` ") or "=>" in expression or expression.startswith(("function", "(")):
             continue
         member = re.search(r"\bport\s*:\s*([^,}\n]+)", expression) if expression.startswith("{") else None
         if expression.startswith("{"):

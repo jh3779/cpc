@@ -6,6 +6,7 @@ may_be_refused(root, text, script, in_image=…) -> bool      권한이 없어 �
 - 이미지에서는 그 자리에 마지막으로 넣은 `COPY`·`ADD`의 `--chmod`(없으면 저장소 파일의 권한)를 쓰고, 뒤의 `RUN chmod`가 바꾼다.
 - 권한은 비트로 따라가며, 확실한 것만 남긴다. 누구나 읽고 실행할 수 있어야 통과한다. `u+x`나 `744`는 다른 사용자로 켜면 거부될 수 있다.
 - 권한을 주는 `chmod`는 늘 도는 것이 분명할 때만 센다: `RUN`의 마지막 `&&` 묶음에서 명령으로 적은 것. 그 묶음이 모두 성공해야 빌드가 이어진다.
+- 대상을 적지 않은 `+x`는 모두에게 준 것으로 본다(이미지를 만들 때의 `umask`는 022다). 같은 `RUN`에 `umask`가 있으면 주지 않은 것으로 본다.
 - 그 밖의 `chmod`(조건문, `||`, `find … -exec`)는 돌았을 수도 있다고 보고 빼앗을 수 있는 권한만 뺀다. 대상이나 값을 읽지 못하면 이 파일의 것일 수 있다고 본다.
 - `chmod`라고 적지 않은 것(`install -m`, 따로 실행한 스크립트)은 보지 않는다.
 """
@@ -14,7 +15,6 @@ from __future__ import annotations
 import fnmatch
 import posixpath
 import re
-import shlex
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -28,7 +28,11 @@ _FLAG = re.compile(r"--chmod=(\S+)")
 _RUN_FLAGS = re.compile(r"(?:--\w+(?:=\S+)?\s+)*")
 _OPTION = re.compile(r"-[Rcfv]+|--[a-z]\S*")
 _CLAUSE = re.compile(r"([ugoa]*)((?:[-+=][rwxXst]*)+)")
-_LEAVES = frozenset({"exit", "exec", "return", "break", "continue"})       # 뒤의 명령을 건너뛸 수 있다
+_LEAVES = frozenset({"exit", "exec", "return", "break", "continue", "eval", "source"})       # 뒤의 명령을 건너뛸 수 있다
+_BEFORE_COMMAND = frozenset({"then", "else", "do", "{", "!"})
+# 셸 글의 조각. 따옴표나 역슬래시로 적은 구분자는 낱말의 일부다
+_PIECE = re.compile(r"""(?P<space>[^\S\n]+|\\\n|\#[^\n]*)|(?P<redirect>&?[<>][<>&|]*)|(?P<joint>\n|[();|&`]+)|(?P<word>(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s\\'"();|&<>`])+)""", re.S)
+_QUOTED = re.compile(r"""'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)""", re.S)
 
 
 def may_be_refused(root: Path, text: str, script: Path, *, in_image: bool) -> bool:
@@ -72,7 +76,7 @@ def _granted(root: Path, instructions: list, script: Path, place: str, own: bool
             bits = 0
         elif name == "RUN" and "chmod" in args:
             for sure, mode in _chmods(args, _ImageFiles(root, before).workdir, place):
-                after = _changed(bits, mode)
+                after = _changed(bits, mode, masked="umask" in args)
                 bits = after if sure else bits & after
     return bits & _READ_AND_RUN == _READ_AND_RUN
 
@@ -90,40 +94,46 @@ def _in_shell(text: str, folder: str | None, place: str, sure: bool) -> Iterator
         yield False, ""
         return
     last = max((number for number, (joint, _) in enumerate(parts) if joint != "&&"), default=0)     # 마지막 `&&` 묶음의 첫 명령
-    sure = sure and parts[last][0] in ("", ";") and not any(_LEAVES & set(words) for _, words in parts)
+    waits = not any(re.search(r"(?<!&)&(?!&)", joint) for joint, _ in parts)        # `&`로 띄운 명령은 나중에 권한을 바꿀 수 있다
+    sure = sure and waits and parts[last][0] in ("", ";") and not any(_may_leave(words) for _, words in parts)
     for number, (_, words) in enumerate(parts):
         runs = sure and number >= last
-        if words[:1] == ["cd"]:
-            folder = posixpath.join(folder, words[1]) if runs and folder and len(words) == 2 and _plain(words[1]) else None
+        if words[:1] in (["cd"], ["pushd"], ["popd"]):
+            folder = posixpath.join(folder, words[1]) if runs and folder and words[0] == "cd" and len(words) == 2 and _plain(words[1]) and not words[1].startswith("-") else None
         yield from _in_command(words, folder, place, runs)
+
+
+def _may_leave(words: list[str]) -> bool:
+    command = next((word for word in words if word not in _BEFORE_COMMAND), "")
+    return command == "." or bool(_LEAVES & set(words))               # `find .`의 점은 폴더다
 
 
 def _commands(text: str) -> list[tuple[str, list[str]]] | None:
     """셸에 적은 글을 (앞의 이음표, 낱말들)로 나눈다. 나누지 못하면 None."""
     parts: list[tuple[str, list[str]]] = [("", [])]
-    for line in text.split("\n"):
-        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-        lexer.whitespace_split, lexer.commenters = True, ""
-        try:
-            words = list(lexer)
-        except ValueError:
+    at, skip = 0, False
+    while at < len(text):
+        piece = _PIECE.match(text, at)
+        if piece is None:                                              # 닫지 않은 따옴표
             return None
-        skip = False
-        for word in words:
-            if word.startswith("#"):
-                break
-            if skip:
-                skip = False
-            elif set(word) & set("<>"):
-                skip = True                                            # 입출력을 돌리는 파일 이름
-            elif not word or set(word) - set("();|&"):
-                parts[-1][1].append(word)
-            else:
-                parts.append((word, []))
-        parts.append((";", []))
+        at = piece.end()
+        if piece.lastgroup == "redirect":
+            skip = True                                                # 다음 낱말은 입출력을 돌리는 파일 이름
+        elif piece.lastgroup == "joint":
+            parts.append((piece.group(0).replace("\n", ";"), []))
+            skip = False
+        elif piece.lastgroup == "word":
+            if not skip:
+                parts[-1][1].append(_QUOTED.sub(_unquoted, piece.group(0)))
+            skip = False
     while len(parts) > 1 and not parts[-1][1] and parts[-1][0] == ";":
         parts.pop()
     return parts
+
+
+def _unquoted(quoted: re.Match[str]) -> str:
+    single, double, escaped = quoted.groups()
+    return single if single is not None else escaped if double is None else re.sub(r'\\([$`"\\])', r"\1", double)
 
 
 def _in_command(words: list[str], folder: str | None, place: str, sure: bool) -> Iterator[tuple[bool, str]]:
@@ -157,11 +167,12 @@ def _names(target: str, folder: str | None, place: str, deep: bool) -> bool | No
         return None if deep or ".." in target or fnmatch.fnmatchcase(posixpath.basename(place), posixpath.basename(target)) else False
     wanted, parts = posixpath.normpath(posixpath.join(folder or "/", target)).strip("/").split("/"), place.strip("/").split("/")
     wanted = [part for part in wanted if part]
-    return (len(wanted) <= len(parts) if deep else len(wanted) == len(parts)) and all(map(fnmatch.fnmatchcase, parts, wanted))
+    return (len(wanted) <= len(parts) if deep else len(wanted) == len(parts)) and all(
+        fnmatch.fnmatchcase(part, want) and (want.startswith(".") or not part.startswith(".")) for part, want in zip(parts, wanted))     # `*`는 숨은 파일을 가리키지 않는다
 
 
-def _changed(bits: int, mode: str) -> int:
-    """`mode`로 바꾼 뒤의 권한. 읽지 못하는 값이면 0이다."""
+def _changed(bits: int, mode: str, masked: bool = False) -> int:
+    """`mode`로 바꾼 뒤의 권한. 읽지 못하는 값이면 0이다. `masked`면 `umask`를 바꾼 명령이라, 대상을 적지 않은 `+x`가 누구에게 권한을 주는지 모른다."""
     if re.fullmatch(r"[0-7]{3,4}", mode):
         return int(mode, 8) & 0o777
     for clause in mode.split(","):
@@ -169,8 +180,9 @@ def _changed(bits: int, mode: str) -> int:
         if read is None:
             return 0
         who = sum({"u": 0o700, "g": 0o070, "o": 0o007, "a": 0o777}[one] for one in set(read.group(1))) if "a" not in read.group(1) else 0o777
+        known = bool(who) or not masked
         who = who or 0o777
         for sign, letters in re.findall(r"([-+=])([rwxXst]*)", read.group(2)):
-            given = (0o444 if "r" in letters else 0) | (0o222 if "w" in letters else 0) | (0o111 if "x" in letters or "X" in letters and bits & 0o111 else 0)
-            bits = bits & ~(given & who) if sign == "-" else (bits if sign == "+" else bits & ~who) | given & who
+            named = (0o444 if "r" in letters else 0) | (0o222 if "w" in letters else 0) | (0o111 if "x" in letters or "X" in letters and bits & 0o111 else 0)
+            bits = bits & ~(named & who) if sign == "-" else (bits if sign == "+" else bits & ~who) | (named & who if known else 0)
     return bits

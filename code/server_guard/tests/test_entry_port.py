@@ -161,6 +161,25 @@ def test_a_whole_default_is_still_read(tmp_path, code):
     assert (port["status"], port["reason"], [c["value"] for c in port["candidates"]]) == ("candidate", "env_default", [4000])
 
 
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize("code", [
+    "const PORT = process.env.PORT || @4000@\napp.listen(PORT)\n", "const PORT = process.env.PORT ?? @4000@ // 기본\n\napp.listen(PORT)\n",
+    "const PORT = process.env.PORT ||\n  @4000@\napp.listen(PORT)\n", "const PORT = process.env.PORT\n  || @4000@\napp.listen(PORT)\n",
+    "const PORT = process.env[@PORT@] || @4000@\nconst HOST = @0.0.0.0@\napp.listen(PORT, HOST)\n", "const PORT = process.env.PORT || @4000@, HOST = @x@;\napp.listen(PORT, HOST);\n",
+    "app.listen(process.env.PORT || @4000@);\n", "app.listen(process.env.PORT || @4000@, () => log(@up@));\n", "app.listen({ port: process.env.PORT || @4000@, host: @x@ });\n"])
+def test_a_quoted_default_ends_where_the_quote_ends(tmp_path, code, quote):
+    _, port = _run(_repo(tmp_path, {"server.js": code.replace("@", quote)}), _start("node", "server.js"))
+    assert (port["status"], port["reason"], [c["value"] for c in port["candidates"]]) == ("candidate", "env_default", [4000])
+
+
+@pytest.mark.parametrize("code", [
+    "const PORT = process.env.PORT || '4000' + offset\napp.listen(PORT)\n", "const PORT = '1' + (process.env.PORT || '4000')\napp.listen(PORT)\n",
+    "app.listen('1' + (process.env.PORT || 4000));\n", "app.listen(process.env.PORT || '4000' + '1');\n", "app.listen(process.env.PORT || 'pipe');\n"])
+def test_text_next_to_a_quoted_default_is_not_lost(tmp_path, code):
+    _, port = _run(_repo(tmp_path, {"server.js": code}), _start("node", "server.js"))
+    assert (port["status"], port["candidates"]) == ("unknown", [])
+
+
 @pytest.mark.parametrize("read", ['os.getenv("PORT", 4000)', 'os.getenv("PORT", default=4000)', 'os.getenv(key="PORT", default=4000)', 'os.getenv(default=4000, key="PORT")',
                                   'os.environ.get(key="PORT", default="4000")', 'os.getenv(key="PORT") or 4000'])
 def test_a_name_given_by_keyword_is_the_same_environment_variable(read):

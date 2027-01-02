@@ -186,7 +186,8 @@ def test_a_script_that_is_allowed_to_run_is_confirmed(tmp_path, lines):
     "if [ -f run.sh ]; then chmod 644 run.sh; fi", "test -f x || chmod 644 run.sh", "chmod 644 run.sh; true", "chmod -x run.sh", "chmod a-x run.sh || true",
     "find . -name '*.sh' -exec chmod 644 {} +", "find . -type f | xargs chmod 644", "bash -c 'chmod 644 run.sh'", "chmod $MODE run.sh", "chmod 644 $FILES",
     "for f in *.sh; do chmod 644 $f; done", "cd / && chmod 600 app/run.sh", "chmod -R go-x /app", "chmod u=rwx,go= run.sh", "chmod 711 run.sh",
-    "chmod --reference=README.md run.sh", "chmod 644 */run.sh ./run.sh", "<<EOF\nchmod 644 run.sh\nEOF", "if true; then cd /app; chmod 644 run.sh; fi"])
+    "chmod --reference=README.md run.sh", "chmod 644 */run.sh ./run.sh", "<<EOF\nchmod 644 run.sh\nEOF", "if true; then cd /app; chmod 644 run.sh; fi",
+    "echo `chmod 644 run.sh`", "echo $(chmod 644 run.sh)", 'echo "$(chmod 644 run.sh)"', 'echo "`chmod 644 run.sh`"'])
 def test_a_build_step_that_may_take_the_permission_away_keeps_the_script_a_candidate(tmp_path, run):
     field = _find(tmp_path, {"Dockerfile": _docker("COPY --chmod=755 . .", "RUN " + run, 'CMD ["./run.sh"]'), "run.sh": SCRIPT})["field"]
     assert (field["status"], field["reason"]) == ("candidate", "exec_permission_unverified")
@@ -207,6 +208,38 @@ def test_a_permission_that_may_not_have_been_given_is_not_counted(tmp_path, run)
 def test_a_build_step_that_cannot_take_the_permission_away_changes_nothing(tmp_path, run):
     field = _find(tmp_path, {"Dockerfile": _docker("COPY --chmod=755 . .", "RUN " + run, 'CMD ["./run.sh"]'), "run.sh": SCRIPT})["field"]
     assert (field["status"], field["value"]) == ("confirmed", "run.sh")
+
+
+@pytest.mark.parametrize("run", [
+    "echo ';' chmod +x run.sh", "echo \";\" chmod +x run.sh", "echo \\; chmod +x run.sh", "echo '&&' chmod +x run.sh", "echo a';'b chmod +x run.sh", "echo 'a\" ;' chmod +x run.sh",
+    "echo \"it's ;\" chmod +x run.sh", "echo '#' ';' chmod +x run.sh", "echo '>' ';' chmod +x run.sh"])
+def test_a_quoted_separator_does_not_start_a_command(tmp_path, run):
+    """셸은 따옴표 안의 `;`를 글자로 읽으므로 `chmod`는 돌지 않는다."""
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY --chmod=644 . .", "RUN " + run, 'CMD ["./run.sh"]'), "run.sh": SCRIPT}, executable=False)["field"]
+    assert (field["status"], field["reason"]) == ("candidate", "exec_permission_unverified")
+
+
+@pytest.mark.parametrize("run", [
+    "umask 077 && chmod +x,u+w run.sh", "umask 077; chmod +x run.sh", "umask 077 && chmod =rx run.sh", "umask 027 && chmod +rx run.sh", "cd - && chmod +x run.sh",
+    "pushd /tmp && chmod +x run.sh", ". ./setup.sh; chmod +x run.sh", "eval \"$STEP\"; chmod +x run.sh", "chmod +x 'run.sh", "chmod +x run.sh | cat",
+    "if [ -f x ]; then . ./setup.sh; fi; chmod +x run.sh", "echo `true; chmod +x run.sh && ls`", "(sleep 1; chmod 600 run.sh) & ls; chmod +x run.sh"])
+def test_a_permission_that_depends_on_something_else_is_not_counted(tmp_path, run):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY --chmod=444 . .", "RUN " + run, 'CMD ["./run.sh"]'), "run.sh": SCRIPT}, executable=False)["field"]
+    assert (field["status"], field["reason"]) == ("candidate", "exec_permission_unverified")
+
+
+@pytest.mark.parametrize("run", [
+    "echo ready; chmod +x run.sh", "echo 'a;b' && chmod +x run.sh", "echo \"it's\"; chmod +x run.sh", "umask 077 && chmod a+x run.sh", "umask 077 && chmod 755 run.sh",
+    "chmod '+x' \"run.sh\"", "pip install 'x[y]' >/dev/null 2>&1 && chmod +x run.sh", "find . -name x -exec ls {} \\; && chmod +x run.sh", "ls;chmod +x run.sh", "chmod +x ru'n.s'h"])
+def test_a_permission_given_next_to_quotes_is_still_counted(tmp_path, run):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY --chmod=644 . .", "RUN " + run, 'CMD ["./run.sh"]'), "run.sh": SCRIPT}, executable=False)["field"]
+    assert (field["status"], field["value"]) == ("confirmed", "run.sh")
+
+
+@pytest.mark.parametrize("target, status", [("*", "candidate"), ("?start.sh", "candidate"), (".*.sh", "confirmed"), (".start.sh", "confirmed")])
+def test_a_wildcard_does_not_reach_a_hidden_file(tmp_path, target, status):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", f"RUN chmod +x {target}", 'CMD ["./.start.sh"]'), ".start.sh": SCRIPT}, executable=False)["field"]
+    assert field["status"] == status
 
 
 def test_an_image_can_take_the_permission_away(tmp_path):
