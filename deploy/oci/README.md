@@ -106,6 +106,7 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
 
 1. `sudo systemctl disable --now cpc-web`
 2. 환경 파일에서 `SERVER_GUARD_DB` 줄을 지우고 허용 목록을 되돌린다. 차단한 사람은 다시 넣지 않는다.
+   [봇 서버](bot.md)의 보고를 켰으면 `SERVER_GUARD_BOT_TOKEN_SHA256` 줄도 지우고(남겨도 웹은 켜지고 봇 창구만 꺼진다), 봇 서버 `/etc/cpc/bot.env`의 `CPC_BOT_API_TOKEN`과 `CPC_BOT_SERVICE_URL`을 **둘 다 비운 뒤** `sudo systemctl restart cpc-bot`을 한다.
 3. `sudo systemctl enable --now cpc-web` 뒤 `check.sh`를 돌리고 로그인해 본다.
 
 모두 다시 로그인해야 하고, MySQL에서 만든 계획과 작업 기록은 보이지 않는다. MySQL 접속 패키지가 없는 이전 판으로 되돌릴 때도 `SERVER_GUARD_DB` 줄부터 지운다. 남아 있으면 그 판이 켜지지 않고, `install.sh`는 환경 파일을 되돌리지 않는다.
@@ -113,6 +114,8 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
 **되돌리는 연습을 했으면** 실제로 바꿀 때는 빈 DB를 새로 준비해 「바꾸는 순서」를 처음부터 한다.
 
 이미 쓰던 MySQL로 돌아갈 때는 `sudo systemctl disable --now cpc-web`으로 멈춘 채 `SERVER_GUARD_DB` 줄을 다시 넣고 아래를 실행한 뒤 `sudo systemctl enable --now cpc-web`으로 켠다. 되돌린 동안 생긴 계획이 없어도 실행한다(그사이 차단한 사람의 옛 세션을 지운다).
+
+MySQL로 돌아가면 위에서 지운 웹의 해시 줄과 봇의 두 값도 다시 넣고 `cpc-web`, `cpc-bot`을 차례로 다시 켠다. 값을 남겨 두지 않았으면 [봇 서버](bot.md)의 2번에서 새로 만든다.
 
 ```bash
 sudo bash /opt/cpc/current/deploy/db.sh add-plans      # "sessions_cleared": true 가 나와야 한다
