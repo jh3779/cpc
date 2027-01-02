@@ -115,12 +115,14 @@ def test_a_failed_message_is_tried_again(team):
 class _Cloud:
     """통신량(날마다 MB)과 접속 기록을 돌려주는 가짜. `days[0]`이 가장 최근 하루다."""
 
-    def __init__(self, days=(0,) * 14, accessed_ago=None, fail=False):
-        self.days, self.accessed_ago, self.fail = days, accessed_ago, fail
+    def __init__(self, days=(0,) * 14, accessed_ago=None, fail=False, empty=None):
+        self.days, self.accessed_ago, self.fail, self.empty = days, accessed_ago, fail, empty
 
     def get_metric_statistics(self, *, MetricName, **_):
         if self.fail:
             raise RuntimeError("AccessDenied")
+        if MetricName == self.empty:
+            return {"Datapoints": []}
         share = 0.5 * 1024 * 1024                        # 받은 것과 보낸 것에 절반씩
         return {"Datapoints": [{"Timestamp": NOW - timedelta(days=i + 1), "Sum": mb * share} for i, mb in enumerate(self.days)]}
 
@@ -139,7 +141,8 @@ def test_the_latest_of_the_three_signals_is_when_it_was_used(days, accessed_ago,
     assert last_used(cloud, cloud, [_server(10)], NOW) == {"i-1": NOW - timedelta(days=used_days_ago)}
 
 
-@pytest.mark.parametrize("cloud", [_Cloud(fail=True), _Cloud(days=()), _Cloud(days=(0, 0))])
+@pytest.mark.parametrize("cloud", [_Cloud(fail=True), _Cloud(days=()), _Cloud(days=(0, 0)),
+                                   _Cloud(empty="NetworkIn"), _Cloud(empty="NetworkOut")])
 def test_what_cannot_be_read_is_not_called_idle(cloud):
     assert last_used(cloud, cloud, [_server(10)], NOW) == {"i-1": None}
 

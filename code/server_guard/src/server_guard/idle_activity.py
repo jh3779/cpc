@@ -22,16 +22,17 @@ _DAY = timedelta(days=1)
 
 
 def _network_used(cloudwatch: Any, instance_id: str, now: datetime) -> tuple[bool, datetime | None]:
-    """(읽었는가, 통신량이 기준 이상이었던 마지막 날의 끝). 최근 3일의 기록이 다 있어야 읽은 것으로 친다."""
+    """(읽었는가, 통신량이 기준 이상이었던 마지막 날의 끝). 받은 것과 보낸 것 모두 최근 3일의 기록이 있어야 읽은 것으로 친다."""
     totals: dict[datetime, float] = {}
     for metric in ("NetworkIn", "NetworkOut"):
         response = cloudwatch.get_metric_statistics(
             Namespace="AWS/EC2", MetricName=metric, Dimensions=[{"Name": "InstanceId", "Value": instance_id}],
             StartTime=now - LOOKBACK, EndTime=now, Period=int(_DAY.total_seconds()), Statistics=["Sum"])
-        for point in response.get("Datapoints", []):
+        points = response.get("Datapoints", [])
+        if sum(1 for point in points if point["Timestamp"] >= now - IDLE_FOR - timedelta(minutes=5)) < IDLE_FOR.days:
+            return False, None                            # 한쪽 기록이 비면 다른 쪽이 가려 조용해 보인다
+        for point in points:
             totals[point["Timestamp"]] = totals.get(point["Timestamp"], 0.0) + point["Sum"]
-    if sum(1 for started in totals if started >= now - IDLE_FOR - timedelta(minutes=5)) < IDLE_FOR.days:
-        return False, None
     busy = [started for started, total in totals.items() if total >= NETWORK_BYTES_PER_DAY]
     return True, min(max(busy) + _DAY, now) if busy else None
 
