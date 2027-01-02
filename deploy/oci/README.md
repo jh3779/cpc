@@ -104,7 +104,7 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
     --wait-for-state ACTIVE --wait-for-state FAILED --query 'data.[id,"lifecycle-state"]' && rm db.key in.json
   ```
 
-  `ACTIVE`가 나오면 DB의 개인 키는 OCI 인증서 서비스에만 남는다. `FAILED`가 나오면 1번부터 다시 한다. 결과를 못 보고 끊겼으면 콘솔의 인증서 목록부터 본다. 방금 등록한 것이 `ACTIVE`면 그것을 쓰고, 없으면 1번부터 다시 한다. **어느 쪽이든 먼저 적어 둔 폴더에서 `rm -f ca.key db.key in.json`으로 남은 개인 키를 지운다.** 도중에 그만둘 때도 같다.
+  `ACTIVE`가 나오면 DB의 개인 키는 OCI 인증서 서비스에만 남는다. `FAILED`가 나오면 1번부터 다시 한다. 결과를 못 보고 끊겼으면 콘솔의 인증서 목록부터 본다. 방금 등록한 것이 아직 만들어지는 중이면 `ACTIVE`나 `FAILED`로 바뀔 때까지 기다린다. `ACTIVE`면 그것을 쓰고, `FAILED`거나 목록에 없으면 1번부터 다시 한다. **어느 쪽이든 먼저 적어 둔 폴더에서 `rm -f ca.key db.key in.json`으로 남은 개인 키를 지운다.** 도중에 그만둘 때도 같다.
 
   이어서 콘솔에서 두 가지를 한다.
 
