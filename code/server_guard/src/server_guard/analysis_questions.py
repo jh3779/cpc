@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .analysis_result import (APP_SERVERS, CREATED_ENGINES, Item, can_be_created, check_analysis, checked, design_databases, field, merge_evidence, notice,
-                              refs_of, settle_static_port, user_evidence, values_of)
+                              only_for_development, refs_of, settle_static_port, user_evidence, values_of)
 
 UNKNOWN = "unknown"                                                       # 「모르겠음」이라는 답
 KINDS = ("web_app", "static_site", "function", "app")                     # 사용자가 고를 수 있는 종류
@@ -240,7 +240,7 @@ def _answer_need(service: Item, value: str, ref: str) -> None:
     found = design_databases(service)
     store = open_engine(service) \
         or next((store for store in found if value in values_of(store["engine"])), None) \
-        or next((store for store in stores if not values_of(store["engine"])), None)      # 종류를 모르던 DB가 있으면 답이 그 종류다
+        or next((store for store in stores if not values_of(store["engine"]) and not only_for_development(store)), None)      # 종류를 모르던 DB가 있으면 답이 그 종류다
     if store is None:
         last = max((int(store["datastore_id"].rpartition("-")[2]) for store in stores), default=0)
         store = {"datastore_id": f"{service['service_id']}/db-{last + 1:02d}", "engine": field("unknown", reason="not_found"),

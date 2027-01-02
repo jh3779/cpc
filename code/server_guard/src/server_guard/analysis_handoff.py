@@ -80,11 +80,11 @@ def _held(service: Item, result: Item) -> list[Item]:
         if question["required"] and question["target_id"].split("/")[0] == number and answers.get(question["question_id"], _UNKNOWN) == _UNKNOWN:
             reason = "answered_unknown" if question["question_id"] in answers else "question_unanswered"
             held.append({"service_id": number, "reason": reason, "question_id": question["question_id"]})
-    if open_engine(service) is not None:                                  # 만들 수 있는 후보가 있는 충돌은 종류가 정해져야 한다
+    if _kind(service) == "web_app" and open_engine(service) is not None:  # 만들 수 있는 후보가 있는 충돌은 종류가 정해져야 한다
         engine = next((question["question_id"] for question in result["questions"]
                        if question["target_id"] == number and question["field"] == "needs.db"), None)
-        if engine is None or not any(reason["question_id"] == engine for reason in held):
-            held.append({"service_id": number, "reason": "answered_unknown" if engine in answers else "db_engine_unresolved", "question_id": engine})
+        if engine not in answers and (engine is None or not any(reason["question_id"] == engine for reason in held)):   # 「모르겠음」이면 DB만 뺀다
+            held.append({"service_id": number, "reason": "db_engine_unresolved", "question_id": engine})
     asked = {(question["target_id"], question["field"]) for question in result["questions"]}
     if any(issue["required"] and issue["target_id"].split("/")[0] == number and issue["field"] not in ("role", "app_server", *DB_FIELDS)
            and (issue["target_id"], issue["field"]) not in asked for issue in result["validation"]):

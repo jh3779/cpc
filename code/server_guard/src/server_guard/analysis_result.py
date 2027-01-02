@@ -293,10 +293,10 @@ _COUNTED = ("confirmed", "candidate", "conflict")                        # ì¢…ë¥
 
 def design_databases(service: Item) -> list[Item]:
     return [store for store in service["datastores"] if store["engine"]["status"] in _COUNTED
-            and not set(values_of(store["engine"])) <= set(SIDE_ENGINES) and not _only_for_development(store)]
+            and not set(values_of(store["engine"])) <= set(SIDE_ENGINES) and not only_for_development(store)]
 
 
-def _only_for_development(store: Item) -> bool:
+def only_for_development(store: Item) -> bool:
     return bool(store["environments"]) and "production" not in store["environments"]
 
 
@@ -324,7 +324,7 @@ def _first_notices(service: Item) -> list[Item]:
     notices = []
     for store in service["datastores"]:
         names = set(values_of(store["engine"]))
-        if not names or _only_for_development(store):
+        if not names or only_for_development(store):
             continue
         if names <= set(EMBEDDED_ENGINES):
             if design_databases(service):

@@ -12,7 +12,7 @@ from server_guard.app_run import build_app
 from server_guard.deployer import prepare_deployment
 from server_guard.provision import DB_ENGINES
 from server_guard.webapp_flow import suggest_design
-from test_analysis_questions import APP, analysis, answered, issue, put, say, store, unsure, which
+from test_analysis_questions import APP, analysis, answered, clash, issue, put, say, store, unsure, which
 
 
 def sure(value):
@@ -270,7 +270,31 @@ def test_a_chosen_database_whose_kind_is_still_open_holds_the_design():
     [held] = to_design(made)["held"]
     assert (held["reason"], held["question_id"]) == ("question_unanswered", "svc-01:needs.db")
     unsure_too = put(first, chosen, {"question_id": "svc-01:needs.db", "value": "unknown", "revision": 3}, revision=3, validate=after)
-    assert [item["reason"] for item in to_design(unsure_too)["held"]] == ["answered_unknown"]
+    handed = to_design(unsure_too)
+    assert (handed["held"], handed["profile"]["needs"]["db_engine"]) == ([], "unknown")   # 「모르겠음」이면 DB만 뺀다(D-133)
+    assert "db_instance" not in resources(handed)
     quiet = put(first, chosen)                                            # 검증기가 종류를 묻는 문제를 주지 않아도 보류한다
     assert [(item["reason"], item["question_id"]) for item in to_design(quiet)["held"]] == [("db_engine_unresolved", None)]
     assert to_design(quiet, server_only=True)["held"] == []
+
+
+def test_a_conflicting_database_answered_unknown_leaves_only_the_database_out():
+    handed = to_design(answered(analysis(clash(1, "postgres", "mysql")), "unknown"))
+    assert (handed["held"], handed["profile"]["needs"]["db_engine"]) == ([], "unknown")
+    assert "db_instance" not in resources(handed)
+
+
+@pytest.mark.parametrize("role", ["static_site", "function"])
+def test_a_conflicting_database_does_not_hold_what_is_not_a_web_app(role):
+    made = say(unsure(clash(1, "postgres", "mysql")), role=role)
+    assert to_design(made)["held"] == []
+
+
+@pytest.mark.parametrize("environment", ["test", "development"])
+def test_the_answer_is_not_written_on_a_database_only_for_development(environment):
+    kept = {**store(1, "mysql", environments=[environment]), "engine": field("unknown", reason="not_found")}
+    handed = to_design(answered(analysis(kept), "postgres"))
+    first, new = handed["analysis"]["services"][0]["datastores"]
+    assert (first, new["datastore_id"], new["engine"]["value"]) == (kept, "svc-01/db-02", "postgres")
+    assert handed["analysis"]["services"][0]["design_datastore"]["value"] == "svc-01/db-02"
+    assert (handed["held"], handed["profile"]["needs"]["db_engine"]) == ([], "postgres")
