@@ -1,0 +1,21 @@
+{
+  "schema_version": "phase1-draft-1",
+  "analysis_id": "analysis-03",
+  "request": {
+    "analysis_id": "analysis-03",
+    "base_revision": 3,
+    "answers": [
+      {"question_id": "svc-01:role", "value": "app"},
+      {"question_id": "svc-01:app_server", "value": "elsewhere"},
+      {"question_id": "svc-01:needs.db", "value": "postgres"}
+    ]
+  },
+  "stored": {
+    "revision": 4,
+    "answers": [
+      {"question_id": "svc-01:role", "value": "app", "source": "user", "revision": 2},
+      {"question_id": "svc-01:app_server", "value": "elsewhere", "source": "user", "revision": 3},
+      {"question_id": "svc-01:needs.db", "value": "postgres", "source": "user", "revision": 4}
+    ]
+  }
+}
