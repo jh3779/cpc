@@ -180,12 +180,15 @@ class OrgCloud(ClaimingDeletePort):
     # ---- 백업 ----
     def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str:
         """만들어졌는지 모르는 요청은 이 연결에서 다시 보내지 않는다. 막 만든 스냅샷은 목록에 바로 보이지 않을 수 있어, 「안 보인다」는 만들어지지 않았다는 뜻이 아니다.
-        그 요청의 스냅샷이 목록에 나타나면 결과를 안 것이므로 새 백업을 받는다."""
+        그 요청의 스냅샷이 목록에 나타나면 결과를 안 것이다. 같은 요청이면 그 스냅샷을 돌려주고, 다른 요청이면 새로 만든다."""
         if volume_id in self._unsettled:
             lost = self._unsettled[volume_id]
-            if lost is None or all(s.tags.get(_REQUEST_TAG) != lost for s in self.list_snapshots(volume_id)):
+            made = next((s.id for s in self.list_snapshots(volume_id) if lost is not None and s.tags.get(_REQUEST_TAG) == lost), None)
+            if made is None:
                 raise CloudTimeout("backup_result_unknown")
             del self._unsettled[volume_id]
+            if (tags or {}).get(_REQUEST_TAG) == lost:
+                return made
 
         def create(cloud: Any, plan_tags: dict[str, str]) -> str:
             self._unsettled[volume_id] = plan_tags.get(_REQUEST_TAG)

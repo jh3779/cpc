@@ -263,6 +263,23 @@ def test_a_backup_that_shows_up_later_is_used_and_ends_the_wait():
     assert ensure_snapshot(o.cloud, o.vid, "bk-2") != sent[0]
 
 
+def test_a_backup_that_shows_up_between_two_looks_is_not_made_twice():
+    """실행기가 볼 때는 없었고, 기관 연결이 바로 뒤에 다시 볼 때 처음 나타난다."""
+    o, sent, looks = Backed(), [], []
+    make, see = o.w.fake.create_snapshot, o.w.fake.list_snapshots
+
+    def lost(*args):
+        sent.append(make(*args))
+        raise ConnectionResetError("x")
+
+    def late(*args):
+        looks.append(args)
+        return see(*args) if len(looks) > 2 else []
+    o.w.fake.create_snapshot, o.w.fake.list_snapshots = lost, late
+    assert ensure_snapshot(o.cloud, o.vid, "bk-1") == sent[0]
+    assert len(sent) == 1
+
+
 @pytest.mark.parametrize("refused", [AccessDenied("x"), NotPermitted("x")])
 def test_a_refused_backup_can_be_asked_for_again(refused):
     o = Backed()
