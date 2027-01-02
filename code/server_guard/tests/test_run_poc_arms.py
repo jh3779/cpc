@@ -56,8 +56,9 @@ BUDGET = {"case-max-calls": 3, "case-max-tokens": 1000, "case-max-cost": 0.5, "p
 
 
 def _once(tmp_path, **changed):
+    """사례 02는 규칙이 모든 칸을 정해 모델을 부르지 않는다. 모델을 부르는 01·04를 앞에 둔다."""
     options = {"out": tmp_path / "once", "model": "m", "max-calls": 9, "audit-log": tmp_path / "audit.jsonl"} | BUDGET | changed
-    return ["arm1", "--cases", "01", "02", "04", *(str(part) for name, value in options.items() for part in (f"--{name}", value))]
+    return ["arm1", "--cases", "01", "04", "02", *(str(part) for name, value in options.items() for part in (f"--{name}", value))]
 
 
 def _read(folder, name):
@@ -88,7 +89,7 @@ def test_the_environment_tool_is_connected(arms, ran, tmp_path):
     assert arms.main(["arm0", "--out", str(tmp_path), "--cases", "02"]) == 0
     fields = _read(tmp_path, "02_arm0.json")["fields"]
     assert (fields["env_names"]["status"], fields["env_names"]["value"]) == ("confirmed", ["DATABASE_URL", "REDIS_URL"])
-    assert (fields["db_candidates"]["status"], [each["value"] for each in fields["db_candidates"]["candidates"]]) == ("candidate", ["postgres", "redis"])
+    assert (fields["db_candidates"]["status"], [each["value"] for each in fields["db_candidates"]["candidates"]]) == ("confirmed", ["postgres", "redis"])
 
 
 @pytest.mark.parametrize("option", ["max-calls", "audit-log", "model", "out", *BUDGET])
@@ -105,10 +106,10 @@ def test_the_model_run_needs_every_option_filled(arms, ran, sent, tmp_path, opti
 
 def test_the_model_run_starts_from_the_rule_results_and_stops_at_the_cap(arms, ran, sent, tmp_path):
     assert arms.main(_once(tmp_path, **{"max-calls": 1})) == 1
-    assert ran == [(0, "01"), (0, "02"), (0, "04"), (1, "01"), (1, "02")]     # 상한 1회: 둘째 사례에서 멈추고 나머지는 돌리지 않는다
+    assert ran == [(0, "01"), (0, "04"), (0, "02"), (1, "01"), (1, "04")]     # 상한 1회: 둘째 사례에서 멈추고 나머지는 돌리지 않는다
     assert [(body["model"], body["max_output_tokens"]) for body in sent] == [("m", 4000)]
     assert "=== app/main.py ===\n1: import os" in sent[0]["input"][0]["content"]
-    rules, first, second = (_read(tmp_path / "once", name) for name in ("01_arm0.json", "01_arm1.json", "02_arm1.json"))
+    rules, first, second = (_read(tmp_path / "once", name) for name in ("01_arm0.json", "01_arm1.json", "04_arm1.json"))
     assert first["usage"]["calls"] == 1 and first["run_status"] == "success" and first["commit"] == rules["commit"]
     assert first["fields"]["entry"] == rules["fields"]["entry"] and rules["fields"]["build_tool"]["value"] == "pip"
     assert second["stop_reason"] == "calls" and [e["code"] for e in second["errors"]] == ["llm_call_cap"]
@@ -126,7 +127,7 @@ def test_a_budget_that_cannot_limit_anything_is_refused(arms, ran, sent, tmp_pat
 def test_every_case_gets_its_own_budget_and_the_cost_is_kept(arms, ran, sent, tmp_path, monkeypatch, capsys):
     chats, chat = [], arms.ResponsesChat
     monkeypatch.setattr(arms, "ResponsesChat", lambda *args, **options: chats.append(chat(*args, **options)) or chats[-1])
-    assert arms.main(_once(tmp_path)) == 0 and len(sent) == 3
+    assert arms.main(_once(tmp_path)) == 0 and len(sent) == 2                         # 01과 04. 02는 묻지 않는다
     budgets = [each.budget for each in chats]
     assert len({id(each) for each in budgets}) == 3
     assert {(b.max_calls, b.max_tokens, b.max_cost_usd, b.price_in, b.price_out) for b in budgets} == {(3, 1000, 0.5, 2.0, 8.0)}
@@ -160,8 +161,8 @@ def test_the_approved_total_wins_when_both_limits_are_reached(arms, ran, sent, b
 
 def test_a_case_that_used_its_budget_does_not_stop_the_next_case(arms, ran, sent, busy_once, tmp_path, capsys):
     """첫 사례의 요청이 실패하면 다시 보내려다 사례의 상한에 닿는다. 다음 사례는 새 예산으로 시작한다."""
-    assert arms.main(_once(tmp_path, **{"case-max-calls": 1})) == 0 and len(sent) == 3
-    first, second = (_read(tmp_path / "once", f"{case}_arm1.json") for case in ("01", "02"))
+    assert arms.main(_once(tmp_path, **{"case-max-calls": 1})) == 0 and len(sent) == 2
+    first, second = (_read(tmp_path / "once", f"{case}_arm1.json") for case in ("01", "04"))
     assert (first["stop_reason"], first["usage"]["calls"], first["usage"]["cost_usd"], first["errors"]) == ("calls", 1, None, [])
     assert second["run_status"] == "success" and second["stop_reason"] is None
     assert "사용량을 받지 못한 요청 1건" in capsys.readouterr().out

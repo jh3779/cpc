@@ -37,8 +37,8 @@ def _goes_nowhere(rule: dict[str, Any]) -> bool:
 class AwsIsolatedRestore(AwsTemps):
     """`content_check.IsolatedRestorePort`."""
 
-    def __init__(self, cloud: Any, network: CheckerNetwork, journal: CreationJournal, **clock: Any) -> None:
-        super().__init__(cloud, journal, **clock)
+    def __init__(self, cloud: Any, network: CheckerNetwork, journal: CreationJournal, **options: Any) -> None:
+        super().__init__(cloud, journal, **options)
         self._network = network
         self._nonces: dict[str, str] = {}
 
