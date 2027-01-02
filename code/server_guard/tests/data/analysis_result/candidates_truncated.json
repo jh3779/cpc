@@ -1,0 +1,19 @@
+{
+  "run_status": "partial_failure",
+  "errors": [{"code": "explore_limit", "target_type": "source", "target_id": "src-01", "module": "service_discovery", "path": null, "retryable": false}],
+  "coverage": {"truncated": true, "skipped": [{"source_id": "src-01", "path": "packages/legacy", "reason": "explore_limit"}]},
+  "evidence": [],
+  "services": [
+    {
+      "service_id": "svc-01",
+      "source_id": "src-01",
+      "service_path": ".",
+      "name": "shop",
+      "target": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "incomplete_scan"},
+      "role": {"status": "unknown", "value": null, "candidates": [], "evidence_refs": [], "reason": "incomplete_scan"},
+      "shared_paths": [],
+      "alias_refs": []
+    }
+  ],
+  "excluded": []
+}

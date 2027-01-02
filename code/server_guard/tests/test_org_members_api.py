@@ -32,7 +32,8 @@ def test_each_person_sees_only_their_own_memberships(members):
     login(a, members, A)
     login(b, members, B)
     assert a.get(PATH).json() == {"memberships": [
-        {"institution_id": "org", "institution_name": "가상 교육원", "member_id": "m1", "role": om.MANAGER, "team": None}]}
+        {"institution_id": "org", "institution_name": "가상 교육원", "member_id": "m1", "role": om.MANAGER,
+         "course": None, "team": None}]}
     assert b.get(PATH).json() == {"memberships": []}
 
 

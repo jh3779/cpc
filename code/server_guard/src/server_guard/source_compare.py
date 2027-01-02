@@ -7,8 +7,8 @@
 도중에 프로세스가 죽으면 의도 기록이 열린 채 남고 `recover_comparisons`가 정리를 잇는다."""
 from __future__ import annotations
 
+import re
 import time
-import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -26,6 +26,7 @@ COMPARES_PER_BACKUP, COMPARES_PER_DAY = 3, 15    # 스냅샷 생성 요청 수 �
 PAGES_PER_COMPARE, PAGES_PER_DAY = 20, 300       # `ListChangedBlocks` 요청 수 🟡
 _SNAPSHOT, _PAGE = "CreateSnapshot", "ListChangedBlocks"
 _POLL_SECONDS = 10
+_WORK = "compare-"                                # 뒤에 실행 번호가 붙는다. 검사 역할은 세션의 `check-run` 태그와 번호가 같은 차단 태그만 쓰고 지운다
 
 CHANGED, UNKNOWN, STALE, NO_FENCE, NO_AUDIT = "source_changed", "source_compare_unknown", "source_compare_stale", "source_fence_missing", "source_compare_unaudited"
 
@@ -100,9 +101,12 @@ class _Hold(Exception):
 
 
 @contextmanager
-def compared_source(port: SourceComparePort, ledger: Any, intents: Any, audit: Any, *, volume_id: str, backup_id: str, account: str, region: str,
+def compared_source(port: SourceComparePort, ledger: Any, intents: Any, audit: Any, *, run_id: str, volume_id: str, backup_id: str, account: str, region: str,
                     now: Callable[[], datetime], sleep: Callable[[float], None] = time.sleep) -> Iterator[SourceComparison]:
-    work_id = f"compare-{uuid.uuid4().hex}"
+    """`run_id`는 이 실행만의 번호(`uuid4().hex`)이고, `port`의 세션은 이 번호를 `check-run` 태그로 달고 있어야 한다."""
+    if not re.fullmatch(r"[0-9a-f]{32}", run_id):
+        raise ValueError("run_id는 uuid4().hex여야 한다")
+    work_id = _WORK + run_id
     with _volume_lease(intents, volume_id) as acquired:                # 삭제와 정리가 끝날 때까지 쥔다 — 그동안 같은 볼륨의 다른 대조와 복구가 차단 태그를 건드리지 않는다
         if not acquired or not _started(intents, work_id, volume_id):
             yield SourceComparison(volume_id, backup_id, UNKNOWN)
@@ -214,11 +218,19 @@ def _clean_up(port: SourceComparePort, intents: Any, work_id: str, volume_id: st
         return False
 
 
-def recover_comparisons(port: SourceComparePort, intents: Any) -> list[str]:
-    """중단된 대조의 정리를 잇는다(시작할 때와 정해진 간격으로). 아직 정리하지 못한 작업 ID를 돌려준다. 새로 만들지 않는다."""
+def recover_comparisons(port_for: Callable[[str, str], SourceComparePort], intents: Any) -> list[str]:
+    """중단된 대조의 정리를 잇는다(시작할 때와 정해진 간격으로). 아직 정리하지 못한 작업 ID를 돌려준다. 새로 만들지 않는다.
+    `port_for(run_id, volume_id)`는 중단된 그 실행의 번호를 단 세션으로 포트를 만든다. 다른 번호로는 차단 태그를 지울 수 없다."""
     left = []
     for entry in [e for e in intents.pending() if e["action"] == ACTION]:
         with _volume_lease(intents, entry["resource_id"]) as acquired:
-            if acquired and not _clean_up(port, intents, entry["request_id"], entry["resource_id"]):
-                left.append(entry["request_id"])
+            if not acquired:
+                continue
+            work_id, volume_id = entry["request_id"], entry["resource_id"]
+            try:
+                clean = _clean_up(port_for(work_id.removeprefix(_WORK), volume_id), intents, work_id, volume_id)
+            except CloudError:                                        # 세션을 얻지 못했다. 나머지 정리는 이어 간다
+                clean = False
+            if not clean:
+                left.append(work_id)
     return left

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
 
@@ -101,7 +102,7 @@ def _audit():
 
 
 def _compared(port, intents, ledger=None, audit=None, **kw):
-    args = {"volume_id": VOL, "backup_id": BACKUP, "account": "acct", "region": "r", "now": lambda: port.now, "sleep": port.sleep} | kw
+    args = {"run_id": uuid4().hex, "volume_id": VOL, "backup_id": BACKUP, "account": "acct", "region": "r", "now": lambda: port.now, "sleep": port.sleep} | kw
     return compared_source(port, ledger or InMemoryCompareLedger(), intents, audit or _audit(), **args)
 
 
@@ -264,11 +265,11 @@ def test_unfinished_cleanup_stays_open_blocks_the_next_compare_and_is_recovered(
     breakage(port)
     _hold(port, intents)
     work = [e["request_id"] for e in intents.pending()]
-    assert len(work) == 1 and recover_comparisons(port, intents) == work
+    assert len(work) == 1 and recover_comparisons(lambda run, volume: port, intents) == work
     port.calls.clear()
     assert _hold(port, intents) == "source_compare_unknown" and port.calls == []
     port.fail, port.unknown_creation = {}, False
-    assert recover_comparisons(port, DurableIntentLog(tmp_path / "intents.json")) == []
+    assert recover_comparisons(lambda run, volume: port, DurableIntentLog(tmp_path / "intents.json")) == []
     assert _clean(port, DurableIntentLog(tmp_path / "intents.json"))
 
 
@@ -317,7 +318,7 @@ def test_an_unusable_audit_log_means_no_paid_call(port, intents, error):
 
 def test_recovery_leaves_a_running_compare_alone(port, intents, tmp_path):
     with _compared(port, intents) as r:
-        assert recover_comparisons(port, DurableIntentLog(tmp_path / "intents.json")) == []
+        assert recover_comparisons(lambda run, volume: port, DurableIntentLog(tmp_path / "intents.json")) == []
         assert port.tag is not None and port.left() and r.hold(VOL, BACKUP, port.now) is None
 
 
@@ -329,13 +330,13 @@ def test_recovery_after_death_never_creates(port, intents, tmp_path, monkeypatch
     monkeypatch.undo()
     assert port.tag is not None and port.left()
     port.calls.clear()
-    assert recover_comparisons(port, DurableIntentLog(tmp_path / "intents.json")) == []
+    assert recover_comparisons(lambda run, volume: port, DurableIntentLog(tmp_path / "intents.json")) == []
     assert _clean(port, DurableIntentLog(tmp_path / "intents.json")) and not {"snapshot", "page", "set_fence"} & set(port.calls)
 
 
 def test_recovery_ignores_other_kinds_of_work(port, intents):
     intents.record("r1", "delete", VOL)
-    assert recover_comparisons(port, intents) == [] and port.calls == [] and len(intents.pending()) == 1
+    assert recover_comparisons(lambda run, volume: port, intents) == [] and port.calls == [] and len(intents.pending()) == 1
 
 
 @pytest.mark.parametrize("volume_left", [True, False])
@@ -350,4 +351,27 @@ def test_the_delete_recovery_leaves_a_compare_for_its_own_recovery(port, intents
     if volume_left:
         cloud._resources[VOL] = Resource(VOL, {"env": "test"}, START, kind="volume")
     assert resume(cloud, Ledger(), again, audit) == {} and audit.entries == []
-    assert recover_comparisons(port, again) == [] and _clean(port, again)
+    assert recover_comparisons(lambda run, volume: port, again) == [] and _clean(port, again)
+
+
+def test_recovery_asks_for_a_port_of_the_interrupted_run(port, intents, tmp_path):
+    """차단 태그는 그 실행의 세션만 지울 수 있다. 세션 하나를 얻지 못해도 나머지는 정리한다."""
+    ours, other = uuid4().hex, uuid4().hex
+    intents.record(f"compare-{other}", "source_compare", "vol-other")
+    intents.record(f"compare-{ours}", "source_compare", VOL)
+    asked = []
+
+    def port_for(run, volume):
+        asked.append((run, volume))
+        if run == other:
+            raise CloudTimeout("x")
+        return port
+    assert recover_comparisons(port_for, intents) == [f"compare-{other}"] and asked == [(other, "vol-other"), (ours, VOL)]
+    assert [e["request_id"] for e in intents.pending()] == [f"compare-{other}"]
+
+
+@pytest.mark.parametrize("run_id", ["", "x", "A" * 32, "a" * 31, "a" * 32 + "\n"])
+def test_a_run_id_that_is_not_ours_is_refused_before_any_call(port, intents, run_id):
+    with pytest.raises(ValueError), _compared(port, intents, run_id=run_id):
+        pass
+    assert port.calls == [] and intents.pending() == []

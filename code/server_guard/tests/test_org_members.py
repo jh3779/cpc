@@ -74,9 +74,10 @@ def test_memberships_show_each_institution_role_and_team(db, store):  # noqa: F8
     _member(db, "gone", 3, om.STUDENT, status="inactive")
     _member(db, "legacy", 4, "member")
     assert store.memberships(1) == [
-        {"institution_id": "org", "institution_name": "org 학원", "member_id": "lead", "role": om.STUDENT,
+        {"institution_id": "org", "institution_name": "org 학원", "member_id": "lead", "role": om.STUDENT, "course": None,
          "team": {"team_id": "t1", "name": "t1 팀", "course_id": None, "is_admin": True, "is_approver": True}},
-        {"institution_id": "other", "institution_name": "other 학원", "member_id": "boss", "role": om.MANAGER, "team": None}]
+        {"institution_id": "other", "institution_name": "other 학원", "member_id": "boss", "role": om.MANAGER,
+         "course": None, "team": None}]
     assert store.memberships(2)[0]["team"] is None
     assert store.memberships(3) == [] and store.memberships(4) == [] and store.memberships(99) == []
 
