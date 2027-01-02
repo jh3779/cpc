@@ -69,9 +69,12 @@ journalctl -u cpc-bot -n 20 --no-pager
 2. 2번의 명령을 다시 실행해 새 자격을 만든다. 출력된 해시를 웹 서버의 해시 설정에 쉼표로 더하고 `cpc-web`을 다시 켠다.
 3. 봇 서버에서 `sudo systemctl restart cpc-bot`
 4. 웹 서버에서 옛 해시를 지우고 **`cpc-web`을 한 번 더 다시 켠다**(다시 켜기 전에는 옛 자격이 통한다).
-5. 새 자격이 접수되는지: `sudo systemctl restart cpc-bot` 뒤 `journalctl -u cpc-bot --since "1 minute ago"`에 「웹 서버에 살아 있음을 보고합니다」가 **보여야** 한다.
-   이 줄은 보고가 HTTP 200을 받았을 때만 남는다. 거절 메시지가 없다는 것만으로는 확인이 아니다.
-6. 옛 자격이 거절되는지: 아래가 `401`을 출력해야 한다. 자격은 파일에서 읽고 명령의 인수로 넘기지 않는다.
+5. 새 자격이 접수되는지: `sudo systemctl restart cpc-bot`을 하고, **이번에 켠 봇의 로그만** 본다.
+   `journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show cpc-bot -p InvocationID --value)"`
+   「웹 서버에 살아 있음을 보고합니다」가 **보여야** 한다(몇 초 걸린다). 이 줄은 보고가 HTTP 200을 받았을 때만 남는다.
+   `--since`처럼 시간으로 고르면 4번 전에 켠 봇의 줄이 함께 보일 수 있다. 거절 메시지가 없다는 것만으로도 확인이 아니다.
+6. 옛 자격이 거절되는지: 아래가 `401`을 출력해야 한다. `403`은 자격을 보기 전에 막힌 것이라 확인이 아니다. 같은 명령을 4번 앞에서 실행하면 `200`이 나온다.
+   자격은 파일에서 읽고 명령의 인수로 넘기지 않는다.
 
 ```bash
 sudo python3.12 - <<'PY'
@@ -83,7 +86,8 @@ if url.scheme != "https":
     raise SystemExit("서비스 주소는 https여야 합니다")
 connection = http.client.HTTPSConnection(url.netloc, timeout=10)          # 다른 주소로 가라는 응답은 따라가지 않는다
 connection.request("POST", url.path.rstrip("/") + "/bot/heartbeat", body=b"{}", headers={
-    "Authorization": "Bearer " + env["CPC_BOT_API_TOKEN"], "Content-Type": "application/json", "User-Agent": "cpc-discord-bot"})
+    "Authorization": "Bearer " + env["CPC_BOT_API_TOKEN"], "Origin": f"{url.scheme}://{url.netloc}",    # 봇이 보내는 것과 같다
+    "Content-Type": "application/json", "User-Agent": "cpc-discord-bot"})
 print(connection.getresponse().status)
 PY
 ```
