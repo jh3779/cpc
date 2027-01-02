@@ -150,8 +150,7 @@ class OrgTeams:
             enrollment = _enrollment_of(tx, member_id)
             if enrollment is not None and enrollment["course_id"] == course_id and \
                     enrollment["admin_enrollment_id"] == enrollment["enrollment_id"]:
-                if tx.all("SELECT enrollment_id FROM enrollments WHERE team_id = ? AND active_member_id IS NOT NULL "
-                          "AND enrollment_id <> ?", (enrollment["team_id"], enrollment["enrollment_id"])):
+                if _others(tx, enrollment):
                     raise Refused(409, "팀장은 바로 제외할 수 없어요. 새 팀장을 등록하면서 함께 제외해 주세요.")
                 raise Refused(409, "팀에 혼자 있는 팀장은 아직 제외할 수 없어요.")
             nonlocal membership_id
@@ -166,19 +165,24 @@ class OrgTeams:
         return self._change("student_removed", institution_id, github_id, work, saved)
 
     def readmit(self, institution_id: str, course_id: str, member_id: str, *, github_id: int) -> dict[str, Any]:
-        """제외한 교육생이 초대 링크로 다시 가입할 수 있게 한다. 바로 가입되지는 않는다."""
+        """제외한 교육생이 초대 링크로 다시 가입할 수 있게 하고 막았던 이름을 연다. 바로 가입되지는 않는다."""
         closed: list[str] = []
 
         def work(tx: Transaction, who: dict[str, str]) -> tuple[dict[str, Any], dict[str, Any]]:
             course_of(tx, institution_id, course_id)
-            closed[:] = [row["course_membership_id"] for row in tx.all(
-                "SELECT course_membership_id FROM course_memberships WHERE course_id = ? AND member_id = ? "
-                "AND left_at IS NOT NULL AND readmitted_at IS NULL", (course_id, member_id))]
+            rows = tx.all("SELECT course_membership_id, roster_entry_id FROM course_memberships WHERE course_id = ? "
+                          "AND member_id = ? AND left_at IS NOT NULL AND readmitted_at IS NULL", (course_id, member_id))
+            closed[:] = [row["course_membership_id"] for row in rows]
             if not closed:
                 raise Refused(404, "제외된 교육생이 아니에요.")
             for membership_id in closed:
                 tx.execute("UPDATE course_memberships SET readmitted_at = ? WHERE course_membership_id = ?",
                            (timestamp(self._now()), membership_id))
+            # 이름도 다시 연다. 그 이름을 이어 쓴 다른 사람도 제외돼 있으면 막힌 채로 둔다
+            for entry in {row["roster_entry_id"] for row in rows}:
+                if not tx.all("SELECT course_membership_id FROM course_memberships WHERE roster_entry_id = ? "
+                              "AND left_at IS NOT NULL AND readmitted_at IS NULL", (entry,)):
+                    tx.execute("UPDATE course_roster SET closed_at = NULL WHERE roster_entry_id = ?", (entry,))
             return {"member_id": member_id, "readmitted": True}, {"course_id": course_id, "member_id": member_id}
 
         def saved(_: dict[str, Any]) -> bool | None:
@@ -199,10 +203,12 @@ class OrgTeams:
             tx.execute("UPDATE teams SET approver_set_version = approver_set_version + 1 WHERE team_id = ?", (enrollment["team_id"],))
 
     def _current_enrollment(self, tx: Transaction, member_id: str, course_id: str) -> dict[str, Any] | None:
-        """지금 이 과정에서 속한 팀. 앞 과정의 팀에 남은 소속은 여기서 비운다."""
+        """지금 이 과정에서 속한 팀. 앞 과정의 팀에 남은 소속은 여기서 비운다. 그 팀에 남은 사람이 있는 팀장은 비우지 않는다."""
         current = _enrollment_of(tx, member_id)
         if current is None or current["course_id"] == course_id:
             return current
+        if current["admin_enrollment_id"] == current["enrollment_id"] and _others(tx, current):
+            raise Refused(409, "앞 과정의 팀에서 팀장이에요. 그 팀의 새 팀장을 먼저 등록해 주세요.")
         self._leave(tx, current)
         return None
 
@@ -277,6 +283,12 @@ def _student(tx: Transaction, institution_id: str, course_id: str, member_id: st
     course = current_course(tx, member_id)
     if course is None or course["course_id"] != course_id:
         raise Refused(409, _NOT_IN_COURSE)
+
+
+def _others(tx: Transaction, enrollment: dict[str, Any]) -> bool:
+    """그 팀에 이 사람 말고 남은 팀원이 있는가."""
+    return bool(tx.all("SELECT enrollment_id FROM enrollments WHERE team_id = ? AND active_member_id IS NOT NULL "
+                       "AND enrollment_id <> ?", (enrollment["team_id"], enrollment["enrollment_id"])))
 
 
 def _enrollment_of(tx: Transaction, member_id: str) -> dict[str, Any] | None:

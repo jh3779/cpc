@@ -203,7 +203,7 @@ def test_a_removed_student_loses_the_team_and_the_name(teams, db, log):  # noqa:
     assert store.readmit("org", "c1", who["lee"], github_id=BOSS) == {"member_id": who["lee"], "readmitted": True}
     _refused(404, lambda: store.readmit("org", "c1", who["lee"], github_id=BOSS))
     assert course_store.students("org", "c1")["removed"] == []
-    assert _join(course_store, invite, LEE, "이둘") == "invite_name"                             # 막힌 이름은 그대로다
+    assert _join(course_store, invite, LEE, "이둘") is None                                      # 이름도 다시 열린다
 
 
 def test_the_name_may_be_left_for_someone_else(teams):
@@ -310,7 +310,7 @@ def test_a_cap_change_that_lost_the_connection_is_not_claimed(teams, db, log, mo
     monkeypatch.setattr(caps.OrgAudit, "change", lost)
     assert command(*argv)[0] == 1
     written = FileAuditLog(log.path.parent / AUDIT_FILE, lambda: datetime.now(timezone.utc)).entries      # 명령이 쓴 파일
-    assert written[-1]["code"] == ("result_unknown" if after_commit else "cancelled")
+    assert written[-1]["code"] == "result_unknown"                                    # 값은 되돌아갈 수 있어 가릴 수 없다
 
 
 def test_a_member_of_another_team_is_not_made_leader(teams, db):  # noqa: F811
@@ -333,3 +333,26 @@ def test_a_member_who_is_not_an_active_student_of_the_course_is_refused(teams, d
         _run(db, "UPDATE members SET status = 'removed' WHERE member_id = ?", who["lee"])
     _refused(409, lambda: store.add("org", team, who["lee"], github_id=BOSS))
     assert _active(db, who["lee"]) is None
+
+
+def test_the_leader_of_an_earlier_team_with_members_left_is_not_taken_out_of_it(teams, db):  # noqa: F811
+    store, course_store, _, who = teams
+    old = _make(store, who["kim"])
+    store.add("org", old, who["lee"], github_id=BOSS)
+    _run(db, "UPDATE courses SET ends_on = '2027-01-03' WHERE course_id = 'c1'")
+    _, invite, _ = _link(course_store, "c2")
+    assert _join(course_store, invite, KIM, "김하나") is None
+    assert "앞 과정" in _refused(409, lambda: _make(store, who["kim"], "새 팀", "c2"))
+    assert _active(db, who["kim"]) == old and store.roster(old).admins == {str(KIM)}
+    store.change_admin("org", old, who["lee"], 1, github_id=BOSS)
+    assert _make(store, who["kim"], "새 팀", "c2") and store.roster(old).admins == {str(LEE)}
+
+
+def test_a_name_stays_closed_while_another_person_who_used_it_is_removed(teams, db):  # noqa: F811
+    store, course_store, invite, who = teams
+    store.remove_student("org", "c1", who["lee"], reuse_name=True, github_id=BOSS)
+    assert _join(course_store, invite, 99, "이둘") is None
+    second = _rows(db, "members", "github_id = 99")[0]["member_id"]
+    store.remove_student("org", "c1", second, github_id=BOSS)
+    store.readmit("org", "c1", who["lee"], github_id=BOSS)
+    assert _join(course_store, invite, LEE, "이둘") == "invite_name"

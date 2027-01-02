@@ -60,3 +60,19 @@ def test_only_the_manager_reaches_these_paths(joined, path, body):
     kim = browser()
     login(kim, gh, KIM)
     assert kim.post(path, json=body).status_code in (403, 404)
+
+
+def test_a_student_who_is_in_a_team_does_not_reach_these_paths(joined):
+    """팀이 생기면 서버 공통 검사를 지나므로, 각 경로가 담당 기관을 직접 확인해야 한다."""
+    gh, boss, who = joined
+    team = _post(boss, TEAMS, {"name": "1팀", "course_id": "c1", "admin_member_id": who["kim"]})["team_id"]
+    _post(boss, f"{TEAMS}/{team}/members", {"member_id": who["lee"]})
+    before = boss.get(f"{COURSE}/students").json()
+    kim = browser()
+    login(kim, gh, KIM)
+    for path, body in ((TEAMS, {"name": "2팀", "course_id": "c1", "admin_member_id": who["lee"]}),
+                       (f"{TEAMS}/{team}/members", {"member_id": who["lee"]}),
+                       (f"{TEAMS}/{team}/admin", {"new_admin_member_id": who["lee"], "admin_generation": 1}),
+                       (f"{COURSE}/students/{who['lee']}/remove", {}), (f"{COURSE}/students/{who['lee']}/readmit", {})):
+        assert kim.post(path, json=body).status_code == 404, path
+    assert boss.get(f"{COURSE}/students").json() == before

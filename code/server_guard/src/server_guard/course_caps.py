@@ -5,7 +5,7 @@
 
 `SERVER_GUARD_DB`와 `SERVER_GUARD_WEB_STATE_DIR`(감사 기록 폴더)가 필요하다. 가입과 같은 기관 행을 잠그고 바꾼다.
 - 과정의 상한은 30명에서 10명씩이다. 정원(`student_cap`)이 새 상한보다 크면 함께 낮춘다. 이미 가입한 교육생은 그대로다.
-- 과정 수를 세어 막는 일은 과정을 만들고 고치는 쪽(`course_settings`)이 한다. 여기서는 칸만 바꾼다.
+- 동시 과정 수는 칸만 바꾼다. 과정을 만들고 고칠 때 세어 막는 코드는 아직 없다.
 """
 from __future__ import annotations
 
@@ -50,6 +50,11 @@ def read(database: Database, institution_id: str, course_id: str | None) -> dict
         return institution if course_id is None else _course(tx, institution_id, course_id)
 
 
+def _cannot_tell(_: int) -> None:
+    """상한은 올렸다 내릴 수 있어, 지금 값으로는 끊긴 저장이 적혔는지 가릴 수 없다. 늘 `result_unknown`으로 남긴다."""
+    return None
+
+
 def set_member_cap(database: Database, audit: FileAuditLog, institution_id: str, course_id: str, cap: int) -> None:
     if cap < MEMBER_CAP or (cap - MEMBER_CAP) % CAP_STEP:
         raise Refused(f"과정의 인원 상한은 {MEMBER_CAP}명에서 {CAP_STEP}명씩이에요.")
@@ -63,14 +68,11 @@ def set_member_cap(database: Database, audit: FileAuditLog, institution_id: str,
         lowered = seats is not None and seats > cap
         tx.execute("UPDATE courses SET member_cap = ?, student_cap = ? WHERE course_id = ?",
                    (cap, cap if lowered else seats, course_id))
-        return course["member_cap"], {"actor_id": _SERVICE, "institution_id": institution_id, "course_id": course_id,
+        return cap, {"actor_id": _SERVICE, "institution_id": institution_id, "course_id": course_id,
                      "member_cap_before": course["member_cap"], "member_cap_after": cap,
                      **({"student_cap_before": seats, "student_cap_after": cap} if lowered else {})}
 
-    def saved(before: int) -> bool | None:      # 고치기 전 값이면 저장되지 않았다. 아니면 누가 바꿨는지 모른다
-        return False if read(database, institution_id, course_id)["member_cap"] == before else None
-
-    OrgAudit(database, audit).change("member_cap_changed", work, saved, unknown=_UNKNOWN)
+    OrgAudit(database, audit).change("member_cap_changed", work, _cannot_tell, unknown=_UNKNOWN)
 
 
 def set_course_cap(database: Database, audit: FileAuditLog, institution_id: str, cap: int) -> None:
@@ -82,12 +84,9 @@ def set_course_cap(database: Database, audit: FileAuditLog, institution_id: str,
         if before == cap:
             return cap, None
         tx.execute("UPDATE institutions SET course_cap = ? WHERE institution_id = ?", (cap, institution_id))
-        return before, {"actor_id": _SERVICE, "institution_id": institution_id, "course_cap_before": before, "course_cap_after": cap}
+        return cap, {"actor_id": _SERVICE, "institution_id": institution_id, "course_cap_before": before, "course_cap_after": cap}
 
-    def saved(before: int) -> bool | None:
-        return False if read(database, institution_id, None)["course_cap"] == before else None
-
-    OrgAudit(database, audit).change("course_cap_changed", work, saved, unknown=_UNKNOWN)
+    OrgAudit(database, audit).change("course_cap_changed", work, _cannot_tell, unknown=_UNKNOWN)
 
 
 def main(argv=None, env=None, *, ask=input) -> int:
