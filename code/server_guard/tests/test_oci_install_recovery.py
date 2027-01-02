@@ -34,6 +34,7 @@ SHIMS = {
     case "$*" in
       *https://*) if [ -e "$T/running" ] && [ "$(cat "$T/running")" != "$(cat "$T/noTLS" 2>/dev/null)" ]; then echo 200; else echo 000; fi;;
       *api/backend*) echo 401;;
+      *api/auth/login*) if [ -e "$T/nologin" ] && [ "$(cat "$T/running")" = "$(cat "$T/nologin")" ]; then echo 503; else echo 302; fi;;
       *) if [ -e "$T/running" ] && [ "$(cat "$T/running")" != "$(cat "$T/bad" 2>/dev/null)" ]; then echo 200; else echo 000; fi;; esac''',
     # running: 떠 있는 판. cut: 「신호:명령」 — 그 명령을 마친 직후 설치 스크립트에 신호를 한 번 보낸다. Ctrl-C(INT)는 돌던 명령에도 함께 간다
     # nosystemd: systemd에 닿지 못해 모든 명령이 실패한다. fail: 이 명령만 실패한다
@@ -135,6 +136,13 @@ def test_an_upgrade_and_a_failed_upgrade_leave_no_mark(upgraded):
     assert upgraded.is_settled_on(A)
     assert upgraded.install(B).returncode == 0
     assert upgraded.is_settled_on(B)
+
+
+def test_a_release_that_cannot_start_a_login_is_not_kept(upgraded):
+    (upgraded.state / "nologin").write_text(B)
+    done = upgraded.install(B)
+    assert done.returncode != 0 and "로그인 시작이 503" in done.stderr
+    assert upgraded.is_settled_on(A)
 
 
 @pytest.mark.parametrize("name, step", [*(("HUP", step) for step in CUTOVER), ("INT", "start cpc-web"), ("TERM", "start cpc-web")])
