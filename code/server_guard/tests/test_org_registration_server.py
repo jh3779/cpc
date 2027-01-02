@@ -101,6 +101,11 @@ def test_the_changes_are_recorded_next_to_the_login_database(site, broker, share
         _router(broker, shared)
 
 
+def test_without_a_place_for_the_record_the_server_says_which_setting_is_needed(site, broker, shared):  # noqa: F811
+    with pytest.raises(RuntimeError, match=wa.ENV_WEB_DB):
+        _router(broker, shared, **{wa.ENV_WEB_DB: ""})
+
+
 def test_a_record_that_cannot_be_written_stops_the_server(site, broker, shared):  # noqa: F811
     path = shared[2].parent / om.AUDIT_FILE
     path.parent.mkdir(exist_ok=True)

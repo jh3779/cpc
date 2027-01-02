@@ -62,9 +62,11 @@ def from_env(env: Mapping[str, str], *, auth: WebAuth, manages: Callable[[int, s
 
 
 def _audit_log(env: Mapping[str, str]) -> FileAuditLog:
-    """`org_members`의 등록 명령과 같은 파일이다. 로그인을 켠 서버에는 로그인 DB가 늘 있다."""
-    state = env.get(ENV_STATE_DIR, "").strip()
-    folder = Path(state).expanduser() if state else Path(env[ENV_WEB_DB].strip()).expanduser().parent
+    """`org_members`의 등록 명령과 같은 파일이다. 공용 DB만으로 켠 서버에는 로그인 DB 파일이 없을 수 있어, 둘 곳이 없으면 멈춘다."""
+    state, web = env.get(ENV_STATE_DIR, "").strip(), env.get(ENV_WEB_DB, "").strip()
+    if not state and not web:
+        raise RuntimeError(f"{ENV_BROKER}를 쓰려면 감사 기록을 둘 {ENV_WEB_DB}(로그인 DB 파일)나 {ENV_STATE_DIR}(폴더)가 필요하다")
+    folder = Path(state).expanduser() if state else Path(web).expanduser().parent
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     log = FileAuditLog(folder / AUDIT_FILE, lambda: datetime.now(timezone.utc))
     os.close(os.open(log.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600))     # 여는 것은 읽기만 본다. 쓸 수 없으면 첫 변경 때가 아니라 지금 멈춘다
