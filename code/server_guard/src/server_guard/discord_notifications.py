@@ -39,7 +39,7 @@ class ExpiryNotice:
     creator_discord_id: str | None = None
     # 글(`text`) 안에 적은 다른 멘션: 만든 사람의 다른 계정, 승인자, 관리자
     also_mention: tuple[str, ...] = ()
-    # 대시보드 링크 버튼의 이름. 있으면 `text`가 완성된 글이라 멘션과 주소를 덧붙이지 않는다
+    # 운영 화면 링크 버튼의 이름. 있으면 `text`가 완성된 글이라 멘션과 주소를 덧붙이지 않는다
     link_button: str | None = None
 
     def __post_init__(self) -> None:
@@ -56,7 +56,7 @@ class ExpiryNotice:
 
     @property
     def components(self) -> list[dict]:
-        """대시보드로 가는 링크 버튼. 누름이 서버로 오지 않아 서명 검사 없이 쓸 수 있다."""
+        """운영 화면으로 가는 링크 버튼. 누름이 서버로 오지 않아 서명 검사 없이 쓸 수 있다."""
         if self.link_button is None:
             return []
         return [{"type": 1, "components": [{"type": 2, "style": 5, "label": self.link_button, "url": self.dashboard_url}]}]
@@ -64,7 +64,7 @@ class ExpiryNotice:
     def render(self, notice_id: str) -> str:
         mention = f"<@{self.creator_discord_id}> " if self.creator_discord_id else ""
         content = (f"{self.text}\n-# 알림 ID: {notice_id}" if self.link_button is not None
-                   else f"{mention}{self.text}\n대시보드: {self.dashboard_url}\n알림 ID: {notice_id}")
+                   else f"{mention}{self.text}\n운영 화면: {self.dashboard_url}\n알림 ID: {notice_id}")
         if len(content) > MAX_CONTENT:
             raise ValueError("Discord 알림이 메시지 길이 한도를 넘었습니다")
         return content

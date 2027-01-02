@@ -29,7 +29,7 @@ from .permit import PermitState
 
 _LINK_PLAN = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}")     # 운영 화면이 받는 계획 ID(`api._OPS_PLAN_ID`)
 _ICON = re.compile(r"<a?:[A-Za-z0-9_]{2,32}:[0-9]{15,20}>")       # Discord에 등록한 그림을 글에 넣는 모양
-_BUTTON = "대시보드에서 정리하기"
+_BUTTON = "운영 화면에서 정리하기"
 _UNKNOWN = "확인하지 못함"
 _NAME_MAX = 60
 _REGIONS = {"ap-northeast-2": "서울", "ap-southeast-2": "시드니", "asia-northeast3": "서울"}       # 없으면 리전 코드를 그대로 적는다
