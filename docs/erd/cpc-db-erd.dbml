@@ -1,4 +1,4 @@
-// CPC 공용 DB ERD — 표 44개, 외래 키 69개 (설계 단계, 구현 전)
+// CPC 공용 DB ERD — 표 45개, 외래 키 70개 (설계 단계, 구현 전)
 // D-128의 27개 표, D-139·D-141 추가분에 D-144(코드와 ERD 정합)·D-145(팀별 첫 연결 대기)를 반영했습니다. 팀 합의 미확인.
 // 새 표·칸의 이름은 DDL에서 바뀔 수 있습니다. 승인·허가·삭제 요청 표는 소유자 리뷰 뒤 확정합니다(D-131 ⑥).
 // 시각은 UTC ISO 8601 글자로 적었고 MySQL 자료형은 DDL에서 정합니다.
@@ -202,6 +202,19 @@ Table usage_events {
 
   indexes {
     (cloud_account_id, location, resource_kind, resource_id, event_type, occurred_at) [unique]
+  }
+}
+
+Table unread_kinds {
+  cloud_account_id text [not null]
+  location text [not null, note: '자원에 적는 위치와 같음, 전역 종류는 global']
+  resource_kind text [not null, note: '읽지 못한 자원 종류']
+  unread_since text [not null, note: '처음 읽지 못한 때, UTC ISO 8601']
+
+  Note: '지금 읽지 못하고 있는 자원 종류. 읽히면 행을 지움'
+
+  indexes {
+    (cloud_account_id, location, resource_kind) [pk]
   }
 }
 
@@ -578,6 +591,7 @@ Ref: bot_deliveries.alert_id < bot_buttons.alert_id
 Ref: bot_buttons.token < responses.token
 Ref: bot_deliveries.alert_id < responses.alert_id
 Ref: institutions.institution_id < cloud_accounts.institution_id
+Ref: cloud_accounts.cloud_account_id < unread_kinds.cloud_account_id
 Ref: institutions.institution_id < courses.institution_id
 Ref: institutions.institution_id < teams.institution_id
 Ref: courses.course_id < teams.course_id
