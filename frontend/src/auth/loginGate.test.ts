@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import type { AuthState } from './useAuth.ts'
+import { guestGate, memberGate } from './loginGate.ts'
+
+const user = { github_id: 1, login: 'example-user' }
+const loading: AuthState = { status: 'loading', enabled: false, user: null }
+const member: AuthState = { status: 'ready', enabled: true, user }
+const guest: AuthState = { status: 'ready', enabled: true, user: null }
+const noLogin: AuthState = { status: 'ready', enabled: false, user: null }
+const failed: AuthState = { status: 'error', enabled: false, user: null }
+
+test('홈은 로그인한 사람과 로그인을 쓰지 않는 서버에서만 보인다', () => {
+  assert.equal(memberGate(loading), 'wait')
+  assert.equal(memberGate(member), 'show')
+  assert.equal(memberGate(noLogin), 'show')
+  assert.equal(memberGate(guest), 'leave')
+  assert.equal(memberGate(failed), 'leave')
+})
+
+test('랜딩은 로그인한 사람만 홈으로 보낸다', () => {
+  assert.equal(guestGate(loading, ''), 'wait')
+  assert.equal(guestGate(member, ''), 'leave')
+  assert.equal(guestGate(noLogin, ''), 'show')
+  assert.equal(guestGate(guest, ''), 'show')
+  assert.equal(guestGate(failed, ''), 'show')
+})
+
+test('로그인·초대 안내가 있으면 로그인한 사람도 랜딩에 남는다', () => {
+  assert.equal(guestGate(member, '?login=invite_name'), 'show')
+  assert.equal(guestGate(member, '?other=1'), 'leave')
+})
