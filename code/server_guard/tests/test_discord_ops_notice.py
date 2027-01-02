@@ -100,8 +100,12 @@ def test_sends_once_without_mentions_or_buttons_and_reports():
     bot.tick()
     assert service.reports == []              # 전송 응답의 ID로는 보고하지 않는다
     bot.tick()
-    assert discord.posts == [{"content": "**[운영 변경] 서버 구성 검토**\n저장소: o/r\n"
-                                         "<https://ops.example.com/changes?notice=n1>",
+    assert discord.posts == [{"content": "### 🔧 배포한 뒤 코드가 바뀌었습니다: 서버 구성 확인 필요\n"
+                                         "📦 **저장소:** `o/r`\n\n"
+                                         "서버나 DB가 필요한지 분석한 결과가 앞서 확인한 코드와 달라졌습니다.\n"
+                                         "무엇이 달라졌는지 운영 화면에서 보고, 서버 구성을 바꿀지 정해 주세요.\n"
+                                         "이 알림 때문에 CPC가 서버를 바꾸지는 않습니다.\n"
+                                         "[운영 화면에서 확인하기](<https://ops.example.com/changes?notice=n1>)",
                               "allowed_mentions": {"parse": []}}]
     assert service.reports == [{"report_id": on.report_id_for("n1"), "notice_id": "n1",
                                 "channel_id": CHANNEL, "message_id": discord.messages[0]["id"]}]
@@ -395,3 +399,11 @@ def test_malformed_notices_are_skipped(change):
     clock, _, discord, sender = make({**notice("n1"), **change})
     started(clock, sender).tick()
     assert discord.posts == []
+
+
+@pytest.mark.parametrize("kind", list(on.KIND_TEXTS))
+def test_every_kind_keeps_the_notice_value_readable_from_the_message(kind):
+    url = "https://ops.example.com/changes?notice=n1"
+    text = on.OpsNotice("n1", kind, "o/r", url, datetime(2027, 1, 1, tzinfo=timezone.utc)).text()
+    assert on._notice_values(text) == {"n1"}
+    assert len(text) <= 2000

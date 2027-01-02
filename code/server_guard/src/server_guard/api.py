@@ -1904,3 +1904,11 @@ from . import org_registration_server  # noqa: E402
 
 if (_org_registration := org_registration_server.from_env(os.environ, auth=AUTH, manages=MANAGES_ORG)) is not None:
     app.include_router(_org_registration)
+
+
+# ---- Discord 봇 창구(`/api/bot/*`). 봇 자격의 해시와 공용 DB가 있을 때만 붙는다(`bot_api_server`) ----
+from . import bot_api_server  # noqa: E402
+
+if (_bot_api := bot_api_server.from_env(os.environ)) is not None:
+    PUBLIC_PATHS = PUBLIC_PATHS | bot_api_server.PUBLIC_PATHS          # 로그인 세션 대신 봇 자격으로 검사한다
+    app.include_router(_bot_api)

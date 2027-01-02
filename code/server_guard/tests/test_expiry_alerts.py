@@ -278,7 +278,7 @@ def test_sending_writes_what_the_unattended_basis_reads(seeded):
     channel.deliver(seeded, alert, NOW)
     assert channel.body == {
         "content": f"{alert.notice.text}\n-# 알림 ID: {alert.notice.notice_id}", "allowed_mentions": {"parse": [], "users": [DISCORD]},
-        "components": [{"type": 1, "components": [{"type": 2, "style": 5, "label": "대시보드에서 정리하기", "url": alert.notice.dashboard_url}]}]}
+        "components": [{"type": 1, "components": [{"type": 2, "style": 5, "label": "운영 화면에서 정리하기", "url": alert.notice.dashboard_url}]}]}
     with seeded.transaction() as tx:
         row, = tx.all("SELECT * FROM bot_deliveries")
     assert (row["state"], row["team_id"], row["resource_no"], row["response_gen"], row["link_version"], row["expires_on"]) == \

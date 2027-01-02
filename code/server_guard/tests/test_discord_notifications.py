@@ -91,7 +91,7 @@ def test_notice_delivered_and_survives_restart(setup_delivery, code):
     assert reopened.store.get(notice, destination) == record
     assert reopened.deliver(notice, destination) == record
     assert fake.calls == [("POST", f"/channels/{CHANNEL_ID}/messages", {
-        "content": "시험 자원이 오늘 만료됩니다.\n대시보드: https://example.invalid/resources/fake-resource\n알림 ID: notice-1",
+        "content": "시험 자원이 오늘 만료됩니다.\n운영 화면: https://example.invalid/resources/fake-resource\n알림 ID: notice-1",
         "allowed_mentions": {"parse": []},
     })]
 
