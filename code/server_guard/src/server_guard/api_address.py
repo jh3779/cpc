@@ -25,9 +25,11 @@ from .secret_values import redact_secrets
 RELATIVE, ABSOLUTE, UNRESOLVED = "relative", "absolute", "unresolved"
 _MAX_ADDRESS = 500                                               # 이보다 긴 것은 주소가 아니라 데이터로 본다
 _MAX_ARGUMENT = 1000                                             # 첫 번째 값을 살피는 글자 수. 호출이 겹겹이 든 파일에서 오래 걸리지 않게 한다
-_MARKS = {",": re.compile(r"[()\[\]{},]|(?<=[\w$])<"), "+": re.compile(r"[()\[\]{}+]")}
+_MARKS = {",": re.compile(r"[()\[\]{},]|(?<=[\w$.])<"), "+": re.compile(r"[()\[\]{}+]")}
 _MAX_TYPES = 500                                                 # `make<A, B>()`의 형식 목록을 살피는 글자 수
-_AFTER_TYPES = re.compile(r"\s*(?:[(),;:\]}|&\[.?=`]|$)")          # 형식 목록 뒤에 올 수 있는 것. 비교식이면 값이 온다
+_CLOSES = {"<": ">", "(": ")", "[": "]", "{": "}"}
+_TYPE_MARKS = re.compile(r"=>|>=|<=|&&|\|\||==|[-+*/%!]|[<>()\[\]{}]")      # 뒤의 연산자들은 형식에 나오지 않는다
+_AFTER_TYPES = re.compile(r"\s*(?:[(),;:\]}|&\[.?`]|=(?!=)|$)")          # 형식 목록 뒤에 올 수 있는 것. 비교식이면 값이 온다
 _STRING = re.compile(r""""((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'""")
 _PLAIN_ESCAPE = re.compile(r"""\\([/'"`\\$])""")
 _VARIABLE = re.compile(r"(?:[^\W\d]|\$)[\w$]*(?:\s*\??\.\s*[\w$]+)*")      # `id`, `config.api.url`, `import.meta.env?.VITE_API_URL`
@@ -97,13 +99,20 @@ def split(code: str, start: int, end: int, mark: str) -> Iterator[tuple[int, int
 
 
 def _types_end(code: str, at: int, end: int) -> int:
-    """`at`의 `<`로 시작한 형식 목록이 끝난 자리. 형식 목록이 아니면 `at` 그대로다."""
-    depth = 0
-    for mark in re.compile(r"[<>]").finditer(code, at, min(end, at + _MAX_TYPES)):
-        if mark.group() == ">" and code[mark.start() - 1] == "=":      # `() => void`
+    """`at`의 `<`로 시작한 형식 목록이 끝난 자리. 형식 목록이 아니면 `at` 그대로다.
+
+    `a<b, { ok: c >= 1 }`처럼 따로 쓴 비교식은 괄호의 짝이 맞지 않거나 형식에 없는 글자가 있어 가려진다.
+    """
+    waiting: list[str] = []
+    for mark in _TYPE_MARKS.finditer(code, at, min(end, at + _MAX_TYPES)):
+        sign = mark.group()
+        if sign == "=>":                                         # `() => void`
             continue
-        depth += 1 if mark.group() == "<" else -1
-        if not depth:
+        if sign in _CLOSES:
+            waiting.append(_CLOSES[sign])
+        elif not waiting or sign != waiting.pop():
+            return at
+        if not waiting:
             return mark.end() if _AFTER_TYPES.match(code, mark.end()) else at
     return at
 

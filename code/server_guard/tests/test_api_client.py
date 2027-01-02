@@ -48,7 +48,12 @@ def test_the_shared_address_is_put_in_front(text, expected):
     ('axios("/orders", { baseURL: "/v2" })', "/v2/orders"),
     ('axios.post("/orders", makePayload<Order, Metadata>(), { baseURL: "/v2" })', "/v2/orders"),      # 형식 목록의 쉼표는 값을 나누지 않는다
     ('axios.post("/orders", data as Record<string, Map<A, () => B>>, { baseURL: "/v2" })', "/v2/orders"),
+    ('axios.post("/orders", make?.<A, B>(), { baseURL: "/v2" })', "/v2/orders"),
+    ('axios.post("/orders", make<{ a: A, b: [B, C] }, D>(), { baseURL: "/v2" })', "/v2/orders"),
     ('axios.post("/orders", a<b, { baseURL: "/v2" })', "/v2/orders"),     # 비교식이다
+    ('axios.post("/orders", a<b, { baseURL: "/v2", validateStatus: s => s >= 200 })', "/v2/orders"),
+    ('axios.post("/orders", a<b, { baseURL: "/v2", validateStatus: (s) => s>(1) })', "/v2/orders"),
+    ('axios.post("/orders", [a<b, c>d], { baseURL: "/v2" })', "/v2/orders"),
     ('axios.request({ url: "/orders", baseURL: "/v2", data: { baseURL: "/metadata" } })', "/v2/orders"),
 ])
 def test_only_the_request_settings_change_the_shared_address(text, value):
