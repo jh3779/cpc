@@ -89,10 +89,10 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
   openssl req -new -newkey rsa:2048 -nodes -sha256 -config c.cnf -subj "/CN=$H" -keyout db.key -out db.csr
   openssl x509 -req -sha256 -days 365 -in db.csr -CA ca.pem -CAkey ca.key -set_serial "0x$(openssl rand -hex 15)" \
     -extfile c.cnf -extensions db -out db.pem
-  rm ca.key; openssl verify -CAfile ca.pem db.pem && openssl x509 -in ca.pem -noout -enddate -fingerprint -sha256
+  rm ca.key; openssl verify -CAfile ca.pem db.pem && openssl x509 -in ca.pem -noout -enddate -fingerprint -sha256; pwd
   ```
 
-  `db.pem: OK`가 나와야 한다. CA의 만료일과 지문을 적어 둔다.
+  `db.pem: OK`가 나와야 한다. CA의 만료일과 지문, 마지막 줄의 폴더 경로를 적어 둔다.
 
   **2. OCI에 등록하고 DB에 넣는다.** 같은 터미널에서 이어서 한다. OCI CLI에 로그인돼 있어야 한다. 개인 키가 명령줄에 남지 않도록 파일로 넘긴다.
 
@@ -100,11 +100,13 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
   C='<구획 OCID>' python3 -c 'import json, os
   r = lambda n: open(n).read()
   json.dump({"compartmentId": os.environ["C"], "certificatePem": r("db.pem"), "certChainPem": r("ca.pem"), "privateKeyPem": r("db.key")}, open("in.json", "w"))'
-  oci certs-mgmt certificate create-by-importing-config --name "cpc-db-$(date +%Y%m%d)" --from-json file://in.json \
+  oci certs-mgmt certificate create-by-importing-config --name "cpc-db-$(date +%Y%m%d-%H%M%S)" --from-json file://in.json \
     --wait-for-state ACTIVE --wait-for-state FAILED --query 'data.[id,"lifecycle-state"]' && rm db.key in.json
   ```
 
-  `ACTIVE`가 나오면 DB의 개인 키는 OCI 인증서 서비스에만 남는다. `FAILED`가 나오면 1번부터 다시 한다. 이어서 콘솔에서 두 가지를 한다.
+  `ACTIVE`가 나오면 DB의 개인 키는 OCI 인증서 서비스에만 남는다. `FAILED`가 나오면 1번부터 다시 한다. 결과를 못 보고 끊겼으면 콘솔의 인증서 목록부터 본다. 방금 등록한 것이 `ACTIVE`면 그것을 쓰고, 없으면 1번부터 다시 한다. **어느 쪽이든 먼저 적어 둔 폴더에서 `rm -f ca.key db.key in.json`으로 남은 개인 키를 지운다.** 도중에 그만둘 때도 같다.
+
+  이어서 콘솔에서 두 가지를 한다.
 
   - **DB가 인증서를 읽을 권한**: 정책에 아래 한 줄을 넣는다([OCI 문서](https://docs.oracle.com/en-us/iaas/mysql-database/doc/mandatory-policies-permissions.html)).
 
@@ -117,14 +119,25 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
   **3. 웹 서버에서 확인하고 CA를 둔다.** `ca.pem`을 웹 서버로 옮기고, DB가 다시 Active가 된 뒤 그 폴더에서 한다. 비밀번호는 쓰지 않는다.
 
   ```bash
-  H='<DB 상세 화면에 나온 접속 주소(호스트 이름)>'; openssl x509 -in ca.pem -noout -fingerprint -sha256
-  openssl s_client -starttls mysql -connect "$H:3306" -CAfile ca.pem -verify_hostname "$H" -verify_return_error </dev/null 2>/dev/null |
-    grep 'Verify return code: 0 (ok)' && sudo install -D -b -o root -g root -m 0644 ca.pem /etc/cpc/mysql-ca.pem && echo "저장함"
+  H='<DB 상세 화면에 나온 접속 주소(호스트 이름)>'; F='<1번에서 적어 둔 지문>'
+  same() { local g; g=$(openssl x509 -in ca.pem -noout -fingerprint -sha256) && [ "$(grep -c BEGIN ca.pem)" = 1 ] &&
+    [ "${g#*=}" = "${F#*=}" ] || { echo "적어 둔 지문과 다름"; return 1; }; }
+  tls() { local o; o=$(openssl s_client -starttls mysql -connect "$H:3306" -CAfile ca.pem -verify_hostname "$H" -verify_return_error </dev/null 2>/dev/null) &&
+    grep -qxF "Verified peername: $H" <<< "$o" && grep -qF 'Verify return code: 0 (ok)' <<< "$o" || { echo "DB 인증서 확인 실패"; return 1; }; }
+  same && tls && sudo install -D -b -o root -g root -m 0644 ca.pem /etc/cpc/mysql-ca.pem && echo "저장함"
   ```
 
-  지문이 1번에서 적어 둔 것과 같고 「저장함」이 나와야 한다. 나오지 않으면 있던 CA 파일은 그대로 남는다.
+  「저장함」이 나와야 한다. 지문이 다르거나 접속 확인이 실패하면 있던 CA 파일은 그대로 남는다.
 
-  - **만료 전에 바꾼다.** 만료되면 웹이 DB에 접속하지 못해 로그인이 막힌다. 첫 인증서는 2028-01-02(일)까지다. 1번부터 새로 만들되, DB를 바꾸기 전에 웹 서버의 CA 파일에 새 CA를 이어 붙이고(`sudo tee -a /etc/cpc/mysql-ca.pem < ca.pem`) 웹을 다시 켠다. 그러면 옛 인증서와 새 인증서가 모두 통과한다. DB를 바꾼 뒤 3번을 하면 새 CA만 남는다. 웹을 한 번 더 다시 켠다.
+  - **만료 전에 바꾼다.** 만료되면 웹이 DB에 접속하지 못해 로그인이 막힌다. 첫 인증서는 2028-01-02(일)까지다. DB와 웹이 다시 켜지는 동안은 로그인이 잠시 안 된다.
+    1. 1번부터 새로 만들어 등록하되, DB의 인증서는 아직 바꾸지 않는다.
+    2. 새 `ca.pem`을 웹 서버로 옮긴다. 3번 명령을 마지막 줄만 빼고 실행한 뒤, 아래로 새 CA를 이어 붙이고 웹을 다시 켠다. 이제 옛 인증서와 새 인증서가 모두 통과한다.
+
+       ```bash
+       same && sudo tee -a /etc/cpc/mysql-ca.pem < ca.pem > /dev/null && echo "이어 붙임"
+       ```
+
+    3. 「이어 붙임」이 나왔을 때만 DB의 인증서를 바꾸고 3번을 한다. 새 CA만 남는다. 웹을 한 번 더 다시 켠다.
   - **DB를 다시 만들었으면** 접속 주소를 먼저 본다. 같으면 등록해 둔 인증서를 새 DB에 넣고, 다르면 1번부터 한다.
   - **되돌리려면** DB의 보안 인증서를 Service defined로 바꾼다. 그 인증서로는 웹이 접속하지 못하므로, 그동안은 SQLite를 쓴다.
 - **판**: 바꿀 판을 먼저 **SQLite 설정 그대로** 설치하고 2절의 확인을 마친다. 이 기능이 들어가기 전의 판에는 MySQL 접속 패키지가 없다.
