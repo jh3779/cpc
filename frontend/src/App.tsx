@@ -1,6 +1,8 @@
 import { Route, Routes } from 'react-router'
 import GuestOnly from './auth/GuestOnly'
 import RequireLogin from './auth/RequireLogin'
+import DeployFlow from './pages/DeployFlow/DeployFlow'
+import PreparePage from './pages/DeployFlow/Prepare/PreparePage'
 import LandingPage from './pages/Landing/LandingPage'
 import NotFoundPage from './pages/NotFound/NotFoundPage'
 import ProjectsPage from './pages/Projects/ProjectsPage'
@@ -14,6 +16,9 @@ function App() {
       </Route>
       <Route element={<RequireLogin />}>
         <Route path="projects" element={<ProjectsPage />} />
+        <Route path="new" element={<DeployFlow />}>
+          <Route index element={<PreparePage />} />
+        </Route>
       </Route>
       <Route path="*" element={<NotFoundPage />} />
     </Routes>
