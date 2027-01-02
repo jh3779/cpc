@@ -28,5 +28,9 @@ test('랜딩은 로그인한 사람만 홈으로 보낸다', () => {
 
 test('로그인·초대 안내가 있으면 로그인한 사람도 랜딩에 남는다', () => {
   assert.equal(guestGate(member, '?login=invite_name'), 'show')
-  assert.equal(guestGate(member, '?other=1'), 'leave')
+  assert.equal(guestGate(member, '?login=failed'), 'show')
+})
+
+test('보여 줄 안내가 없으면 로그인한 사람은 홈으로 간다', () => {
+  for (const search of ['?login=', '?login=unknown', '?other=1']) assert.equal(guestGate(member, search), 'leave', search)
 })

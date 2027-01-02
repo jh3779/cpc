@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
+import { checkLogin } from './checkLogin'
 import { AuthContext } from './useAuth'
 import type { AuthState } from './useAuth'
 import { getMe } from '../lib/serverGuardApi'
@@ -10,16 +11,7 @@ function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<MeResponse | null>(null)
   const [failed, setFailed] = useState(false)
 
-  useEffect(() => {
-    let ignore = false
-    getMe().then(
-      (value) => !ignore && setMe(value),
-      () => !ignore && setFailed(true),
-    )
-    return () => {
-      ignore = true
-    }
-  }, [])
+  useEffect(() => checkLogin(getMe, setMe, () => setFailed(true)), [])
 
   const value = useMemo<AuthState>(
     () => ({
