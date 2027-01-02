@@ -417,6 +417,16 @@ def test_a_name_kept_closed_can_be_opened_later(teams, db, log):  # noqa: F811
         store.reopen_name("org", "c1", entry, github_id=KIM)
 
 
+def test_a_name_of_another_institution_is_not_opened(teams, db):  # noqa: F811
+    store = teams[0]
+    with db.transaction() as tx:
+        tx.insert("course_roster", roster_entry_id="ros_far", course_id="far", name="박셋", name_key="박셋",
+                  created_at="2027-01-02T00:00:00+00:00", closed_at="2027-01-02T00:00:00+00:00")
+    with pytest.raises(CourseNotFound):
+        store.reopen_name("org", "far", "ros_far", github_id=BOSS)              # 담당이어도 다른 기관의 과정은 찾지 못한다
+    assert _rows(db, "course_roster", "roster_entry_id = 'ros_far'")[0]["closed_at"] is not None
+
+
 def test_an_opened_name_does_not_let_the_removed_account_back(teams, db):  # noqa: F811
     store, course_store, invite, who = teams
     store.remove_student("org", "c1", who["lee"], github_id=BOSS)
