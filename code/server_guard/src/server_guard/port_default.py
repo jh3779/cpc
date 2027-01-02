@@ -18,11 +18,11 @@ UNKNOWN = object()
 _UNDEFINED, _NAN = object(), object()                                # 자바스크립트의 값. null은 None이다
 _DEEPEST = 20                                                        # 괄호가 이보다 깊으면 모르는 식으로 둔다
 _CALL = re.compile(r"(Number|parseInt|Number\.parseInt|String|normalizePort)\s*\(")
-_READS = re.compile(r"process\.env(?:\??\.[A-Za-z_]\w*|\[[^\[\]]*\])")
+JS_ENVIRONMENT = re.compile(r"""process\.env(?:\??\.([A-Za-z_]\w*)|(?:\?\.)?\[\s*(?:["'`](\w+)["'`]|[A-Za-z_$][\w$]*)\s*\])""")      # 환경변수 읽기와 그 이름
 # `config.port`, `args.port`, `config.get("port")`처럼 다른 데서 가져온 값 하나
 _ELSEWHERE = re.compile(r"(?!(?:Math|NaN|Infinity|Number|String|parseInt|true|false)\b)[A-Za-z_$][\w$]*(?:\??\.[\w$]+|\[[^\[\]]*\]|\([^()]*\))*")
 _CONDITION = re.compile(r"(?<!\?)\?(?!\?|\.(?!\d))")                 # `a ? b : c`의 물음표. `??`와 `?.`은 아니다
-_DIGITS = re.compile(r"\s*(\d{1,15})(\s*)")                          # 더 긴 수는 자바스크립트에서 값이 달라질 수 있다
+_DIGITS = re.compile(r"[ \t\r\n]*([0-9]{1,15})[ \t\r\n]*")                       # 더 긴 수는 자바스크립트에서 값이 달라질 수 있다
 _WORD = re.compile(r"\s*(?!Infinity)[A-Za-z_]\w*\s*")
 
 
@@ -69,11 +69,19 @@ def python_value(node: ast.expr) -> Any:
                 break
         return value
     if isinstance(node, ast.Call) and reads_environment(node):
-        if any(isinstance(item, ast.Starred) for item in node.args) or any(item.arg is None for item in node.keywords):
+        if not _plain_read(node):
             return UNKNOWN
         default = given(node, 1, "default")
         return None if default is None else python_value(default)
     return UNKNOWN                                                   # `os.environ["PORT"]`는 없으면 오류가 난다
+
+
+def _plain_read(node: ast.Call) -> bool:
+    """이름을 글자나 변수로 적었고, 읽는 함수가 받는 인자만 넘겼는지. 아니면 기본값까지 가기 전에 멈출 수 있다."""
+    names = ["key", "default"][:len(node.args)] + [item.arg for item in node.keywords]
+    key = given(node, 0, "key")
+    literal = isinstance(key, ast.Constant) and isinstance(key.value, str)
+    return len(node.args) <= 2 and len(set(names)) == len(names) and set(names) <= {"key", "default"} and (literal or isinstance(key, ast.Name))
 
 
 def _is_int(node: ast.expr) -> bool:
@@ -122,11 +130,11 @@ def _js_operand(code: str, text: str, first: bool, depth: int) -> Any:
         _, start, end = arguments[0]
         value = _js_expression(inner[start:end], source[start:end], first, depth + 1)
         return {"Number": _to_number, "String": _to_string, "normalizePort": _normalized}.get(call.group(1), _parsed)(value)
-    if re.fullmatch(r"0|[1-9]\d{0,14}", code):
+    if re.fullmatch(r"0|[1-9][0-9]{0,14}", code):
         return int(code)
     if re.fullmatch(r"\"[^\"]*\"|'[^']*'|`[^`]*`", code) and "\\" not in text and "${" not in text:
         return text[1:-1]
-    if _READS.fullmatch(text):
+    if JS_ENVIRONMENT.fullmatch(text):
         return _UNDEFINED
     return {"undefined": _UNDEFINED, "null": None}.get(code, UNKNOWN)
 
@@ -177,9 +185,9 @@ def _parsed(value: Any) -> Any:
     if not isinstance(value, str):
         return _NAN if value is _UNDEFINED or value is None else value
     digits = _DIGITS.match(value)
-    if digits and not re.match(r"[\dxX]", value[digits.end(1):]):
+    if digits and not re.match(r"[0-9xX]", value[digits.end(1):]):
         return int(digits.group(1))
-    return _NAN if not value.strip() or re.match(r"\s*[A-Za-z_]", value) else UNKNOWN
+    return _NAN if not value.strip() or re.match(r"[ \t\r\n]*[^\s\ufeff0-9+-]", value) else UNKNOWN          # 숫자로 시작하지 않으면 NaN이다
 
 
 def _to_string(value: Any) -> Any:

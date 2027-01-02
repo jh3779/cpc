@@ -252,6 +252,13 @@ def test_a_permission_is_counted_only_in_a_shell_that_runs_it(tmp_path, shell, s
     assert field["status"] == status
 
 
+@pytest.mark.parametrize("run, status", [
+    ('["chmod", "0755", "/app/run.sh"]', "confirmed"), ('["/bin/sh", "-c", "chmod 0755 run.sh"]', "candidate"), ('["chmod", "0644", "run.sh"]', "candidate"), ("chmod 0755 run.sh", "candidate")])
+def test_a_command_run_without_the_shell_does_not_depend_on_it(tmp_path, run, status):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY --chmod=644 . .", 'SHELL ["/bin/bash", "-lc"]', "RUN " + run, 'CMD ["./run.sh"]'), "run.sh": SCRIPT}, executable=False)["field"]
+    assert field["status"] == status
+
+
 @pytest.mark.parametrize("target, status", [("*", "candidate"), ("?start.sh", "candidate"), (".*.sh", "confirmed"), (".start.sh", "confirmed")])
 def test_a_wildcard_does_not_reach_a_hidden_file(tmp_path, target, status):
     field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", f"RUN chmod +x {target}", 'CMD ["./.start.sh"]'), ".start.sh": SCRIPT}, executable=False)["field"]

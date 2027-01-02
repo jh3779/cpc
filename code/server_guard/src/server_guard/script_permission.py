@@ -73,7 +73,7 @@ def _granted(root: Path, instructions: list, script: Path, place: str, own: bool
                 flag = _FLAG.search(args)
                 bits = 0o755 if own else 0o644
                 bits = _changed(bits, flag.group(1)) if flag else bits
-        elif name == "RUN" and ("<<" in args or "chmod" in args and not _usual_shell(before)):      # 이어지는 줄에 적은 명령과 모르는 셸의 명령은 읽지 않는다
+        elif name == "RUN" and ("<<" in args or "chmod" in args and _run_words(args)[1] is None and not _usual_shell(before)):      # 이어지는 줄에 적은 명령과 모르는 셸의 명령은 읽지 않는다
             bits = 0
         elif name == "RUN" and "chmod" in args:
             for sure, mode in _chmods(args, _ImageFiles(root, before).workdir, place):
@@ -88,10 +88,15 @@ def _usual_shell(instructions: list) -> bool:
     return shell is None or _SHELL.fullmatch(" ".join(dockerfile_exec_form(shell) or [])) is not None
 
 
+def _run_words(args: str) -> tuple[str, list[str] | None]:
+    """`RUN`의 (앞에 붙은 옵션, 셸 없이 바로 실행하는 명령의 낱말들). 셸에 적은 명령이면 낱말은 None이다."""
+    flags = _RUN_FLAGS.match(args).group(0)
+    return flags, dockerfile_exec_form(args[len(flags):])
+
+
 def _chmods(args: str, workdir: str, place: str) -> Iterator[tuple[bool, str]]:
     """`RUN` 한 줄에서 `place`의 권한을 바꾸는 (반드시 그렇게 되는지, 값)들. 값을 모르면 비어 있다."""
-    flags = _RUN_FLAGS.match(args).group(0)
-    words = dockerfile_exec_form(args[len(flags):])
+    flags, words = _run_words(args)
     yield from _in_shell(args[len(flags):], workdir, place, "--mount" not in flags) if words is None else _in_command(words, workdir, place, "--mount" not in flags)
 
 

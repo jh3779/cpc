@@ -194,7 +194,9 @@ def test_a_later_fallback_does_not_hide_the_default(tmp_path, name, code):
 
 
 @pytest.mark.parametrize("value", ['int(os.environ["PORT"]) or 3000', 'int(os.environ["PORT"] or 3000)', 'int(os.environ.get("PORT")) or 3000', 'int(os.getenv("PORT", "")) or 3000',
-                                   'int(os.getenv("PORT", "x")) or 3000', 'int(os.getenv("PORT") or args.port or 3000)', 'int(os.getenv("PORT", args.port) or 3000)', 'int(os.getenv("PORT", "4000"), 8)'])
+                                   'int(os.getenv("PORT", "x")) or 3000', 'int(os.getenv("PORT") or args.port or 3000)', 'int(os.getenv("PORT", args.port) or 3000)', 'int(os.getenv("PORT", "4000"), 8)',
+                                   'int(os.getenv("PORT") or os.getenv(os.environ["PORT_NAME"], "4000"))', 'int(os.getenv(pick(), "4000"))', 'int(os.getenv("PORT", "4000", "x"))', 'int(os.getenv("PORT", fallback="1") or 3000)',
+                                   'int(os.getenv(5, "4000"))', 'int(os.getenv("PORT", key="PORT") or 3000)'])
 def test_a_fallback_that_is_not_reached_without_the_variable_is_not_a_default(tmp_path, value):
     """환경변수가 없으면 그 자리에서 오류가 나므로 3000을 쓰지 못한다."""
     _, port = _run(_repo(tmp_path, {"app.py": f"app.run(port={value})\n"}), _start("python", "app.py"))
@@ -207,7 +209,9 @@ def test_a_fallback_that_is_not_reached_without_the_variable_is_not_a_default(tm
     ("parseInt(process.env.PORT || '4000abc') || 3000", 4000), ("Number(process.env.PORT) ?? 4000", None), ("Number(process.env.PORT || '4000abc')", None), ("String(process.env.PORT) || 3000", None),
     ("process.env.PORT || pick() || 3000", None), ("process.env.PORT ?? '' ?? 3000", None), ("process.env.PORT || 04000", None), ("double(process.env.PORT || 4000)", None),
     ("process.env.PORT || config.port || 3000", None), ("parseInt(process.env.PORT || '4000', 8)", None), ("process.env.PORT || `${base}`", None),
-    ("process.env.PORT || (config.port || process.env.ALT || 3000)", None)])
+    ("process.env.PORT || (config.port || process.env.ALT || 3000)", None),
+    ("parseInt(process.env.PORT || '４０００/tcp', 10) || 3000", 3000), ("Number(process.env.PORT || '４０００')", None), ("process.env.PORT || '４０００'", None), ("parseInt(process.env.PORT || '/4000', 10) || 3000", 3000),
+    ("process.env[pick()] || 4000", None), ("process.env[names.web.port] || 4000", None), ("process.env[name] || 4000", 4000), ("process.env?.PORT || 4000", 4000), ("process.env?.['PORT'] || 4000", 4000)])
 def test_the_default_is_the_value_the_program_really_uses(tmp_path, value, used):
     _, port = _run(_repo(tmp_path, {"server.js": f"const PORT = {value};\napp.listen(PORT);\n"}), _start("node", "server.js"))
     assert [c["value"] for c in port["candidates"]] == ([] if used is None else [used])

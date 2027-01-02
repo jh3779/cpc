@@ -29,7 +29,7 @@ from typing import Any
 from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import is_link_or_reparse_point
 from .poc_fields import SKIPPED_DIRS, evidence, field
-from .port_default import environment_read, given, js_value, python_value, reads_environment
+from .port_default import JS_ENVIRONMENT, environment_read, given, js_value, python_value, reads_environment
 from .start_command import dockerfile_readings, program_argv
 
 MAX_SOURCE_FILES = 2000
@@ -39,7 +39,7 @@ _NODE_VALUE_OPTIONS = frozenset({"-r", "--require", "--import", "--loader", "--e
 _NODE_EVAL = frozenset({"-e", "--eval", "-p", "--print"})
 _C_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`', re.S)
 _PROFILE_OPTION = re.compile(r"(?:--|-D)spring\.profiles\.(?:active|include)=(.+)")
-_ONLY_ENVIRONMENT = re.compile(r"""(?:(?:Number|parseInt)\(\s*|\+)?process\.env(?:\.\w+|\[\s*["'`]\w+["'`]\s*\])\s*(?:(?:,\s*10\s*)?\))?(?:\s*(?:\|\||\?\?)\s*(?:\d+|"\d+"|'\d+'))?\s*(?:,\s*10\s*)?\)?""")
+_ONLY_ENVIRONMENT = re.compile(r"""(?:(?:Number|parseInt)\(\s*|\+)?process\.env(?:\??\.\w+|(?:\?\.)?\[\s*["'`]\w+["'`]\s*\])\s*(?:(?:,\s*10\s*)?\))?(?:\s*(?:\|\||\?\?)\s*(?:[0-9]+|"[0-9]+"|'[0-9]+'))?\s*(?:,\s*10\s*)?\)?""")
 _JS_GOES_ON = re.compile(r"\s*(?:\+(?!\+)|-(?!-)|!=|[|&?:.*/%<>=^(\[]|(?:in|instanceof)\b)")          # 다음 줄이 이것으로 시작하면 앞 줄에 이어진다. `++n`은 새 문장이다
 _JS_NOT_DONE = re.compile(r"(?:(?<!\+)\+|(?<!-)-|[|&?:.*/%<>=!~^(,]|\b(?:typeof|new|await|void|in|instanceof))\s*$")   # 앞 줄이 이것으로 끝나도 이어진다
 Finding = tuple[str, int | None, list[dict[str, Any]]]           # (literal|default|env|dynamic, 숫자, 근거)
@@ -373,7 +373,7 @@ def _unverified(item: dict[str, Any]) -> dict[str, Any]:
 # ---- 포트 ----
 def _number(value: str | int, kind: str, proof: list) -> Finding:
     text = str(value).strip()
-    if text.isdigit() and 0 < int(text) <= 65535:
+    if text.isascii() and text.isdigit() and 0 < int(text) <= 65535:
         return kind, int(text), proof
     return "dynamic", None, proof
 
@@ -743,7 +743,6 @@ def analyze_entry_port(service_root: str | Path, start_field: dict[str, Any]) ->
 # ---- 분석 결과 형식(`analysis_execution`)이 쓰는 것. 위의 판정은 바꾸지 않는다. ----
 command_shape = _command_shape
 mask_noise = _mask_noise
-_JS_ENVIRONMENT = re.compile(r"""process\.env(?:\.(\w+)|\[\s*["'`](\w+)["'`]\s*\])""")
 _PLACEHOLDER = re.compile(r"[=:]\s*[\"']?\$\{([^:}]+)(?::.*)?\}")
 
 
@@ -779,7 +778,7 @@ def port_sources(text: str, path: str, line: int, number: int | None = None) -> 
     else:
         for expression, original, at in _js_sites(text):
             if at == line and number in (None, _js_value(expression, original, [])[1]):
-                named = _JS_ENVIRONMENT.search(original)
+                named = JS_ENVIRONMENT.search(original)
                 found.append(((named.group(1) or named.group(2)) if named else None, line) if "process.env" in expression else None)
     return list(dict.fromkeys(found)) or [None]
 

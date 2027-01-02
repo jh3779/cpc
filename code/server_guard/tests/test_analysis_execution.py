@@ -96,6 +96,7 @@ def test_the_agreed_partial_failure_comes_out_when_a_file_is_too_large(tmp_path)
     ("app.listen(process.env.PORT || 3000);\n", "PORT", 1),
     ("const port = Number(process.env['WEB_PORT']) || 3000;\n\napp.listen(port);\n", "WEB_PORT", 1),
     ("const mode = process.env.MODE || 1; app.listen(process.env.PORT || 3000);\n", "PORT", 1),       # 한 줄에 다른 환경변수가 먼저 나온다
+    ("app.listen(process.env?.PORT || 3000);\n", "PORT", 1), ("app.listen(process.env?.['PORT'] || 3000);\n", "PORT", 1),
     ("app.listen(process.env[name] || 3000);\n", None, 1)])
 def test_a_node_default_names_the_variable_it_comes_from(tmp_path, code, name, line):
     result = _one(tmp_path, {"package.json": '{"scripts": {"start": "node server.js"}}', "server.js": code})
