@@ -154,6 +154,23 @@ def test_the_preflight_stops_when_a_login_row_cannot_be_written(tmp_path, switch
     assert (tmp_path / "cpc.db").read_bytes() == before
 
 
+def test_the_preflight_stops_when_a_session_cannot_be_marked_as_used(tmp_path, switched):
+    web, shared, settings = switched
+    migrate(shared, web)
+    with closing(sqlite3.connect(tmp_path / "cpc.db")) as source, source:
+        source.execute("CREATE TRIGGER refused BEFORE UPDATE OF last_seen_at ON sessions BEGIN SELECT RAISE(ABORT, 'refused'); END")
+    done = _preflight(tmp_path, **settings)
+    assert done.returncode != 0 and "공용 DB에 쓰지 못했다" in done.stderr
+
+
+def test_the_preflight_stops_on_a_broker_file_the_server_cannot_read(tmp_path, switched):
+    web, shared, settings = switched
+    migrate(shared, web)
+    done = _preflight(tmp_path, SERVER_GUARD_BROKER_IDENTITY=str(tmp_path / "missing.json"), **settings)
+    assert done.returncode != 0 and "SERVER_GUARD_BROKER_IDENTITY" in done.stderr
+    assert _preflight(tmp_path, SERVER_GUARD_BROKER_IDENTITY="", **settings).returncode == 0
+
+
 def test_the_preflight_loads_the_app_without_the_shared_db(tmp_path, switched):
     """앱을 불러오는 것만으로 공용 DB를 고치는 코드가 있다(끝난 과정의 가입 시도 지우기). 확인 단계에서는 주소를 주지 않는다."""
     script = (DEPLOY / "install.sh").read_text(encoding="utf-8")

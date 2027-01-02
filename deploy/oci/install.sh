@@ -138,6 +138,14 @@ shared = os.environ.pop("SERVER_GUARD_DB", "").strip()
 from server_guard import api
 if not api.AUTH.enabled or api.AUTH.public_origin != sys.argv[2]:
     sys.exit("로그인이 꺼져 있거나 공개 주소가 도메인과 다르다")
+# 기관 연결 등록은 공용 DB가 있을 때만 설정 파일을 읽으므로, 주소를 뺀 위의 불러오기로는 틀린 파일을 찾지 못한다
+broker = os.environ.get("SERVER_GUARD_BROKER_IDENTITY", "").strip()
+if shared and broker:
+    try:
+        from server_guard import broker_sts
+        broker_sts.load_broker_identity(broker)
+    except Exception as error:
+        sys.exit(f"SERVER_GUARD_BROKER_IDENTITY의 설정 파일을 읽지 못했다({type(error).__name__})")
 if shared:
     from server_guard.db import Database
     class Undo(Exception):
@@ -150,10 +158,12 @@ if shared:
                 tx.execute(f"INSERT INTO {table} SELECT * FROM {table} WHERE 1 = 0")
                 tx.execute(f"UPDATE {table} SET {column} = {column} WHERE 1 = 0")
                 tx.execute(f"DELETE FROM {table} WHERE 1 = 0")
-            # 로그인이 남기는 사용자와 세션은 실제로 써 본다(GitHub 번호는 양수라 -1은 겹치지 않는다)
+            # 로그인과 그 뒤 첫 요청이 쓰는 칸은 실제로 넣고 고쳐 본다(GitHub 번호는 양수라 -1은 겹치지 않는다)
             past = "1970-01-01T00:00:00+00:00"
-            tx.insert("users", github_id=-1, login="install-preflight", revoke_epoch=0, link_version=0)
-            tx.insert("sessions", token_hash="install-preflight", github_id=-1, expires_at=past, issued_at=past)
+            tx.insert("users", github_id=-1, login="install-preflight", first_seen=past, last_seen=past, revoke_epoch=0, link_version=0)
+            tx.execute("UPDATE users SET login = login, first_seen = first_seen, last_seen = last_seen WHERE github_id = ?", (-1,))
+            tx.insert("sessions", token_hash="install-preflight", github_id=-1, expires_at=past, issued_at=past, last_seen_at=past, revoke_epoch=0)
+            tx.execute("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?", (past, "install-preflight"))
             raise Undo      # 항상 되돌린다
     except Undo:
         pass
