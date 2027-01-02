@@ -1,0 +1,68 @@
+{
+  "run_status": "success",
+  "errors": [],
+  "coverage": {"truncated": false, "skipped": []},
+  "evidence": [
+    {
+      "evidence_id": "ev-c141ca7f28d0",
+      "source_id": "src-01",
+      "path": "backend/app/main.py",
+      "line_start": 3,
+      "line_end": 3,
+      "type": "server_object",
+      "key": "app"
+    },
+    {"evidence_id": "ev-eb4a5b9c1d41", "source_id": "src-01", "path": "frontend/package.json", "line_start": 6, "line_end": 6, "type": "build_command", "key": "scripts.build"},
+    {"evidence_id": "ev-92db72a210e9", "source_id": "src-01", "path": "package.json", "line_start": 5, "line_end": 5, "type": "delegating_script", "key": null},
+    {
+      "evidence_id": "ev-ad2b2b1ab69c",
+      "source_id": "src-01",
+      "path": "docker-compose.yml",
+      "line_start": 3,
+      "line_end": 3,
+      "type": "service_path_reference",
+      "key": null
+    }
+  ],
+  "services": [
+    {
+      "service_id": "svc-01",
+      "source_id": "src-01",
+      "service_path": "backend",
+      "name": "backend",
+      "target": {
+        "status": "candidate",
+        "value": null,
+        "candidates": [{"value": {"kind": "module", "name": "app.main:app"}, "evidence_refs": ["ev-c141ca7f28d0"]}],
+        "evidence_refs": [],
+        "reason": "server_code_only"
+      },
+      "role": {
+        "status": "candidate",
+        "value": null,
+        "candidates": [{"value": "backend_api", "evidence_refs": ["ev-c141ca7f28d0"]}],
+        "evidence_refs": [],
+        "reason": "needs_runtime_check"
+      },
+      "shared_paths": [{"path": "docker-compose.yml", "evidence_refs": ["ev-ad2b2b1ab69c"]}],
+      "alias_refs": []
+    },
+    {
+      "service_id": "svc-02",
+      "source_id": "src-01",
+      "service_path": "frontend",
+      "name": "frontend",
+      "target": {"status": "confirmed", "value": {"kind": "script", "name": "build"}, "candidates": [], "evidence_refs": ["ev-eb4a5b9c1d41"], "reason": null},
+      "role": {
+        "status": "candidate",
+        "value": null,
+        "candidates": [{"value": "static_web", "evidence_refs": ["ev-eb4a5b9c1d41"]}],
+        "evidence_refs": [],
+        "reason": "needs_runtime_check"
+      },
+      "shared_paths": [],
+      "alias_refs": ["ev-92db72a210e9"]
+    }
+  ],
+  "excluded": [{"source_id": "src-01", "path": "examples/demo", "reason": "example_path"}]
+}

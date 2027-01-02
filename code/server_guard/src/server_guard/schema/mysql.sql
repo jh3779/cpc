@@ -1,5 +1,5 @@
 -- CPC 공용 DB DDL (MySQL 8.4) — 초안, 운영에 실행하지 않음
--- 기준: docs/erd/cpc-db-erd.dbml (표 44개·외래 키 69개, D-144·D-145(팀 합의 미확인)·D-154). 빈 DB에 한 번 실행한다.
+-- 기준: docs/erd/cpc-db-erd.dbml (표 45개·외래 키 70개, D-144·D-145(팀 합의 미확인)·D-154). 빈 DB에 한 번 실행한다.
 -- 「소유자 리뷰 전」 표는 D-131 ⑥에 따라 확정하지 않았다. guard_* 4개는 지금 코드의 정의 그대로다.
 -- 시각은 UTC ISO 8601 글자다. 금액은 DECIMAL(18,8)이다.
 
@@ -228,6 +228,15 @@ CREATE TABLE usage_events (
   details MEDIUMTEXT,
   CONSTRAINT uq_usage_events_1 UNIQUE (cloud_account_id, location, resource_kind, resource_id, event_type, occurred_at),
   CONSTRAINT fk_usage_events_cloud_account_id FOREIGN KEY (cloud_account_id) REFERENCES cloud_accounts (cloud_account_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE unread_kinds (
+  cloud_account_id VARCHAR(64) NOT NULL,
+  location VARCHAR(64) NOT NULL,
+  resource_kind VARCHAR(32) NOT NULL,
+  unread_since VARCHAR(40) NOT NULL,
+  PRIMARY KEY (cloud_account_id, location, resource_kind),
+  CONSTRAINT fk_unread_kinds_cloud_account_id FOREIGN KEY (cloud_account_id) REFERENCES cloud_accounts (cloud_account_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE llm_usage_records (

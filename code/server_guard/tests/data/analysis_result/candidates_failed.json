@@ -1,0 +1,8 @@
+{
+  "run_status": "failure",
+  "errors": [{"code": "invalid_root", "target_type": "source", "target_id": "src-01", "module": "service_discovery", "path": null, "retryable": false}],
+  "coverage": {"truncated": false, "skipped": []},
+  "evidence": [],
+  "services": [],
+  "excluded": []
+}

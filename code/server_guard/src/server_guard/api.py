@@ -43,7 +43,7 @@ from .natural_language import Choice, Hint, Interpretation
 from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
 from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
 from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
-from . import cost_compare, course_budget_api, course_settings_api, design_compare, ops_watch_api, plan_cost_api
+from . import cost_compare, course_budget_api, course_settings_api, design_compare, member_reach, ops_watch_api, plan_cost_api
 from .ops_connect import OpsConnect
 from .ops_watch import OpsWatchStore
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
@@ -72,7 +72,7 @@ REPOS: RepoSource = UrllibRepoSource()                                       # G
 INSTALL_RESOLVER = resolve_install                                           # 앱 실행(R2): 그 커밋의 잠금·해시 파일 → 설치 방식(시험에서 바꿔 끼운다)
 COMMIT_RESOLVER = resolve_commit                                             # 앱 실행(R2): 저장소 주소 → 기본 브랜치의 지금 커밋(시험에서 바꿔 끼운다)
 AUTH = WebAuth.from_env()                                                    # GitHub 로그인(설정했을 때만, web_auth 머리글). 설정이 틀리면 여기서 멈춘다
-PUBLIC_PATHS = frozenset({"/api/health", "/api/auth/login", "/api/auth/callback", "/api/auth/me", "/api/auth/logout"})
+PUBLIC_PATHS = frozenset({"/api/health", "/api/auth/login", "/api/auth/callback", "/api/auth/me", "/api/auth/logout", "/api/invites/preview", "/api/invites/start"})
 
 
 def check_startup(auth: WebAuth, mode: str) -> None:
@@ -219,8 +219,8 @@ async def _reject_disallowed_host_and_origin(request: Request, call_next):
             return JSONResponse({"detail": "로그인 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요."}, status_code=503)
         if user is None:
             return JSONResponse({"detail": "로그인이 필요해요."}, status_code=401)
-        if request.url.path == "/api/analyze":
-            return JSONResponse({"detail": "여러 사람이 쓰는 서버에서는 서버 폴더 경로 분석을 쓰지 않아요 — 폴더를 끌어다 놓아 주세요."}, status_code=403)
+        if refused := member_reach.refusal(user.reach, request.url.path) or (_NO_FOLDER if request.url.path == "/api/analyze" else None):
+            return JSONResponse({"detail": refused}, status_code=403)
         request.state.user = user
     return await call_next(request)
 
@@ -1457,7 +1457,7 @@ def auth_login() -> RedirectResponse:
     except AuthStoreError:
         raise HTTPException(503, "로그인을 시작하지 못했어요.") from None
     res = RedirectResponse(url, status_code=302)
-    res.set_cookie(STATE_COOKIE, state, max_age=int(STATE_TTL.total_seconds()), path="/api/auth", httponly=True, samesite="lax", secure=AUTH.secure_cookies)
+    _keep_state(res, state)
     return res
 
 
@@ -1467,13 +1467,13 @@ def auth_callback(request: Request, code: str = "", state: str = "") -> Redirect
     if not AUTH.enabled:
         raise _no_auth()
     try:
-        _, token = AUTH.finish_login(code, state, request.cookies.get(STATE_COOKIE, ""), previous=request.cookies.get(SESSION_COOKIE))
+        notice, (_, token) = "", AUTH.finish_login(code, state, request.cookies.get(STATE_COOKIE, ""), previous=request.cookies.get(SESSION_COOKIE))
     except LoginFailed as exc:
-        res = RedirectResponse(f"{AUTH.public_url}/?login={exc.reason}", status_code=302)
+        notice, token = f"?login={exc.reason}", exc.token        # 초대로 가입하지 못했어도 이미 회원이면 로그인은 됐다
     except AuthStoreError:
-        res = RedirectResponse(f"{AUTH.public_url}/?login=failed", status_code=302)
-    else:
-        res = RedirectResponse(f"{AUTH.public_url}/", status_code=302)
+        notice, token = "?login=failed", None
+    res = RedirectResponse(f"{AUTH.public_url}/{notice}", status_code=302)
+    if token:
         res.set_cookie(SESSION_COOKIE, token, max_age=int(SESSION_TTL.total_seconds()), path="/api", httponly=True, samesite="lax", secure=AUTH.secure_cookies)
     res.delete_cookie(STATE_COOKIE, path="/api/auth")
     return res
@@ -1875,3 +1875,32 @@ from . import org_members, org_members_api  # noqa: E402
 ORG_MEMBERS = org_members.from_env(os.environ) if AUTH.enabled else None          # `SERVER_GUARD_DB`가 있을 때만
 MANAGES_ORG = ORG_MEMBERS.manages if ORG_MEMBERS else None                        # (GitHub 숫자 ID, 기관 ID) → 지금 그 기관의 담당인가
 app.include_router(org_members_api.router(lambda: ORG_MEMBERS, _uid, _require_current))
+
+
+# ---- 과정의 이름 명단과 초대 링크, 교육생의 가입(3.1, 이슈 #603) ----
+from . import course_invites, course_invites_api  # noqa: E402
+
+_NO_FOLDER = "여러 사람이 쓰는 서버에서는 서버 폴더 경로 분석을 쓰지 않아요 — 폴더를 끌어다 놓아 주세요."
+COURSE_INVITES = course_invites.from_env(os.environ) if AUTH.enabled else None    # `SERVER_GUARD_DB`와 감사 기록 폴더가 있을 때만
+
+
+def _keep_state(res: Response, state: str) -> None:
+    res.set_cookie(STATE_COOKIE, state, max_age=int(STATE_TTL.total_seconds()), path="/api/auth", httponly=True, samesite="lax", secure=AUTH.secure_cookies)
+
+
+def _begin_login(res: Response, join: Callable[[int, str], str | None]) -> str:
+    state, url = AUTH.start_login(join)
+    _keep_state(res, state)
+    return url
+
+
+app.include_router(course_invites_api.manager_router(lambda: COURSE_INVITES, lambda: MANAGES_ORG, _uid, _require_current,
+                                                     lambda token: f"{AUTH.public_url}/invite#{token}"))
+app.include_router(course_invites_api.student_router(lambda: COURSE_INVITES, lambda: AUTH.enabled, _begin_login))
+
+
+# ---- 기관 AWS 계정 연결의 등록(1.1.2, #316). 로그인·공용 DB·브로커 설정이 모두 있는 서버에만 붙는다(`org_registration_server`) ----
+from . import org_registration_server  # noqa: E402
+
+if (_org_registration := org_registration_server.from_env(os.environ, auth=AUTH, manages=MANAGES_ORG)) is not None:
+    app.include_router(_org_registration)
