@@ -1,4 +1,7 @@
 {
+  "schema_version": "phase1-draft-1",
+  "analysis_id": "analysis-01",
+  "revision": 1,
   "service_id": "svc-01",
   "run_status": "success",
   "errors": [],

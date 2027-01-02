@@ -224,7 +224,7 @@ def _fill(checked: dict[str, dict[str, Any]], ruled: dict[str, dict[str, Any]], 
 
 
 def _lower_unproven_db(checked: dict[str, dict[str, Any]], ruled: dict[str, Any] | None, root: Path, result: LoopResult) -> None:
-    """모델이 확정한 DB 가운데 연결 근거가 없는 것이 있으면 목록 전체를 후보로 낮추고, 도구의 후보도 남긴다(1안과 같다). 도구가 확정한 값은 보지 않는다.
+    """모델이 확정한 DB 가운데 연결 근거가 없는 것이 있거나 도구가 DB를 하나로 정할 수 없다고 했으면 목록 전체를 후보로 낮추고, 도구의 후보도 남긴다(1안과 같다). 도구가 확정한 값은 보지 않는다.
 
     DB 이름이 없는 연결은 저장소가 선언한 DB를 알아야 가릴 수 있어, 부르지 않은 도구의 결과까지 채운 뒤에 본다."""
     item, ruled = checked.get("db_candidates"), ruled or field("unknown")
