@@ -73,8 +73,73 @@ sudo bash /opt/cpc/current/deploy/check.sh <도메인>
 ### 준비
 
 - **빈 DB와 전용 계정**: 그 DB 하나에만 권한이 있는 계정을 쓴다. 관리자 계정을 쓰지 않는다.
-- **인증서**: MySQL의 CA 인증서를 `/etc/cpc/mysql-ca.pem`에 소유자 root, 권한 0644로 둔다. 서버 이름까지 확인하므로, 주소의 `<호스트>`는 인증서에 적힌 이름이어야 한다. 맞지 않으면 접속을 거부하며, 이 확인은 끄지 않는다.
-- **인증서 확인 순서**: OCI MySQL은 따로 고르지 않으면 서비스가 정한 인증서(Service defined)를 쓴다. 그 인증서에 접속 주소의 이름이 들어 있는지는 [OCI 문서](https://docs.oracle.com/en-us/iaas/mysql-database/doc/advanced-options.html)에서 확인하지 못했다 ⬜. **DB를 만들면 이것부터 확인한다.** 이름이 맞지 않아 접속이 거부되면 직접 만든 인증서(User defined)로 바꾼다. OCI Certificates에 인증서를 등록하고 DB가 읽을 권한을 줘야 하며, [바꾸면 DB가 다시 시작된다](https://docs.oracle.com/en-us/iaas/mysql-database/doc/updating-security-certificate.html). 무료 DB에서 바꿀 수 있는지도 확인하지 못했다 ⬜.
+- **인증서**: 우리가 만든 CA로 서명한 인증서를 DB에 넣고, 그 CA를 웹 서버의 `/etc/cpc/mysql-ca.pem`에 소유자 root, 권한 0644로 둔다. 서버 이름까지 확인하므로, 주소의 `<호스트>`에는 인증서에 적은 DB의 접속 주소를 쓴다. 맞지 않으면 접속을 거부하며, 이 확인은 끄지 않는다.
+  - **왜 직접 만드나**: 2027-01-02(토)에 만든 무료 DB(26.10.0)의 기본 인증서(Service defined)에는 접속 주소가 없고 `MySQL_Endpoint_Server`라는 이름만 있었다 ✅. CA도 DB에 접속해야만 받을 수 있어, 받은 것이 우리 DB의 CA인지 따로 대조할 값이 없다. 직접 만들면 접속하기 전부터 CA를 안다.
+  - **확인한 것**: 무료 DB에서도 바꿀 수 있었고 약 2분 걸렸다 ✅. 웹 서버에서 새 CA와 접속 주소로 확인하면 통과하고, 다른 이름으로 확인하면 거부됐다 ✅(모두 2027-01-02). 이 인증서로 실제 DB에 로그인하는 것은 아직 해 보지 않았다 ⬜.
+
+  **1. 인증서를 만든다(자기 컴퓨터).** 유효 기간은 1년이다. CA의 개인 키는 만든 자리에서 지워, 아무도 이 CA로 인증서를 더 만들 수 없게 한다.
+
+  ```bash
+  H='<DB 상세 화면에 나온 접속 주소(호스트 이름)>'; umask 077; W=$(mktemp -d); cd "$W"
+  printf '%s\n' '[req]' 'distinguished_name=dn' 'prompt=no' '[dn]' 'CN=CPC DB CA' \
+    '[ca]' 'basicConstraints=critical,CA:TRUE,pathlen:0' 'keyUsage=critical,keyCertSign,cRLSign' 'subjectKeyIdentifier=hash' \
+    '[db]' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' \
+    "subjectAltName=DNS:$H" 'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid' > c.cnf
+  openssl req -x509 -newkey rsa:4096 -nodes -sha256 -days 365 -config c.cnf -extensions ca -keyout ca.key -out ca.pem
+  openssl req -new -newkey rsa:2048 -nodes -sha256 -config c.cnf -subj "/CN=$H" -keyout db.key -out db.csr
+  openssl x509 -req -sha256 -days 365 -in db.csr -CA ca.pem -CAkey ca.key -set_serial "0x$(openssl rand -hex 15)" \
+    -extfile c.cnf -extensions db -out db.pem
+  rm ca.key; openssl verify -CAfile ca.pem db.pem && openssl x509 -in ca.pem -noout -enddate -fingerprint -sha256; pwd
+  ```
+
+  `db.pem: OK`가 나와야 한다. CA의 만료일과 지문, 마지막 줄의 폴더 경로를 적어 둔다.
+
+  **2. OCI에 등록하고 DB에 넣는다.** 같은 터미널에서 이어서 한다. OCI CLI에 로그인돼 있어야 한다. 개인 키가 명령줄에 남지 않도록 파일로 넘긴다.
+
+  ```bash
+  C='<구획 OCID>' python3 -c 'import json, os
+  r = lambda n: open(n).read()
+  json.dump({"compartmentId": os.environ["C"], "certificatePem": r("db.pem"), "certChainPem": r("ca.pem"), "privateKeyPem": r("db.key")}, open("in.json", "w"))'
+  oci certs-mgmt certificate create-by-importing-config --name "cpc-db-$(date +%Y%m%d-%H%M%S)" --from-json file://in.json \
+    --wait-for-state ACTIVE --wait-for-state FAILED --query 'data.[id,"lifecycle-state"]' && rm db.key in.json
+  ```
+
+  `ACTIVE`가 나오면 DB의 개인 키는 OCI 인증서 서비스에만 남는다. `FAILED`가 나오면 1번부터 다시 한다. 결과를 못 보고 끊겼으면 콘솔의 인증서 목록부터 본다. 방금 등록한 것이 아직 만들어지는 중이면 `ACTIVE`나 `FAILED`로 바뀔 때까지 기다린다. `ACTIVE`면 그것을 쓰고, `FAILED`거나 목록에 없으면 1번부터 다시 한다. **어느 쪽이든 먼저 적어 둔 폴더에서 `rm -f ca.key db.key in.json`으로 남은 개인 키를 지운다.** 도중에 그만둘 때도 같다.
+
+  이어서 콘솔에서 두 가지를 한다.
+
+  - **DB가 인증서를 읽을 권한**: 정책에 아래 한 줄을 넣는다([OCI 문서](https://docs.oracle.com/en-us/iaas/mysql-database/doc/mandatory-policies-permissions.html)).
+
+    ```text
+    Allow any-user to read leaf-certificate-family in tenancy where all {request.principal.type = 'mysqldbsystem', request.resource.compartment.id = '<구획 OCID>'}
+    ```
+
+  - **DB의 인증서 바꾸기**: DB의 보안 인증서를 User defined로 바꾸고 방금 등록한 것을 고른다. [바꾸면 DB가 다시 시작된다](https://docs.oracle.com/en-us/iaas/mysql-database/doc/updating-security-certificate.html).
+
+  **3. 웹 서버에서 확인하고 CA를 둔다.** `ca.pem`을 웹 서버로 옮기고, DB가 다시 Active가 된 뒤 그 폴더에서 한다. 비밀번호는 쓰지 않는다.
+
+  ```bash
+  H='<DB 상세 화면에 나온 접속 주소(호스트 이름)>'; F='<1번에서 적어 둔 지문>'
+  same() { local g; g=$(openssl x509 -in ca.pem -noout -fingerprint -sha256) && [ "$(grep -c BEGIN ca.pem)" = 1 ] &&
+    [ "${g#*=}" = "${F#*=}" ] || { echo "적어 둔 지문과 다름"; return 1; }; }
+  tls() { local o; o=$(openssl s_client -starttls mysql -connect "$H:3306" -CAfile ca.pem -verify_hostname "$H" -verify_return_error </dev/null 2>/dev/null) &&
+    grep -qxF "Verified peername: $H" <<< "$o" && grep -qF 'Verify return code: 0 (ok)' <<< "$o" || { echo "DB 인증서 확인 실패"; return 1; }; }
+  same && tls && sudo install -D -b -o root -g root -m 0644 ca.pem /etc/cpc/mysql-ca.pem && echo "저장함"
+  ```
+
+  「저장함」이 나와야 한다. 지문이 다르거나 접속 확인이 실패하면 있던 CA 파일은 그대로 남는다.
+
+  - **만료 전에 바꾼다.** 만료되면 웹이 DB에 접속하지 못해 로그인이 막힌다. 첫 인증서는 2028-01-02(일)까지다. DB와 웹이 다시 켜지는 동안은 로그인이 잠시 안 된다.
+    1. 1번부터 새로 만들어 등록하되, DB의 인증서는 아직 바꾸지 않는다.
+    2. 새 `ca.pem`을 웹 서버로 옮긴다. 3번 명령을 마지막 줄만 빼고 실행한 뒤, 아래로 새 CA를 이어 붙이고 웹을 다시 켠다. 이제 옛 인증서와 새 인증서가 모두 통과한다.
+
+       ```bash
+       same && sudo tee -a /etc/cpc/mysql-ca.pem < ca.pem > /dev/null && echo "이어 붙임"
+       ```
+
+    3. 「이어 붙임」이 나왔을 때만 DB의 인증서를 바꾸고 3번을 한다. 새 CA만 남는다. 웹을 한 번 더 다시 켠다.
+  - **DB를 다시 만들었으면** 접속 주소를 먼저 본다. 같으면 등록해 둔 인증서를 새 DB에 넣고, 다르면 1번부터 한다.
+  - **되돌리려면** DB의 보안 인증서를 Service defined로 바꾼다. 그 인증서로는 웹이 접속하지 못하므로, 그동안은 SQLite를 쓴다.
 - **판**: 바꿀 판을 먼저 **SQLite 설정 그대로** 설치하고 2절의 확인을 마친다. 이 기능이 들어가기 전의 판에는 MySQL 접속 패키지가 없다.
 - **확인에 쓸 기록**: 확인할 사람이 로그인해 작업 기록을 한 건 만들어 둔다.
 
