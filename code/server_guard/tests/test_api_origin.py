@@ -93,12 +93,18 @@ def test_a_value_from_another_file_stops_at_that_file(declared, used, key, modul
     ('const base = ok ? "/v1" : "/v2"; fetch(`${base}/a`)', "computed"),
     ("const base = makeBase(); fetch(`${base}/a`)", "computed"),
     ('const base = other, other = base; fetch(`${base}/a`)', "computed"),
+    ('const base = "/v1"; function load() { if (ok) { var base = "/v2" } return fetch(`${base}/a`) }', "reassigned"),
     ('this.base = "/v1"; fetch(`${this.base}/a`)', "property"),
 ])
 def test_a_value_that_cannot_be_settled_is_left_unknown(text, reason):
     call = _call(text)
     assert call.address.kind == UNRESOLVED and "/v" not in call.address.value
     assert (call.origins[0].kind, call.origins[0].reason) == (UNKNOWN, reason)
+
+
+def test_var_is_seen_in_the_whole_function():
+    text = 'const url = "/outer"\nfunction load() { var url = "/inner"; if (ok) { return fetch(url) } }\nfetch(url)'
+    assert [call.address.value for call in find_api_calls(text)] == ["/inner", "/outer"]
 
 
 def test_each_function_uses_its_own_variable_of_the_same_name():

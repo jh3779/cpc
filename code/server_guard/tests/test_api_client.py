@@ -31,6 +31,8 @@ def _call(text: str) -> ApiCall:
     ('axios.get("/a", { baseURL: "https://b.com" })', Address(ABSOLUTE, "https://b.com/a", True)),
     ('axios({ baseURL: "/api", url: "/a" })', Address(RELATIVE, "/api/a", True)),
     ('const api = axios.create(); api.get("/a")', Address(RELATIVE, "/a", True)),
+    ('const api = axios.create({ baseURL: "/old", baseURL: "/new" }); api.get("/a")', Address(RELATIVE, "/new/a", True)),
+    ('const api = axios.create({ ...shared, baseURL: "/new" }); api.get("/a")', Address(RELATIVE, "/new/a", True)),
 ])
 def test_the_shared_address_is_put_in_front(text, expected):
     call = _call(AXIOS + text)
@@ -59,6 +61,7 @@ def test_a_full_address_does_not_get_the_shared_one():
     ("const api = axios.create(config); api.get('/a')", "${api.baseURL}/a"),
     ("const api = axios.create({ ...shared }); api.get('/a')", "${api.baseURL}/a"),
     ("const api = axios.create({ baseURL: pick() }); api.get('/a')", "${api.baseURL}/a"),
+    ("const api = axios.create({ baseURL: '/old', ...shared }); api.get('/a')", "${api.baseURL}/a"),
     ("axios.defaults.baseURL = '/x'; axios.defaults.baseURL = '/y'; axios.get('/a')", "${axios.baseURL}/a"),
     ("const api = axios.create({ baseURL: '/api' }); api.get(url)", "${url}"),      # `url`이 `https://…`이면 공통 주소가 붙지 않는다
 ])
@@ -97,6 +100,11 @@ def test_a_call_on_an_imported_object_is_suspected_with_its_file(declared):
 
 def test_an_axios_from_the_projects_own_file_does_not_look_like_the_same_server():
     assert _call('import axios from "@/lib/axios"\naxios.get("/a")').address == Address(UNRESOLVED, "${axios.baseURL}/a", False)
+
+
+def test_a_parameter_named_axios_is_only_suspected():
+    call = _call(AXIOS + 'function look(axios) { return axios.get("/cache-key") }')
+    assert (call.certainty, call.reason, call.address.value) == (SUSPECTED, "unsure_client", "${axios.baseURL}/cache-key")
 
 
 def test_a_client_that_may_change_is_suspected():

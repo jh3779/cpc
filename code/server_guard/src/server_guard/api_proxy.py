@@ -5,8 +5,9 @@ find_proxies(text) -> Proxies
 약속:
 - 중계는 개발 서버(`dev`)와 미리 보기 서버(`preview`)에서만 쓴다. **운영에서 그 주소로 연결된다는 근거가 아니다.** 그래서 호출의 주소에 반영하지 않고 따로 돌려준다.
 - `match`는 중계할 주소의 앞부분이다. `^`로 시작하면 Vite처럼 정규식으로 본다(`pattern`이 True).
-- `rewrite`는 넘기기 전에 주소를 고치는 규칙 (찾을 정규식, 바꿀 글자)다. 고치는 것은 있는데 읽지 못하면 `notes`에 `rewrite_unread`를 남긴다.
+- `rewrite`는 넘기기 전에 주소를 고치는 규칙 (찾을 정규식, 바꿀 글자)다. 고치는 것은 있는데 읽지 못하거나 정규식에 `i`·`g` 같은 옵션이 있으면 `notes`에 `rewrite_unread`를 남긴다.
 - `bypass`가 있으면 어떤 요청은 중계하지 않을 수 있어 `notes`에 `bypass`를 남긴다.
+- 내보내는 설정(`export default`, `module.exports`)에서만 찾는다. 쓰지 않는 변수에 적힌 중계는 세지 않는다.
 - 조건에 따라 달라지거나, 다른 파일에서 가져오거나, `...`로 펼친 설정은 짐작하지 않고 `complete`를 False로 둔다.
 - `complete`가 True여도 이 글에 적힌 중계를 다 읽었다는 뜻이지, 프로젝트에 다른 중계가 없다는 뜻이 아니다.
 """
@@ -18,17 +19,14 @@ from dataclasses import dataclass
 from .api_address import Address, address_of, setting, skip_blank, split
 from .api_client import read_value
 from .api_modules import Project
-from .api_origin import Origin, Source, bare, declaration, line_of, source_of
+from .api_origin import Origin, Source, bare, line_of, source_of
+from .api_vite import exported_configs, object_at, spreads
 from .secret_values import redact_secrets
-from .stack_js import js_pairs, js_shadowed
+from .stack_js import js_pairs
 
 DEV, PREVIEW = "dev", "preview"
-_SECTION = re.compile(r"(?<![\w$.])(server|preview)\s*:\s*(?=\{)")
-_MENTION = re.compile(r"(?<![\w$.])proxy\s*[:,}]")               # 읽은 자리와 견주어 놓친 중계가 있는지 본다
-_QUOTED_MENTION = re.compile(r"""(["'])proxy\1\s*:""")
 _ENTRY = re.compile(r"""(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|([\w$]+))\s*:""")
-_NAME = re.compile(r"[\w$]+")
-_REPLACE = re.compile(r"""\(?\s*([\w$]+)\s*(?::\s*string\s*)?\)?\s*=>\s*\1\s*\.\s*replace\s*\(\s*(?:/((?:\\.|[^/\\\n])+)/[a-z]*|(["'])([^"'\\\n]*)\3)\s*,\s*(["'])([^"'\\\n]*)\5\s*,?\s*\)""")
+_REPLACE = re.compile(r"""\(?\s*([\w$]+)\s*(?::\s*string\s*)?\)?\s*=>\s*\1\s*\.\s*replace\s*\(\s*(?:/((?:\\.|[^/\\\n])+)/|(["'])([^"'\\\n]*)\3)\s*,\s*(["'])([^"'\\\n]*)\5\s*,?\s*\)""")
 _MAX_TEXT = 200
 
 
@@ -55,49 +53,29 @@ def find_proxies(text: str, path: str = "", project: Project | None = None) -> P
     source = source_of(text, path, project)
     code, doubt = source.code, source.doubt
     pairs = js_pairs(code)
-    rules: list[ProxyRule] = []
-    complete, seen = doubt is None and _QUOTED_MENTION.search(text) is None, 0
-    for section in _SECTION.finditer(code):
-        opened = section.end()
-        close = pairs.get(opened)
-        if close is None:
-            complete = False
-            continue
-        if _spreads(source, opened, close):
-            complete = False
-        place = setting(text, code, opened, close + 1, "proxy")
-        if place is None:
-            continue
-        seen += 1
-        block = _object(source, pairs, *place)
-        if block is None:
-            complete = False
-            continue
-        found, whole = _rules(source, pairs, *block, DEV if section.group(1) == "server" else PREVIEW)
-        rules += found
-        complete = complete and whole
-    return Proxies(tuple(rules), complete and len(_MENTION.findall(code)) == seen)
-
-
-def _object(source: Source, pairs: dict[int, int], start: int, end: int) -> tuple[int, int] | None:
-    """`{…}`의 (여는 자리, 닫는 자리). 같은 파일의 `const rules = {…}`를 가리키는 이름이면 그것을 쓴다."""
-    start, end = bare(source, start, end)
-    name = _NAME.fullmatch(source.code, start, end)
-    if name:
-        place, settled = declaration(source.code, name.group(), start)
-        if place is None or not settled or js_shadowed(source.code, name.group(), start):
-            return None
-        opened = re.compile(rf"(?:(?:const|let|var)\s+)?{re.escape(name.group())}\s*(?::[^=;(){{}}]*)?=\s*(?=\{{)").match(source.code, place)
-        if opened is None:
-            return None
-        start = opened.end()
-        after = pairs.get(start)
-        return None if after is None else (start, after)
-    return (start, end - 1) if source.code.startswith("{", start) and pairs.get(start) == end - 1 else None
-
-
-def _spreads(source: Source, opened: int, close: int) -> bool:
-    return any(source.code.startswith("...", skip_blank(source.text, first, last)) for first, last in split(source.code, opened + 1, close, ","))
+    exported = exported_configs(source, pairs)
+    if exported is None:
+        return Proxies((), doubt is None and "proxy" not in code)
+    configs, complete = exported
+    complete, rules = complete and doubt is None, []
+    for opened, close in configs:
+        complete = complete and not spreads(source, opened, close)
+        for name, used_in in (("server", DEV), ("preview", PREVIEW)):
+            section = setting(text, code, opened, close + 1, name)
+            inside = object_at(source, pairs, *section) if section else None
+            if inside is None:
+                complete = complete and section is None
+                continue
+            complete = complete and not spreads(source, *inside)
+            place = setting(text, code, inside[0], inside[1] + 1, "proxy")
+            block = object_at(source, pairs, *place) if place else None
+            if block is None:
+                complete = complete and place is None
+                continue
+            found, whole = _rules(source, pairs, *block, used_in)
+            rules += found
+            complete = complete and whole
+    return Proxies(tuple(rules), complete)
 
 
 def _rules(source: Source, pairs: dict[int, int], opened: int, close: int, used_in: str) -> tuple[list[ProxyRule], bool]:
@@ -120,7 +98,7 @@ def _rules(source: Source, pairs: dict[int, int], opened: int, close: int, used_
 
 def _way(source: Source, pairs: dict[int, int], start: int, end: int) -> tuple[Address, tuple[Origin, ...], tuple[str, str] | None, tuple[str, ...]]:
     """중계 하나의 (넘겨받는 서버, 그 출처, 주소를 고치는 규칙, 덧붙일 말)."""
-    block = _object(source, pairs, start, end)
+    block = object_at(source, pairs, start, end)
     if block is None:                                            # `"/api": "http://localhost:8000"`
         parts, origins = read_value(source, "target", start, end)
         return address_of(parts), origins, None, ()
@@ -128,7 +106,7 @@ def _way(source: Source, pairs: dict[int, int], start: int, end: int) -> tuple[A
     inside = opened, close + 1
     place, notes, rewrite = setting(source.text, source.code, *inside, "target"), [], None
     parts, origins = read_value(source, "target", *place) if place else ([("target", False)], ())
-    if _spreads(source, opened, close):
+    if spreads(source, opened, close):
         notes.append("options_unread")
     if _has(source, *inside, "rewrite"):
         rewrite = _rewrite(source, setting(source.text, source.code, *inside, "rewrite"))
@@ -160,5 +138,5 @@ def _rewrite(source: Source, place: tuple[int, int] | None) -> tuple[str, str] |
 
 
 def _shown(text: str) -> str | None:
-    """결과에 적을 글자. 비밀값 모양은 가리고, 너무 긴 것은 적지 않는다."""
-    return redact_secrets(text)[0] if len(text) <= _MAX_TEXT else None
+    """결과에 적을 글자. 비밀값 모양은 가리고, 너무 길거나 탭처럼 보이지 않는 글자가 든 것은 적지 않는다."""
+    return redact_secrets(text)[0] if len(text) <= _MAX_TEXT and text.isprintable() else None

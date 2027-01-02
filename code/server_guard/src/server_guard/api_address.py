@@ -30,7 +30,7 @@ _STRING = re.compile(r""""((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'""")
 _PLAIN_ESCAPE = re.compile(r"""\\([/'"`\\$])""")
 _VARIABLE = re.compile(r"(?:[^\W\d]|\$)[\w$]*(?:\s*\??\.\s*[\w$]+)*")      # `id`, `config.api.url`, `import.meta.env?.VITE_API_URL`
 _ENV = re.compile(r"""(import\s*\.\s*meta|process)\s*\.\s*env\s*(?:\??\.\s*([A-Za-z_]\w*)|(?:\?\.)?\s*\[\s*(["'])([A-Za-z_]\w*)\3\s*\])""")
-_KEYS = {key: re.compile(rf"""(["']?){key}\1(?![\w$])\s*(:)?""") for key in ("url", "baseURL", "proxy", "target", "rewrite", "bypass")}
+_KEYS = {key: re.compile(rf"""(["']?){key}\1(?![\w$])\s*(:)?""") for key in ("url", "baseURL", "proxy", "target", "rewrite", "bypass", "server", "preview", "resolve", "alias", "find", "replacement")}
 _HOLE = re.compile("\0(\\d+)\0")                                 # 모르는 자리의 표시. 번호로 이름을 찾는다
 _SCHEME = re.compile(r"(?:https?:|wss?:)?//", re.I)
 _OTHER_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*:", re.I)          # `data:`, `blob:`
@@ -105,16 +105,21 @@ def skip_blank(text: str, at: int, end: int) -> int:
 
 
 def setting(text: str, code: str, start: int, end: int, name: str) -> tuple[int, int] | None:
-    """설정 객체 `{ url: … }`에서 `name`의 값이 적힌 범위. `{ url }`이면 그 이름의 자리다."""
-    close = code.rfind("}", start, end)
+    """설정 객체 `{ url: … }`에서 `name`의 값이 적힌 범위. `{ url }`이면 그 이름의 자리다.
+
+    같은 이름이 여러 번 나오면 마지막 것이 쓰인다. 그 뒤에 `...rest`가 있으면 바뀔 수 있어 없는 것으로 본다.
+    """
+    close, found = code.rfind("}", start, end), None
     for first, last in split(code, start + 1, close, ","):
         first = skip_blank(text, first, last)
         key = _KEYS[name].match(text, first, last)
-        if key and key.group(2):
-            return key.end(), last
-        if key and not key.group(1) and skip_blank(text, key.end(), last) == last:
-            return first, last
-    return None
+        if code.startswith("...", first):
+            found = None
+        elif key and key.group(2):
+            found = key.end(), last
+        elif key and not key.group(1) and skip_blank(text, key.end(), last) == last:
+            found = first, last
+    return found
 
 
 def parts_in(text: str, code: str, pairs: Mapping[int, int], start: int, end: int) -> Parts | None:

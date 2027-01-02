@@ -78,6 +78,20 @@ def test_an_uncertain_shape_is_suspected_with_its_reason(text, reason):
 
 
 @pytest.mark.parametrize("text", [
+    'export const load = ({ fetch }) => fetch("/a")',
+    'import { fetch } from "./fake"\nfetch("/a")',
+    'const fetch = make(); fetch("/a")',
+])
+def test_a_fetch_the_project_made_or_received_is_only_suspected(text):
+    assert [(call.certainty, call.reason) for call in find_api_calls(text)] == [(SUSPECTED, "unsure_client")]
+
+
+@pytest.mark.parametrize("text", ['import fetch from "node-fetch"\nfetch("/a")', 'const load = ({ fetch }) => window.fetch("/a")'])
+def test_a_well_known_fetch_stays_a_call(text):
+    assert _lines(text, CALL) == [text.count("\n") + 1]
+
+
+@pytest.mark.parametrize("text", [
     "",
     'client.fetch("/a")',
     'this.fetch("/a")',

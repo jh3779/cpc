@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -102,6 +103,13 @@ def test_a_path_the_team_format_refuses_is_reported_instead_of_written(tmp_path)
     (tmp_path / "~a.ts").write_text('fetch("/a")')
     result = _result(tmp_path, ".")
     assert result["evidence"] == [] and result["errors"][0]["code"] == "unreadable" and not result["coverage"]["complete"]
+
+
+def test_one_name_the_format_refuses_does_not_lose_the_rest():
+    scan = scan_api_evidence(DATA / "api_evidence" / "proxied" / "frontend")
+    (proxy,) = scan.proxies
+    result = to_result(replace(scan, proxies=(replace(proxy, rule=replace(proxy.rule, match="/a\tb")),)), analysis_id="a", source_id="src-01", service_id="svc-02")
+    assert len(result["calls"]) == 1 and result["run_status"] == "partial_failure" and not result["coverage"]["complete"]
 
 
 @pytest.mark.parametrize("name", ["proxied", "shared-client", "external-only"])

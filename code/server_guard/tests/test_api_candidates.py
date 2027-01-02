@@ -63,6 +63,12 @@ def test_more_than_eight_are_cut_and_marked(text):
     assert _values(call) == [f"/{number}" for number in range(8)] + [None] and call.candidates[-1] == UNREAD
 
 
+@pytest.mark.parametrize("text", ["fetch({0})", "const url = {0}\nfetch(url)"])
+def test_repeated_addresses_do_not_hide_that_some_were_not_seen(text):
+    call = _call(text.replace("{0}", 'ok ? "/a" : ' * 9 + '"/last"'))
+    assert _values(call) == ["/a", None]
+
+
 def test_an_imported_object_with_two_addresses_is_still_suspected():
     call = _call('import api from "./api"\napi.get(ok ? "/a" : "/b")')
     assert call.reason == "imported_client" and _values(call) == ["${api.baseURL}/a", "${api.baseURL}/b"]

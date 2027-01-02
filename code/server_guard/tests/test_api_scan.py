@@ -115,6 +115,18 @@ def test_what_was_seen_but_not_understood_is_a_gap(tmp_path, files, gap):
     assert found.run_status == "success" and found.gaps == (gap,) and not found.complete
 
 
+@pytest.mark.parametrize("text, code", [(" " * 20_001, "too_large"), ('{ "compilerOptions": { "paths": ', "parse_error")])
+def test_an_unreadable_short_path_rule_is_reported(tmp_path, text, code):
+    found = scan_api_evidence(_project(tmp_path, **{"tsconfig.json": text, "a.ts": 'fetch("/a")'}))
+    assert _paths(found) == ["a.ts"] and found.errors == ({"code": code, "path": "tsconfig.json"},) and not found.complete
+
+
+def test_a_backslash_in_a_name_is_not_taken_for_a_folder(tmp_path):
+    _project(tmp_path, **{"src/api.ts": 'fetch("/inside")', "src\\api.ts": 'fetch("/root")'})
+    found = scan_api_evidence(tmp_path)
+    assert _paths(found) == ["src/api.ts"] and found.errors == ({"code": "unreadable", "path": None},)
+
+
 def test_a_project_without_calls_is_read_to_the_end(tmp_path):
     found = scan_api_evidence(_project(tmp_path, **{"a.ts": "export const a = 1"}))
     assert (found.calls, found.proxies, found.complete, found.files_read) == ((), (), True, 1)

@@ -85,12 +85,44 @@ def test_rules_kept_in_a_variable_are_used_where_they_are_named():
     (_config("rules"), []),
     ("import { rules } from './rules'\nexport default { server: { proxy: rules } }", []),
     ("export default { server: { ...common } }", []),
-    ("export default { 'server': { proxy: { '/a': 'http://localhost:1' } } }", []),
+    ("export default ({ command }) => { if (command === 'serve') { return { server: { proxy: { '/a': 'http://localhost:1' } } } } return {} }", ["/a"]),
+    ("export default makeConfig()", []),
+    (_config("{ '/a': 'http://localhost:1', '/b\tc': 'http://localhost:2' }"), ["/a"]),       # 결과에 적을 수 없는 이름
     ("export default { server: { 'proxy': isDev && {} } }", []),
 ])
 def test_a_setting_that_cannot_be_read_is_not_hidden(text, known):
     found = find_proxies(text)
     assert not found.complete and [rule.match for rule in found.rules] == known
+
+
+@pytest.mark.parametrize("text", [
+    "export default { 'server': { 'proxy': RULES } }",
+    "const config = { server: { proxy: RULES } }\nexport default config",
+    "const config = defineConfig({ server: { proxy: RULES } })\nexport default config",
+    "export default defineConfig(({ mode }) => ({ server: { proxy: RULES } }))",
+    "export default defineConfig(async ({ mode }) => { const a = () => { return 1 }\n return { server: { proxy: RULES } } })",
+    "export default function (env) { return { server: { proxy: RULES } } }",
+    "export default { server: { proxy: RULES } } satisfies UserConfig",
+    "export default mergeConfig(base({}), { server: { proxy: RULES } })",
+    "module.exports = { server: { proxy: RULES } }",
+])
+def test_the_exported_config_is_found_in_its_usual_shapes(text):
+    found = find_proxies(text.replace("RULES", "{ '/a': 'http://localhost:1' }"))
+    assert [rule.match for rule in found.rules] == ["/a"] and found.complete is ("base(" not in text)
+
+
+@pytest.mark.parametrize("text", [
+    "const old = { server: { proxy: { '/a': 'http://localhost:1' } } }\nexport default {}",
+    "export default { test: { server: { proxy: { '/a': 'http://localhost:1' } } } }",
+])
+def test_a_proxy_vite_does_not_use_is_not_recorded(text):
+    assert find_proxies(text).rules == ()
+
+
+@pytest.mark.parametrize("flag", ["i", "g"])
+def test_a_rewrite_with_a_flag_is_not_written_as_a_plain_one(flag):
+    rule = _rule(f"{{ '/api': {{ target: 'http://localhost:1', rewrite: (path) => path.replace(/^\\/API/{flag}, '') }} }}")
+    assert rule.rewrite is None and rule.notes == ("rewrite_unread",)
 
 
 @pytest.mark.parametrize("text", ["", "export default { plugins: [react()] }", "// server: { proxy: { '/a': 'http://localhost:1' } }\nexport default {}"])
@@ -114,9 +146,10 @@ def test_only_this_computer_counts_as_local(url, local):
 
 @pytest.mark.parametrize("text", [
     _config("{" + "'/a': 'http://localhost:1'," * 700 + "}"),
-    "server: { " * 1_900,
-    "server: { proxy: { a: " * 850 + "}}" * 850,
-], ids=["many", "unclosed", "nested"])
+    "export default { " + "server: { " * 1_900,
+    "export default { " + "server: { proxy: { a: " * 840 + "}}" * 840 + "}",
+    "export default " + "() => " * 3_000 + "({})",
+], ids=["many", "unclosed", "nested", "functions"])
 def test_reading_a_full_size_config_stays_quick(text):
     started = time.perf_counter()
     find_proxies(text)

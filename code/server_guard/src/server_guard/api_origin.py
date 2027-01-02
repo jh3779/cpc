@@ -19,11 +19,12 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from typing import Any
 
 from .api_address import Address, Parts, address_of, env_names, parts_in, skip_blank, split
 from .secret_values import redact_secrets
-from .stack_js import js_block, js_code, js_declaration_commas, js_shadowed, js_stored
+from .stack_js import js_block, js_catches, js_code, js_declaration_commas, js_functions, js_shadowed, js_stored
 
 ENV, VALUE, IMPORT, UNKNOWN = "env", "value", "import", "unknown"
 _MAX_DEPTH = 5                                                   # `const a = b`를 이어서 따라가는 깊이
@@ -33,7 +34,7 @@ _MAX_VALUE = 1000                                                # 변수에 담
 _ENV_NAME = re.compile(r"(?:import\.meta|process)\.env\.(\w+)")
 _LOADED = re.compile(r"(?:await\s+)?loadEnv\s*\(")                # Vite 설정의 `const env = loadEnv(mode, …)`
 _MODE_NAMES = frozenset({"DEV", "PROD", "MODE", "SSR", "NODE_ENV"})      # 어느 환경인지 알려 줄 뿐 주소가 아니다
-_TYPE_NOTE = re.compile(r"(?:(?<=[\w$)\]!\x1f])\s+(?:as|satisfies)\s+[\w$.<>\[\]|\s]+|!)\s*$")      # `env.X as string`, `env.X!`
+_TYPE_NOTE = re.compile(r"(?:(?<=[\w$)\]}!\x1f])\s+(?:as|satisfies)\s+[\w$.<>\[\]|\s]+|!)\s*$")      # `env.X as string`, `env.X!`
 _IMPORT = re.compile(r"(?<![\w$.])import\s+([^;()\x1f]{1,500}?)\s*\bfrom\b[^\S\x1f]*(?=\x1f)")
 _IMPORTED = re.compile(r"(?:type\s+)?([\w$]+|\*)(?:\s+as\s+([\w$]+))?\s*$")
 _REQUIRE = re.compile(r"""require\s*\(\s*(["'])([^"'\n]+)\1\s*\)(?:\s*\.\s*default)?\s*""")
@@ -95,10 +96,10 @@ def follow(source: Source, parts: Parts | None, at: int) -> tuple[Parts | None, 
     return _followed(source, parts, at, found, [_MAX_STEPS], (), source.path), tuple(found.values())
 
 
-def branches(source: Source, parts: Parts, at: int) -> list[tuple[Parts | None, tuple[Origin, ...]]]:
-    """변수에 담긴 `ok ? "/a" : "/b"`를 하나씩 골라 가며 따라간 결과들. 더 있는지 알 수 있게 `MAX_CHOICES`보다 하나 더 본다."""
+def branches(source: Source, parts: Parts, at: int) -> tuple[list[tuple[Parts | None, tuple[Origin, ...]]], bool]:
+    """변수에 담긴 `ok ? "/a" : "/b"`를 하나씩 골라 가며 따라간 결과들과, 다 보지 못하고 멈췄는지."""
     out, waiting = [], [{}]
-    while waiting and len(out) <= MAX_CHOICES:
+    while waiting and len(out) < MAX_CHOICES:
         choices = Choices(waiting.pop(0))
         result = follow(replace(source, choices=choices), parts, at)
         if choices.open and len(choices.picks) < _MAX_DEPTH:
@@ -106,7 +107,7 @@ def branches(source: Source, parts: Parts, at: int) -> list[tuple[Parts | None, 
             waiting = [{**choices.picks, place: index} for index in range(count)] + waiting
         else:
             out.append(result)
-    return out
+    return out, bool(waiting)
 
 
 def _followed(source: Source, parts: Parts, at: int, found: dict[tuple[str, str], Origin], left: list[int],
@@ -183,7 +184,7 @@ def declaration(code: str, name: str, at: int) -> tuple[int | None, bool]:
     places = js_stored(code, name)
     unpacked = [(place, _closed(code, place)) for place in places if code[place] in "{["]
     places = [place for place in places if not any(first < place < last for first, last in unpacked)]     # `{ A: name = 1 }`의 `name = 1`
-    seen, stored = [], []
+    seen, stored, unsure = [], [], set()
     for place in places:
         kind = re.compile(r"(const|let|var|function|class)\b").match(code, place) or re.search(r"(?<![\w$.])(const|let|var)\s*$", code[max(0, place - 20):place])
         before = len(code[:place].rstrip()) - 1
@@ -191,13 +192,20 @@ def declaration(code: str, name: str, at: int) -> tuple[int | None, bool]:
             stored.append(place)
             continue
         first, last = js_block(code, place - 1)
+        words = [kind.group(1)] if kind else re.findall(r"(?<![\w$.])(const|let|var)\b", code[:place])[-1:]
+        if words == ["var"]:                                     # `var`는 둘러싼 함수 전체에서 보인다
+            inside = max(((item.start, item.end) for item in js_functions(code) if item.start <= place <= item.end and not js_catches(code, item)),
+                         default=(-1, len(code)))
+            if last != inside[1]:                                # `if (…) { var a = 1 }`은 값을 담지 않았을 수 있다
+                unsure.add(place)
+            first, last = inside
         if first < at <= last:
             seen.append((first, last, place))
     if not seen:
         return None, False
     first, last, place = max(seen)
     alone = sum(other[0] == first for other in seen) == 1
-    return place, alone and not any(first < other <= last for other in stored)
+    return place, alone and place not in unsure and not any(first < other <= last for other in stored)
 
 
 def _closed(code: str, opened: int) -> int:
@@ -302,10 +310,10 @@ def bare(source: Source, start: int, end: int) -> tuple[int, int]:
             return start, end
 
 
-def value_end(source: Source, start: int) -> int:
+def value_end(source: Source, start: int, most: int = _MAX_VALUE) -> int:
     """`start`에서 시작한 식이 끝나는 자리. 세미콜론이 없으면 이어지지 않는 줄바꿈에서 끝난다."""
     code, text, depth, last = source.code, source.text, 0, ""
-    for at in range(start, min(len(code), start + _MAX_VALUE)):
+    for at in range(start, min(len(code), start + most)):
         char = code[at]
         if char in "([{":
             depth += 1
@@ -318,7 +326,7 @@ def value_end(source: Source, start: int) -> int:
             return at
         if char == "\x1f" or not char.isspace() or text[at] == "`":
             last = "x" if char.isspace() else char
-    return min(len(code), start + _MAX_VALUE)
+    return min(len(code), start + most)
 
 
 def _unpacked(source: Source, name: str, root: str, rest: str, opened: int) -> Origin:
@@ -343,15 +351,20 @@ def _unpacked(source: Source, name: str, root: str, rest: str, opened: int) -> O
     return Origin(name, UNKNOWN, line, reason="property")
 
 
+@lru_cache(maxsize=64)
+def _imports(code: str) -> tuple[re.Match[str], ...]:
+    return tuple(_IMPORT.finditer(code))
+
+
 def imported_names(source: Source) -> frozenset[str]:
     """`import`로 가져온 이름들."""
-    return frozenset(match.group(2) or match.group(1) for found in _IMPORT.finditer(source.code)
+    return frozenset(match.group(2) or match.group(1) for found in _imports(source.code)
                      for item in re.split(r"[{},]", found.group(1)) if (match := _IMPORTED.match(item.strip())))
 
 
 def _imported(source: Source, name: str, root: str, rest: str) -> Origin | None:
     """`import { API as BASE } from "./config"`에서 온 이름."""
-    for found in _IMPORT.finditer(source.code):
+    for found in _imports(source.code):
         module = re.compile(r"""(["'])([^"'\n]+)\1""").match(source.text, found.end())
         whole, _, several = found.group(1).partition("{")
         for listed, default in ((several.partition("}")[0], False), (whole, True)):

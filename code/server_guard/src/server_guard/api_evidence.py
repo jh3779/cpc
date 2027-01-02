@@ -11,7 +11,7 @@ find_api_calls(text) -> [ApiCall]: JavaScript·TypeScript 글에서 `fetch`·`ax
 - 소스에서 결과로 나가는 글자는 비밀값을 뗀 주소(`api_address`)와 변수·환경변수·모듈의 이름(`api_origin`)뿐이다.
 - 다른 파일에서 가져온 객체의 `api.get("/a")`는 요청인지 알 수 없어 `suspected`(`imported_client`)로 남긴다. `cache.get(key)`까지 세지 않도록 주소에 `/`가 있을 때만이다.
 - 놓치는 모양: `const f = fetch`, `axios["get"](…)`, `window["fetch"](…)`, 그리고 `api_client`에 적은 것.
-- 잘못 `call`로 적는 모양: 화면 글에서 줄의 맨 앞이나 문장 부호 바로 뒤에 온 `fetch(…)`, 같은 이름으로 직접 만든 함수의 호출.
+- 잘못 `call`로 적는 모양: 화면 글에서 줄의 맨 앞이나 문장 부호 바로 뒤에 온 `fetch(…)`.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from .api_address import UNREAD, Address, Parts, address_of, argument, parts_in
 from .api_client import IMPORTED, OTHER, UNSURE, client_of, joined, own_names, request_base
 from .api_modules import Project
-from .api_origin import MAX_CHOICES, Choices, Origin, Source, alternatives, branches, declaration, follow, imported_names, line_of, source_of
+from .api_origin import IMPORT, MAX_CHOICES, Choices, Origin, Source, alternatives, branches, declaration, follow, imported_names, line_of, local_origin, source_of
 from .stack_js import js_shadowed
 
 CALL, SUSPECTED = "call", "suspected"
@@ -29,6 +29,7 @@ _METHOD = r"\s*(?:\?\.|\.)\s*(get|post|put|patch|delete|head|options|request|pos
 _REQUEST_METHOD = re.compile(_METHOD)
 _MEMBER = re.compile(rf"(?<![\w$])([\w$]+)(?={_METHOD})")          # `api.get`의 `api`
 _GLOBAL_OBJECT = re.compile(r"(?<![\w$.])(?:window|globalThis|self|global)\s*\??\.$")
+_FETCH_PACKAGES = frozenset({"node-fetch", "cross-fetch", "isomorphic-fetch", "undici", "whatwg-fetch"})
 _LAST_WORD = re.compile(r"[\w$]+$")
 # 이 낱말 바로 뒤에는 값이 올 수 있다. 다른 낱말 뒤에 `fetch`가 오면 코드가 아니라 글이다(`please call fetch(…)`)
 _BEFORE_VALUE = frozenset({"return", "await", "yield", "void", "typeof", "delete", "throw", "case", "else", "do", "in", "of", "instanceof", "default"})
@@ -78,7 +79,7 @@ def find_api_calls(text: str, path: str = "", project: Project | None = None) ->
         imported = client is not None and client.kind == IMPORTED and name != "axios"
         if imported and method is None:                          # `useState("/a")`. 가져온 함수를 부른 것일 뿐이다
             continue
-        url, origins, options = _url(source, at, opened, client is not None and method in (None, "request"), shown)
+        url, origins, options, cut = _url(source, at, opened, client is not None and method in (None, "request"), shown)
         if imported and not any("/" in (address_of(parts).value or "") for parts in [url, *options]):
             continue
         base = None
@@ -87,20 +88,22 @@ def find_api_calls(text: str, path: str = "", project: Project | None = None) ->
             base, more = (base, more) if base is not None else (client.base, client.origins)
             url, origins = joined(base, url), (*origins, *more)
         candidates = tuple(dict.fromkeys(address_of(joined(base, parts)) for parts in options))
-        if len(candidates) > MAX_CHOICES:
-            candidates = (*candidates[:MAX_CHOICES], UNREAD)
+        if cut or len(candidates) > MAX_CHOICES:                 # 같은 주소를 합친 뒤에도 보지 못한 것이 있었다는 것을 남긴다
+            candidates = (*(one for one in candidates[:MAX_CHOICES] if one != UNREAD), UNREAD)
         # 원문에는 있는데 판독기가 주석이나 문자열로 보고 가렸으면 `hidden_text`다
         reason = _why_unsure(code, at, source.pairs.get(opened), doubt) if shown else "hidden_text"
         if reason is None and client is not None and (imported or client.kind == UNSURE):
             reason = "imported_client" if imported else "unsure_client"
+        if reason is None and client is None and shown and _own_fetch(source, at):
+            reason = "unsure_client"
         kind = "fetch" if client is None else "unknown" if imported else "axios"
         line, closed = line_of(source, at), source.pairs.get(opened) if shown else None
         found.append(ApiCall(kind, method, line, line if closed is None else line_of(source, closed), SUSPECTED if reason else CALL, address_of(url), origins, reason, candidates))
     return found
 
 
-def _url(source: Source, at: int, opened: int, config: bool, shown: bool) -> tuple[Parts | None, tuple[Origin, ...], list[Parts | None]]:
-    """(호출에 적힌 주소, 그 변수들의 출처, 여럿 중 하나일 때의 주소들). 공통 주소는 붙이기 전이다."""
+def _url(source: Source, at: int, opened: int, config: bool, shown: bool) -> tuple[Parts | None, tuple[Origin, ...], list[Parts | None], bool]:
+    """(호출에 적힌 주소, 그 변수들의 출처, 여럿 중 하나일 때의 주소들, 그중 보지 못한 것이 있는지). 공통 주소는 붙이기 전이다."""
     written, place = source, None
     if shown:
         place = argument(source.text, source.code, source.pairs, opened, config)
@@ -108,21 +111,22 @@ def _url(source: Source, at: int, opened: int, config: bool, shown: bool) -> tup
         written = source_of(source.text[at:at + _MAX_HIDDEN])
         place = argument(written.text, written.code, written.pairs, opened - at, config)
     if place is None:
-        return None, (), []
+        return None, (), [], False
     options = [parts_in(written.text, written.code, written.pairs, *one) for one in alternatives(written, *place)]
     if len(options) == 1:
         choices = Choices()
         url, origins = follow(replace(source, choices=choices), options[0], at)
         if not choices.open or options[0] is None:
-            return url, origins, []
+            return url, origins, [], False
     else:
         url, origins = None, ()
-    runs = [run for parts in options[:MAX_CHOICES + 1] for run in (branches(source, parts, at) if parts is not None else [(None, ())])]
+    tried = [branches(source, parts, at) if parts is not None else ([(None, ())], False) for parts in options[:MAX_CHOICES]]
+    runs, cut = [run for found, _ in tried for run in found], len(options) > MAX_CHOICES or any(more for _, more in tried)
     known = {(origin.name, origin.path) for origin in origins}
     for _, more in runs:
         origins += tuple(origin for origin in more if (origin.name, origin.path) not in known)
         known |= {(origin.name, origin.path) for origin in more}
-    return url, origins, [parts for parts, _ in runs]
+    return url, origins, [parts for parts, _ in runs], cut
 
 
 def _calls_in(source: str, names: frozenset[str]) -> dict[int, tuple[str, str | None, int]]:
@@ -170,9 +174,17 @@ def _other_objects(code: str, at: int) -> bool:
     return before.endswith(".") and not before.endswith("...") and _GLOBAL_OBJECT.search(before[-40:]) is None
 
 
+def _own_fetch(source: Source, at: int) -> bool:
+    """브라우저의 `fetch`가 아니라 이 프로젝트가 만들거나 받은 `fetch`일 수 있는지. `window.fetch`와 널리 쓰는 패키지는 아니다."""
+    if source.code[:at].rstrip().endswith("."):
+        return False
+    origin, _, _ = local_origin(source, "fetch", at)
+    return origin.module not in _FETCH_PACKAGES if origin.kind == IMPORT else origin.reason != "not_found"
+
+
 def _last_word(code: str, at: int) -> str | None:
     """같은 줄에서 `at` 바로 앞에 있는 낱말."""
-    word = _LAST_WORD.search(code[code.rfind("\n", 0, at) + 1:at].rstrip(" \t"))
+    word = _LAST_WORD.search(code[max(code.rfind("\n", 0, at) + 1, at - 200):at].rstrip(" \t"))
     return word.group() if word else None
 
 

@@ -49,7 +49,9 @@ def own_names(source: Source) -> frozenset[str]:
 
 def client_of(source: Source, name: str, at: int, depth: int = 0) -> Client | None:
     known = Client(AXIOS) if name == "axios" else None           # 이 이름은 달리 알 수 없어도 axios로 본다
-    if depth > _MAX_DEPTH or js_shadowed(source.code, name, at):
+    if js_shadowed(source.code, name, at):                       # 매개변수로 받은 것은 이름이 axios여도 무엇인지 모른다
+        return Client(UNSURE, _unknown(name)) if known else None
+    if depth > _MAX_DEPTH:
         return known
     origin, _, _ = local_origin(source, name, at)
     if origin.kind == IMPORT:

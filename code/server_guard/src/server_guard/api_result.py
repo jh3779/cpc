@@ -45,7 +45,11 @@ class _Evidence:
         if place is None or line is None:
             self.refused = self.refused or place is None
             return []
-        row = with_id({"source_id": self.source_id, "path": place, "line_start": line, "line_end": end or line, "type": kind, "key": key})
+        try:
+            row = with_id({"source_id": self.source_id, "path": place, "line_start": line, "line_end": end or line, "type": kind, "key": key})
+        except ValueError:                                       # 형식에 적을 수 없는 이름 하나 때문에 나머지를 잃지 않는다
+            self.refused = True
+            return []
         self.rows.setdefault(row["evidence_id"], row)
         return [row["evidence_id"]]
 

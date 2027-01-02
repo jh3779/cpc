@@ -1,6 +1,7 @@
 """다른 파일에서 가져온 객체와 값을 그 파일에서 이어 찾는지(#417 B-05 작업 6-2)."""
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -59,6 +60,8 @@ def test_a_value_is_followed_through_several_files(tmp_path):
     {"tsconfig.app.json": '{ "compilerOptions": { "baseUrl": "src", "paths": { "@/*": ["*"] } } }'},
     {"vite.config.ts": "export default { resolve: { alias: { '@': path.resolve(__dirname, './src') } } }"},
     {"vite.config.ts": "export default { resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } } }"},
+    {"vite.config.ts": "export default defineConfig(() => ({ resolve: { alias: [{ find: '@', replacement: path.resolve(__dirname, 'src') }] } }))"},
+    {"tsconfig.json": '{ "compilerOptions": { "paths": { "@/lib/*": ["./src/lib/*"], "@/*": ["./elsewhere/*"] } } }'},      # 더 긴 규칙이 먼저다
 ])
 def test_a_short_path_is_expanded_by_the_written_rule(tmp_path, config):
     call = _call(tmp_path, {**config, "src/lib/api.ts": CLIENT, "src/use.ts": 'import { api } from "@/lib/api"\napi.get("/a")'})
@@ -80,6 +83,71 @@ def test_a_short_path_is_expanded_by_the_written_rule(tmp_path, config):
 def test_what_cannot_be_found_stays_suspected(tmp_path, files):
     call = _call(tmp_path, files)
     assert (call.client, call.certainty, call.reason, call.address.value) == ("unknown", SUSPECTED, "imported_client", "${api.baseURL}/a")
+
+
+def _other(address: str) -> str:
+    return CLIENT.replace("https://api.shop.com", address)
+
+
+def test_an_alias_vite_does_not_use_is_ignored(tmp_path):
+    """쓰지 않는 예시 객체가 `@`를 다른 폴더로 적어도, 내보내는 설정의 것을 따른다."""
+    call = _call(tmp_path, {
+        "vite.config.ts": "const example = { resolve: { alias: { '@': path.resolve(__dirname, 'example') } } }\n"
+                          "export default { resolve: { alias: [{ find: '@', replacement: path.resolve(__dirname, 'src') }] } }",
+        "example/api.ts": _other("https://example.com"), "src/api.ts": CLIENT, "src/use.ts": 'import { api } from "@/api"\napi.get("/a")'})
+    assert call.address.value == "https://api.shop.com/a"
+
+
+@pytest.mark.parametrize("alias", ["{ '@': somewhere() }", "{ '@': path.resolve(__dirname, 'src'), ...shared }"])
+def test_an_alias_that_cannot_be_read_is_not_guessed(tmp_path, alias):
+    call = _call(tmp_path, {"vite.config.ts": f"export default {{ resolve: {{ alias: {alias} }} }}", "src/api.ts": CLIENT,
+                            "tsconfig.json": '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }', "src/use.ts": 'import { api } from "@/api"\napi.get("/a")'})
+    assert call.reason == "imported_client"
+
+
+@pytest.mark.parametrize("paths, module, file", [
+    ('"@api/*": ["./src/client"]', "@api/orders", "src/client.ts"),           # 대상에 `*`가 없으면 적힌 파일 하나다
+    ('"@api": ["./src/client"]', "@api", "src/client.ts"),
+    ('"#/*/api": ["./src/*/client"]', "#/shop/api", "src/shop/client.ts"),
+])
+def test_the_star_is_filled_only_where_it_is_written(tmp_path, paths, module, file):
+    wrong = {} if file == "src/client/orders.ts" else {"src/client/orders.ts": _other("https://wrong.com")}
+    call = _call(tmp_path, {"tsconfig.json": f'{{ "compilerOptions": {{ "paths": {{ {paths} }} }} }}', **wrong, file: CLIENT,
+                            "src/use.ts": f'import {{ api }} from "{module}"\napi.get("/a")'})
+    assert call.address.value == "https://api.shop.com/a"
+
+
+NODE = 'const axios = require("axios")\nconst a = axios.create({ baseURL: "https://a.com" }), b = axios.create({ baseURL: "https://b.com" })\n'
+
+
+@pytest.mark.parametrize("exported, value", [
+    ("exports.api = a", "https://a.com/x"),
+    ("exports.api = a; module.exports = { api: b }", "https://b.com/x"),      # 통째로 바꾸면 앞에 담은 것은 쓰이지 않는다
+    ("module.exports = { api: a }; exports.api = b", "https://a.com/x"),      # `exports`는 이제 바뀌기 전의 객체다
+    ("module.exports = { api: a }; module.exports.api = b", "https://b.com/x"),
+    ("module.exports = { api: a, api: b }", "https://b.com/x"),
+    ("exports.api = a; module.exports = { other: b }", None),
+    ("exports.api = a; if (ok) { exports.api = b }", None),
+    ("if (ok) { module.exports = { api: a } }", None),
+    ("module.exports = { api: a, ...rest }", None),
+])
+def test_commonjs_uses_what_is_exported_at_the_end(tmp_path, exported, value):
+    call = _call(tmp_path, {"api.js": NODE + exported, "use.js": 'const { api } = require("./api")\napi.get("/x")'})
+    assert call.address.value == (value or "${api.baseURL}/x")
+
+
+@pytest.mark.parametrize("order", [("./f2", "./real"), ("./real", "./f2")])
+def test_a_long_way_does_not_block_a_short_one(tmp_path, order):
+    files = {f"f{n}.ts": f'export * from "./f{n + 1}"' for n in range(2, 6)} | {"f6.ts": 'export * from "./real"', "real.ts": 'export const BASE = "/real"'}
+    index = "\n".join(f'export * from "{name}"' for name in order)
+    assert _call(tmp_path, {**files, "index.ts": index, "use.ts": 'import { BASE } from "./index"\nfetch(BASE)'}).address.value == "/real"
+
+
+def test_files_that_reexport_each_other_finish_quickly(tmp_path):
+    everyone = "\n".join(f'export * from "./m{n}"' for n in range(40))
+    started = time.perf_counter()
+    call = _call(tmp_path, {**{f"m{n}.ts": everyone for n in range(40)}, "use.ts": 'import { api } from "./m0"\napi.get("/a")'})
+    assert call.reason == "imported_client" and time.perf_counter() - started < 5
 
 
 def test_following_stops_after_five_files(tmp_path):

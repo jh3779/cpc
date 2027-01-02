@@ -23,7 +23,7 @@ from typing import Any
 
 from .analyzer_rules import MAX_DIRS, is_link_or_reparse_point, is_secret_file, rel
 from .api_evidence import ApiCall, find_api_calls
-from .api_modules import Project
+from .api_modules import ALIAS_FILES, Project, is_broken
 from .api_proxy import ProxyRule, find_proxies
 from .poc_fields import SKIPPED_DIRS
 from .secret_values import redact_secrets
@@ -91,7 +91,12 @@ def scan_api_evidence(project_root: str | Path) -> ApiScan:
             continue
         texts[path] = text
     vite = [path for path in texts if _VITE_CONFIG.match(path.rpartition("/")[2].lower())]
-    project = Project(texts, lambda name: texts[name] if name in texts else read_service_text(root, name)[0], vite)
+    aliases: dict[str, str | None] = {}
+    for name in ALIAS_FILES:                                     # 없는 것은 괜찮지만, 있는데 읽지 못하면 따라가지 못한 까닭을 남긴다
+        aliases[name], problem = read_service_text(root, name)
+        if problem or is_broken(aliases[name] or ""):
+            walk.errors.append(_problem(problem or "parse_error", name))
+    project = Project(texts, {**aliases, **texts}.get, vite)
     for path, text in texts.items():
         try:
             if path in vite:
@@ -131,10 +136,10 @@ def _collect(root: Path) -> _Walk:
                 continue
             if is_secret_file(name) or not _SOURCE.search(name) and not name.endswith(_UNSUPPORTED) or not _is_file(entry):
                 continue
-            path = rel(root, child)
+            path = child.relative_to(root).as_posix()
             if testing or _TEST_FILE.search(name):
                 out.tests += 1
-            elif not path.isprintable() or redact_secrets(path)[1]:      # 결과에 적을 수 없는 이름
+            elif not path.isprintable() or "\\" in path or redact_secrets(path)[1]:      # 결과에 적을 수 없는 이름
                 out.errors.append(_problem("unreadable"))
             elif name.endswith(_UNSUPPORTED):
                 out.unsupported = out.unsupported or path
