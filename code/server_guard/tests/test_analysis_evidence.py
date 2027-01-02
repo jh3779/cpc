@@ -1,10 +1,16 @@
 """#417 분석 결과의 근거 번호. 모듈마다 따로 계산해도 번호가 같고, 잘못된 근거는 번호를 받지 못한다."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from server_guard import analysis_evidence
 from server_guard.analysis_evidence import EvidenceConflict, evidence_id, merge_evidence, with_id
+from server_guard.analysis_result import check_candidates
+
+CANDIDATES = Path(__file__).parent / "data" / "analysis_result" / "candidates_found.json"
 
 
 def _row(**changes) -> dict:
@@ -39,12 +45,20 @@ def test_every_part_changes_the_number(changes):
 
 
 @pytest.mark.parametrize("path", [
-    "/srv/app.py", "./app.py", "../app.py", "a/../app.py", "a/./app.py", "a//app.py", "app/", "", ".", "a\\app.py", "C:/app.py",
+    "/srv/app.py", "./app.py", "../app.py", "a/../app.py", "a/./app.py", "a//app.py", "app/", "", ".", "a\\app.py", "C:/app.py", "~app.py", "~/app.py", "1:app.py",
     "a\napp.py", "a\tapp.py", "a\x85app.py", "a\u2028app.py"])
 def test_a_path_that_is_not_plainly_relative_to_the_repository_gets_no_number(path):
     """같은 파일을 두 가지로 적으면 번호가 갈라지고, 줄바꿈이 든 이름은 다른 근거와 같은 번호가 될 수 있다."""
     with pytest.raises(ValueError, match="path"):
         evidence_id(_row(path=path))
+
+
+@pytest.mark.parametrize("path", ["app.py", "a~b.py", "src/~app.py", "ab:c.py", "src/C:app.py", ".github/ci.yml", "한글 이름.py"])
+def test_the_result_check_accepts_every_path_that_got_a_number(path):
+    """번호를 받은 근거 하나가 최종 결과 검사에서 걸리면 분석 결과 전체가 나오지 않는다."""
+    result = json.loads(CANDIDATES.read_text(encoding="utf-8"))
+    result["evidence"].append(with_id(_row(path=path)))
+    assert check_candidates(result) == []
 
 
 @pytest.mark.parametrize("changes, name", [

@@ -106,9 +106,12 @@ def test_the_file_list_says_which_files_may_be_read():
         for file in files:
             seen.add(file["access"])
             outside = root != "." and not file["path"].startswith(root + "/")
-            assert not outside or file["access"] == ("readable" if file["path"] in COMMON_FILES else "outside_root"), file
+            # 공통 파일의 예외는 폴더 범위에만 해당한다. 크기, 링크, 비밀 파일 제한은 그대로다.
+            assert (file["access"] == "outside_root") == (outside and file["path"] not in COMMON_FILES), file
             assert (file["size_bytes"] is None) == (file["access"] in ("blocked_secret", "link")), file
             assert file["size_bytes"] is None or (file["size_bytes"] > 200_000) == (file["access"] == "too_large"), file
+    common = {file["access"] for source in snapshot["sources"] if source["root_path"] != "." for file in source["files"] if file["path"] in COMMON_FILES}
+    assert common == {"readable", "too_large", "link"}
     assert seen <= _table("3-1.") and seen >= {"readable", "blocked_secret", "too_large", "link", "outside_root"}
 
 

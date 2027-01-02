@@ -16,7 +16,7 @@ from typing import Any
 COLUMNS = ("source_id", "path", "line_start", "line_end", "type", "key")
 USER_ANSWER = "user_answer"
 _TYPE = re.compile(r"[a-z]+(?:_[a-z]+)*")
-_DRIVE = re.compile(r"[A-Za-z]:")
+_NOT_RELATIVE = re.compile(r"~|.:")          # 홈 폴더와 드라이브로 읽히는 앞 글자. 최종 결과 검사(`analysis_result`)도 거절한다
 # 줄바꿈으로 이어 계산하므로 줄을 나누는 글자가 든 값은 다른 근거와 같은 번호가 될 수 있다. Cs는 UTF-8로 적을 수 없다.
 _REFUSED_CATEGORIES = frozenset({"Cc", "Cs", "Zl", "Zp"})
 
@@ -67,7 +67,7 @@ def _check(row: Mapping[str, Any]) -> None:
     if not _plain(row.get("source_id")):
         raise ValueError("source_id가 없거나 한 줄 글자가 아니다")
     path = row.get("path")
-    if not _plain(path) or "\\" in path or _DRIVE.match(path) or any(part in ("", ".", "..") for part in path.split("/")):
+    if not _plain(path) or "\\" in path or _NOT_RELATIVE.match(path) or any(part in ("", ".", "..") for part in path.split("/")):
         raise ValueError("path는 저장소 맨 위에서 시작하는 상대 경로다")
     start, end = row.get("line_start"), row.get("line_end")
     if type(start) is not int or start < 1:

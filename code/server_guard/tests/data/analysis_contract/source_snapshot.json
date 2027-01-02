@@ -57,11 +57,13 @@
       "commit": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
       "root_path": "services/pay",
       "run_status": "success",
-      "file_count": 4,
+      "file_count": 6,
       "truncated": false,
       "skipped_dirs": [],
       "files": [
         {"path": "docker-compose.yml", "size_bytes": 43, "access": "readable"},
+        {"path": "package-lock.json", "size_bytes": 200001, "access": "too_large"},
+        {"path": "package.json", "size_bytes": null, "access": "link"},
         {"path": "services/pay/package.json", "size_bytes": 15, "access": "readable"},
         {"path": "services/web/package.json", "size_bytes": 15, "access": "outside_root"},
         {"path": "settings.gradle", "size_bytes": 27, "access": "readable"}
