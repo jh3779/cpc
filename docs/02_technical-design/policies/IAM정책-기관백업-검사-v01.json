@@ -10,6 +10,7 @@
         "ec2:DescribeInstances",
         "ec2:DescribeSubnets",
         "ec2:DescribeSecurityGroups",
+        "ec2:DescribeVpcAttribute",
         "ec2:DescribeLockedSnapshots",
         "ec2:ListVolumesInRecycleBin",
         "cloudtrail:LookupEvents",
@@ -17,6 +18,20 @@
         "rbin:GetRule"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "ReadThisStacksRolesForConnectionCheck",
+      "Effect": "Allow",
+      "Action": [
+        "iam:GetRole",
+        "iam:ListRolePolicies",
+        "iam:GetRolePolicy",
+        "iam:ListAttachedRolePolicies"
+      ],
+      "Resource": [
+        "arn:aws:iam::${AWS::AccountId}:role/${TagPrefix}backup",
+        "arn:aws:iam::${AWS::AccountId}:role/${TagPrefix}check"
+      ]
     },
     {
       "Sid": "ReadPublicImageParameter",

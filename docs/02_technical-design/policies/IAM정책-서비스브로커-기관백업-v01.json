@@ -1,0 +1,46 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "BecomeTheBackupOrCheckRoleOfOneOrganization",
+      "Effect": "Allow",
+      "Action": [
+        "sts:AssumeRole",
+        "sts:SetSourceIdentity"
+      ],
+      "Resource": [
+        "arn:aws:iam::<기관 계정>:role/<접두어>backup",
+        "arn:aws:iam::<기관 계정>:role/<접두어>check"
+      ]
+    },
+    {
+      "Sid": "TagTheSessionWithOnePlanAndItsOwner",
+      "Effect": "Allow",
+      "Action": [
+        "sts:TagSession"
+      ],
+      "Resource": [
+        "arn:aws:iam::<기관 계정>:role/<접두어>backup",
+        "arn:aws:iam::<기관 계정>:role/<접두어>check"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/provision-id": [
+            "<계획 ID>",
+            "plan-connection-check"
+          ]
+        },
+        "Null": {
+          "aws:RequestTag/<접두어>owner": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "provision-id",
+            "<접두어>owner",
+            "check-run"
+          ]
+        }
+      }
+    }
+  ]
+}

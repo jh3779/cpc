@@ -169,6 +169,17 @@ def test_an_unusable_snapshot_in_progress_does_not_stand_in_for_the_new_backup(s
     assert len([s for s in w.fake.list_snapshots(vid) if s.id != unusable]) == 2
 
 
+def test_a_temporary_comparison_snapshot_in_progress_is_not_waited_for():
+    """마지막 대조가 뜨는 중인 스냅샷은 곧 지워진다. 백업으로 기다리지 않고 새 백업을 뜬다."""
+    w = World()
+    vid = _volume(w)
+    w.fake.seed_snapshot(vid, age=timedelta(hours=26))
+    temporary = _in_progress(w, vid, age=timedelta(minutes=1), tags={"env": "test", "purpose": "restore-check", "provision-id": "check-of-plan-web-1"})
+    pipeline, _ = _pipeline(w, vid)
+    pipeline.run()
+    assert len([s for s in w.fake.list_snapshots(vid) if s.id != temporary]) == 2
+
+
 def test_a_failed_snapshot_does_not_hide_the_one_in_progress():
     w = World()
     vid = _volume(w)

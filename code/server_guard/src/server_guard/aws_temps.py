@@ -17,6 +17,7 @@ from typing import Any
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from .backup import TEMP_MARK
 from .boto3_cloud import translate_error
 from .boto3_common import THROTTLE_CODES
 from .port import CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted
@@ -74,7 +75,7 @@ def tag_spec(resource_type: str, tags: dict[str, str]) -> dict[str, Any]:
 def temp_mark(plan_id: str) -> str:
     """임시 자원의 `provision-id` 값. 검사 역할은 이 값이 붙은 것만 쓰고 지운다(`IAM정책-기관백업-검사-v01.json`).
     `purpose`는 학생이 자기 원본에도 붙일 수 있어 근거가 못 된다. 이 키는 학생 정책이 쓰기를 막고, 원본의 값(계획 ID)과도 다르다."""
-    return f"check-of-{plan_id}"
+    return f"{TEMP_MARK}{plan_id}"
 
 
 def creation_note(token: str) -> str:
