@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from server_guard.entry_port import analyze_entry_port
+from server_guard.entry_port import analyze_entry_port, port_sources
 from server_guard.poc_fields import field
 
 
@@ -133,6 +133,39 @@ def test_an_argument_that_the_program_may_use_stays_a_candidate(tmp_path, progra
 def test_an_argument_is_dropped_when_the_environment_alone_sets_the_port(tmp_path, name, code, reason):
     _, port = _run(_repo(tmp_path, {name: code}), _start("node" if name.endswith(".js") else "python", name, "--port", "9000"))
     assert port["reason"] == reason and [c["value"] for c in port["candidates"]] == ([4000] if reason == "env_default" else [])
+
+
+@pytest.mark.parametrize("code", [
+    "const PORT = 4000\n++n\napp.listen(PORT)\n", "const PORT = 4000\n--n\napp.listen(PORT)\n", "const PORT = 4000\n!ready && wait()\napp.listen(PORT)\n",
+    "const PORT = 4000 // 기본\n\n++n\napp.listen(PORT)\n", "const PORT =\n  4000\napp.listen(PORT)\n"])
+def test_a_number_ends_where_the_next_statement_starts(tmp_path, code):
+    _, port = _run(_repo(tmp_path, {"server.js": "let n = 0;\n" + code}), _start("node", "server.js"))
+    assert (port["status"], port["value"]) == ("confirmed", 4000)
+
+
+@pytest.mark.parametrize("code", [
+    "const PORT = Number(process.env.PORT)\n  || 4000 + 1000;\napp.listen(PORT);\n", "app.listen(process.env.PORT || 4000 + 1000);\n",
+    "app.listen(Number(process.env.PORT || 4000) + 1000);\n", "app.listen(1000 + Number(process.env.PORT || 4000));\n", "app.listen(process.env.PORT || 4_000);\n",
+    "app.listen(process.env.PORT || 4000 * 2);\n", "app.listen(dev ? process.env.PORT || 4000 : 5000);\n", "app.listen(Math.max(8000, process.env.PORT || 4000));\n",
+    "app.listen(-process.env.PORT || 4000 - 1);\n", "const PORT = 4000\n  + 1000;\napp.listen(PORT);\n"])
+def test_part_of_a_calculation_is_not_a_default(tmp_path, code):
+    _, port = _run(_repo(tmp_path, {"server.js": code}), _start("node", "server.js"))
+    assert (port["status"], port["value"], port["candidates"]) == ("unknown", None, [])
+
+
+@pytest.mark.parametrize("code", [
+    "app.listen(normalizePort(process.env.PORT || '4000'));\n", "app.listen(parseInt(process.env.PORT, 10) || 4000);\n",
+    "app.listen(config.port || process.env.PORT || 4000);\n", "app.listen(+(process.env.PORT || 4000));\n", "app.listen(parseInt(process.env.PORT ?? '4000', 10));\n"])
+def test_a_whole_default_is_still_read(tmp_path, code):
+    _, port = _run(_repo(tmp_path, {"server.js": code}), _start("node", "server.js"))
+    assert (port["status"], port["reason"], [c["value"] for c in port["candidates"]]) == ("candidate", "env_default", [4000])
+
+
+@pytest.mark.parametrize("read", ['os.getenv("PORT", 4000)', 'os.getenv("PORT", default=4000)', 'os.getenv(key="PORT", default=4000)', 'os.getenv(default=4000, key="PORT")',
+                                  'os.environ.get(key="PORT", default="4000")', 'os.getenv(key="PORT") or 4000'])
+def test_a_name_given_by_keyword_is_the_same_environment_variable(read):
+    text = f"import os\napp.run(port=int({read}))\n"
+    assert port_sources(text, "app.py", 2, 4000) == [("PORT", 2)]
 
 
 def test_port_variable_with_environment_default_stays_candidate(tmp_path):

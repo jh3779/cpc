@@ -38,8 +38,11 @@ _NODE_VALUE_OPTIONS = frozenset({"-r", "--require", "--import", "--loader", "--e
 _NODE_EVAL = frozenset({"-e", "--eval", "-p", "--print"})
 _C_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`', re.S)
 _PROFILE_OPTION = re.compile(r"(?:--|-D)spring\.profiles\.(?:active|include)=(.+)")
-_ONLY_ENVIRONMENT = re.compile(r"""(?:(?:Number|parseInt)\(\s*|\+)?process\.env(?:\.\w+|\[\s*["'`]\w+["'`]\s*\])\s*\)?(?:\s*(?:\|\||\?\?)\s*(?:\d+|"\d+"|'\d+'))?\s*(?:,\s*10\s*)?\)?""")
-_JS_CONTINUES = tuple("|&?:.+-*/%<>=!(")
+_ONLY_ENVIRONMENT = re.compile(r"""(?:(?:Number|parseInt)\(\s*|\+)?process\.env(?:\.\w+|\[\s*["'`]\w+["'`]\s*\])\s*(?:(?:,\s*10\s*)?\))?(?:\s*(?:\|\||\?\?)\s*(?:\d+|"\d+"|'\d+'))?\s*(?:,\s*10\s*)?\)?""")
+_JS_GOES_ON = re.compile(r"\s*(?:\+(?!\+)|-(?!-)|!=|[|&?:.*/%<>=^(\[]|(?:in|instanceof)\b)")          # 다음 줄이 이것으로 시작하면 앞 줄에 이어진다. `++n`은 새 문장이다
+_JS_NOT_DONE = re.compile(r"(?:(?<!\+)\+|(?<!-)-|[|&?:.*/%<>=!~^(,]|\b(?:typeof|new|await|void|in|instanceof))\s*$")   # 앞 줄이 이것으로 끝나도 이어진다
+_JS_DEFAULT = re.compile(r"""process\.env(?:\.\w+|\[[^\]]*\])\s*(?:(?:,\s*10\s*)?\)\s*)?(?:\|\||\?\?)\s*(?:(\d+)|"(\d+)"|'(\d+)')(?=[\s,)]|$)""")
+_JS_CALCULATES = re.compile(r"[-*/%?:<>=&!^~|,]|[\w$)\]]\s*\+")              # 기본값의 앞에 있으면 그 숫자가 그대로 포트가 되지 않는다
 Finding = tuple[str, int | None, list[dict[str, Any]]]           # (literal|default|env|dynamic, 숫자, 근거)
 
 
@@ -393,8 +396,10 @@ def _js_value(expression: str, original: str, proof: list) -> Finding:
     if expression.isdigit():
         return _number(expression, "literal", proof)
     if "process.env" in expression:
-        default = re.search(r"process\.env(?:\.\w+|\[[^\]]*\])\s*(?:\)\s*)?(?:\|\||\?\?)\s*[\"']?(\d+)", original)
-        return _number(default.group(1), "default", proof) if default else ("env", None, proof)
+        default = _JS_DEFAULT.search(original)
+        if default and not _JS_CALCULATES.search(re.sub(r"\|\||\?\?", "", expression[:default.start()])) and re.fullmatch(r"[\s)]*(?:,\s*10\s*)?[\s)]*", original[default.end():]):
+            return _number(default.group(1) or default.group(2) or default.group(3), "default", proof)
+        return "env", None, proof                           # 계산이 섞였으면 그 안의 숫자를 기본값으로 내지 않는다
     return "dynamic", None, proof
 
 
@@ -448,7 +453,7 @@ def _js_value_end(code: str, start: int) -> int:
         depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(character, 0)
         if depth < 0 or depth == 0 and character in ";,":
             return at
-        if character == "\n" and depth == 0 and code[start:at].rstrip()[-1:] not in _JS_CONTINUES and code[at:].lstrip()[:1] not in _JS_CONTINUES:
+        if character == "\n" and depth == 0 and not _JS_NOT_DONE.search(code[start:at]) and not _JS_GOES_ON.match(code, at):
             return at
     return len(code)
 
@@ -485,12 +490,19 @@ def _js_sites(text: str) -> list[tuple[str, str, int]]:
     return found
 
 
+def _given(call: ast.Call, position: int, name: str) -> ast.expr | None:
+    """함수에 넘긴 값. 순서로 적었든 이름(`name=`)으로 적었든 같다."""
+    if len(call.args) > position:
+        return call.args[position]
+    return next((given.value for given in call.keywords if given.arg == name), None)
+
+
 def _is_environment(node: ast.expr) -> tuple[bool, ast.expr | None]:
     """(환경변수 읽기인지, 기본값 식)."""
     if isinstance(node, ast.Subscript):
         return ast.unparse(node.value) in ("os.environ", "environ"), None
     if isinstance(node, ast.Call) and ast.unparse(node.func) in ("os.getenv", "getenv", "os.environ.get", "environ.get"):
-        return True, next(iter([*node.args[1:], *(given.value for given in node.keywords if given.arg == "default")]), None)
+        return True, _given(node, 1, "default")
     return False, None
 
 
@@ -776,7 +788,7 @@ def port_sources(text: str, path: str, line: int, number: int | None = None) -> 
         for value, visible in _python_sites(text):
             if value.lineno == line and number in (None, _python_value(value, visible, [])[1]):
                 read = _environment_read(value, visible)
-                name = read.args[0] if isinstance(read, ast.Call) else read.slice if read is not None else None
+                name = _given(read, 0, "key") if isinstance(read, ast.Call) else read.slice if read is not None else None
                 found.append(None if read is None else (name.value if isinstance(name, ast.Constant) and isinstance(name.value, str) else None, read.lineno))
     else:
         for expression, original, at in _js_sites(text):
@@ -792,6 +804,6 @@ def _environment_read(node: ast.expr, assigned: dict[str, ast.expr], depth: int 
         return _environment_read(node.args[0], assigned, depth)
     if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
         node = node.values[0]
-    if _is_environment(node)[0] and (isinstance(node, ast.Subscript) or node.args):
+    if _is_environment(node)[0] and (isinstance(node, ast.Subscript) or _given(node, 0, "key")):
         return node
     return _environment_read(assigned[node.id], assigned, 1) if isinstance(node, ast.Name) and depth == 0 and node.id in assigned else None
