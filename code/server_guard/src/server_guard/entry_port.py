@@ -6,7 +6,8 @@ analyze_entry_port(service_root, start_field) -> {"run_status", "fields": {"entr
 ④가 판정한 시작 명령을 입력으로 받는다.
 - 진입점: Python ASGI·WSGI는 `모듈:객체`, Node·Python 스크립트·Spring Boot는 파일 경로. 파일이 루트 안에 있어야 확정한다.
 - Node 실행 파일이 `tsconfig`의 `outDir`(`extends`로 물려받은 것 포함) 안에 있으면 빌드 결과다. 원본이 실제로 빌드되는지는 확인하지
-  않으므로 확정하지 않고, 실행 파일과 원본(하나만 있을 때)을 후보로 둔다(`compiled_output`). 포트는 실행 파일에서 읽는다.
+  않으므로 확정하지 않고, 실행 파일과 원본(그 설정에서 하나만 있을 때)을 후보로 둔다(`compiled_output`). 맞는 설정이 여럿이면 모두의
+  원본을 후보에 올린다(빌드 명령을 글만 보고 어느 설정이 쓰이는지 가릴 수 없다). 포트는 실행 파일에서 읽는다.
 - 포트 우선순위: ① 명령 인자 ② 직접 실행하는 파일의 코드(node·python) ③ Spring 설정 파일(java).
   환경변수 기본값은 candidate(`env_default`), `EXPOSE`만 있으면 unknown(`expose_only`). 프레임워크 기본 포트는 추정하지 않는다.
 - 시작 명령이 조건에 따라 갈리면(candidate) 후보마다 판정해 같을 때만 확정한다.
@@ -249,7 +250,7 @@ def _tsc_folder(reader: _Reader, config: str, key: str, seen: tuple[str, ...] = 
         if isinstance(parent, str) and parent.startswith("."):           # 패키지에서 물려받은 설정은 읽지 않는다
             name = posixpath.normpath(posixpath.join(posixpath.dirname(config), parent))
             if found := _tsc_folder(reader, name if name.endswith(".json") else f"{name}.json", key, (*seen, config)):
-                return found[0], [evidence(config, _line_of(clean, written.start() if (written := re.search(r'"extends"\s*:', clean)) else 0)), *found[1]]
+                return found[0], [evidence(config, _line_of(clean, named.start() if (named := re.search(rf'"extends"\s*:\s*(?:\[[^\]]*?)?{re.escape(json.dumps(parent, ensure_ascii=False))}', clean)) else 0)), *found[1]]
     return None
 
 
@@ -260,19 +261,22 @@ def _compiled(reader: _Reader, path: str, proof: list) -> dict[str, Any] | None:
         return None
     scripts = _json_object(reader.read("package.json")).get("scripts")
     build = scripts.get("build") if isinstance(scripts, dict) else None
+    matched = []                                                          # 처음 맞은 설정에서 멈추지 않는다
     for config in dict.fromkeys([*build_projects(build), "tsconfig.json"]):
         if (found := _tsc_folder(reader, config, "outDir")) and found[0] != "." and path.startswith(found[0] + "/"):
-            break
-    else:
+            matched.append((config, *found))
+    if not matched:
         return None
-    out, written = found
-    base, root_dir = posixpath.dirname(config), _tsc_folder(reader, config, "rootDir")
-    folders = [root_dir[0]] if root_dir else [posixpath.join(base, "src"), base]
-    names = (posixpath.normpath(posixpath.join(folder, stem[len(out) + 1:])) + end for folder in folders for end in _TS_SOURCES[suffix])
-    sources = [name for name in dict.fromkeys(names) if reader.read(name) is not None]
-    candidates = [{"value": path, "evidence": [*proof, *written]}]
-    if len(sources) == 1:
-        candidates.append({"value": sources[0], "evidence": [evidence(sources[0], 1), *(root_dir[1] if root_dir else [])]})
+    written = [item for _, _, chain in matched for item in chain]
+    values = {path: [*proof, *(item for i, item in enumerate(written) if item not in written[:i])]}
+    for config, out, _ in matched:
+        base, root_dir = posixpath.dirname(config), _tsc_folder(reader, config, "rootDir")
+        folders = [root_dir[0]] if root_dir else [posixpath.join(base, "src"), base]
+        names = (posixpath.normpath(posixpath.join(folder, stem[len(out) + 1:])) + end for folder in folders for end in _TS_SOURCES[suffix])
+        sources = [name for name in dict.fromkeys(names) if reader.read(name) is not None]
+        if len(sources) == 1:
+            values.setdefault(sources[0], [evidence(sources[0], 1), *(root_dir[1] if root_dir else [])])
+    candidates = [{"value": value, "evidence": proofs} for value, proofs in values.items()]
     return field("candidate", candidates=candidates, reason="compiled_output")
 
 

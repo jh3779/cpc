@@ -462,6 +462,20 @@ def test_every_config_on_the_way_to_the_folders_is_evidence(tmp_path):
     assert {e["path"] for c in entry["candidates"] for e in c["evidence"]} >= {"tsconfig.json", "config/output.json", "config/mid.json", "config/base.json"}
 
 
+def test_a_printed_command_does_not_hide_the_real_source(tmp_path):
+    entry, _ = _built(tmp_path, {"package.json": '{"scripts": {"build": "echo tsc -p tsconfig.legacy.json && tsc -p tsconfig.build.json"}}',
+                                 "tsconfig.json": None, "tsconfig.build.json": _CONFIG, "legacy/main.ts": "x\n",
+                                 "tsconfig.legacy.json": '{"compilerOptions": {"rootDir": "legacy", "outDir": "dist"}}'})
+    assert [c["value"] for c in entry["candidates"]] == ["dist/main.js", "legacy/main.ts", "src/main.ts"], entry
+    assert {e["path"] for e in entry["candidates"][0]["evidence"]} >= {"tsconfig.legacy.json", "tsconfig.build.json"}
+
+
+def test_the_extends_evidence_names_the_parent_that_was_read(tmp_path):
+    entry, _ = _built(tmp_path, {"tsconfig.json": '{\n  "tool": {"extends": "./lookalike.json"},\n  "extends": "./base.json"\n}\n',
+                                 "base.json": '{"compilerOptions": {"rootDir": "src", "outDir": "dist"}}'})
+    assert {e["line_start"] for c in entry["candidates"] for e in c["evidence"] if e["path"] == "tsconfig.json"} == {3}, entry
+
+
 def test_the_extends_evidence_is_the_line_of_the_key(tmp_path):
     entry, _ = _built(tmp_path, {"tsconfig.json": '{\n  "exclude": ["extends"],\n  "extends": "./base.json"\n}\n',
                                  "base.json": '{"compilerOptions": {"rootDir": "src", "outDir": "dist"}}'})
