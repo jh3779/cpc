@@ -6,6 +6,7 @@ analyze_entry_port(service_root, start_field) -> {"run_status", "fields": {"entr
 ④가 판정한 시작 명령을 입력으로 받는다.
 - 진입점: Python ASGI·WSGI는 `모듈:객체`, Node·Python 스크립트·Spring Boot는 파일 경로. 파일이 루트 안에 있어야 확정한다.
 - 포트 우선순위: ① 명령 인자 ② 직접 실행하는 파일의 코드(node·python) ③ Spring 설정 파일(java).
+  `node server.js --port 4000`처럼 프로그램에 넘긴 인자는 코드가 인자를 읽는 것이 보일 때만 확정하고, 코드가 다른 것으로 포트를 정하면 쓰지 않는다.
   환경변수 기본값은 candidate(`env_default`), `EXPOSE`만 있으면 unknown(`expose_only`). 프레임워크 기본 포트는 추정하지 않는다.
 - 시작 명령이 조건에 따라 갈리면(candidate) 후보마다 판정해 같을 때만 확정한다.
 - 확정하지 않는 것: 파일 안에서 두 번 이상 묶일 수 있는 이름의 포트, 다른 설정이 덮을 수 있는 Spring 파일 포트
@@ -37,6 +38,7 @@ _NODE_VALUE_OPTIONS = frozenset({"-r", "--require", "--import", "--loader", "--e
 _NODE_EVAL = frozenset({"-e", "--eval", "-p", "--print"})
 _C_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`', re.S)
 _PROFILE_OPTION = re.compile(r"(?:--|-D)spring\.profiles\.(?:active|include)=(.+)")
+_READS_ARGUMENTS = re.compile(r"\b(?:process\.argv|parseArgs|yargs|minimist|commander|sys\.argv|argparse)\b|^\s*(?:import|from)\s+(?:click|typer|fire)\b", re.M)
 Finding = tuple[str, int | None, list[dict[str, Any]]]           # (literal|default|env|dynamic, 숫자, 근거)
 
 
@@ -621,7 +623,10 @@ def _port(reader: _Reader, argv: list[str], proof: list, source: str, remapped: 
     if source:
         text = reader.read(source) or ""
         code = _python_ports(text, source) if source.endswith(".py") else _js_ports(text, source)
+    if source and arguments and code and all(kind != "dynamic" for kind, _, _ in code):
+        arguments = []                                      # 프로그램에 넘긴 인자인데, 코드는 다른 것으로 포트를 정한다
     if arguments:
+        overridable = bool(source) and not (code and _READS_ARGUMENTS.search(text))      # 그 인자를 읽는지 알 수 없다
         given = {value for _, value, _ in arguments}
         found = arguments + [item for item in code if item[0] == "literal" and item[1] not in given]   # 코드 숫자가 다르면 확정하지 않는다
     elif code:
@@ -643,7 +648,7 @@ def _port(reader: _Reader, argv: list[str], proof: list, source: str, remapped: 
     if literal and not overridable:
         result = field("confirmed", values[0], all_evidence)
         return _unverified(result) if remapped and not arguments else result      # 명령 인자의 포트는 경로와 무관하다
-    reason = ("override_possible" if literal else
+    reason = ("dynamic_value" if literal and arguments else "override_possible" if literal else
               "env_default" if len(values) == 1 and {kind for kind, _, _ in found} == {"default"} else "conflicting_values")
     return field("candidate", candidates=[{"value": v, "evidence": [e for _, value, items in found if value == v for e in items]}
                                           for v in values], reason=reason)

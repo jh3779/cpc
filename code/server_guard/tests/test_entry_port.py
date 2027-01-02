@@ -88,10 +88,24 @@ def test_unknown_start_command_gives_unknown(tmp_path):
 
 
 # ---- 확정하면 안 되는 모양(반례) ----
-def test_code_port_that_differs_from_the_argument_is_not_confirmed(tmp_path):
-    root = _repo(tmp_path, {"server.js": "app.listen(4000);\n"})
-    _, port = _run(root, _start("node", "server.js", "--port", "9000"))
-    assert port["status"] == "candidate" and [c["value"] for c in port["candidates"]] == [9000, 4000]
+@pytest.mark.parametrize("program, name, code, status, value", [
+    ("node", "server.js", "app.listen(4000);\n", "confirmed", 4000),
+    ("python", "app.py", "app.run(port=4000)\n", "confirmed", 4000),
+    ("node", "server.js", "app.listen(process.env.PORT || 4000);\n", "candidate", 4000)])
+def test_an_argument_that_the_program_does_not_use_is_not_a_port(tmp_path, program, name, code, status, value):
+    """`node server.js --port 9000`의 인자는 프로그램에 넘어갈 뿐이다. 코드가 다른 것으로 포트를 정하면 쓰이지 않는다."""
+    _, port = _run(_repo(tmp_path, {name: code}), _start(program, name, "--port", "9000"))
+    assert port["status"] == status and (port["value"] or [c["value"] for c in port["candidates"]]) in (value, [value])
+
+
+@pytest.mark.parametrize("program, name, code, status", [
+    ("node", "server.js", "const args = minimist(process.argv.slice(2));\napp.listen(args.port);\n", "confirmed"),
+    ("python", "app.py", "args = argparse.ArgumentParser().parse_args()\napp.run(port=args.port)\n", "confirmed"),
+    ("node", "server.js", "button.on('click', run);\napp.listen(config.port);\n", "candidate"), ("node", "server.js", "require('./boot');\n", "candidate")])
+def test_an_argument_is_the_port_only_when_the_code_reads_arguments(tmp_path, program, name, code, status):
+    _, port = _run(_repo(tmp_path, {name: code}), _start(program, name, "--port", "9000"))
+    assert port["status"] == status and port["reason"] == (None if status == "confirmed" else "dynamic_value")
+    assert port["value"] == 9000 or [c["value"] for c in port["candidates"]] == [9000]
 
 
 def test_port_variable_with_environment_default_stays_candidate(tmp_path):

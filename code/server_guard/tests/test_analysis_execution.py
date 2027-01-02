@@ -159,7 +159,7 @@ def test_only_a_line_that_makes_the_server_is_called_a_server_object(tmp_path, l
 # ---- 상태 ----
 
 def test_values_that_contradict_each_other_are_a_conflict(tmp_path):
-    result = _one(tmp_path, {"package.json": '{"scripts": {"start": "node server.js --port 4000"}}', "server.js": "app.listen(3000);\n",
+    result = _one(tmp_path, {"package.json": '{"scripts": {"start": "node server.js"}}', "server.js": "app.listen(4000);\nadmin.listen(3000);\n",
                              "yarn.lock": "", "package-lock.json": "{}"})
     port, tool = _fields(result)["port"], _fields(result)["build_tool"]
     assert (port["status"], port["reason"]) == ("conflict", "conflicting_values")

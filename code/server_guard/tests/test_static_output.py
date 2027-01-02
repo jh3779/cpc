@@ -74,9 +74,14 @@ def test_the_folder_is_counted_from_the_root_that_the_settings_choose(tmp_path):
     "export default { build: { outDir: 'out' + suffix } }",
     "export default mergeConfig(base, { root: 'web' })",
     "export default { root: folder, build: { outDir: 'out' } }",
-    "export default { build: { outDir: 'my folder' } }"])
+    "export default { build: { outDir: 'a\\tb' } }"])
 def test_a_folder_that_depends_on_something_else_is_unknown(tmp_path, config):
     assert _seen(_vite(tmp_path, config)) == ("unknown", [], "dynamic_value")
+
+
+def test_a_folder_name_may_have_spaces(tmp_path):
+    assert _seen(_vite(tmp_path, "export default { root: 'my web', build: { outDir: 'my folder' } }")) == ("confirmed", "my web/my folder", None)
+    assert _seen(_vite(tmp_path, "export default {}", 'vite build --outDir "my folder"')) == ("confirmed", "my folder", None)
 
 
 # ---- 짐작한 값 ----

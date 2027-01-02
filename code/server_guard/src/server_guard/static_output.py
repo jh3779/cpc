@@ -38,7 +38,7 @@ _RUNNERS = frozenset({"npm", "yarn", "pnpm", "bun", "npx", "bunx", "turbo", "nx"
 _ALL_SHOWN = frozenset({None, "execution_condition_not_selected", "conflicting_evidence", "no_package_manager_evidence"})    # 빌드 명령이 모두 나와 있는 이유
 _MOVES = frozenset({"mv", "rm", "rimraf"})
 _ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)=(.*)", re.S)
-_PLAIN_PATH = re.compile(r"[\w.@+/-]{1,200}")
+_PLAIN_PATH = re.compile(r"(?! )[\w.@+/ -]{1,200}(?<! )")
 _LITERAL = re.compile(r"""(["'`])(?P<value>[^"'`\\$\n]*)\1""")
 _CONFIG_OBJECT = re.compile(r"(?:\bexport\s+default|\bmodule\.exports\s*=)\s*(?:defineConfig\s*\(\s*)?(?:(?:async\s*)?\([^()]*\)\s*=>\s*\(\s*)?(?=\{)")
 _NAME = re.compile(r"(?P<name>[\w$]+)\s*")
