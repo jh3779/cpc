@@ -166,6 +166,12 @@ def test_a_build_that_was_not_settled_leaves_the_folder_a_candidate(tmp_path, st
     assert field["status"] != "confirmed" and field["reason"] in ("execution_condition_not_selected", "dynamic_or_multi_step")
 
 
+@pytest.mark.parametrize("command", ["npm --cache build run build", "yarn --cache-folder build build"])
+def test_a_tool_option_is_not_an_argument_for_the_script(tmp_path, command):
+    files = {"package.json": _package("vite build --outDir preview"), "Dockerfile": f"FROM node:20\nCOPY . .\nRUN {command}\n"}
+    assert _seen(_find(tmp_path, files)["field"]) == ("confirmed", "preview", None)
+
+
 @pytest.mark.parametrize("config", [
     "export { default } from './shared.js'", "import shared from './shared.js'\nexport default shared", "export default { ...shared }", "export default mergeConfig(shared, { plugins: [] })"])
 def test_a_folder_given_to_the_command_is_not_confirmed_without_the_root(tmp_path, config):

@@ -4,6 +4,7 @@ find_start_script(root, start_field) -> {"field": {"status", "value", "candidate
 
 - `Dockerfile`이 띄우는 스크립트는 `start_scripts.find_start_scripts`의 판정을 그대로 쓴다. 여기서는 어느 `COPY`가 그 파일을 넣었는지만 더 찾는다.
 - Docker가 `npm start`를 부르면, 그 `CMD`를 `scripts.start`의 명령으로 바꿔 이미지에 그 스크립트가 있는지 따로 본다. `.dockerignore`가 뺄 수 있는 파일은 확정하지 않는다.
+- 시작 명령이 직접 실행하는 파일에 실행 권한이 있는지 확인하지 못하면 후보(`exec_permission_unverified`)다(`script_permission`).
 - `package.json`의 `scripts.start`는 서비스 폴더에서 도는 셸 명령이므로, 폴더를 통째로 넣은 컨테이너의 `CMD`로 바꿔 같은 판정에 넘긴다.
 - 확정은 시작 방법이 모두 같은 스크립트 하나를 분명히 실행할 때뿐이다. Docker와 `npm start`가 다르면 후보(`execution_condition_not_selected`)다.
 - 시작 명령을 확정했고 스크립트를 띄우지 않으면 `not_applicable`, 이름은 나왔지만 저장소의 어느 파일인지 모르면 `unknown`(`script_not_found`)이다.
@@ -17,6 +18,7 @@ from typing import Any
 
 from .entry_port import may_be_left_out
 from .poc_fields import evidence, field
+from .script_permission import may_be_refused
 from .start_command import dockerfile_final_stage, dockerfile_readings, follows_package_script, read_package, read_service_text, script_line
 from .start_scripts import StartScript, find_start_scripts
 
@@ -30,6 +32,7 @@ class _Way:
     scripts: list[StartScript]
     proof_of: Callable[[StartScript], list[Item]]
     left_out: frozenset[Path] = attribute(default_factory=frozenset)          # 이미지에서 빠질 수 있는 스크립트
+    refused: frozenset[Path] = attribute(default_factory=frozenset)           # 실행 권한이 없을 수 있는 스크립트
 
 
 def find_start_script(root: Path, start: Item) -> dict[str, Any]:
@@ -59,7 +62,8 @@ def _decide(root: Path, start: Item, ways: list[_Way]) -> Item:
     left_out = any(script.path in way.left_out for way, scripts in zip(ways, used, strict=True) for script in scripts)
     if len(found) == 1 and not lost and all(len(scripts) == 1 and scripts[0].runs for scripts in used):
         path, proofs = next(iter(found.items()))
-        return field("candidate", candidates=[{"value": path, "evidence": proofs}], reason="container_path_unverified") if left_out else field("confirmed", path, proofs)
+        doubt = "container_path_unverified" if left_out else "exec_permission_unverified" if any(script.path in way.refused for way in ways for script in way.scripts) else None
+        return field("candidate", candidates=[{"value": path, "evidence": proofs}], reason=doubt) if doubt else field("confirmed", path, proofs)
     if lost or not all(script.runs for scripts in used for script in scripts):
         reason = "start_command_unresolved"
     else:
@@ -87,7 +91,11 @@ def _docker_way(root: Path, errors: list[Item]) -> _Way | None:
 
     def proof_of(script: StartScript) -> list[Item]:
         return [*_copied_by(root, text, script), *([evidence("Dockerfile", *lines) for lines in starts] if follows else [evidence(*script.pointed_by)])]
-    return _Way(scripts, proof_of, left_out)
+    return _Way(scripts, proof_of, left_out, _refused(root, text, scripts, in_image=True))
+
+
+def _refused(root: Path, text: str, scripts: list[StartScript], *, in_image: bool) -> frozenset[Path]:
+    return frozenset(script.path for script in scripts if script.path is not None and may_be_refused(root, text, script.path, in_image=in_image))
 
 
 def _started_by(text: str, command: str) -> str:
@@ -119,7 +127,7 @@ def _package_way(root: Path, errors: list[Item]) -> _Way | None:
     line = evidence("package.json", script_line(text, "start"))
     dockerfile = f"FROM scratch\nWORKDIR /service\nCOPY . .\nCMD {command}\n"
     found = find_start_scripts(root, _reader(root, errors, {"package.json": dockerfile}), "package.json", _reader(root, None)) if _is_plain(command) else []
-    return _Way(found, lambda _script: [line])
+    return _Way(found, lambda _script: [line], refused=_refused(root, dockerfile, found, in_image=False))
 
 
 def _copied_by(root: Path, text: str, script: StartScript) -> list[Item]:

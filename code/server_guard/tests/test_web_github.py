@@ -156,6 +156,16 @@ def test_extract_writes_only_regular_files_inside_the_folder(tmp_path):
     assert not (tmp_path / "escape.txt").exists() and not any(p.is_symlink() for p in tmp_path.rglob("*"))
 
 
+def test_extract_keeps_only_whether_a_file_can_be_run(tmp_path):
+    """시작 스크립트를 판정할 때 쓴다. 특수 권한(setuid)과 다른 사람의 쓰기 권한은 남기지 않는다."""
+    run, plain = _member("jh-shop-abc123/run.sh", tarfile.REGTYPE, size=3), _member("jh-shop-abc123/plain.sh", tarfile.REGTYPE, size=3)
+    run.mode, plain.mode = 0o6777, 0o664
+    archive, out = tmp_path / "a.tgz", tmp_path / "o"
+    archive.write_bytes(tgz(NODE_APP, extra=[run, plain]))
+    wg.extract_archive(archive, out)
+    assert (out / "run.sh").stat().st_mode & 0o7777 == 0o755 and not (out / "plain.sh").stat().st_mode & 0o111
+
+
 def test_extract_stops_at_the_file_count_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(wg, "MAX_EXTRACT_FILES", 1)
     archive = tmp_path / "a.tgz"

@@ -293,6 +293,8 @@ def extract_archive(archive: Path, dest: Path) -> int:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with src, target.open("wb") as out:
                     shutil.copyfileobj(src, out, length=1024 * 1024)
+                if member.mode & 0o100:
+                    target.chmod(0o755)                                   # 시작 스크립트를 실행할 수 있는지 볼 때 쓴다. 푼 파일을 실행하지는 않는다
     except (tarfile.TarError, EOFError, OSError) as exc:
         raise RepoError(502, f"저장소 압축 파일을 풀지 못했어요({type(exc).__name__}).") from None
     return written

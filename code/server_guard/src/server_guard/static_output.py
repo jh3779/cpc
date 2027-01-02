@@ -114,7 +114,7 @@ def _commands(build: Item, scripts: Item, text: str) -> Iterator[tuple[str | Non
         name = script_name(argv)
         if name is None:
             continue
-        if argv[-1] == name and argv.count(name) == 1 and isinstance(scripts.get(name), str):     # `-- --outDir build`도 이름으로 끝난다
+        if argv[-1] == name and script_name(argv[:-1]) != name and isinstance(scripts.get(name), str):     # 끝 낱말을 떼도 이름이 나오면 `-- --outDir build` 같은 인자다
             named[name] = None
         else:                                                                                   # 없는 스크립트를 부르거나, 스크립트에 인자를 더한다
             yield None, tuple({**proof, "type": "build_command", "key": f"scripts.{name}" if proof["path"] == "package.json" else "RUN"} for proof in option["evidence"])

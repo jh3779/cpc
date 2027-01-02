@@ -13,11 +13,12 @@ SCRIPT = '#!/bin/sh\nexec python worker.py\n'
 PASSES_ON = '#!/bin/sh\nexec "$@"\n'
 
 
-def _find(root: Path, files: dict[str, str]) -> dict:
+def _find(root: Path, files: dict[str, str], executable: bool = True) -> dict:
     for name, text in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+        path.chmod(0o755 if executable and text.startswith("#!") else 0o644)
     root = root.resolve()
     return find_start_script(root, analyze_start_command(root)["field"])
 
@@ -155,6 +156,51 @@ def test_the_same_script_in_both_ways_is_confirmed_with_both_lines(tmp_path):
 def test_text_that_docker_would_read_differently_is_not_guessed(tmp_path, start):
     field = _find(tmp_path, {"package.json": _package(start=start), "run.sh": SCRIPT})["field"]
     assert (field["status"], field["reason"]) == ("unknown", "start_command_unresolved")
+
+
+# ---- 실행 권한 ----
+
+@pytest.mark.parametrize("lines", [
+    ["COPY . .", 'ENTRYPOINT ["/app/run.sh"]'], ["COPY . .", 'CMD ["tini", "--", "./run.sh"]'], ["COPY . .", "CMD sh -c ./run.sh"], ["COPY run.sh /usr/local/bin/", 'CMD ["run.sh"]'],
+    ["RUN chmod +x run.sh", "COPY . .", 'CMD ["./run.sh"]'], ["COPY . .", "RUN chmod +x /other/run.sh", 'CMD ["./run.sh"]'], ["COPY . .", "RUN chmod u+x run.sh", 'CMD ["./run.sh"]'],
+    ["COPY . .", "RUN chmod 744 run.sh", 'CMD ["./run.sh"]'], ["COPY . .", "RUN if [ -f x ]; then true; chmod +x run.sh; fi", 'CMD ["./run.sh"]'],
+    ["COPY . .", "RUN test -f x || chmod +x run.sh", 'CMD ["./run.sh"]'], ["COPY . .", "RUN chmod +x run.sh", "COPY run.sh ./", 'CMD ["./run.sh"]'],
+    ["COPY . .", "RUN cd /tmp && chmod +x run.sh", 'CMD ["./run.sh"]'], ["COPY --chmod=644 . .", 'CMD ["./run.sh"]'], ["COPY . .", "RUN chmod +x run.sh && chmod 600 run.sh", 'CMD ["./run.sh"]']])
+def test_a_script_that_may_not_be_allowed_to_run_is_only_a_candidate(tmp_path, lines):
+    field = _find(tmp_path, {"Dockerfile": _docker(*lines), "run.sh": SCRIPT}, executable=False)["field"]
+    assert (field["status"], field["reason"]) == ("candidate", "exec_permission_unverified")
+    assert [option["value"] for option in field["candidates"]] == ["run.sh"] and field["candidates"][0]["evidence"]
+
+
+@pytest.mark.parametrize("lines", [
+    ["COPY . .", 'CMD ["sh", "run.sh"]'], ["COPY . .", "CMD bash ./run.sh"], ["COPY . .", "RUN chmod +x run.sh", 'CMD ["./run.sh"]'],
+    ["COPY . .", 'RUN ["chmod", "a+x", "/app/run.sh"]', 'CMD ["./run.sh"]'], ["COPY . .", "RUN pip list && chmod 0755 ./run.sh", 'CMD ["./run.sh"]'],
+    ["COPY . .", "RUN chmod +x *.sh", 'CMD ["./run.sh"]'], ["COPY . .", "RUN chmod -R 755 /app", 'CMD ["./run.sh"]'], ["COPY --chmod=755 . .", 'CMD ["./run.sh"]'],
+    ["COPY run.sh /usr/local/bin/", "RUN chmod +x /usr/local/bin/run.sh", 'CMD ["run.sh"]'], ["COPY . .", "RUN cd / && chmod +x app/run.sh", 'CMD ["./run.sh"]']])
+def test_a_script_that_is_allowed_to_run_is_confirmed(tmp_path, lines):
+    field = _find(tmp_path, {"Dockerfile": _docker(*lines), "run.sh": SCRIPT}, executable=False)["field"]
+    assert (field["status"], field["value"]) == ("confirmed", "run.sh")
+
+
+def test_an_image_can_take_the_permission_away(tmp_path):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY --chmod=644 run.sh ./", 'CMD ["./run.sh"]'), "run.sh": SCRIPT})["field"]
+    assert field["reason"] == "exec_permission_unverified"
+
+
+@pytest.mark.parametrize("start, status", [("./run.sh", "candidate"), ("sh run.sh", "confirmed")])
+def test_a_package_script_needs_the_permission_in_the_repository(tmp_path, start, status):
+    assert _find(tmp_path, {"package.json": _package(start=start), "run.sh": SCRIPT}, executable=False)["field"]["status"] == status
+
+
+def test_a_script_started_by_another_script_needs_the_permission(tmp_path):
+    """`exec "$@"`는 받은 파일을 직접 실행한다. 이때는 스크립트가 둘이라 이미 후보다."""
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", 'ENTRYPOINT ["sh", "first.sh"]', 'CMD ["/app/second.sh"]'), "first.sh": PASSES_ON, "second.sh": SCRIPT}, executable=False)["field"]
+    assert (field["status"], field["reason"]) == ("candidate", "multiple_scripts")
+
+
+def test_many_permission_lines_are_read_quickly(tmp_path):
+    lines = ["COPY --chmod=755 a b"] * 800
+    assert _find(tmp_path, {"Dockerfile": _docker("COPY . .", *lines, 'CMD ["./run.sh"]'), "run.sh": SCRIPT})["field"]["reason"] == "exec_permission_unverified"
 
 
 # ---- 읽지 못한 파일 ----

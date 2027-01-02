@@ -47,6 +47,12 @@ ALLOWED_PRIVATE_IMPORTS = {
     ("l2_org_delete", "l2_org_check", "_broker_sts"),
     ("l2_org_delete", "l2_org_check", "_create"),
     ("l2_org_delete", "l2_org_check", "_finish"),
+    # 시작 스크립트의 실행 권한은 `start_scripts`가 컨테이너의 경로를 저장소의 파일에 잇는 방법 그대로 봐야 한다. 두 벌로 두면
+    # 스크립트를 찾은 자리와 권한을 본 자리가 달라져, 권한이 없는 파일을 확정할 수 있다. 읽기만 빌린다.
+    ("script_permission", "start_scripts", "_ImageFiles"),
+    ("script_permission", "start_scripts", "_final_instructions"),
+    ("script_permission", "start_scripts", "_read_dockerfile"),
+    ("script_permission", "start_scripts", "_start_words"),
 }
 
 
