@@ -49,6 +49,16 @@ def test_every_evidence_row_has_its_own_number_and_points_to_a_real_line(name):
     assert used == {row["evidence_id"] for row in result["evidence"]}
 
 
+def test_the_line_that_creates_a_server_stays_one_row_when_two_modules_cite_it():
+    """종류나 자리 이름이 모듈마다 다르면 같은 선언이 결과에 두 번 남는다."""
+    candidates = json.loads((DATA.parent / "analysis_result" / "candidates_found.json").read_text(encoding="utf-8"))
+    rows = [[row for row in result["evidence"] if (row["source_id"], row["path"], row["line_start"]) == ("src-01", "backend/app/main.py", 3)]
+            for result in (_load("execution_result"), candidates)]
+    assert [len(found) for found in rows] == [1, 1]
+    merged = merge_evidence(*rows)
+    assert [(row["type"], row["key"]) for row in merged] == [("server_object", "app")]
+
+
 @pytest.mark.parametrize("name", RESULTS)
 def test_every_field_follows_the_status_rules(name):
     result = _load(name)
