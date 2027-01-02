@@ -106,8 +106,8 @@ def test_an_argument_that_the_program_does_not_use_is_not_a_port(tmp_path, progr
     ("node", "server.js", "app.listen(Number(process.argv[3] || process.env.PORT || 4000));\n", [9000, 4000]),
     ("node", "server.js", "app.listen(process.env.PORT || process.argv[3] || 4000);\n", [9000]),
     ("python", "app.py", 'app.run(port=int(os.environ.get("PORT", args.port)))\n', [9000]),
-    ("python", "app.py", 'app.run(port=int(os.environ.get("PORT") or args.port or 4000))\n', [9000, 4000]),
-    ("python", "app.py", 'app.run(port=int(os.getenv("PORT", args.port) or 4000))\n', [9000, 4000]),
+    ("python", "app.py", 'app.run(port=int(os.environ.get("PORT") or args.port or 4000))\n', [9000]),
+    ("python", "app.py", 'app.run(port=int(os.getenv("PORT", args.port) or 4000))\n', [9000]),
     ("python", "app.py", 'app.run(port=int(os.environ.get("PORT", default=args.port)))\n', [9000]),
     ("python", "app.py", 'PORT = os.getenv("PORT", args.port)\napp.run(port=int(PORT or 4000))\n', [9000]),
     ("node", "server.js", "const PORT = process.env.PORT\n  || args.port;\napp.listen(PORT);\n", [9000]),
@@ -186,18 +186,31 @@ def test_text_next_to_a_quoted_default_is_not_lost(tmp_path, code):
     "Number(process.env.PORT || 4000) || config?.port")] + [
     ("server.js", "const PORT = parseInt(process.env.PORT || '4000', 10)\n  || 3000\napp.listen(PORT)\n")] + [("app.py", f"app.run(port={value})\n") for value in (
     'int(os.getenv("PORT", "4000")) or 3000', 'int(os.getenv("PORT", "4000") or 3000)', 'int(os.getenv("PORT", 4000) or args.port or 3000)', 'int(os.environ.get("PORT", default="4000")) or 3000',
-    'int(os.getenv("PORT", "0")) or 4000', 'int(os.getenv("PORT", "") or 4000)', 'int(os.getenv("PORT") or "4000")')])
+    'int(os.getenv("PORT", "0")) or 4000', 'int(os.getenv("PORT", "0")) or 4000 or 3000', 'int(os.getenv("PORT") or 0 or 4000 or 3000)', 'int(os.getenv("PORT") or os.getenv("APP_PORT") or 4000)', 'int(os.getenv("PORT", "") or 4000)', 'int(os.getenv("PORT") or "4000")')])
 def test_a_later_fallback_does_not_hide_the_default(tmp_path, name, code):
     """환경변수가 없으면 4000이다. 뒤의 값은 환경변수를 숫자로 바꾸지 못할 때만 쓰인다."""
     _, port = _run(_repo(tmp_path, {name: code}), _start("node" if name.endswith(".js") else "python", name))
     assert (port["status"], port["reason"], [c["value"] for c in port["candidates"]]) == ("candidate", "env_default", [4000])
 
 
-@pytest.mark.parametrize("value", ['int(os.environ["PORT"]) or 3000', 'int(os.environ["PORT"] or 3000)', 'int(os.environ.get("PORT")) or 3000'])
+@pytest.mark.parametrize("value", ['int(os.environ["PORT"]) or 3000', 'int(os.environ["PORT"] or 3000)', 'int(os.environ.get("PORT")) or 3000', 'int(os.getenv("PORT", "")) or 3000',
+                                   'int(os.getenv("PORT", "x")) or 3000', 'int(os.getenv("PORT") or args.port or 3000)', 'int(os.getenv("PORT", args.port) or 3000)', 'int(os.getenv("PORT", "4000"), 8)'])
 def test_a_fallback_that_is_not_reached_without_the_variable_is_not_a_default(tmp_path, value):
     """환경변수가 없으면 그 자리에서 오류가 나므로 3000을 쓰지 못한다."""
     _, port = _run(_repo(tmp_path, {"app.py": f"app.run(port={value})\n"}), _start("python", "app.py"))
     assert (port["reason"], port["candidates"]) == ("env_dynamic", [])
+
+
+@pytest.mark.parametrize("value, used", [
+    ("(Number(process.env.PORT) ?? 4000) || 3000", 3000), ("+(process.env.PORT ?? 4000) || 3000", 4000), ("Number(process.env.PORT) || Number('') || 3000", 3000), ("process.env.PORT || '' || 3000", 3000),
+    ("process.env.PORT || undefined || 3000", 3000), ("process.env.PORT ?? null ?? 3000", 3000), ("parseInt(process.env.PORT || 'x', 10) || 3000", 3000), ("process.env.PORT || `4000`", 4000),
+    ("parseInt(process.env.PORT || '4000abc') || 3000", 4000), ("Number(process.env.PORT) ?? 4000", None), ("Number(process.env.PORT || '4000abc')", None), ("String(process.env.PORT) || 3000", None),
+    ("process.env.PORT || pick() || 3000", None), ("process.env.PORT ?? '' ?? 3000", None), ("process.env.PORT || 04000", None), ("double(process.env.PORT || 4000)", None),
+    ("process.env.PORT || config.port || 3000", None), ("parseInt(process.env.PORT || '4000', 8)", None), ("process.env.PORT || `${base}`", None),
+    ("process.env.PORT || (config.port || process.env.ALT || 3000)", None)])
+def test_the_default_is_the_value_the_program_really_uses(tmp_path, value, used):
+    _, port = _run(_repo(tmp_path, {"server.js": f"const PORT = {value};\napp.listen(PORT);\n"}), _start("node", "server.js"))
+    assert [c["value"] for c in port["candidates"]] == ([] if used is None else [used])
 
 
 @pytest.mark.parametrize("value, name", [('int(os.getenv("PORT", "4000")) or 3000', "PORT"), ('int(os.getenv("APP_PORT") or 4000)', "APP_PORT")])

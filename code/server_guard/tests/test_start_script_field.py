@@ -236,6 +236,22 @@ def test_a_permission_given_next_to_quotes_is_still_counted(tmp_path, run):
     assert (field["status"], field["value"]) == ("confirmed", "run.sh")
 
 
+@pytest.mark.parametrize("shell, run, status", [
+    ('["/bin/bash", "-O", "dotglob", "-c"]', "chmod a-x *", "candidate"), ('["/bin/bash", "-c"]', "shopt -s dotglob; chmod a-x *", "candidate"), ('["/bin/bash", "-c"]', "chmod a-x other", "confirmed"),
+    ('["/bin/bash", "-n", "-c"]', "ls", "confirmed"), ('["/bin/bash", "-c"]', "chmod a-x .start.sh", "candidate")])
+def test_a_wildcard_may_reach_a_hidden_file_when_it_takes_the_permission(tmp_path, shell, run, status):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY --chmod=755 . .", "SHELL " + shell, "RUN " + run, 'CMD ["./.start.sh"]'), ".start.sh": SCRIPT})["field"]
+    assert field["status"] == status
+
+
+@pytest.mark.parametrize("shell, status", [
+    ('["/bin/bash", "-c"]', "confirmed"), ('["/bin/bash", "-euxo", "pipefail", "-c"]', "confirmed"), ('["/bin/bash", "-o", "pipefail", "-c"]', "confirmed"), ('["/bin/sh", "-ec"]', "confirmed"),
+    ('["/bin/bash", "-n", "-c"]', "candidate"), ('["/bin/echo"]', "candidate"), ('["pwsh", "-Command"]', "candidate"), ("bash -c", "candidate")])
+def test_a_permission_is_counted_only_in_a_shell_that_runs_it(tmp_path, shell, status):
+    field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", "SHELL " + shell, "RUN chmod +x run.sh", 'CMD ["./run.sh"]'), "run.sh": SCRIPT}, executable=False)["field"]
+    assert field["status"] == status
+
+
 @pytest.mark.parametrize("target, status", [("*", "candidate"), ("?start.sh", "candidate"), (".*.sh", "confirmed"), (".start.sh", "confirmed")])
 def test_a_wildcard_does_not_reach_a_hidden_file(tmp_path, target, status):
     field = _find(tmp_path, {"Dockerfile": _docker("COPY . .", f"RUN chmod +x {target}", 'CMD ["./.start.sh"]'), ".start.sh": SCRIPT}, executable=False)["field"]

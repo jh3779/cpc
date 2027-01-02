@@ -28,6 +28,7 @@ _FLAG = re.compile(r"--chmod=(\S+)")
 _RUN_FLAGS = re.compile(r"(?:--\w+(?:=\S+)?\s+)*")
 _OPTION = re.compile(r"-[Rcfv]+|--[a-z]\S*")
 _CLAUSE = re.compile(r"([ugoa]*)((?:[-+=][rwxXst]*)+)")
+_SHELL = re.compile(r"(?:/usr)?(?:/bin/)?(?:ba|da|a)?sh(?: -(?:[eux]*o pipefail|[eux]+))* -[eux]*c")
 _LEAVES = frozenset({"exit", "exec", "return", "break", "continue", "eval", "source"})       # 뒤의 명령을 건너뛸 수 있다
 _BEFORE_COMMAND = frozenset({"then", "else", "do", "{", "!"})
 # 셸 글의 조각. 따옴표나 역슬래시로 적은 구분자는 낱말의 일부다
@@ -72,13 +73,19 @@ def _granted(root: Path, instructions: list, script: Path, place: str, own: bool
                 flag = _FLAG.search(args)
                 bits = 0o755 if own else 0o644
                 bits = _changed(bits, flag.group(1)) if flag else bits
-        elif name == "RUN" and "<<" in args:                           # 이어지는 줄에 적은 명령은 읽지 않는다
+        elif name == "RUN" and ("<<" in args or "chmod" in args and not _usual_shell(before)):      # 이어지는 줄에 적은 명령과 모르는 셸의 명령은 읽지 않는다
             bits = 0
         elif name == "RUN" and "chmod" in args:
             for sure, mode in _chmods(args, _ImageFiles(root, before).workdir, place):
                 after = _changed(bits, mode, masked="umask" in args)
                 bits = after if sure else bits & after
     return bits & _READ_AND_RUN == _READ_AND_RUN
+
+
+def _usual_shell(instructions: list) -> bool:
+    """`SHELL`로 바꾼 셸도 명령을 적힌 대로 실행하는지."""
+    shell = next((args for name, args, _, _ in reversed(instructions) if name == "SHELL"), None)
+    return shell is None or _SHELL.fullmatch(" ".join(dockerfile_exec_form(shell) or [])) is not None
 
 
 def _chmods(args: str, workdir: str, place: str) -> Iterator[tuple[bool, str]]:
@@ -167,8 +174,9 @@ def _names(target: str, folder: str | None, place: str, deep: bool) -> bool | No
         return None if deep or ".." in target or fnmatch.fnmatchcase(posixpath.basename(place), posixpath.basename(target)) else False
     wanted, parts = posixpath.normpath(posixpath.join(folder or "/", target)).strip("/").split("/"), place.strip("/").split("/")
     wanted = [part for part in wanted if part]
-    return (len(wanted) <= len(parts) if deep else len(wanted) == len(parts)) and all(
-        fnmatch.fnmatchcase(part, want) and (want.startswith(".") or not part.startswith(".")) for part, want in zip(parts, wanted))     # `*`는 숨은 파일을 가리키지 않는다
+    if not (len(wanted) <= len(parts) if deep else len(wanted) == len(parts)) or not all(map(fnmatch.fnmatchcase, parts, wanted)):
+        return False
+    return None if any(part.startswith(".") and not want.startswith(".") for part, want in zip(parts, wanted)) else True     # `*`가 숨은 파일도 가리키는지는 셸 설정(`dotglob`)에 달렸다
 
 
 def _changed(bits: int, mode: str, masked: bool = False) -> int:
