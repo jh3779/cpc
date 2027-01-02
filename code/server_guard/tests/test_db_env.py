@@ -461,16 +461,16 @@ def test_taking_the_whole_environment_in_kotlin_keeps_the_list_open(tmp_path, co
     assert (field["status"], field["reason"]) == ("candidate", "dynamic_name")
 
 
-@pytest.mark.parametrize("files", [
-    {"shared/__init__.py": "from pydantic_settings import BaseSettings as SettingsBase\n", "c.py": "from shared import SettingsBase\nclass Settings(SettingsBase):\n    region: str\n"},
-    {"a.py": "from pydantic_settings import BaseSettings as First\n", "b.py": "from a import First as Second\n",
-     "c.py": "from b import Second\nclass Settings(Second):\n    region: str\n"},
-    {"shared.py": "from pydantic_settings import (BaseSettings as\n    SettingsBase)\n", "c.py": "from shared import SettingsBase\nclass Settings(SettingsBase):\n    region: str\n"},
+@pytest.mark.parametrize(("files", "sent"), [
+    ({"shared/__init__.py": "from pydantic_settings import BaseSettings as SettingsBase\n", "c.py": "from shared import SettingsBase\nclass Settings(SettingsBase):\n    region: str\n"}, ["c.py", "shared/__init__.py"]),
+    ({"a.py": "from pydantic_settings import BaseSettings as First\n", "b.py": "from a import First as Second\n",
+     "c.py": "from b import Second\nclass Settings(Second):\n    region: str\n"}, ["c.py", "b.py", "a.py"]),
+    ({"shared.py": "from pydantic_settings import (BaseSettings as\n    SettingsBase)\n", "c.py": "from shared import SettingsBase\nclass Settings(SettingsBase):\n    region: str\n"}, ["c.py", "shared.py"]),
 ])
-def test_a_settings_base_exported_under_another_name_is_followed(tmp_path, files):
+def test_a_settings_base_exported_under_another_name_is_followed(tmp_path, files, sent):
     root = _project(tmp_path, {**files, "main.py": 'import os\nLEVEL = os.getenv("LOG_LEVEL")\n'})
     assert (_env(analyze_env_db(root))["status"], _env(analyze_env_db(root))["reason"]) == ("candidate", "settings_class")
-    assert db_env.settings_files(root) == ["c.py"]
+    assert db_env.settings_files(root) == sent                            # 다른 이름을 내보낸 파일에 접두사가 적혀 있을 수 있다
 
 
 def test_another_name_that_no_class_uses_does_not_keep_the_list_open(tmp_path):

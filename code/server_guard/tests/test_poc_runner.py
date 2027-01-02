@@ -1652,6 +1652,27 @@ def test_the_settings_class_and_the_typescript_config_are_not_pushed_out(tmp_pat
     assert "core/app.py" not in poc_runner._select(record, root)
 
 
+def test_arm1_receives_the_prefix_written_beside_another_name_of_the_settings_base(tmp_path):
+    root = _case(tmp_path)
+    for name, text in {"shared/__init__.py": "from pydantic_settings import BaseSettings as SettingsBase\nPREFIX = 'APP_'\n",
+                       "c.py": "from shared import PREFIX, SettingsBase\nclass Settings(SettingsBase):\n    model_config = {'env_prefix': PREFIX}\n    region: str\n"}.items():
+        (root / name).parent.mkdir(exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    base, chat = poc_runner.run_arm0(root, case_id="01", commit="0000000"), FakeChat()
+    poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert "=== shared/__init__.py ===" in chat.prompts[0] and "PREFIX = 'APP_'" in chat.prompts[0]
+
+
+def test_files_over_the_byte_limit_are_left_out_while_places_remain(tmp_path):
+    for n in range(6):
+        (tmp_path / f"r{n}.py").write_bytes(b"x = 1\n" * 2000)                                # 한 파일 12,000바이트
+    record = poc_runner.run_arm0(tmp_path, case_id="01", commit="0000000")
+    proof = [{"path": f"r{n}.py", "line_start": 1, "line_end": 1} for n in range(6)]
+    record["fields"]["env_names"], record["fields"]["entry"] = field("unknown", None, proof, reason="no_signal"), field("unknown", reason="no_signal")
+    sent = poc_runner._select(record, tmp_path)
+    assert list(sent) == [f"r{n}.py" for n in range(poc_runner.MAX_SENT_BYTES // 12_000)] and len(sent) < poc_runner.MAX_SENT_FILES
+
+
 def test_an_empty_list_of_names_is_accepted_with_a_line_of_the_start_file(tmp_path):
     root = _case(tmp_path)
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")

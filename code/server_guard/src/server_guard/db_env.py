@@ -381,7 +381,7 @@ def _settings(classes: list[_Class]) -> list[_Class]:
 
 
 def settings_files(root: Path) -> list[str]:
-    """설정 클래스가 있는 파일. 필드가 있는 파일과 그 부모 클래스의 파일(접두사가 적혀 있을 수 있다)을 앞에 둔다."""
+    """설정 클래스가 있는 파일. 필드가 있는 파일, 그 부모 클래스의 파일, 부모를 다른 이름으로 내보낸 파일(둘 다 접두사가 적혀 있을 수 있다) 순서다."""
     classes: list[_Class] = []
     for path in _collect(root)[0]:
         if path.name.lower().endswith(".py"):
@@ -397,7 +397,7 @@ def settings_files(root: Path) -> list[str]:
         line = [start]
         for item in line:                                                # 부모를 차례로 덧붙이며 위로 올라간다
             line += [c for c in every if c.name in item.parents and c not in line]
-        order += [c for c in line if not c.alias]
+        order += sorted(line, key=lambda c: c.alias)                     # 거쳐 온 다른 이름의 파일은 그 클래스들 뒤에 둔다
     return list(dict.fromkeys(item.path for item in order))
 
 
