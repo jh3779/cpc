@@ -168,13 +168,14 @@ class OrgTeams:
                 github_id: int) -> dict[str, Any]:
         """제외한 교육생이 초대 링크로 다시 가입할 수 있게 한다. 바로 가입되지는 않는다.
 
-        `reopen_name`이면 그 사람이 쓰던 이름의 막힘도 푼다(D-154 ①). 그 이름을 앞서 쓰다 제외된 다른 계정은 계속 막힌다.
+        `reopen_name`이면 이 사람을 제외하며 건 이름의 막힘도 푼다(D-154 ①). 그 뒤 다른 사람을 제외하며 건 막힘은 두고,
+        그런 것은 `reopen_name`(이름 막힘 풀기)으로 담당 기관이 따로 푼다.
         """
         closed: list[str] = []
 
         def work(tx: Transaction, who: dict[str, str]) -> tuple[dict[str, Any], dict[str, Any]]:
             course_of(tx, institution_id, course_id)
-            rows = tx.all("SELECT course_membership_id, roster_entry_id FROM course_memberships WHERE course_id = ? "
+            rows = tx.all("SELECT course_membership_id, roster_entry_id, left_at FROM course_memberships WHERE course_id = ? "
                           "AND member_id = ? AND left_at IS NOT NULL AND readmitted_at IS NULL", (course_id, member_id))
             closed[:] = [row["course_membership_id"] for row in rows]
             if not closed:
@@ -183,8 +184,9 @@ class OrgTeams:
                 tx.execute("UPDATE course_memberships SET readmitted_at = ? WHERE course_membership_id = ?",
                            (timestamp(self._now()), membership_id))
             if reopen_name:
-                for entry in {row["roster_entry_id"] for row in rows}:
-                    tx.execute("UPDATE course_roster SET closed_at = NULL WHERE roster_entry_id = ?", (entry,))
+                for row in rows:                   # 제외할 때 두 칸에 같은 시각을 적는다. 같아야 이 제외가 건 막힘이다
+                    tx.execute("UPDATE course_roster SET closed_at = NULL WHERE roster_entry_id = ? AND closed_at = ?",
+                               (row["roster_entry_id"], row["left_at"]))
             return {"member_id": member_id, "readmitted": True}, {"course_id": course_id, "member_id": member_id,
                                                                       "name_reopened": reopen_name}
 
@@ -193,6 +195,20 @@ class OrgTeams:
                                 closed[0])
             return False if kept else None
         return self._change("student_readmitted", institution_id, github_id, work, saved)
+
+    def reopen_name(self, institution_id: str, course_id: str, roster_entry_id: str, *, github_id: int) -> dict[str, Any]:
+        """제외하며 막은 명단의 이름을 푼다(D-154 ①). 제외한 계정은 다시 허용하기 전까지 계속 막힌다."""
+        def work(tx: Transaction, who: dict[str, str]) -> tuple[dict[str, Any], dict[str, Any]]:
+            course_of(tx, institution_id, course_id)
+            if not tx.execute("UPDATE course_roster SET closed_at = NULL WHERE roster_entry_id = ? AND course_id = ? "
+                              "AND name IS NOT NULL AND closed_at IS NOT NULL", (roster_entry_id, course_id)):
+                raise Refused(404, "막힌 이름이 아니에요.")
+            return ({"roster_entry_id": roster_entry_id, "reopened": True},
+                    {"course_id": course_id, "roster_entry_id": roster_entry_id})
+
+        def saved(_: dict[str, Any]) -> None:               # 풀린 이름은 다른 제외가 다시 막을 수 있어 지금 값으로는 가릴 수 없다
+            return None
+        return self._change("roster_name_reopened", institution_id, github_id, work, saved)
 
     # ---- 함께 쓰는 것 ----
     def _enroll(self, tx: Transaction, enrollment_id: str, member_id: str, team_id: str) -> None:

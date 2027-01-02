@@ -53,7 +53,7 @@ def test_refusals_say_why(joined):
 @pytest.mark.parametrize("path, body", [
     (TEAMS, {"name": "x", "course_id": "c1", "admin_member_id": "m"}), (f"{TEAMS}/t1/members", {"member_id": "m"}),
     (f"{TEAMS}/t1/admin", {"new_admin_member_id": "m", "admin_generation": 1}), (f"{COURSE}/students/m1/remove", {}),
-    (f"{COURSE}/students/m1/readmit", {})])
+    (f"{COURSE}/students/m1/readmit", {}), (f"{COURSE}/roster/r1/reopen", {})])
 def test_only_the_manager_reaches_these_paths(joined, path, body):
     gh = joined[0]
     assert browser().post(path, json=body).status_code == 401
@@ -73,6 +73,7 @@ def test_a_student_who_is_in_a_team_does_not_reach_these_paths(joined):
     for path, body in ((TEAMS, {"name": "2팀", "course_id": "c1", "admin_member_id": who["lee"]}),
                        (f"{TEAMS}/{team}/members", {"member_id": who["lee"]}),
                        (f"{TEAMS}/{team}/admin", {"new_admin_member_id": who["lee"], "admin_generation": 1}),
-                       (f"{COURSE}/students/{who['lee']}/remove", {}), (f"{COURSE}/students/{who['lee']}/readmit", {})):
+                       (f"{COURSE}/students/{who['lee']}/remove", {}), (f"{COURSE}/students/{who['lee']}/readmit", {}),
+                       (f"{COURSE}/roster/ros_none/reopen", {})):
         assert kim.post(path, json=body).status_code == 404, path
     assert boss.get(f"{COURSE}/students").json() == before

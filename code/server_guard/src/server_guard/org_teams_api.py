@@ -71,4 +71,9 @@ def router(store: Callable[[], OrgTeams | None], manages: Callable[[], Manages |
         with allowed(request, org) as (source, uid):
             return source.readmit(org, course_id, member_id, reopen_name=body.reopen_name, github_id=uid)
 
+    @r.post("/courses/{course_id}/roster/{roster_entry_id}/reopen")
+    def reopen_name(org: str, course_id: str, roster_entry_id: str, body: Body, request: Request) -> dict[str, Any]:
+        with allowed(request, org) as (source, uid):
+            return source.reopen_name(org, course_id, roster_entry_id, github_id=uid)
+
     return r

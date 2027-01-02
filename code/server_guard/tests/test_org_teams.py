@@ -233,6 +233,10 @@ def _prepared(teams, work):
             return remove
         remove()
         return lambda: store.readmit("org", "c1", who["lee"], github_id=BOSS)
+    if work == "reopen":
+        store.remove_student("org", "c1", who["lee"], github_id=BOSS)
+        entry = _rows(db=store._database, table="course_roster", where="name = '이둘'")[0]["roster_entry_id"]
+        return lambda: store.reopen_name("org", "c1", entry, github_id=BOSS)
     team = _make(store, who["kim"])
     if work == "add":
         return lambda: store.add("org", team, who["lee"], github_id=BOSS)
@@ -240,13 +244,13 @@ def _prepared(teams, work):
     return lambda: store.change_admin("org", team, who["lee"], 1, github_id=BOSS)
 
 
-@pytest.mark.parametrize("work", ["create", "add", "admin", "remove", "readmit"])
+@pytest.mark.parametrize("work", ["create", "add", "admin", "remove", "readmit", "reopen"])
 @pytest.mark.parametrize("after_commit", [False, True])
 def test_every_change_is_read_back(teams, db, log, monkeypatch, work, after_commit):  # noqa: F811
     change = _prepared(teams, work)
     restore = _break_first(db, monkeypatch, after_commit=after_commit)
     # 새로 만든 행이 있어야 성공이다. 값을 고치는 일은 고치기 전 값이 남아 있으면 취소, 아니면 알 수 없다
-    if not after_commit:
+    if not after_commit and work != "reopen":
         with pytest.raises(RuntimeError, match="commit failed"):
             change()
     elif work in ("create", "add"):
@@ -255,7 +259,8 @@ def test_every_change_is_read_back(teams, db, log, monkeypatch, work, after_comm
         with pytest.raises(ResultUnknown):
             change()
     restore()
-    expected = "cancelled" if not after_commit else None if work in ("create", "add") else "result_unknown"
+    expected = ("result_unknown" if work == "reopen" else "cancelled") if not after_commit else \
+        None if work in ("create", "add") else "result_unknown"
     last = log.entries[-1]["code"]
     assert last == expected if expected else last not in ("cancelled", "result_unknown")
 
@@ -384,3 +389,36 @@ def test_someone_removed_from_the_course_does_not_take_over_its_team(teams, db):
     _run(db, "UPDATE course_memberships SET left_at = '2027-01-04', is_active = NULL WHERE member_id = ?", who["lee"])
     _refused(409, lambda: store.change_admin("org", team, who["lee"], 1, github_id=BOSS))
     assert store.roster(team).admins == {str(KIM)}
+
+
+def test_readmitting_one_account_leaves_the_lock_made_by_another_removal(teams, db):  # noqa: F811
+    store, course_store, invite, who = teams
+    store.remove_student("org", "c1", who["lee"], reuse_name=True, github_id=BOSS)
+    assert _join(course_store, invite, 99, "이둘") is None
+    second = _rows(db, "members", "github_id = 99")[0]["member_id"]
+    store.remove_student("org", "c1", second, github_id=BOSS)
+    store.readmit("org", "c1", who["lee"], github_id=BOSS)                     # 기본값은 남이 건 막힘을 풀지 않는다
+    assert _join(course_store, invite, LEE, "이둘") == "invite_name"
+
+
+def test_a_name_kept_closed_can_be_opened_later(teams, db, log):  # noqa: F811
+    store, course_store, invite, who = teams
+    store.remove_student("org", "c1", who["lee"], github_id=BOSS)
+    store.readmit("org", "c1", who["lee"], reopen_name=False, github_id=BOSS)
+    entry = _rows(db, "course_roster", "name = '이둘'")[0]["roster_entry_id"]
+    assert _join(course_store, invite, LEE, "이둘") == "invite_name"
+    assert store.reopen_name("org", "c1", entry, github_id=BOSS) == {"roster_entry_id": entry, "reopened": True}
+    assert log.entries[-1]["code"] == "roster_name_reopened" and _rows(db, "course_roster", "name = '이둘'")[0]["closed_at"] is None
+    assert _join(course_store, invite, LEE, "이둘") is None
+    _refused(404, lambda: store.reopen_name("org", "c1", entry, github_id=BOSS))        # 막힌 이름이 아니다
+    _refused(404, lambda: store.reopen_name("org", "c1", "ros_none", github_id=BOSS))
+    with pytest.raises(CourseNotFound):
+        store.reopen_name("org", "c1", entry, github_id=KIM)
+
+
+def test_an_opened_name_does_not_let_the_removed_account_back(teams, db):  # noqa: F811
+    store, course_store, invite, who = teams
+    store.remove_student("org", "c1", who["lee"], github_id=BOSS)
+    entry = _rows(db, "course_roster", "name = '이둘'")[0]["roster_entry_id"]
+    store.reopen_name("org", "c1", entry, github_id=BOSS)
+    assert _join(course_store, invite, LEE, "이둘") == "invite_removed"
