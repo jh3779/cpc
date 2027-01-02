@@ -100,7 +100,7 @@ class World:
             return [{"CloudTrailEvent": json.dumps(b)} for n, b in self.ec2.trail if n == name and wanted(b)]
         session = type("Session", (), {"client": staticmethod(lambda name, config: self.ec2)})()
         cloud = type("Cloud", (), {"ec2": self.ec2, "_trail": staticmethod(trail), "_session": session})()
-        return AwsIsolatedRestore(cloud, self.network, CreationJournal(self.path / "journal.json"), now=lambda: self.now, sleep=lambda s: None)
+        return AwsIsolatedRestore(cloud, self.network, CreationJournal(self.path / "journal.json"), plan_id="plan-1", now=lambda: self.now, sleep=lambda s: None)
 
     def sleep(self, seconds: float) -> None:
         self.clock += seconds
@@ -343,7 +343,7 @@ def test_a_creation_is_sent_once_even_when_the_service_fails(world, call):
     def busy(request, **_):
         sent.append(request)
         return AWSResponse(request.url, 503, {}, type("Raw", (), {"stream": staticmethod(lambda: iter([b"<Response/>"]))})())
-    port = AwsIsolatedRestore(cloud, world.network, CreationJournal(world.path / "journal.json"), sleep=lambda s: None)
+    port = AwsIsolatedRestore(cloud, world.network, CreationJournal(world.path / "journal.json"), plan_id="plan-1", sleep=lambda s: None)
     volume = port.restore_volume(world.snapshot, TAGS) if call == "RunInstances" else None
     for client in (port._ec2, port._once):
         client.meta.events.register_first(f"before-send.ec2.{call}", busy)
@@ -431,3 +431,16 @@ def test_a_volume_is_deleted_only_after_it_has_come_off_the_server(world, monkey
     monkeypatch.setattr(world.ec2, "delete_volume", lambda VolumeId: (seen.append("delete"), world.real.delete_volume(VolumeId=VolumeId)), raising=False)
     port.delete_temp("volume", vid)
     assert seen[:4] == ["in-use", "in-use", "available", "delete"]
+
+
+def test_every_temporary_resource_carries_the_mark_students_cannot_write(world):
+    """`provision-id`는 학생 정책이 쓰기를 막는 키다. 검사 역할은 이 값으로만 임시 자원을 알아본다."""
+    assert world.check().check.status == "SUCCEEDED"
+    specs = [s for name in ("create_volume", "run_instances") for s in world.made(name)["TagSpecifications"]]
+    assert [s["ResourceType"] for s in specs] == ["volume", "instance", "volume"]
+    assert all({"Key": "provision-id", "Value": "check-of-plan-1"} in s["Tags"] for s in specs)
+
+
+def test_a_port_without_a_plan_is_refused(world):
+    with pytest.raises(ValueError):
+        AwsIsolatedRestore(world.port(), world.network, CreationJournal(world.path / "journal.json"), plan_id="")

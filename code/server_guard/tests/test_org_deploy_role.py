@@ -65,6 +65,10 @@ def _condition(op, key, wanted, ctx):
         return got is not None and any(fnmatchcase(got, w) for w in want if w is not None)
     if op == "NumericLessThanEquals":
         return got is not None and float(got) <= float(want[0])
+    if op == "NumericGreaterThanEquals":
+        return got is not None and float(got) >= float(want[0])
+    if op == "Bool":
+        return got is not None and str(got).lower() == want[0]
     if op == "ForAllValues:StringEquals":
         return all(g in want for g in got or [])
     if op == "ForAnyValue:StringEqualsIgnoreCase":
