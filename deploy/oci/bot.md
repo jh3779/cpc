@@ -6,7 +6,8 @@
 
 - 서버: Ubuntu, Python 3.12(`/usr/bin/python3.12`). 추가로 설치할 파이썬 패키지는 없다.
 - 들어오는 포트는 SSH 말고 열지 않는다. 나가는 것은 Discord와 웹 서버(443)뿐이다.
-- 웹 서버에는 `SERVER_GUARD_DB`(공용 DB)가 있어야 한다. 없으면 봇 창구를 붙일 수 없다.
+- 「살아 있음」 보고에는 웹 서버의 `SERVER_GUARD_DB`(공용 DB, MySQL)가 필요하다. 웹 서버를 SQLite로 돌릴 때는 그 설정과 아래의 자격 해시를 넣지 않고,
+  `bot.env`의 `CPC_BOT_API_TOKEN`과 `CPC_BOT_SERVICE_URL`을 **둘 다 비운다**. 봇은 계정과 채널 권한만 확인하고 켜져 있는다. 이때 1번은 건너뛰되 `bot.env` 파일은 만든다.
 
 ## 1. 접속 자격 만들기 (봇 서버에서)
 

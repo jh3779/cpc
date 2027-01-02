@@ -1,5 +1,7 @@
 """늘 켜 두는 봇의 실행 프로그램. 지금은 시작할 때 봇 계정과 채널 권한을 확인하고 1분마다 「살아 있음」을 보고한다.
 
+웹 서버 주소와 봇 자격을 둘 다 비우면 보고하지 않고 확인만 한다(웹 서버에 공용 DB가 없어 봇 창구가 붙지 않을 때). 하나만 있으면 시작하지 않는다.
+
 알림은 보내지 않는다. DB와 클라우드에는 닿지 않고 웹 서버의 봇 창구만 부른다.
 
     PYTHONPATH=src python -m server_guard.discord_bot_run
@@ -23,7 +25,8 @@ ENV_API_TOKEN = "CPC_BOT_API_TOKEN"
 ENV_SERVICE_URL = "CPC_BOT_SERVICE_URL"          # https://<도메인>/api
 ENV_TEAM_CHANNEL = "CPC_BOT_TEAM_CHANNEL"
 ENV_APPROVER_CHANNEL = "CPC_BOT_APPROVER_CHANNEL"
-REQUIRED = (ENV_DISCORD_TOKEN, ENV_API_TOKEN, ENV_SERVICE_URL, ENV_TEAM_CHANNEL, ENV_APPROVER_CHANNEL)
+REQUIRED = (ENV_DISCORD_TOKEN, ENV_TEAM_CHANNEL, ENV_APPROVER_CHANNEL)
+SERVICE = (ENV_API_TOKEN, ENV_SERVICE_URL)              # 둘 다 있거나 둘 다 없어야 한다
 HEARTBEAT_SECONDS = 60
 
 ADMINISTRATOR, VIEW_CHANNEL, SEND_MESSAGES, READ_HISTORY = 1 << 3, 1 << 10, 1 << 11, 1 << 16
@@ -113,11 +116,14 @@ def run(service: Transport, stop: threading.Event, *, interval: float = HEARTBEA
 def main(env: Mapping[str, str] = os.environ) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     missing = [name for name in REQUIRED if not env.get(name, "").strip()]
+    unset = [name for name in SERVICE if not env.get(name, "").strip()]
+    if len(unset) == 1:
+        missing += unset
     if missing:
         _log.error("설정이 없습니다: %s", ", ".join(missing))
         return 2
     try:
-        service = ServiceTransport(ENV_API_TOKEN, env[ENV_SERVICE_URL].strip())
+        service = None if unset else ServiceTransport(ENV_API_TOKEN, env[ENV_SERVICE_URL].strip())
         check_channels(UrllibTransport(ENV_DISCORD_TOKEN),
                        {"팀 채널": env[ENV_TEAM_CHANNEL].strip(), "승인자 채널": env[ENV_APPROVER_CHANNEL].strip()})
     except (CheckFailed, TransportError, ValueError) as error:
@@ -127,7 +133,11 @@ def main(env: Mapping[str, str] = os.environ) -> int:
     stop = threading.Event()
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: stop.set())
-    run(service, stop)
+    if service is None:
+        _log.info("웹 서버 설정이 없어 「살아 있음」을 보고하지 않습니다")
+        stop.wait()
+    else:
+        run(service, stop)
     _log.info("멈춥니다")
     return 0
 

@@ -94,3 +94,21 @@ def test_the_service_request_carries_the_origin_and_the_bot_credential(monkeypat
 def test_missing_settings_end_without_any_call(caplog):
     assert run.main({}) == 2
     assert run.ENV_DISCORD_TOKEN in caplog.text
+
+
+BASE = {run.ENV_DISCORD_TOKEN: "x", run.ENV_TEAM_CHANNEL: TEAM, run.ENV_APPROVER_CHANNEL: APPROVER}
+
+
+@pytest.mark.parametrize("name", [run.ENV_API_TOKEN, run.ENV_SERVICE_URL])
+def test_only_one_of_the_web_settings_is_a_mistake(name, caplog):
+    assert run.main({**BASE, name: "https://cpc.example.com/api"}) == 2
+
+
+def test_without_web_settings_it_only_checks_and_waits(monkeypatch):
+    stop, checked = threading.Event(), []
+    stop.set()
+    monkeypatch.setattr(run, "check_channels", lambda discord, channels: checked.append(channels))
+    monkeypatch.setattr(run.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(run.threading, "Event", lambda: stop)
+    monkeypatch.setattr(run, "beat", lambda service: pytest.fail("보고하면 안 된다"))
+    assert run.main(BASE) == 0 and checked == [CHANNELS]
