@@ -231,7 +231,7 @@ def test_expiry_proposer_turns_unreadable_dbs_into_a_warning_not_silence():
     assert len(warns) == 1 and warns[0].reason == "expired_db_unchecked" and warns[0].action == "none"   # 자원을 건드리지 않고 알리기만
 
 
-def test_expiry_proposer_proposes_expired_dbs_for_cleanup_when_readable():
+def test_expiry_proposer_asks_the_owner_about_expired_dbs_when_readable():
     cloud = SplitCloud([vol("v-old", "2026-11-01")], [db("d-old", "2026-11-01")])
     items = pv.ExpiryProposer().propose(cloud, NOW, set())
-    assert {(i.resource_id, i.label, i.action) for i in items} == {("v-old", "cleanup", "delete"), ("d-old", "cleanup", "delete")}
+    assert {(i.resource_id, i.label, i.action) for i in items} == {("v-old", "cleanup", "delete"), ("d-old", "ask_owner", "none")}
