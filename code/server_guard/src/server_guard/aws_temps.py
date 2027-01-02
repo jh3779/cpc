@@ -23,7 +23,7 @@ from .port import CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermi
 from .restore_journal import CreationJournal
 
 SETTLED_AFTER = timedelta(minutes=20)              # 이보다 오래된 요청만 「실패 기록만 있음」을 결론으로 쓴다 🟡
-REQUEST_TAG, TOKEN_TAG = "cleanup-request-id", "creation-token"
+REQUEST_TAG, TOKEN_TAG, PLAN_TAG = "cleanup-request-id", "creation-token", "provision-id"
 GONE_SECONDS, POLL_SECONDS = 300, 5
 
 
@@ -71,6 +71,12 @@ def tag_spec(resource_type: str, tags: dict[str, str]) -> dict[str, Any]:
     return {"ResourceType": resource_type, "Tags": [{"Key": k, "Value": v} for k, v in tags.items()]}
 
 
+def temp_mark(plan_id: str) -> str:
+    """임시 자원의 `provision-id` 값. 검사 역할은 이 값이 붙은 것만 쓰고 지운다(`IAM정책-기관백업-검사-v01.json`).
+    `purpose`는 학생이 자기 원본에도 붙일 수 있어 근거가 못 된다. 이 키는 학생 정책이 쓰기를 막고, 원본의 값(계획 ID)과도 다르다."""
+    return f"check-of-{plan_id}"
+
+
 def creation_note(token: str) -> str:
     """`CreateSnapshot`에는 토큰 칸이 없다. 설명에 적어 호출 기록에서도 이 요청을 찾는다."""
     return f"cpc-temp {token}"
@@ -87,10 +93,13 @@ def _created_id(kind: str, body: dict[str, Any]) -> str:
 
 
 class AwsTemps:
-    """`cloud`는 검사 역할의 세션으로 만든 `Boto3Cloud`다."""
+    """`cloud`는 검사 역할의 세션으로 만든 `Boto3Cloud`다. `plan_id`는 그 세션의 `provision-id` 태그와 같아야 한다."""
 
-    def __init__(self, cloud: Any, journal: CreationJournal, *, now: Callable[[], datetime] | None = None,
+    def __init__(self, cloud: Any, journal: CreationJournal, *, plan_id: str, now: Callable[[], datetime] | None = None,
                  sleep: Callable[[float], None] = time.sleep) -> None:
+        if not plan_id:
+            raise ValueError("plan_id가 없다")
+        self._mark = temp_mark(plan_id)
         self._ec2, self._trail, self._journal = cloud.ec2, cloud._trail, journal
         # 만들기는 자동 재시도 없이 한 번만 보낸다. 재시도는 원장에 예약하지 않은 유료 호출이 된다.
         self._once = cloud._session.client("ec2", config=Config(retries={"total_max_attempts": 1, "mode": "standard"}))
@@ -101,7 +110,7 @@ class AwsTemps:
         token = self._journal.request(tags[REQUEST_TAG], kind, self._now())
         with aws_errors():
             try:
-                resource_id = call(token, {**tags, TOKEN_TAG: token})
+                resource_id = call(token, {**tags, PLAN_TAG: self._mark, TOKEN_TAG: token})
             except ClientError as exc:
                 if _surely_refused(exc):
                     self._journal.update(token, "refused")
