@@ -258,11 +258,11 @@ def test_the_purpose_tag_alone_never_makes_a_resource_temporary(check, tags):
 
 def test_a_student_cannot_write_the_mark_or_the_fence():
     """표식의 근거. 기관 설정 템플릿의 학생 정책이 두 키를 쓰거나 지우는 요청을 거부한다."""
-    text = (SCRIPT.parents[3] / "docs/02_technical-design/policies/IAM정책-기관설정-학생-v02.json").read_text(encoding="utf-8")
+    text = (SCRIPT.parents[3] / "docs/02_technical-design/policies/IAM정책-기관설정-학생-v03.json").read_text(encoding="utf-8")
     (rule,) = [st for st in json.loads(text)["Statement"] if st["Sid"] == "DenyWritingServiceOnlyTags"]
     assert rule["Effect"] == "Deny" and rule["Resource"] == "*" and rule["Condition"].keys() == {"ForAnyValue:StringEqualsIgnoreCase"}
     assert {"ec2:CreateTags", "ec2:DeleteTags", "ec2:RunInstances", "ec2:CreateVolume", "ec2:CreateSnapshot"} <= set(rule["Action"])
-    assert {"provision-id", "delete-lock"} <= set(rule["Condition"]["ForAnyValue:StringEqualsIgnoreCase"]["aws:TagKeys"])
+    assert {"provision-id", "delete-lock", "cleanup-request-id"} <= set(rule["Condition"]["ForAnyValue:StringEqualsIgnoreCase"]["aws:TagKeys"])
 
 
 OTHER_LOCKS = ["true", "compare-" + "f" * 32, "compare-", ""]

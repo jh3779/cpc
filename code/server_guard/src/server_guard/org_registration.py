@@ -102,18 +102,28 @@ class ConnectionStore(Protocol):
 
 
 def issue(org_ref: str, tag_prefix: str, *, store: ConnectionStore) -> Connection:
-    """등록 대기 연결과 External ID를 준다. 이미 기다리는 연결이 있으면 그것을 돌려준다 — 스택을 만드는 중에 다시 눌러도 값이 바뀌지 않는다."""
+    """등록 대기 연결과 External ID를 준다. 이미 기다리는 연결이 있으면 그것을 돌려준다 — 스택을 만드는 중에 다시 눌러도 값이 바뀌지 않는다.
+    기다리는 연결이 이제 받지 않는 템플릿 버전이면 `ConnectionStateError`."""
     new = Connection(connection_id=uuid4().hex, org_ref=org_ref, tag_prefix=tag_prefix, template_version=max(TEMPLATE_VERSIONS),
                      external_id=new_external_id())
     _account(new, {p: f"arn:aws:iam::{'0' * 12}:role/{tag_prefix}{p}" for p in PURPOSES})     # 기관 ID·접두어의 모양을 저장 전에 본다
     found = _call(lambda: store.open_pending(new), "연결을 저장하지 못했다")
-    return _own(found, org_ref)
+    found = _own(found, org_ref)
+    require_current_template(found)
+    return found
+
+
+def require_current_template(connection: Connection) -> None:
+    """서버가 이제 받지 않는 템플릿 버전의 연결이면 멈춘다. 그 버전의 스택을 만들어도 점검을 통과하지 못한다."""
+    if connection.template_version not in TEMPLATE_VERSIONS:
+        raise ConnectionStateError("이 연결의 템플릿 버전은 이제 쓰지 않는다 — 연결을 끊고 다시 연다")
 
 
 def template_parameters(connection: Connection, broker_principal_arn: str) -> dict[str, str]:
     """관리자가 스택을 만들 때 넣을 매개변수. 등록 대기일 때만 준다."""
     if connection.state != "pending":
         raise ConnectionStateError("등록을 기다리는 연결이 아니다")
+    require_current_template(connection)
     return {"ExternalId": connection.external_id, "TagPrefix": connection.tag_prefix, "BrokerPrincipalArn": broker_principal_arn}
 
 
@@ -125,6 +135,7 @@ def register(org_ref: str, connection_id: str, role_arns: Mapping[str, str], *, 
     current = _get(store, org_ref, connection_id)
     if current.state != "pending":
         raise ConnectionStateError("등록을 기다리는 연결이 아니다")
+    require_current_template(current)
     account = _account(current, role_arns)
     if current.account_id not in (None, account.account_id):
         raise OrgAwsError("다시 연 연결은 처음 묶었던 계정으로만 등록한다 — 다른 계정은 새 연결로 등록한다")

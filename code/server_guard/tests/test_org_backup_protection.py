@@ -1,4 +1,4 @@
-"""기관 설정 템플릿 v07 — 삭제 역할과 학생은 백업을 지우거나 잠금을 바꾸지 못하고, 읽기 역할은 잠금 상태를 볼 수 있다(D-149 ①⑥).
+"""기관 설정 템플릿 v07·v08 — 삭제 역할과 학생은 백업을 지우거나 잠금을 바꾸지 못하고, 읽기 역할은 잠금 상태를 볼 수 있다(D-149 ①⑥).
 읽기 역할은 휴지통에 있는 디스크와 스냅샷의 목록도 읽는다(과금 계산, K-84). AWS를 호출하지 않는다.
 
 정책 문구를 이 저장소의 판정 함수로 풀어 본 것이다. 실제 IAM이 같은 판정을 하는지는 이 시험으로 알 수 없다 ⬜.
@@ -13,6 +13,7 @@ from botocore.stub import Stubber
 
 from server_guard.boto3_cloud import Boto3Cloud
 from server_guard.boto3_usage import AwsUsageReader
+from server_guard.detectors import BACKUP_TAG
 from test_cfn_org_setup_template import _doc, gen, resolved, template  # noqa: F401 — fixture
 from test_org_deploy_role import OWNER, REGION, SESSION, TAGS, _policy, allowed
 
@@ -109,9 +110,9 @@ def _statements(doc, name):
     return {s["Sid"]: s for s in _doc(found, params)["Statement"]}
 
 
-def test_v07_differs_from_v06_only_in_backup_protection_and_recycle_bin_reads(gen, template):  # noqa: F811
+def test_v07_differs_from_v06_only_in_backup_protection_and_recycle_bin_reads(gen):  # noqa: F811
     """v06은 기록으로 두고 고치지 않는다 — 아래에 적은 변경만 되돌리면 모든 역할·정책의 문장이 v06과 같아야 한다."""
-    old, new = _saved(gen, "v06"), template
+    old, new = _saved(gen, "v06"), _saved(gen, "v07")
     same = ("TagRole", "DeployRole", "ServerRole")
     for rid in same:
         assert _statements(new, rid) == _statements(old, rid), rid
@@ -144,3 +145,30 @@ def test_v07_differs_from_v06_only_in_backup_protection_and_recycle_bin_reads(ge
         if st["Effect"] == "Deny" and st["Resource"] != "*":
             st["Resource"] = [arn.replace(":ACCOUNT:", ":*:") for arn in st["Resource"]]
     assert student == before
+
+
+BACKUP_TAG_WRITES = [("ec2:CreateSnapshot", SNAPSHOT), ("ec2:CreateTags", SNAPSHOT), ("ec2:DeleteTags", SNAPSHOT), ("tag:TagResources", "*")]
+
+
+@pytest.mark.parametrize("action,resource", BACKUP_TAG_WRITES)
+@pytest.mark.parametrize("key", [BACKUP_TAG, BACKUP_TAG.upper()])
+def test_a_student_cannot_mark_a_snapshot_as_our_backup(gen, template, action, resource, key):  # noqa: F811
+    """서비스는 이 태그로 자기가 만든 백업을 찾는다. 학생이 쓸 수 있으면 다른 스냅샷을 백업으로 내밀 수 있다."""
+    own = [] if action == "ec2:DeleteTags" else ["cpc-owner"]                          # 소유 태그를 지우는 요청은 다른 규칙이 먼저 막는다
+    ctx = {**STUDENT, "aws:RequestTag/cpc-owner": OWNER, "aws:TagKeys": [*own, key]}
+    now, before = (_with_everything_allowed(resolved(doc)["student"]) for doc in (template, _saved(gen, "v07")))
+    assert not allowed(now, action, resource, ctx) and allowed(before, action, resource, ctx)                  # v07에서는 됐다
+    assert allowed(now, action, resource, {**ctx, "aws:TagKeys": [*own, "Name"]})                             # 다른 태그는 그대로 쓴다
+
+
+def test_v08_differs_from_v07_only_in_the_backup_tag_the_student_cannot_write(gen, template):  # noqa: F811
+    old = _saved(gen, "v07")
+    new = json.loads(json.dumps(template, ensure_ascii=False).replace("org-setup-v08", "org-setup-v07"))
+    student, before = _statements(new, "StudentPolicy"), _statements(old, "StudentPolicy")
+    student["DenyWritingServiceOnlyTags"]["Condition"]["ForAnyValue:StringEqualsIgnoreCase"]["aws:TagKeys"].remove(BACKUP_TAG)
+    assert student == before
+    for doc in (new, old):
+        doc["Resources"]["StudentPolicy"]["Properties"].pop("PolicyDocument")
+        for key in ("Description", "Metadata"):                                       # 사람이 읽는 설명
+            doc.pop(key, None)
+    assert new == old

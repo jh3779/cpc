@@ -376,7 +376,13 @@ def test_a_retired_template_version_is_not_served(web):
     waiting = _issue(client)
     row = web.store._rows[waiting["connection_id"]]
     web.store._rows[waiting["connection_id"]] = replace(row, template_version="org-setup-v01")
-    assert client.get(_url(ORG_A, waiting["connection_id"], "template")).status_code == 409
+    answers = _every_route(client, ORG_A, waiting["connection_id"])
+    assert {name: r.status_code for name, r in answers.items()} == {
+        "list": 200, "issue": 409, "read": 200, "template": 409, "register": 409, "disconnect": 200, "reopen": 200}
+    assert all("끊고 다시" in answers[name].json()["detail"] for name in ("issue", "template", "register"))
+    assert answers["read"].json()["stack_parameters"] is None                          # 옛 External ID로 스택을 만들게 하지 않는다
+    again = answers["reopen"].json()
+    assert again["template_version"] == waiting["template_version"] and again["stack_parameters"] != waiting["stack_parameters"]
 
 
 def test_findings_are_passed_through_as_they_are(web, checks):

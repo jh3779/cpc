@@ -7,7 +7,7 @@
 - 삭제 요청은 실제 전송이 한 번이다(SDK가 스스로 다시 보내지 않는다).
 - 브로커 프로파일이 장기 키에서 시작하거나 자격을 얻는 방식이 하나로 정해지지 않으면 AWS를 부르지 않는다. 검사한 설정으로만 세션을 만든다.
 - 이 컴퓨터의 기록 폴더에서 만든 계획만 지운다. 다른 컴퓨터의 실행은 지난 삭제의 결과를 알 수 없다.
-- 실행기가 부르는 AWS 동작은 모두 템플릿 v07의 읽기·삭제 역할이 허용하는 것이다.
+- 실행기가 부르는 AWS 동작은 모두 템플릿 v08의 읽기·삭제 역할이 허용하는 것이다.
 - 화면과 결과 파일에 계정 번호·External ID·만든 사람 ID·그룹 ID 전체를 싣지 않는다.
 """
 from __future__ import annotations
@@ -41,7 +41,7 @@ PLAN, OWNER = "plan-stage2-1a2b3c4d", "own_0011223344556677"
 BROKER = f"arn:aws:iam::{BROKER_ACCT}:role/cpc-broker"
 CALLER = f"arn:aws:sts::{BROKER_ACCT}:assumed-role/cpc-broker/session-1"
 TAGS = {"env": "test", "provision-id": PLAN, "cpc-owner": OWNER}
-ACCOUNT = dict(org_ref="org_stage002", account_id=ACCT, tag_prefix="cpc-", external_id=EXT, template_version="org-setup-v07",
+ACCOUNT = dict(org_ref="org_stage002", account_id=ACCT, tag_prefix="cpc-", external_id=EXT, template_version="org-setup-v08",
                **{f"{p}_role_arn": f"arn:aws:iam::{ACCT}:role/cpc-{p}" for p in ("read", "delete", "tag")})
 
 
@@ -824,7 +824,7 @@ def test_the_new_plan_command_reaches_the_same_record_folder_as_a_run(monkeypatc
     assert seen[0] == seen[1]
 
 
-# ---------------------------------------------------------------- 권한: 템플릿 v07의 역할과 브로커 정책
+# ---------------------------------------------------------------- 권한: 템플릿 v08의 역할과 브로커 정책
 
 IAM_NAME = {"GetMetricStatistics": "cloudwatch:GetMetricStatistics"}
 
