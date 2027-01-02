@@ -60,7 +60,11 @@ def test_only_the_request_settings_change_the_shared_address(text, value):
     'axios.post("/orders", make<A, B>(), { baseURL: "/v2" })',                # 형식 목록의 쉼표인지 확실하지 않다
     'axios.post("/orders", make<-1, object>(), { baseURL: "/v2" })',
     'axios.post("/orders", a<b, { baseURL: "/v2", validateStatus: s => s >= 200 })',
+    'axios.post("/orders", make<string, undefined, object>(), { baseURL: "/v2" })',
     'axios.get("/orders", settings)',
+    'const settings = { baseURL: "/v2" }; Object.assign(settings, { baseURL: "/v3" }); axios.get("/orders", settings)',
+    'const settings = { timeout: 1 }; change(settings); axios.get("/orders", settings)',
+    'const settings = { timeout: 1 }; const same = settings; same.baseURL = "/v3"; axios.get("/orders", settings)',
     'axios.get("/orders", { ...settings })',
     'const settings = { baseURL: "/v2" }; settings.baseURL = "/v3"; axios.get("/orders", settings)',
 ])
@@ -181,8 +185,10 @@ def test_a_secret_in_the_shared_address_never_reaches_the_result():
 @pytest.mark.parametrize("text", [
     AXIOS + 'const api = axios.create({ baseURL: "/api" })\n' + 'api.get("/a");' * 1_350,
     'import api from "./api"\n' + 'api.get("/a");' * 1_400,
+    AXIOS + 'axios.defaults.baseURL = "/api"\n' + 'axios.get("/a");' * 1_200,
+    AXIOS + "const s = { timeout: 1 };" + 'axios.get("/a", s);' * 1_000,
     "".join(f"const a{n} = a{n + 1}.create();" for n in range(700)) + 'a0.get("/a")',
-], ids=["instance", "imported", "chain"])
+], ids=["instance", "imported", "defaults", "settings", "chain"])
 def test_reading_clients_stays_quick_on_a_full_size_file(text):
     started = time.perf_counter()
     find_api_calls(text)

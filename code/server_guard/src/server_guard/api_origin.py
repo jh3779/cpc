@@ -330,12 +330,22 @@ def value_end(source: Source, start: int, most: int = _MAX_VALUE) -> int:
 
 
 def object_value(source: Source, name: str, at: int) -> int | None:
-    """`const name = …`의 값이 시작하는 자리. 나중에 바뀔 수 있으면(`name.server = …`) None이다."""
-    place, settled = declaration(source.code, name, at)
-    if place is None or not settled or js_shadowed(source.code, name, at) or re.search(rf"(?<![\w$.]){re.escape(name)}\s*[.\[]", source.code):
+    """`const name = …`의 값이 시작하는 자리. 바뀌지 않는 것이 분명할 때만 답한다.
+
+    `at`에서 쓰는 것 말고는 다른 객체의 값(`proxy: rules`)으로만 쓰여야 한다. `name.server = …`나 `Object.assign(name, …)`이 있으면 None이다.
+    """
+    code = source.code
+    place, settled = declaration(code, name, at)
+    opened = re.compile(rf"(?:(?:const|let|var)\s+)?{re.escape(name)}\s*(?::[^=;(){{}}]*)?=(?![=>])").match(code, place) if settled else None
+    if opened is None or js_shadowed(code, name, at):
         return None
-    opened = re.compile(rf"(?:(?:const|let|var)\s+)?{re.escape(name)}\s*(?::[^=;(){{}}]*)?=(?![=>])").match(source.code, place)
-    return opened.end() if opened else None
+    for used in re.finditer(rf"(?<![\w$.]){re.escape(name)}(?![\w$])", code):
+        if used.start() == at or opened.start() <= used.start() < opened.end():
+            continue
+        before, after = code[:used.start()].rstrip()[-1:], code[used.end():used.end() + 50].lstrip()[:1]
+        if not (before == ":" and after in (",", "}", "") or before in ("{", ",") and after == ":"):      # 뒤의 것은 같은 이름의 키다
+            return None
+    return opened.end()
 
 
 def object_at(source: Source, start: int, end: int) -> tuple[int, int] | None:
@@ -353,6 +363,7 @@ def spreads(source: Source, opened: int, close: int) -> bool:
     return any(source.code.startswith("...", skip_blank(source.text, first, last)) for first, last in split(source.code, opened + 1, close, ","))
 
 
+@lru_cache(maxsize=1024)
 def runs_once(code: str, at: int) -> bool:
     """`at`에서 시작하는 문장이 조건 없이 파일을 읽을 때 한 번 실행되는지. 분명한 모양만 그렇다고 한다."""
     if js_block(code, at - 1)[0] != -1:

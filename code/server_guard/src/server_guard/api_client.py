@@ -14,16 +14,17 @@ joined(base, url) -> 공통 주소를 붙인 조각들
 - 놓치는 모양: 매개변수로 받은 객체, `this.api.get(…)`, 다른 함수가 만들어 준 객체(`const api = makeApi()`). 가져온 것을 바로 부르는 `http("/a")`는
   그 파일에서 axios로 만든 것을 확인했을 때만 안다.
 - 다른 파일에서 `axios.defaults.baseURL`을 정하면 언제 실행되는지 몰라 공통 주소를 모르는 것으로 두고, 정한 자리를 출처에 적는다.
-- 가져온 객체의 `defaults`를 또 다른 파일에서 바꾸는 것은 알지 못한다.
+- 가져온 객체의 `defaults`를 또 다른 파일에서 바꾸는 것과, 객체를 함수에 넘겨(`setup(api)`) 그 안에서 바꾸는 것은 알지 못한다.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
+from functools import lru_cache
 
 from .api_address import Parts, setting, skip_blank, split
 from .api_origin import IMPORT, UNKNOWN, VALUE, Origin, Source, bare, declaration, follow, line_of, local_origin, object_at, runs_once, spreads, value_end, value_of
-from .stack_js import js_catches, js_functions, js_shadowed
+from .stack_js import js_catches, js_functions, js_pairs, js_shadowed
 
 AXIOS, INSTANCE, IMPORTED, UNSURE, OTHER = "axios", "instance", "imported", "unsure", "other"
 _MAX_DEPTH = 5
@@ -138,10 +139,13 @@ def request_base(source: Source, opened: int, method: str | None, label: str) ->
     given = list(split(source.code, opened + 1, close, ","))
     first = skip_blank(source.text, *given[0])
     place = 0 if method == "request" or method is None and source.code.startswith("{", first) else 1 if method in _WITHOUT_BODY else 2
-    if place >= len(given) or re.fullmatch(r"(?:undefined|null)?", source.text[slice(*bare(source, *given[place]))]):
+    if place >= len(given):
         return None, ()
-    config = object_at(source, *given[place])
-    if config is None or len(list(split(source.code, opened + 1, close, "<"))) > 1:      # `make<A, B>()`의 쉼표 때문에 몇 번째 값인지 모른다
+    unclear = len(list(split(source.code, opened + 1, close, "<"))) > 1      # `make<A, B>()`의 쉼표 때문에 몇 번째 값인지 모른다
+    if not unclear and re.fullmatch(r"(?:undefined|null)?", source.text[slice(*bare(source, *given[place]))]):
+        return None, ()
+    config = None if unclear else object_at(source, *given[place])
+    if config is None:
         return [(label, False)], (Origin(label, UNKNOWN, line_of(source, skip_blank(source.text, *given[place])), reason="computed"),)
     return _in_config(source, config[0], config[1] + 1, label)
 
@@ -187,18 +191,25 @@ def _in_config(source: Source, start: int, end: int, label: str) -> tuple[Parts 
 
 def _defaults(source: Source, name: str, at: int, done: bool) -> tuple[Parts | None, tuple[Origin, ...]] | tuple[()]:
     """`name.defaults.baseURL = …`로 정한 공통 주소. 바꾸는 코드가 없으면 빈 튜플이고, 확실하지 않으면 모르는 주소다."""
-    code, word, label = source.code, re.escape(name), f"{name}.baseURL"
-    places = [place for place in re.finditer(rf"(?<![\w$.]){word}\s*\.\s*defaults(?![\w$])(?:\s*\.\s*([\w$]+)\s*([-+*/&|?]*=(?![=>]))?)?", code)
-              if place.group(1) is None or place.group(1) == "baseURL" and place.group(2)]
-    for hook in re.finditer(rf"(?<![\w$.]){word}\s*\.\s*interceptors\s*\.\s*request\s*\.\s*use\s*(?=\()", code):
-        if re.search(r"(?<![\w$])(?:baseURL|url)(?![\w$])", code[hook.end():source.pairs.get(hook.end(), len(code))]):
-            places.append(hook)
+    code, label, places = source.code, f"{name}.baseURL", _changes(source.code, name)
     if not places:
         return ()
     first = places[0]
     if len(places) == 1 and first.re.groups == 2 and first.group(2) == "=" and runs_once(code, first.start()) and (done or _before(code, first.start(), at)):
         return read_value(source, label, first.end(), value_end(source, first.end()))
     return [(label, False)], (Origin(label, UNKNOWN, line_of(source, first.start()), reason="order" if len(places) == 1 else "reassigned"),)
+
+
+@lru_cache(maxsize=256)
+def _changes(code: str, name: str) -> tuple[re.Match[str], ...]:
+    """`name`의 공통 주소를 바꾸거나 바꿀 수 있는 자리들. 요청마다 파일을 다시 훑지 않게 기억해 둔다."""
+    word = re.escape(name)
+    places = [place for place in re.finditer(rf"(?<![\w$.]){word}\s*\.\s*defaults(?![\w$])(?:\s*\.\s*([\w$]+)\s*([-+*/&|?]*=(?![=>]))?)?", code)
+              if place.group(1) is None or place.group(1) == "baseURL" and place.group(2)]
+    for hook in re.finditer(rf"(?<![\w$.]){word}\s*\.\s*interceptors\s*\.\s*request\s*\.\s*use\s*(?=\()", code):
+        if re.search(r"(?<![\w$])(?:baseURL|url)(?![\w$])", code[hook.end():js_pairs(code).get(hook.end(), len(code))]):
+            places.append(hook)
+    return tuple(places)
 
 
 def _before(code: str, place: int, at: int) -> bool:
